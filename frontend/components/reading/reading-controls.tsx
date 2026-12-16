@@ -8,6 +8,7 @@ import { useTranslations } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
 
 interface ReadingControlsProps {
+  focused?: boolean;
   audioLevel?: number;
   pauseDisabled?: boolean;
   disabled?: boolean;
@@ -31,6 +32,7 @@ const DOCK_LABEL_CLASS =
   "max-w-full text-center whitespace-normal break-words [overflow-wrap:anywhere] [@media(max-height:520px)]:whitespace-normal! [@media(max-height:520px)]:overflow-visible! [@media(max-height:520px)]:[text-overflow:clip]!";
 
 export function ReadingControls({
+  focused = false,
   audioLevel,
   pauseDisabled,
   disabled = false,
@@ -60,13 +62,15 @@ export function ReadingControls({
         data-reading-controls
         className={cn(
           "grid grid-cols-3 gap-1.5 sm:gap-2 lg:gap-3",
-          retryMode
-            ? voiceSettings
-              ? "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-5"
-              : "grid-cols-2 @xs:grid-cols-4 @xl:grid-cols-4"
-            : voiceSettings
-              ? "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-6"
-              : "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-5",
+          focused
+            ? "grid-cols-4"
+            : retryMode || !onChoosePage
+              ? voiceSettings
+                ? "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-5"
+                : "grid-cols-2 @xs:grid-cols-4 @xl:grid-cols-4"
+              : voiceSettings
+                ? "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-6"
+                : "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-5",
         )}
       >
         <Button
@@ -115,11 +119,13 @@ export function ReadingControls({
               ? t("controls.stopSample")
               : retryMode
                 ? t("controls.sampleWord")
-                : t("controls.samplePage")}
+                : focused
+                  ? t("controls.sampleWholePage")
+                  : t("controls.samplePage")}
           </span>
         </Button>
 
-        {voiceSettings ? (
+        {!focused && voiceSettings ? (
           <div className="order-4 flex min-w-0 sm:order-none">
             {voiceSettings}
           </div>
@@ -146,7 +152,7 @@ export function ReadingControls({
             <span className="relative flex size-6 shrink-0 items-center justify-center @4xl:size-7">
               <span
                 aria-hidden="true"
-                className="absolute inset-0 animate-ping rounded-full bg-rose-300/60"
+                className="absolute inset-0 rounded-full bg-rose-300/60 motion-safe:animate-ping"
               />
               <span
                 aria-hidden="true"
@@ -172,7 +178,7 @@ export function ReadingControls({
           </span>
         </Button>
 
-        {!retryMode && (
+        {!retryMode && !focused && onChoosePage && (
           <div
             className={cn(
               "min-w-0",
@@ -184,7 +190,7 @@ export function ReadingControls({
             <Button
               aria-label={t("controls.choosePageAria")}
               className={READING_DOCK_BUTTON_CLASS}
-              disabled={disabled || !onChoosePage}
+              disabled={disabled}
               onClick={onChoosePage}
               size="compact"
               variant="quiet"

@@ -30,6 +30,7 @@ import {
   type CameraSpotlightLineDTO,
 } from "@/lib/api/page-match-service";
 import { isServiceError } from "@/lib/api/service-error";
+import { schedulePageScan } from "@/lib/reading/scan-page-stability";
 import { cn } from "@/lib/utils/cn";
 import type { ReadingPageDTO } from "@/types/reading";
 
@@ -183,8 +184,6 @@ interface CameraPreviewProps {
   onPickDeviceImage?: () => void;
 }
 
-const AUTO_SCAN_COOLDOWN_MS = 3500;
-
 export function CameraPreview({
   children,
   bookId,
@@ -202,6 +201,8 @@ export function CameraPreview({
   const mountedRef = useRef(false);
   const scanAbortRef = useRef<AbortController | null>(null);
   const scanInFlightRef = useRef(false);
+  const hasCapturedRef = useRef(false);
+  const autoScanPreferenceRef = useRef(true);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const cameraRequestRef = useRef<Promise<MediaStream> | null>(null);
   const cameraEffectCountRef = useRef(0);
@@ -256,11 +257,32 @@ export function CameraPreview({
     if (mountedRef.current) setCameraReady(false);
   }, []);
 
+  const suspendCamera = useCallback(() => {
+    if (cameraSuspendedRef.current) return;
+    // This must happen synchronously, including before a native file picker
+    // opens. Desktop pickers do not necessarily trigger visibilitychange.
+    cameraSuspendedRef.current = true;
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    scanInFlightRef.current = false;
+    setIsScanning(false);
+    setAutoScan(false);
+    setCameraSuspended(true);
+    setCapturedFrameUrl(null);
+    setPendingMatchRedirect(null);
+    setScanResult(null);
+    stopCamera();
+  }, [stopCamera]);
+
   const resumeCamera = useCallback(() => {
+    if (document.visibilityState === "hidden") return;
     cameraSuspendedRef.current = false;
     setCameraSuspended(false);
     setCameraDenied(false);
-    setAutoScan(true);
+    setCapturedFrameUrl(null);
+    setPendingMatchRedirect(null);
+    setScanResult(null);
+    setAutoScan(autoScanPreferenceRef.current);
     setCameraSessionNonce((prev) => prev + 1);
   }, []);
 
@@ -270,6 +292,10 @@ export function CameraPreview({
       return;
     }
     if (cameraSuspendedRef.current) return;
+    if (document.visibilityState === "hidden") {
+      suspendCamera();
+      return;
+    }
 
     let active = true;
     cameraEffectCountRef.current += 1;
@@ -291,7 +317,11 @@ export function CameraPreview({
           .catch((err: unknown) => {
             if (
               err instanceof DOMException &&
-              err.name === "OverconstrainedError"
+              err.name === "OverconstrainedError" &&
+              mountedRef.current &&
+              cameraEffectCountRef.current > 0 &&
+              !cameraSuspendedRef.current &&
+              document.visibilityState !== "hidden"
             ) {
               return navigator.mediaDevices.getUserMedia({
                 video: { facingMode: { ideal: "environment" } },
@@ -306,23 +336,35 @@ export function CameraPreview({
 
     void request.then(
       (acquiredStream) => {
-        if (cameraRequestRef.current === request) {
-          cameraRequestRef.current = null;
-        }
-        if (!active || !mountedRef.current || cameraSuspendedRef.current) {
-          if (
-            cameraSuspendedRef.current ||
-            cameraEffectCountRef.current === 0
-          ) {
+        // Strict Mode can share one pending request across effect lifetimes.
+        // Only one listener should release a stream that nobody can use.
+        const firstListener = cameraRequestRef.current === request;
+        if (firstListener) cameraRequestRef.current = null;
+        if (
+          !mountedRef.current ||
+          cameraSuspendedRef.current ||
+          cameraEffectCountRef.current === 0 ||
+          document.visibilityState === "hidden"
+        ) {
+          if (firstListener)
             acquiredStream.getTracks().forEach((track) => track.stop());
-          }
+          return;
+        }
+        if (!active) return;
+        const video = videoRef.current;
+        const videoTrack = acquiredStream.getVideoTracks()[0];
+        if (!video || !videoTrack || videoTrack.readyState !== "live") {
+          acquiredStream.getTracks().forEach((track) => track.stop());
+          setCameraReady(false);
+          setCameraDenied(true);
+          onCameraUnavailable?.();
           return;
         }
 
         cameraStreamRef.current = acquiredStream;
+        hasCapturedRef.current = false;
         ignoreCameraEndedRef.current = false;
-        const videoTrack = acquiredStream.getVideoTracks()[0];
-        videoTrack?.addEventListener(
+        videoTrack.addEventListener(
           "ended",
           () => {
             if (!active || ignoreCameraEndedRef.current) return;
@@ -337,11 +379,8 @@ export function CameraPreview({
           { once: true },
         );
 
-        if (videoRef.current) videoRef.current.srcObject = acquiredStream;
-        setCameraReady(
-          Boolean(videoTrack && videoTrack.readyState === "live") ||
-            acquiredStream.getVideoTracks().length > 0,
-        );
+        video.srcObject = acquiredStream;
+        setCameraReady(true);
         setCameraDenied(false);
         setCameraSuspended(false);
       },
@@ -349,7 +388,13 @@ export function CameraPreview({
         if (cameraRequestRef.current === request) {
           cameraRequestRef.current = null;
         }
-        if (!active || !mountedRef.current) return;
+        if (
+          !active ||
+          !mountedRef.current ||
+          cameraSuspendedRef.current ||
+          document.visibilityState === "hidden"
+        )
+          return;
         setCameraReady(false);
         setCameraDenied(true);
         onCameraUnavailable?.();
@@ -367,33 +412,30 @@ export function CameraPreview({
       scanInFlightRef.current = false;
       if (cameraEffectCountRef.current === 0) stopCamera();
     };
-  }, [cameraSessionNonce, enableScanner, onCameraUnavailable, stopCamera]);
+  }, [
+    cameraSessionNonce,
+    enableScanner,
+    onCameraUnavailable,
+    stopCamera,
+    suspendCamera,
+  ]);
 
   // Release camera tracks immediately when Android Activity enters background or tab hides,
   // while allowing an instant single-tap "Bật lại camera" recovery on return.
   useEffect(() => {
     if (!enableScanner) return;
-    const suspend = () => {
-      if (cameraSuspendedRef.current) return;
-      cameraSuspendedRef.current = true;
-      scanAbortRef.current?.abort();
-      scanAbortRef.current = null;
-      scanInFlightRef.current = false;
-      setIsScanning(false);
-      setAutoScan(false);
-      setCameraSuspended(true);
-      stopCamera();
-    };
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") suspend();
+      if (document.visibilityState === "hidden") suspendCamera();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
-    document.addEventListener("viread:android-background", suspend);
+    document.addEventListener("viread:android-background", suspendCamera);
+    window.addEventListener("pagehide", suspendCamera);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      document.removeEventListener("viread:android-background", suspend);
+      document.removeEventListener("viread:android-background", suspendCamera);
+      window.removeEventListener("pagehide", suspendCamera);
     };
-  }, [enableScanner, stopCamera]);
+  }, [enableScanner, suspendCamera]);
 
   const captureAndScan = useCallback(async () => {
     if (
@@ -404,6 +446,7 @@ export function CameraPreview({
       isScanning ||
       !cameraReady ||
       cameraSuspendedRef.current ||
+      document.visibilityState === "hidden" ||
       !mountedRef.current
     ) {
       return;
@@ -429,140 +472,127 @@ export function CameraPreview({
       return;
     }
 
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    try {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    } catch {
+      // The video can lose its current frame on suspension or camera switch.
+      scanInFlightRef.current = false;
+      setIsScanning(false);
+      return;
+    }
+    hasCapturedRef.current = true;
 
     scanAbortRef.current?.abort();
     const controller = new AbortController();
     scanAbortRef.current = controller;
 
-    await new Promise<void>((resolve) => {
-      canvas.toBlob(
-        async (blob) => {
-          if (!mountedRef.current || controller.signal.aborted) {
-            resolve();
-            return;
+    try {
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(resolve, "image/jpeg", 0.88);
+      });
+      if (!blob || !mountedRef.current || controller.signal.aborted) return;
+
+      const response = bookId
+        ? await scanCameraFrameForBook(bookId, blob, controller.signal)
+        : await scanCameraFrameGlobal(blob, controller.signal);
+
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      consecutiveErrorCountRef.current = 0;
+      setOcrUnavailableBanner(null);
+
+      const resolvedBookId = response.book_id || bookId;
+      if (response.matched) {
+        if (response.matched_page && resolvedBookId) {
+          setScanResult(response);
+          setSpotlightLineIndex(0);
+          setAutoScan(false);
+          setIsScanning(false);
+          if (
+            spotlightHoldMode &&
+            response.spotlight_lines &&
+            response.spotlight_lines.length > 0
+          ) {
+            try {
+              setCapturedFrameUrl(canvas.toDataURL("image/jpeg", 0.85));
+            } catch {
+              setCapturedFrameUrl(null);
+            }
+            setPendingMatchRedirect({
+              bookId: resolvedBookId,
+              page: response.matched_page,
+              confidence: response.confidence,
+            });
+            stopCamera();
+          } else {
+            stopCamera();
+            onPageDetected?.(response.matched_page);
+            onBookPageDetected?.(
+              resolvedBookId,
+              response.matched_page,
+              response.confidence,
+            );
           }
-          if (!blob) {
-            if (scanAbortRef.current === controller) {
-              scanAbortRef.current = null;
-              scanInFlightRef.current = false;
-              setIsScanning(false);
-            }
-            resolve();
-            return;
-          }
-
-          try {
-            const response = bookId
-              ? await scanCameraFrameForBook(bookId, blob, controller.signal)
-              : await scanCameraFrameGlobal(blob, controller.signal);
-
-            if (!mountedRef.current || controller.signal.aborted) {
-              resolve();
-              return;
-            }
-
-            consecutiveErrorCountRef.current = 0;
-            setOcrUnavailableBanner(null);
-
-            const resolvedBookId = response.book_id || bookId;
-            if (response.matched) {
-              if (response.matched_page && resolvedBookId) {
-                setScanResult(response);
-                setSpotlightLineIndex(0);
-                setAutoScan(false);
-                scanAbortRef.current?.abort();
-                scanAbortRef.current = null;
-                if (
-                  spotlightHoldMode &&
-                  response.spotlight_lines &&
-                  response.spotlight_lines.length > 0
-                ) {
-                  try {
-                    setCapturedFrameUrl(canvas.toDataURL("image/jpeg", 0.85));
-                  } catch {
-                    setCapturedFrameUrl(null);
-                  }
-                  setPendingMatchRedirect({
-                    bookId: resolvedBookId,
-                    page: response.matched_page,
-                    confidence: response.confidence,
-                  });
-                  stopCamera();
-                } else {
-                  stopCamera();
-                  onPageDetected?.(response.matched_page);
-                  onBookPageDetected?.(
-                    resolvedBookId,
-                    response.matched_page,
-                    response.confidence,
-                  );
-                }
-              } else {
-                setScanResult({
-                  ...response,
-                  matched: false,
-                  status_code: "LOW_CONFIDENCE",
-                  message: response.matched_page
-                    ? t("camera.missingBookInfo")
-                    : t("camera.invalidPageInfo"),
-                });
-              }
-            } else {
-              setScanResult(response);
-            }
-          } catch (error) {
-            if (!mountedRef.current || controller.signal.aborted) {
-              resolve();
-              return;
-            }
-            consecutiveErrorCountRef.current += 1;
-            const serviceUnavailable =
-              isServiceError(error) &&
-              (error.status === 503 ||
-                error.status === 504 ||
-                error.status === 502 ||
-                error.status === 429);
-            if (serviceUnavailable || consecutiveErrorCountRef.current >= 3) {
-              const reason =
-                isServiceError(error) && error.status === 504
-                  ? "Hệ thống nhận diện trang đang xử lý chậm hơn dự kiến. Tự động quét đã tạm dừng — bấm Thử quét lại khi sẵn sàng."
-                  : isServiceError(error) && error.message
-                    ? error.message
-                    : "Hệ thống nhận diện trang đang tạm nghỉ hoặc tạm bận. Tự động quét đã tạm dừng — bấm Thử quét lại khi sẵn sàng.";
-              setAutoScan(false);
-              setOcrUnavailableBanner(reason);
-              setScanResult({
-                framing_valid: false,
-                matched: false,
-                status_code: "INVALID_IMAGE",
-                message: reason,
-                confidence: 0,
-                matched_page: null,
-              });
-            } else {
-              setScanResult({
-                framing_valid: false,
-                matched: false,
-                status_code: "INVALID_IMAGE",
-                message: t("camera.connectingMessage"),
-                confidence: 0,
-                matched_page: null,
-              });
-            }
-          } finally {
-            if (mountedRef.current && scanAbortRef.current === controller) {
-              scanAbortRef.current = null;
-              scanInFlightRef.current = false;
-              setIsScanning(false);
-            }
-            resolve();
-          }
-        },
-        "image/jpeg",
-        0.88,
-      );
-    });
+        } else {
+          setScanResult({
+            ...response,
+            matched: false,
+            status_code: "LOW_CONFIDENCE",
+            message: response.matched_page
+              ? t("camera.missingBookInfo")
+              : t("camera.invalidPageInfo"),
+          });
+        }
+      } else {
+        setScanResult(response);
+      }
+    } catch (error) {
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
+      consecutiveErrorCountRef.current += 1;
+      const serviceUnavailable =
+        isServiceError(error) &&
+        (error.status === 503 ||
+          error.status === 504 ||
+          error.status === 502 ||
+          error.status === 429);
+      if (serviceUnavailable || consecutiveErrorCountRef.current >= 3) {
+        const reason =
+          isServiceError(error) && error.status === 504
+            ? "Hệ thống nhận diện trang đang xử lý chậm hơn dự kiến. Tự động quét đã tạm dừng — bấm Thử quét lại khi sẵn sàng."
+            : isServiceError(error) && error.message
+              ? error.message
+              : "Hệ thống nhận diện trang đang tạm nghỉ hoặc tạm bận. Tự động quét đã tạm dừng — bấm Thử quét lại khi sẵn sàng.";
+        setAutoScan(false);
+        setOcrUnavailableBanner(reason);
+        setScanResult({
+          framing_valid: false,
+          matched: false,
+          status_code: "INVALID_IMAGE",
+          message: reason,
+          confidence: 0,
+          matched_page: null,
+        });
+      } else {
+        setScanResult({
+          framing_valid: false,
+          matched: false,
+          status_code: "INVALID_IMAGE",
+          message: t("camera.connectingMessage"),
+          confidence: 0,
+          matched_page: null,
+        });
+      }
+    } finally {
+      if (mountedRef.current && scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+        scanInFlightRef.current = false;
+        setIsScanning(false);
+      }
+    }
   }, [
     bookId,
     cameraReady,
@@ -588,12 +618,9 @@ export function CameraPreview({
     ) {
       return;
     }
-    const timer = window.setTimeout(() => {
-      if (document.visibilityState !== "hidden") {
-        void captureAndScan();
-      }
-    }, AUTO_SCAN_COOLDOWN_MS);
-    return () => window.clearTimeout(timer);
+    const video = videoRef.current;
+    if (!video) return;
+    return schedulePageScan(video, !hasCapturedRef.current, captureAndScan);
   }, [
     autoScan,
     cameraReady,
@@ -861,7 +888,11 @@ export function CameraPreview({
         <Button
           className="min-h-14 w-full"
           disabled={!cameraReady || cameraSuspended}
-          onClick={() => setAutoScan((prev) => !prev)}
+          aria-pressed={autoScan}
+          onClick={() => {
+            autoScanPreferenceRef.current = !autoScan;
+            setAutoScan(autoScanPreferenceRef.current);
+          }}
           variant="secondary"
         >
           {autoScan ? t("camera.autoScanOn") : t("camera.autoScanOff")}
@@ -873,11 +904,7 @@ export function CameraPreview({
           data-testid="toggle-spotlight-hold-btn"
           onClick={() => {
             setSpotlightHoldMode((prev) => !prev);
-            if (capturedFrameUrl) {
-              setCapturedFrameUrl(null);
-              setPendingMatchRedirect(null);
-              resumeCamera();
-            }
+            if (pendingMatchRedirect) resumeCamera();
           }}
           type="button"
           variant="quiet"
@@ -891,7 +918,10 @@ export function CameraPreview({
         {onPickDeviceImage ? (
           <Button
             className="min-h-12 w-full sm:col-span-2"
-            onClick={onPickDeviceImage}
+            onClick={() => {
+              suspendCamera();
+              onPickDeviceImage();
+            }}
             variant="secondary"
           >
             <FileImage aria-hidden="true" className="size-5" />

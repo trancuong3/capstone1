@@ -78,30 +78,34 @@ def find_split_merge_candidates(
     candidates: list[dict[str, Any]] = []
     right = [normalize_alignment_token(token) for token in secondary_tokens]
     left = [normalize_alignment_token(token) for token in primary_tokens]
+
+    def groups(tokens: list[str], wanted: set[str]) -> dict[str, list[tuple[int, int]]]:
+        # Build each adjacent group once, not once per word on the other
+        # page. Preserve every occurrence in start/length order for ties.
+        index: dict[str, list[tuple[int, int]]] = {}
+        for start in range(len(tokens)):
+            for end in range(start + 2, min(len(tokens), start + max_group_size) + 1):
+                key = "".join(tokens[start:end])
+                if key and key in wanted:
+                    index.setdefault(key, []).append((start, end))
+        return index
+
+    merges = groups(right, set(left))
+    splits = groups(left, set(right))
     for primary_index, token in enumerate(left):
-        if not token:
-            continue
-        for start in range(len(right)):
-            for size in range(2, max_group_size + 1):
-                end = start + size
-                if end <= len(right) and "".join(right[start:end]) == token:
-                    candidates.append({
-                        "operation": "merge",
-                        "primary_indices": [primary_index],
-                        "secondary_indices": list(range(start, end)),
-                    })
+        for start, end in merges.get(token, ()):
+            candidates.append({
+                "operation": "merge",
+                "primary_indices": [primary_index],
+                "secondary_indices": list(range(start, end)),
+            })
     for secondary_index, token in enumerate(right):
-        if not token:
-            continue
-        for start in range(len(left)):
-            for size in range(2, max_group_size + 1):
-                end = start + size
-                if end <= len(left) and "".join(left[start:end]) == token:
-                    candidates.append({
-                        "operation": "split",
-                        "primary_indices": list(range(start, end)),
-                        "secondary_indices": [secondary_index],
-                    })
+        for start, end in splits.get(token, ()):
+            candidates.append({
+                "operation": "split",
+                "primary_indices": list(range(start, end)),
+                "secondary_indices": [secondary_index],
+            })
     return candidates
 
 

@@ -1,0 +1,121 @@
+{
+  "runtime": "v24.19.0",
+  "sampleRate": 16000,
+  "frameSamples": [
+    171,
+    320,
+    512
+  ],
+  "phases": 8,
+  "notes": "Synthetic tones, no spoken words. Each trial lasts one second. These counts are not ASR accuracy.",
+  "stats": {
+    "humOnly": {
+      "trials": 288,
+      "hzValues": [
+        30,
+        40,
+        50,
+        60
+      ],
+      "levels": [
+        0.008,
+        0.016,
+        0.024
+      ],
+      "durations": [
+        0
+      ],
+      "broadband": {
+        "falseStarts": 288,
+        "misses": 0,
+        "medianEndOfFirstPositiveWindowMs": null
+      },
+      "bandLimited": {
+        "falseStarts": 0,
+        "misses": 0,
+        "medianEndOfFirstPositiveWindowMs": null
+      }
+    },
+    "humAndShortBurst": {
+      "trials": 288,
+      "hzValues": [
+        50,
+        60
+      ],
+      "levels": [
+        0.008,
+        0.016,
+        0.024
+      ],
+      "durations": [
+        100,
+        200
+      ],
+      "broadband": {
+        "falseStarts": 288,
+        "misses": 0,
+        "medianEndOfFirstPositiveWindowMs": 20
+      },
+      "bandLimited": {
+        "falseStarts": 0,
+        "misses": 0,
+        "medianEndOfFirstPositiveWindowMs": 20
+      }
+    },
+    "quietBurst": {
+      "trials": 576,
+      "hzValues": [
+        100,
+        125,
+        190,
+        260,
+        310,
+        420
+      ],
+      "levels": [
+        0.006,
+        0.012
+      ],
+      "durations": [
+        100,
+        200
+      ],
+      "broadband": {
+        "falseStarts": 0,
+        "misses": 0,
+        "medianEndOfFirstPositiveWindowMs": 20
+      },
+      "bandLimited": {
+        "falseStarts": 0,
+        "misses": 0,
+        "medianEndOfFirstPositiveWindowMs": 20
+      }
+    },
+    "humWithHarmonic": {
+      "trials": 144,
+      "hzValues": [
+        50,
+        60
+      ],
+      "levels": [
+        0.008,
+        0.016,
+        0.024
+      ],
+      "durations": [
+        0
+      ],
+      "broadband": {
+        "falseStarts": 144,
+        "misses": 0,
+        "medianEndOfFirstPositiveWindowMs": null
+      },
+      "bandLimited": {
+        "falseStarts": 2,
+        "misses": 0,
+        "medianEndOfFirstPositiveWindowMs": null
+      }
+    }
+  },
+  "medianFilterMsPerSecond": 0.221
+}

@@ -1,14 +1,16 @@
 /**
  * Eager STT + TTS Preloader for ViRead (Web, Mobile Web, and Android WebView APK).
  *
- * Starts warming voice engines the moment the user taps "Chuẩn bị đọc" / enters
- * Reading Preparation, Reading Screen, or Difficult Words Practice — so STT
- * (especially 33.92 MB Browser WASM Sherpa-ONNX) and TTS (local worker, Android
- * Native or on-device WASM) are initialized before the child speaks
- * the first word!
+ * Warm the engines on explicit microphone or voice actions during preparation
+ * and on entry to spoken activities. Browsing a book and quiet reading should
+ * not trigger model downloads.
  */
 
 import { getBrowserAccessToken } from "@/lib/api/browser-auth";
+import {
+  getApiActorGeneration,
+  registerCacheResetListener,
+} from "@/lib/api/read-cache";
 import { createSpeechService } from "@/lib/api/speech-service";
 import * as androidAudioUnlock from "@/lib/reading/android-audio-unlock";
 import {
@@ -31,6 +33,7 @@ import { isInjectedTestSpeechRecognition } from "@/lib/reading/local-segment-spe
 import {
   getAndroidSpeechCapabilities,
   isAndroidNativeSpeechAvailable,
+  type AndroidSpeechCapabilities,
 } from "@/lib/reading/native-speech-bridge";
 import {
   getActiveSessionVoiceLock,
@@ -109,7 +112,16 @@ let wasmTtsProgressUnsub: (() => void) | null = null;
 let sttProgressFraction: number | null = null;
 let ttsProgressFraction: number | null = null;
 let pendingTtsWarmOptions: PreloadReadingVoiceOptions | null = null;
-let warmTtsAbortController: AbortController | null = null;
+// undefined while probing, null if the probe finished without a server.
+let activeCueHealth: VoiceEngineHealthSnapshot | null | undefined;
+let activeCues: {
+  key: string;
+  controller: AbortController;
+  pageSignal?: AbortSignal;
+  done: Promise<void>;
+} | null = null;
+let cueActorGeneration = getApiActorGeneration();
+const MAX_PREFETCHED_CUES = 96;
 const prefetchedTtsKeys = new Set<string>();
 
 function warmAudioUnlockSafely(): void {
@@ -537,9 +549,22 @@ function hasBackendTtsCueWarmupTarget(
   return !requiresDeviceTeacherVoice() && hasLiveServerTts(health);
 }
 
-registerVoiceCacheInvalidator(() => {
-  warmTtsAbortController?.abort();
-  warmTtsAbortController = null;
+function clearWarmCues(): void {
+  activeCues?.controller.abort();
+  activeCues = null;
+  prefetchedTtsKeys.clear();
+}
+
+registerVoiceCacheInvalidator(clearWarmCues);
+registerCacheResetListener(() => {
+  if (cueActorGeneration === getApiActorGeneration()) return;
+  cueActorGeneration = getApiActorGeneration();
+  // Retire page text queued by the former account, including pending probes.
+  // The device's language models are independent of the account.
+  activePreloadPromise = null;
+  pendingTtsWarmOptions = null;
+  activeCueHealth = undefined;
+  clearWarmCues();
 });
 
 async function warmInitialTtsCues(
@@ -547,63 +572,73 @@ async function warmInitialTtsCues(
   health: VoiceEngineHealthSnapshot | null = getVoiceEngineHealthForRouting(),
 ): Promise<void> {
   if (options.warmTts === false || options.ttsCueSignal?.aborted) return;
-  warmTtsAbortController?.abort();
-  const controller = new AbortController();
-  warmTtsAbortController = controller;
-  const cancelCues = () => {
-    controller.abort();
-  };
-  options.ttsCueSignal?.addEventListener("abort", cancelCues, { once: true });
-  if (
-    typeof window !== "undefined" &&
-    typeof window.addEventListener === "function"
-  ) {
-    window.addEventListener("pagehide", cancelCues, { once: true });
+  const activeLock = getActiveSessionVoiceLock();
+  const policy = getVoicePolicyPreferences();
+  const localTtsReady = Boolean(
+    health?.local.available && health.local.tts_ready,
+  );
+  const googleTtsActive = Boolean(
+    !localTtsReady &&
+    !(health?.elevenlabs?.tts_configured && !health.elevenlabs.tts_cooldown) &&
+    policy.providerMode === "local_with_google_fallback" &&
+    policy.allowGoogleTtsFallback &&
+    health?.google.tts_configured &&
+    !health.google.tts_cooldown,
+  );
+  const rawVoiceId = activeLock?.voiceId ?? getEffectiveVoiceId();
+  const voiceId =
+    googleTtsActive && !(rawVoiceId ?? "").startsWith("google_")
+      ? mapLocalVoiceToGoogleBackup(
+          rawVoiceId,
+          activeLock?.region ?? policy.region,
+        )
+      : rawVoiceId;
+  const speed = activeLock?.speed ?? getSpeechPreferences().speed;
+  const cues: Array<{ text: string; wordSample: boolean }> = [
+    { text: "Đến lượt con đọc nhé.", wordSample: false },
+  ];
+  const sampleWords = Array.from(
+    new Set(
+      (options.previewWords ?? [])
+        .map((w) => normalizeVietnameseWord(w))
+        .filter(Boolean),
+    ),
+  ).slice(0, 3);
+  for (const word of sampleWords) {
+    cues.push({ text: word, wordSample: true });
   }
-  try {
-    const activeLock = getActiveSessionVoiceLock();
-    const policy = getVoicePolicyPreferences();
-    const localTtsReady = Boolean(
-      health?.local.available && health.local.tts_ready,
-    );
-    const googleTtsActive = Boolean(
-      !localTtsReady &&
-      !(
-        health?.elevenlabs?.tts_configured && !health.elevenlabs.tts_cooldown
-      ) &&
-      policy.providerMode === "local_with_google_fallback" &&
-      policy.allowGoogleTtsFallback &&
-      health?.google.tts_configured &&
-      !health.google.tts_cooldown,
-    );
-    const rawVoiceId = activeLock?.voiceId ?? getEffectiveVoiceId();
-    const voiceId =
-      googleTtsActive && !(rawVoiceId ?? "").startsWith("google_")
-        ? mapLocalVoiceToGoogleBackup(
-            rawVoiceId,
-            activeLock?.region ?? policy.region,
-          )
-        : rawVoiceId;
-    const speed = activeLock?.speed ?? getSpeechPreferences().speed;
+  const sampleScope = sampleWords.length
+    ? [
+        options.bookId,
+        options.pageId,
+        options.pageRevisionId,
+        Boolean(options.isPrivateBook),
+      ]
+    : null;
+  const key = JSON.stringify([voiceId, speed, sampleScope, sampleWords]);
+  if (
+    activeCues?.key === key &&
+    activeCues.pageSignal === options.ttsCueSignal &&
+    !activeCues.controller.signal.aborted
+  )
+    return activeCues.done;
+
+  activeCues?.controller.abort();
+  const controller = new AbortController();
+  const cancelCues = () => controller.abort();
+  options.ttsCueSignal?.addEventListener("abort", cancelCues, { once: true });
+  window.addEventListener("pagehide", cancelCues, { once: true });
+  const run = async () => {
     const speechService = createSpeechService();
-    const cues: Array<{ text: string; wordSample: boolean }> = [
-      { text: "Đến lượt con đọc nhé.", wordSample: false },
-    ];
-    const sampleWords = Array.from(
-      new Set(
-        (options.previewWords ?? [])
-          .map((w) => normalizeVietnameseWord(w))
-          .filter(Boolean),
-      ),
-    ).slice(0, 3);
-    for (const word of sampleWords) {
-      cues.push({ text: word, wordSample: true });
-    }
     for (const cue of cues) {
       if (controller.signal.aborted) break;
-      const key = `${voiceId}::${speed}::${cue.wordSample ? "w" : "c"}::${cue.text}`;
-      if (prefetchedTtsKeys.has(key)) continue;
-      prefetchedTtsKeys.add(key);
+      const cueKey = JSON.stringify([
+        voiceId,
+        speed,
+        cue.wordSample ? sampleScope : null,
+        cue.text,
+      ]);
+      if (prefetchedTtsKeys.has(cueKey)) continue;
       try {
         await speechService.synthesize(cue.text, {
           voiceId,
@@ -626,22 +661,42 @@ async function warmInitialTtsCues(
         });
       } catch {
         // Best-effort preload only; never block reading flow.
-        prefetchedTtsKeys.delete(key);
         break;
       }
       if (controller.signal.aborted) break;
+      if (prefetchedTtsKeys.size >= MAX_PREFETCHED_CUES) {
+        const oldest = prefetchedTtsKeys.values().next().value;
+        if (oldest !== undefined) prefetchedTtsKeys.delete(oldest);
+      }
+      prefetchedTtsKeys.add(cueKey);
     }
-  } finally {
+  };
+  const done = run().finally(() => {
     options.ttsCueSignal?.removeEventListener("abort", cancelCues);
-    if (
-      typeof window !== "undefined" &&
-      typeof window.removeEventListener === "function"
-    ) {
-      window.removeEventListener("pagehide", cancelCues);
-    }
-    if (warmTtsAbortController === controller) {
-      warmTtsAbortController = null;
-    }
+    window.removeEventListener("pagehide", cancelCues);
+    if (activeCues?.controller === controller) activeCues = null;
+  });
+  activeCues = { key, pageSignal: options.ttsCueSignal, controller, done };
+  return done;
+}
+
+async function warmCurrentTeacher(
+  options: PreloadReadingVoiceOptions,
+  health: VoiceEngineHealthSnapshot | null,
+): Promise<void> {
+  if (options.warmTts === false || options.ttsCueSignal?.aborted) return;
+  if (hasBackendTtsCueWarmupTarget(health)) {
+    return warmInitialTtsCues(options, health);
+  }
+  activeCues?.controller.abort();
+  if (!shouldWarmWasmTts(health)) return;
+  const gender = resolveVoiceGender(
+    requiresDeviceTeacherVoice()
+      ? getSelectedDeviceTeacherVoiceId()
+      : getEffectiveVoiceId(),
+  );
+  if (!getBrowserWasmTtsClient().isReady(gender)) {
+    await startWasmTtsWarmup(gender);
   }
 }
 
@@ -672,10 +727,13 @@ export function preloadReadingVoiceEngines(
   // previewWords or voice/speed changes without restarting STT/health probing.
   if (activePreloadPromise) {
     if (options.warmTts !== false) {
-      pendingTtsWarmOptions = options;
-      const freshHealth = getFreshVoiceEngineHealth();
-      if (hasBackendTtsCueWarmupTarget(freshHealth)) {
-        void warmInitialTtsCues(options, freshHealth);
+      if (activeCueHealth !== undefined) {
+        void warmCurrentTeacher(
+          options,
+          getVoiceEngineHealthForRouting() ?? activeCueHealth,
+        );
+      } else {
+        pendingTtsWarmOptions = options;
       }
     }
     return activePreloadPromise;
@@ -708,23 +766,7 @@ export function preloadReadingVoiceEngines(
         void startWasmSttWarmup();
       }
     }
-    if (options.warmTts !== false) {
-      if (hasBackendTtsCueWarmupTarget(existingFreshHealth)) {
-        return warmInitialTtsCues(options, existingFreshHealth);
-      }
-      warmTtsAbortController?.abort();
-      if (shouldWarmWasmTts(existingFreshHealth)) {
-        const targetGender = resolveVoiceGender(
-          requiresDeviceTeacherVoice()
-            ? getSelectedDeviceTeacherVoiceId()
-            : getEffectiveVoiceId(),
-        );
-        if (!getBrowserWasmTtsClient().isReady(targetGender)) {
-          return startWasmTtsWarmup(targetGender).then(() => undefined);
-        }
-      }
-    }
-    return Promise.resolve();
+    return warmCurrentTeacher(options, existingFreshHealth);
   }
 
   const run = async (): Promise<void> => {
@@ -758,17 +800,13 @@ export function preloadReadingVoiceEngines(
     const initialUnconfigured =
       isPermanentlyHostedLocalUnconfigured(initialHealth);
 
-    const isCompactMobileDevice =
-      typeof window !== "undefined" &&
-      (/android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent ?? "") ||
-        (typeof navigator !== "undefined" &&
-          typeof (navigator as { deviceMemory?: number }).deviceMemory ===
-            "number" &&
-          ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) <= 4) ||
-        window.innerWidth < 768);
-
     let earlyWasmStarted = false;
-    if (wasmSupported) {
+    // A fresh, healthy worker can handle STT. Keep the normal fallback below
+    // if the new health probe disagrees, without loading 34 MB speculatively.
+    if (
+      wasmSupported &&
+      !(initialHealth?.local.available && initialHealth.local.stt_ready)
+    ) {
       if (
         initialUnconfigured ||
         (initialHealth && !initialHealth.local.stt_ready) ||
@@ -808,29 +846,6 @@ export function preloadReadingVoiceEngines(
               voiceId: targetVoice,
               voiceGender: targetGender,
             });
-          }
-          // On hosted desktop/Wi-Fi (non-saveData), idle-warm the opposite gender
-          // model after primary warmup completes so Cô <-> Thầy switching is 0ms.
-          const saveData = Boolean(
-            typeof navigator !== "undefined" &&
-            (navigator as { connection?: { saveData?: boolean } }).connection
-              ?.saveData,
-          );
-          if (isHostedOrigin && !isCompactMobileDevice && !saveData) {
-            const secondaryGender: VoiceGender =
-              targetGender === "male" ? "female" : "male";
-            if (!getBrowserWasmTtsClient().isReady(secondaryGender)) {
-              window.setTimeout(() => {
-                if (
-                  shouldWarmWasmTts() &&
-                  !getBrowserWasmTtsClient().isReady(secondaryGender)
-                ) {
-                  void getBrowserWasmTtsClient()
-                    .init({ gender: secondaryGender })
-                    .catch(() => undefined);
-                }
-              }, 1_200);
-            }
           }
         }
         return ok;
@@ -882,7 +897,16 @@ export function preloadReadingVoiceEngines(
       !health.google.stt_cooldown,
     );
 
-    // 1. STT Readiness (Strict Offline-First: Local Worker -> Android Native /
+    // Voice samples can be prepared while the recognizer is loading. Keep
+    // text, revision, privacy scope and abort signal from one request together.
+    const cueOptions = pendingTtsWarmOptions ?? options;
+    pendingTtsWarmOptions = null;
+    activeCueHealth = health;
+    if (hasBackendTtsCueWarmupTarget(health) || cueOptions !== options) {
+      void warmCurrentTeacher(cueOptions, health);
+    }
+
+    // STT Readiness (Strict Offline-First: Local Worker -> Android Native /
     // Browser WASM -> Cloud Google / Browser Web Speech ONLY as last resort)
     if (localSttReady) {
       updateState({
@@ -899,7 +923,6 @@ export function preloadReadingVoiceEngines(
     } else if (wasmSupported) {
       earlyWasmStarted = true;
       await startWasmSttWarmup();
-      if (activePreloadPromise !== preload) return;
     } else {
       updateState({
         sttStatus: "ready",
@@ -907,29 +930,32 @@ export function preloadReadingVoiceEngines(
         sttProgressStage: "ready",
       });
     }
-
-    // 2. TTS Readiness
-    const queuedTtsOptions = pendingTtsWarmOptions;
-    pendingTtsWarmOptions = null;
-    if (hasBackendTtsCueWarmupTarget(health)) {
-      const mergedTtsOptions =
-        queuedTtsOptions && queuedTtsOptions !== options
-          ? {
-              ...options,
-              ...queuedTtsOptions,
-              previewWords:
-                queuedTtsOptions.previewWords ?? options.previewWords,
-            }
-          : options;
-      void warmInitialTtsCues(mergedTtsOptions, health);
-    }
   };
 
   const preload: Promise<void> = run().finally(() => {
-    if (activePreloadPromise === preload) activePreloadPromise = null;
+    if (activePreloadPromise === preload) {
+      activePreloadPromise = null;
+      activeCueHealth = undefined;
+      pendingTtsWarmOptions = null;
+    }
   });
   activePreloadPromise = preload;
   return preload;
+}
+
+/** Bound this listener only. The Android bridge can still populate its shared cache later. */
+function probeAndroidWithin(
+  maxWaitMs: number,
+): Promise<AndroidSpeechCapabilities | null> {
+  const probe = getAndroidSpeechCapabilities().catch(() => null);
+  if (maxWaitMs <= 0) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(null), maxWaitMs);
+    void probe.then((caps) => {
+      window.clearTimeout(timer);
+      resolve(caps);
+    });
+  });
 }
 
 /**
@@ -945,8 +971,8 @@ export async function awaitSttReadyBeforeListening(
   // Trên Android có cầu nối giọng nói, hỏi khả năng của thiết bị rồi kết thúc bước chờ, không
   // chặn mic để nạp thêm mô hình trình duyệt.
   if (isAndroidNativeSpeechAvailable()) {
-    await getAndroidSpeechCapabilities().catch(() => null);
-    return true;
+    const caps = await probeAndroidWithin(maxWaitMs);
+    return caps?.sttAvailable ?? false;
   }
   const startedAt = Date.now();
   let health = getVoiceEngineHealthForRouting();
@@ -958,7 +984,15 @@ export async function awaitSttReadyBeforeListening(
   ) {
     return true;
   }
+  const wasmClient = detectBrowserWasmSttSupport().supported
+    ? getBrowserWasmSttClient()
+    : null;
   if (!health && !permanentlyUnconfigured && maxWaitMs > 0) {
+    const probe = fetchVoiceEngineHealth();
+    if (wasmClient?.isReady()) {
+      void probe.catch(() => null);
+      return true;
+    }
     const healthBudgetMs = Math.min(1_200, maxWaitMs);
     health = await new Promise<VoiceEngineHealthSnapshot | null>((resolve) => {
       let settled = false;
@@ -969,10 +1003,17 @@ export async function awaitSttReadyBeforeListening(
         resolve(snap);
       };
       const timer = window.setTimeout(() => finish(null), healthBudgetMs);
-      fetchVoiceEngineHealth().then(
+      probe.then(
         (snap) => finish(snap),
         () => finish(null),
       );
+      // Only race an already-running download. A slow server alone is not
+      // permission to start a second recognizer or to claim it is ready.
+      if (wasmClient && wasmInitPromise) {
+        void wasmInitPromise.then((ready) => {
+          if (ready && wasmClient.isReady()) finish(null);
+        });
+      }
     });
   }
   if (
@@ -982,10 +1023,9 @@ export async function awaitSttReadyBeforeListening(
   ) {
     return true;
   }
-  if (!detectBrowserWasmSttSupport().supported) {
+  if (!wasmClient) {
     return true;
   }
-  const wasmClient = getBrowserWasmSttClient();
   if (wasmClient.isReady()) {
     return true;
   }
@@ -1023,8 +1063,11 @@ export async function awaitVoiceEnginesReadyBeforeListening(
     return { sttReady: true, ttsReady: true };
   }
   if (isAndroidNativeSpeechAvailable()) {
-    await getAndroidSpeechCapabilities().catch(() => null);
-    return { sttReady: true, ttsReady: true };
+    const caps = await probeAndroidWithin(maxWaitMs);
+    return {
+      sttReady: caps?.sttAvailable ?? false,
+      ttsReady: caps?.ttsAvailable ?? false,
+    };
   }
   const health = getVoiceEngineHealthForRouting();
   const needWasmTts =
@@ -1198,7 +1241,6 @@ export function resetVoicePreloaderForTests(): void {
   sttProgressFraction = null;
   ttsProgressFraction = null;
   pendingTtsWarmOptions = null;
-  warmTtsAbortController?.abort();
-  warmTtsAbortController = null;
-  prefetchedTtsKeys.clear();
+  activeCueHealth = undefined;
+  clearWarmCues();
 }

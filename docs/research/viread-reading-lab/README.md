@@ -1,0 +1,33 @@
+# ViRead · Hỗ trợ trẻ đọc tiếng Việt
+
+**Câu hỏi trung tâm**
+Khi một em đọc đúng mà ViRead vẫn hỏi lại, lỗi đến từ trang sách, âm thanh hay cách máy đối chiếu? Bản này tách ba nguồn sai lệch và cho em tiếp tục đọc khi máy chưa đủ bằng chứng.
+
+## Mở bản trình diễn
+
+- Xem [10 trang trình bày](trinh-bay/ViRead.pdf) hoặc [trình chiếu ngoại tuyến](trinh-bay/ViRead.html) cùng [kịch bản ba phút](trinh-bay/KICH_BAN_3_PHUT.md).
+- Với môi trường phát triển đã cấu hình theo [hướng dẫn của dự án](../../../README.md), chạy `npm --prefix frontend run dev -- --webpack --hostname localhost --port 3000`, rồi vào [Góc thử nghiệm](http://localhost:3000/reading-lab). Trang này chỉ mở ở chế độ phát triển. Truyện mẫu dùng nhân vật hư cấu. Có thể trình diễn không cần bật micro hoặc camera thật.
+- Trong ứng dụng, mở sách đã duyệt và chọn **Đọc thử không cần micro**. Chạm một tiếng để xem đánh vần. Nếu máy có giọng tiếng Việt cục bộ, chọn **Nghe đến hết trang**. Ở phần đọc hiểu, bỏ chọn **Tự chuyển câu** để xem đáp án theo nhịp riêng.
+- Đã có [bản thử A/B](thi-diem/Doc-thu-AB.html) và [phiếu thí điểm](thi-diem/Phieu-thi-diem-ViRead.pdf). Không sửa bản thử đã chốt khi chuẩn bị nghiên cứu tiếp theo.
+
+## Căn cứ cho quyết định sản phẩm
+
+| Vấn đề | Kết quả kỹ thuật | Quyết định và giới hạn |
+| --- | --- | --- |
+| [Đợi máy và số lần chạm](HANH_VI_VA_SU_PHAM.md) | Trong [phép thử lật trang](../../../frontend/test/browser/quiet-page-speed.pw.ts), thời gian từ bấm tới cập nhật chữ là 471–496 ms khi tải theo yêu cầu và 14–20 ms khi chữ đã sẵn sàng. | Chỉ chuẩn bị trước một trang văn bản thuộc sách thư viện khi đến cụm cuối. Không tự lật, không tính điểm. Xem điều kiện đo bên dưới. |
+| [Chữ và vị trí](OCR_VA_HIEU_NANG.md) | Trên 63 ảnh dựng, nhánh dự phòng giảm 96 xuống 75 lỗi ký tự trên 5.752 ký tự. Bộ chính giữ 93 lỗi. Trên 15 trang riêng có tiếng lặp, số lần gán nhầm vị trí giảm từ 18 xuống 0. | Giữ trang đã xác minh theo phiên bản. Kiểm tra thủ công chữ khó và vùng máy không định vị được. Chưa suy rộng sang ảnh điện thoại thật. |
+| [Âm thanh và tiếng nền](GIONG_DOC_VA_TIENG_ON.md) | Trên 8.112 lượt tiếng, âm gốc có 450 lỗi, DPDFNet2 có 445, [GigaEdge](GIGAEDGE.md) có 560. Riêng nền căng tin lần lượt là 114, 119 và 166. | Chưa bật thêm bộ lọc mặc định. Đọc [đối chứng](DOI_CHUNG_AM_THANH.md), [tiếng nhỏ](TIENG_NHO.md) và [ranh giới giọng đọc](RANH_GIOI_GIONG_DOC.md) trước khi thay đổi cấu hình. |
+| [Giọng vùng miền](GIONG_VUNG_MIEN.md) | Có 189 đoạn ViMD, trong đó 42 đoạn từ trung du và miền núi phía Bắc. | Mẫu phỏng vấn chưa xác minh tuổi. Không dùng địa phương để suy ra tiếng mẹ đẻ hay năng lực đọc. Xem [hai bản chép trùng nhau](DONG_THUAN.md) và [nguy cơ đoán theo đề](LOI_DOC_VA_DE_BAI.md). |
+| [Camera tự chọn](CAMERA.md) | Thử so với tư thế tham chiếu ngay trên thiết bị. | Chỉ nhắc về tư thế và sự thoải mái. Dấu hiệu nheo mắt hoặc ngồi gần không xác định được cận, loạn hay nguyên nhân bẩm sinh. |
+| [Quyền sử dụng mô hình](QUYEN_SU_DUNG_MO_HINH.md) | Giấy phép của mã, trọng số và dữ liệu có thể khác nhau. | Cần giải quyết quyền đối với trọng số nhận dạng trước khi bán tính năng liên quan. |
+
+Phép đo lật trang ngày 16/12/2026 dùng Chromium trên máy tính với hai kích thước hiển thị. Cùng API giả lập trễ 450 ms, cùng khoảng 750 ms ở cụm cuối. Mỗi kích thước có bốn lượt mỗi cách, đảo thứ tự theo cặp. Mỗi lượt chỉ lấy một lần nội dung trang hai. Cả hai cách đều tốn thời gian tải dữ liệu. Số liệu chỉ đo phần chờ sau khi bấm đến khi chữ xuất hiện trong DOM, chưa tính thời gian vẽ màn hình. Đây chưa phải đo trên điện thoại thật hoặc với trẻ.
+
+| Thời gian từng lượt (ms) | Tải sau khi chạm | Chuẩn bị trước |
+| --- | --- | --- |
+| Khổ máy tính | 489, 482, 480, 471 | 20, 17, 16, 14 |
+| Khổ điện thoại | 482, 496, 474, 483 | 15, 14, 14, 17 |
+
+## Phân công để làm song song
+
+Nhóm sản phẩm giữ phần mã, hiệu năng, OCR, âm thanh, quyền riêng tư và kiểm thử. [Prompt cho cộng tác viên](PROMPT_NHOM.md) dành riêng cho phần nghiên cứu thực địa và nhu cầu trường học. Không đưa thông tin tài khoản, hình ảnh, giọng nói hay hồ sơ cá nhân vào Git.

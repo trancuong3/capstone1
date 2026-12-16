@@ -365,6 +365,8 @@
       "legendAria": "대조 색상 범례",
       "wordBreakdownTitle": "페이지별 단어 분류 (항목을 눌러 상세 보기)",
       "noWordsInCategory": "이 카테고리에 단어가 없습니다.",
+      "regionalPair": "책에는 “{book}”라고 적혀 있고 앱은 “{heard}”로 받아썼어요.",
+      "regionalNote": "가족이 선택한 발음 설정에서는 두 말이 비슷하게 들릴 수 있어요. 앱이 잘못 들었을 수도 있어요. 첫 읽기 점수는 그대로예요.",
       "recordedSpeechLabel": "녹음된 음성",
       "notRecorded": "기록되지 않음",
       "otherComparisonsTitle": "이 페이지의 다른 비교 시도 ({count})",

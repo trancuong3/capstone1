@@ -12,7 +12,12 @@ Third-Party Software Notice — sherpa-onnx WASM Runtime & Vietnamese ASR Model
 2. Vietnamese Speech Recognition Model Weights (downloaded on-demand to Browser IndexedDB)
    Model: csukuangfj2/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09
    Upstream Source: https://huggingface.co/csukuangfj2/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09
-   License: Apache License, Version 2.0 (see upstream model card and LICENSE)
+   The converter's README credits hynt/Zipformer-30M-RNNT-6000h:
+   https://huggingface.co/hynt/Zipformer-30M-RNNT-6000h
+   The original model card lists CC BY-NC-ND 4.0:
+   https://creativecommons.org/licenses/by-nc-nd/4.0/
+   Confirm separate rights for commercial use and any redistribution of
+   modified weights. The Apache 2.0 notice below concerns the runtime.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use these files except in compliance with the License.

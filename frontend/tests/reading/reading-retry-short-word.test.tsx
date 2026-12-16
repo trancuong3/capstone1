@@ -438,6 +438,211 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
     expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
   });
 
+  it("waits for the child when the mic only picked up faint sound at the deadline", async () => {
+    await startTimedRecorder();
+    speechRecorderMock.getQuality.mockReturnValue({
+      ...silentQuality,
+      status: "LOW_VOLUME",
+      durationMs: 2980,
+      speechDurationMs: 0,
+      rms: 0.0008,
+      peak: 0.003,
+      isSpeaking: false,
+    });
+    await tick(2999);
+    expect(screen.getByRole("button", stopMic)).toBeEnabled();
+    await tick(1);
+    expect(
+      screen.getByText("Tiếng hơi nhỏ. Con thử lại khi sẵn sàng nhé."),
+    ).toBeVisible();
+    expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+      retainStream: false,
+    });
+    await tick(12000);
+    expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    expect(speechRecorderMock.stop).not.toHaveBeenCalled();
+    expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+    expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Nghe lại và thử" }),
+    ).toBeEnabled();
+    await act(async () =>
+      screen.getByRole("button", { name: "Bỏ qua từ này" }).click(),
+    );
+    expect(
+      services.readingService.createRetryEvent,
+    ).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        status: "UNCERTAIN",
+        metadata: expect.objectContaining({
+          skip_reason: "TECHNICAL_OR_MANUAL",
+          incorrect_retry_count: 0,
+        }),
+      }),
+    );
+  });
+
+  it("offers a child-controlled retry after background sound with no speech, then scores only the fresh take", async () => {
+    await startTimedRecorder();
+    speechRecorderMock.getQuality.mockReturnValue({
+      ...silentQuality,
+      status: "BACKGROUND_NOISE",
+      durationMs: 2_980,
+      rms: 0.018,
+      noiseFloor: 0.018,
+    });
+    await tick(2_999);
+    expect(screen.getByRole("button", stopMic)).toBeEnabled();
+    await tick(1);
+    const hint = "Nếu chỗ con ồn, thử lại khi yên hơn nhé.";
+    expect(screen.getByText(hint)).toBeVisible();
+    expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+      retainStream: false,
+    });
+    await tick(12_000);
+    expect(screen.getByText(hint)).toBeVisible();
+    expect(screen.queryByRole("button", stopMic)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Bỏ qua từ này" })).toBeEnabled();
+    expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+    expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+
+    speechRecorderMock.getQuality.mockReturnValue({
+      ...silentQuality,
+      status: "SPEECH_DETECTED",
+      durationMs: 900,
+      speechDurationMs: 420,
+    });
+    speechServiceMock.transcribe.mockResolvedValueOnce({
+      text: "có",
+      language_code: "vie",
+      words: [{ text: "có", start: 0, end: 0.4, logprob: -0.04 }],
+    });
+    act(() => screen.getByRole("button", { name: "Nghe lại và thử" }).click());
+    await tick(500);
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+    await act(async () => screen.getByRole("button", stopMic).click());
+    await tick(350);
+    expect(
+      services.readingService.createRetryEvent,
+    ).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        wordId: coWord.word_id,
+        status: "CONFIRMED",
+        metadata: expect.objectContaining({
+          retry_attempt: 1,
+          incorrect_retry_count: 0,
+          original_status: "OMISSION",
+          recognized_text: "có",
+        }),
+      }),
+    );
+  });
+
+  it.each([
+    ["NO_AUDIO", false, "Chưa thu được tiếng. Nhờ người lớn xem micro nhé."],
+    [
+      "INVALID_AUDIO",
+      false,
+      "Chưa thu được tiếng. Nhờ người lớn xem micro nhé.",
+    ],
+    ["INVALID_AUDIO", true, "Tiếng bị vỡ. Thử để micro xa hơn một chút nhé."],
+  ] as const)(
+    "keeps %s clipped=%s out of evidence and allows an unscored skip",
+    async (status, clipped, hint) => {
+      await startTimedRecorder();
+      speechRecorderMock.getQuality.mockReturnValue({
+        ...silentQuality,
+        status,
+        durationMs: 750,
+        clipped,
+      });
+      await act(async () => screen.getByRole("button", stopMic).click());
+      await tick(8_000);
+      expect(screen.getByText(hint)).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "Nghe lại và thử" }),
+      ).toBeEnabled();
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+      expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+      const persist = vi.mocked(services.readingService.createRetryEvent);
+      expect(persist).not.toHaveBeenCalled();
+      await act(async () =>
+        screen.getByRole("button", { name: "Bỏ qua từ này" }).click(),
+      );
+      expect(persist).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          wordId: coWord.word_id,
+          status: "UNCERTAIN",
+          metadata: expect.objectContaining({
+            resolution_status: "UNRESOLVED",
+            original_status: "OMISSION",
+            skip_reason: "TECHNICAL_OR_MANUAL",
+            incorrect_retry_count: 0,
+            retry_attempt: 1,
+          }),
+        }),
+      );
+      expect(persist.mock.calls[0]?.[0].metadata).not.toHaveProperty(
+        "recognized_text",
+      );
+      expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    ["BACKGROUND_NOISE", false],
+    ["INVALID_AUDIO", true],
+  ] as const)(
+    "still transcribes usable speech with %s instead of interrupting",
+    async (status, clipped) => {
+      await startTimedRecorder();
+      speechRecorderMock.getQuality.mockReturnValue({
+        ...silentQuality,
+        status,
+        clipped,
+        rms: 0.02,
+        speechDurationMs: 200,
+        durationMs: 600,
+      });
+      speechServiceMock.transcribe.mockResolvedValueOnce({
+        text: "có",
+        language_code: "vi",
+        words: [{ text: "có", start: 0, end: 0.2, logprob: -0.04 }],
+      });
+      await act(async () => screen.getByRole("button", stopMic).click());
+      await tick(350);
+      expect(speechServiceMock.transcribe).toHaveBeenCalledOnce();
+      expect(
+        services.readingService.createRetryEvent,
+      ).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          status: "CONFIRMED",
+          wordId: coWord.word_id,
+        }),
+      );
+      expect(
+        screen.queryByText(/Nếu chỗ con ồn|Tiếng bị vỡ/),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("does not turn a too-short sample into transcript evidence or a forced pause", async () => {
+    await startTimedRecorder();
+    speechRecorderMock.getQuality.mockReturnValue({
+      ...silentQuality,
+      status: "AUDIO_TOO_SHORT",
+      durationMs: 80,
+    });
+    await act(async () => screen.getByRole("button", stopMic).click());
+    await tick(500);
+    expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", stopMic)).toBeEnabled();
+    expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+    expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+  });
+
   it.each([1_000, 2_900])(
     "keeps VAD speech starting at %i ms through the deadline and a short pause",
     async (startAt) => {
@@ -497,6 +702,12 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
       }
     }
     vi.stubGlobal("SpeechRecognition", EarlyEndingRecognition);
+    // The failed recorder's last snapshot must not drive the current browser take.
+    speechRecorderMock.getQuality.mockReturnValue({
+      ...silentQuality,
+      status: "BACKGROUND_NOISE",
+      durationMs: 3_000,
+    });
     speechRecorderMock.start.mockRejectedValue(
       new Error("MediaRecorder unavailable"),
     );
@@ -521,6 +732,9 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
     await tick(1);
     expect(recognition.abort).toHaveBeenCalledOnce();
     expect(EarlyEndingRecognition.instances).toHaveLength(1);
+    expect(screen.queryByText(/Nếu chỗ con ồn/)).not.toBeInTheDocument();
+    await tick(500);
+    expect(EarlyEndingRecognition.instances).toHaveLength(2);
     expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
     expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
   });

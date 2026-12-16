@@ -11,7 +11,7 @@
 
 | Tiêu chí | `sherpa-onnx-zipformer-vi-30M-int8-2026-02-09` (**ĐƯỢC CHỌN**) | `mad1999/pho-whisper-tiny-ct2` (`faster-whisper` int8) |
 | --- | --- | --- |
-| Nguồn & giấy phép | `csukuangfj/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09` (Apache-2.0, huấn luyện >7.000 giờ tiếng Việt) | `mad1999/pho-whisper-tiny-ct2` / VinAI PhoWhisper-tiny |
+| Nguồn & giấy phép | [Bản ONNX](https://huggingface.co/csukuangfj2/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09) trỏ tới [hynt/Zipformer-30M-RNNT-6000h](https://huggingface.co/hynt/Zipformer-30M-RNNT-6000h), khoảng 6.000 giờ, CC BY-NC-ND 4.0. Sherpa-ONNX là phần mềm chạy mô hình theo Apache-2.0. | `mad1999/pho-whisper-tiny-ct2` / [VinAI PhoWhisper-tiny](https://huggingface.co/vinai/PhoWhisper-tiny), thẻ mô hình gốc ghi BSD-3-Clause. |
 | Thời gian nạp lạnh (CPU) | `1,87s` | `0,91s` |
 | Độ trễ suy luận (clip `1,5s – 4,1s`) | **`30,7ms – 140,6ms`** (`RTF ≈ 0,03`) | `528,1ms – 2.110,7ms` (và vọt lên `10.842,7ms` khi lặp decoder trên chuỗi đánh vần ngắn) |
 | Chống ảo giác trên nhịp đánh vần ngắn (`"ô, tờ, ốt."`) | **Đạt** (`64,9ms`, không lặp từ) | **Trượt nặng** (lặp `"omega omega..."` hơn 200 lần trong `10,8s`) |
@@ -22,7 +22,7 @@
 | Timestamp mức token | **Có sẵn thật** (`result.timestamps` theo từng BPE token) | Có qua cross-attention alignment (chậm hơn) |
 | Điểm tự tin (confidence) | Không xuất xác suất hiệu chuẩn → khai báo trung thực `language_probability: null` (tuyệt đối không bịa số) | Có `avg_logprob` nhưng không đáng tin khi lặp hallucination |
 
-**Kết luận chọn STT Local mặc định**: Chọn **`sherpa-onnx-zipformer-vi-30M-int8-2026-02-09`** làm engine STT local chính nhờ độ trễ `~80ms` (nhanh gấp ~8 lần PhoWhisper), độ chính xác dấu tiếng Việt vượt trội trên cả 3 miền Bắc · Trung · Nam và miễn nhiễm hoàn toàn với lỗi lặp ảo giác trên các bước đánh vần ngắn của trẻ lớp 1.
+**Phạm vi của phép đo** · Cấu hình Zipformer đã cho kết quả tốt trên các mẫu nhỏ nêu trên. Chưa thể suy rộng sang trẻ lớp 1, giọng vùng núi hoặc khẳng định hệ thống không bao giờ sinh thêm từ. Cần kiểm tra quyền sử dụng trọng số trước khi thương mại hóa. Xem [đánh giá tiếng ồn mở rộng](../research/viread-reading-lab/GIONG_DOC_VA_TIENG_ON.md).
 
 ---
 

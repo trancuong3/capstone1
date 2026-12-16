@@ -8,12 +8,24 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import {
+  FOCUS_SIZES,
+  ReadingFocusTools,
+  type QuietPageNavigation,
+} from "@/components/reading/reading-focus-tools";
+import {
+  groupReadingFocus,
+  type ReadingFocus,
+} from "@/lib/reading/reading-focus";
+import {
   computeUniversalPageWordLayout,
+  type PageReflowResult,
   type WordLayoutEntry,
 } from "@/lib/reading/ocr-text-reflow";
 import { useReadingAutoScroll } from "@/lib/reading/use-reading-auto-scroll";
@@ -36,6 +48,21 @@ import { cn } from "@/lib/utils/cn";
 import type { ReadingPageWordDTO } from "@/types/reading";
 
 interface BookPageContentProps extends PageWordEvidence {
+  focusMode?: boolean;
+  focusFollowing?: boolean;
+  focusSize?: number;
+  onFocusSize?: (size: number) => void;
+  focusSettings?: ReactNode;
+  quietNavigation?: QuietPageNavigation;
+  quietLayout?: {
+    reflow: PageReflowResult;
+    focus: ReadingFocus;
+    group: number;
+    onBrowse: (index: number) => void;
+  };
+  quietGuideWordId?: string | null;
+  onFocusGroupChange?: (group: number) => void;
+  wordActionLabel?: (text: string) => string;
   spokenWords?: Set<string>;
   onWordClick?: (word: ReadingPageWordDTO) => void;
   /** Optional instrumentation hook for render-count benchmarks. */
@@ -98,7 +125,7 @@ const MemoWordToken = memo(function WordToken({
       if (readOnly) return;
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
-        onSelectWord(word);
+        if (!event.repeat) onSelectWord(word);
       }
     },
     [onSelectWord, readOnly, word],
@@ -114,7 +141,7 @@ const MemoWordToken = memo(function WordToken({
       <span
         ref={handleRef}
         className={cn(
-          "relative me-1 inline-block scroll-mt-4 scroll-mb-6 rounded-control border-b-4 px-1.5 py-0.5 motion-reduce:transition-none sm:me-1.5 sm:px-2",
+          "relative me-1 inline-block max-w-full scroll-mt-4 scroll-mb-6 rounded-control border-b-4 px-1.5 py-0.5 motion-reduce:transition-none sm:me-1.5 sm:px-2",
           lucBatCaesura && "me-3.5",
           (lucBatRole === "rhyme6_luc" || lucBatRole === "rhyme6_bat") &&
             "underline decoration-amber-500 decoration-wavy underline-offset-4",
@@ -224,7 +251,17 @@ export function BookPageContent(props: BookPageContentProps) {
     registerWordNode,
     lucBatAnnotations = null,
   } = props;
-  const stateFor = wordStateForPage(props);
+  const stateFor = wordStateForPage(
+    props.focusMode && previewSnapshot && !readOnly
+      ? {
+          ...props,
+          previewSnapshot: {
+            ...previewSnapshot,
+            currentWordId: currentWordId ?? null,
+          },
+        }
+      : props,
+  );
   const reportFluencyFor = reportWordFluencyForPage(props);
   const hasWords = page.words.length > 0;
   const panelRef = useRef<HTMLDivElement>(null);
@@ -245,12 +282,54 @@ export function BookPageContent(props: BookPageContentProps) {
     [],
   );
 
-  const reflow = useMemo(() => computeUniversalPageWordLayout(page), [page]);
-  const layout: WordLayoutEntry[] = reflow.entries;
+  const suppliedReflow = props.quietLayout?.reflow;
+  const suppliedFocus = props.quietLayout?.focus;
+  const reflow = useMemo(
+    () => suppliedReflow ?? computeUniversalPageWordLayout(page),
+    [page, suppliedReflow],
+  );
+  const focus = useMemo(
+    () =>
+      props.focusMode && !readOnly && hasWords
+        ? (suppliedFocus ?? groupReadingFocus(reflow.entries))
+        : null,
+    [props.focusMode, readOnly, hasWords, reflow, suppliedFocus],
+  );
+  const [browse, setBrowse] = useState<{
+    anchor: number;
+    group: number;
+    revision: string;
+  } | null>(null);
+  const [localSize, setLocalSize] = useState(1);
+  const size = props.focusSize ?? localSize;
+  // Only committed words move the window. A provisional transcript may still
+  // colour words in this group, but cannot move the next sentence under the child.
+  const anchor = currentWordId
+    ? (focus?.groupByWord.get(currentWordId) ?? 0)
+    : focus && (props.correctWordIds?.size || props.quietNavigation?.openAtEnd)
+      ? focus.groups.length - 1
+      : 0;
+  const browsing =
+    browse &&
+    focus &&
+    !props.focusFollowing &&
+    anchor === browse.anchor &&
+    page.page_revision_id === browse.revision &&
+    browse.group < focus.groups.length;
+  if (browse && !browsing) {
+    setBrowse(null);
+  }
+  const selected =
+    props.quietLayout?.group ?? (browsing ? browse.group : anchor);
+  const { onFocusGroupChange } = props;
+  useEffect(() => {
+    if (focus) onFocusGroupChange?.(selected);
+  }, [focus, selected, onFocusGroupChange]);
+  const layout: readonly WordLayoutEntry[] =
+    focus?.groups[selected] ?? reflow.entries;
 
-  const activeWordId = previewSnapshot
-    ? previewSnapshot.currentWordId
-    : currentWordId;
+  const activeWordId =
+    previewSnapshot && !focus ? previewSnapshot.currentWordId : currentWordId;
   const activeWordIdRef = useRef(activeWordId);
   useEffect(() => {
     activeWordIdRef.current = activeWordId;
@@ -271,7 +350,7 @@ export function BookPageContent(props: BookPageContentProps) {
     containerRef: effectiveScrollRef,
     getActiveElement: getActiveWordNode,
     activeWordId,
-    pageKey: `${page.page_id}:${page.page_revision_id}`,
+    pageKey: `${page.page_id}:${page.page_revision_id}:${focus ? `focus-${selected}-${size}` : "text"}`,
     enabled: !isManagedByParent && !readOnly,
   });
 
@@ -300,16 +379,51 @@ export function BookPageContent(props: BookPageContentProps) {
         !isManagedByParent ? (isDetached ? "paused" : "active") : undefined
       }
       className="min-h-0 flex-1 py-2"
+      data-focus-group={focus ? selected : undefined}
     >
+      {focus ? (
+        <ReadingFocusTools
+          current={selected}
+          total={focus.groups.length}
+          following={props.focusFollowing}
+          size={size}
+          onSize={props.onFocusSize ?? setLocalSize}
+          onBrowse={
+            props.quietLayout?.onBrowse ??
+            ((group) =>
+              setBrowse({ anchor, group, revision: page.page_revision_id }))
+          }
+          onReturn={
+            currentWordId && selected !== anchor
+              ? () => setBrowse(null)
+              : undefined
+          }
+          settings={props.focusSettings}
+          quietNavigation={props.quietNavigation}
+        />
+      ) : null}
       {hasWords ? (
         <p
-          className="viread-learning-content w-full max-w-[62ch] text-[24px] font-bold leading-[2] tracking-[0.01em] text-ink sm:text-[30px] sm:leading-[1.95]"
+          className={cn(
+            "viread-learning-content w-full font-bold text-ink",
+            focus
+              ? cn(
+                  "mx-auto max-w-[32ch] pt-3 leading-[1.9] tracking-[0.025em] text-balance [overflow-wrap:anywhere] sm:pt-6",
+                  FOCUS_SIZES[size],
+                )
+              : "max-w-[62ch] text-[24px] leading-[2] tracking-[0.01em] sm:text-[30px] sm:leading-[1.95]",
+          )}
           dir="ltr"
           lang="vi"
         >
           {layout.map((entry) => {
             const pState = stateFor(entry.word, entry.index);
-            const isCurr = activeWordId === entry.word.word_id;
+            // The local voice follows the chosen phrase without moving the
+            // reading cursor or producing any scoring evidence.
+            const isCurr =
+              (props.quietNavigation
+                ? props.quietGuideWordId
+                : activeWordId) === entry.word.word_id;
             const stateLabel =
               pState === "assisted" && isMalePersona
                 ? t("wordStates.assistedMale")
@@ -325,7 +439,8 @@ export function BookPageContent(props: BookPageContentProps) {
                   .join(" · ")
               : isCurr && pState === "incorrect"
                 ? t("pageContent.incorrectWordAria", { word: entry.word.text })
-                : t("pageContent.tapToListenAria", { word: entry.word.text });
+                : (props.wordActionLabel?.(entry.word.text) ??
+                  t("pageContent.tapToListenAria", { word: entry.word.text }));
             const lb = lucBatAnnotations?.get(entry.word.word_id);
             return (
               <MemoWordToken
@@ -333,10 +448,12 @@ export function BookPageContent(props: BookPageContentProps) {
                 word={entry.word}
                 pageRevisionId={page.page_revision_id}
                 lineIndex={entry.lineIndex}
-                breakCount={entry.breakCount}
-                isIndented={entry.isIndented}
+                breakCount={focus ? 0 : entry.breakCount}
+                isIndented={!focus && entry.isIndented}
                 presentationState={pState}
-                stateLabel={stateLabel}
+                stateLabel={
+                  props.quietNavigation && titleText ? titleText : stateLabel
+                }
                 titleText={titleText}
                 isCurrent={isCurr}
                 readOnly={readOnly}

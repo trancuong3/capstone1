@@ -64,11 +64,13 @@ const report: SavedReadingReport = {
 };
 const requests: string[] = [];
 let historicalWords = words;
+let savedReport = report;
 const snapshotPath = `/reading/history/${sessionId}/pages/${pageId}?revision_id=${revisionId}`;
 
 beforeEach(() => {
   requests.length = 0;
   historicalWords = words;
+  savedReport = report;
   vi.stubGlobal("fetch", async (input: string | URL) => {
     const url = new URL(input);
     const path = url.pathname + url.search;
@@ -77,7 +79,7 @@ beforeEach(() => {
       return Response.json({
         session_id: sessionId,
         total: 1,
-        reports: [report],
+        reports: [savedReport],
       });
     }
     if (path === snapshotPath) {
@@ -100,6 +102,99 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("parent pronunciation notes", () => {
+  it.each([
+    "history",
+    "standalone",
+    "child",
+    "uncertain",
+    "no marker",
+    "corrected",
+    "changed word",
+    "different word id",
+    "different revision",
+  ])("keeps the original result and checks the source for %s", async (view) => {
+    historicalWords = [words[0], { ...words[1], text: "nghỉ." }];
+    const id = historicalWords[1].word_id;
+    savedReport = {
+      ...report,
+      session_id: sessionId,
+      transcript: "Bé nghĩ.",
+      distance: 1,
+      self_corrected_word_ids: view === "corrected" ? [id] : [],
+      alignment: [
+        {
+          book_index: 0,
+          spoken_index: 0,
+          book_word: "bé",
+          spoken_word: "bé",
+          status: "MATCH",
+        },
+        {
+          book_index: 1,
+          spoken_index: 1,
+          book_word: "nghỉ".normalize("NFD"),
+          spoken_word: "nghĩ".normalize("NFD"),
+          status: "SUBSTITUTE",
+          regional_variant_word_id:
+            view === "no marker"
+              ? undefined
+              : view === "different word id"
+                ? words[0].word_id
+                : id,
+        },
+      ],
+      summary: {
+        ...report.summary,
+        missing_words: [],
+        initial_assessment: historicalWords.map(
+          ({ word_id, word_index, text }, index) => ({
+            word_id,
+            word_index,
+            text,
+            status:
+              index === 0
+                ? "CORRECT"
+                : view === "uncertain"
+                  ? "UNCERTAIN"
+                  : "MISPRONUNCIATION",
+          }),
+        ),
+      },
+    };
+    if (view === "changed word")
+      historicalWords = [words[0], { ...words[1], text: "ngủ." }];
+    if (view === "different revision") savedReport.page_revision_id = pageId;
+    if (view === "standalone") {
+      const data = await getSessionReports(sessionId);
+      render(<ReadingReport result={data.reports[0]} sessionId={sessionId} />);
+    } else {
+      render(
+        <SessionReadingReports
+          sessionId={sessionId}
+          showRegionalNotes={view !== "child"}
+        />,
+      );
+    }
+    const original = await screen.findByText("nghỉ.", {
+      selector: "[data-reading-state]",
+    });
+    if (view === "history" || view === "standalone") {
+      expect(
+        await screen.findByText("Sách viết “nghỉ”. Máy ghi lại “nghĩ”."),
+      ).toBeVisible();
+      expect(screen.getByText(/Máy cũng có thể nghe nhầm/)).toBeVisible();
+      expect(original).toHaveAttribute("data-reading-state", "incorrect");
+    } else {
+      expect(
+        screen.queryByText(/Máy cũng có thể nghe nhầm/),
+      ).not.toBeInTheDocument();
+    }
+    expect(requests).toHaveLength(2);
+    expect(requests.some((path) => path.includes("/dialect/"))).toBe(false);
+  });
+});
 
 describe("reports for a retired or soft-deleted catalog book", () => {
   it("rejects an individual report belonging to a different session", async () => {

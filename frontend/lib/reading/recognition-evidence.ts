@@ -136,6 +136,23 @@ export function hasUsableBrowserConfidence(confidence?: number): boolean {
   );
 }
 
+/** A quiet match is useful as guidance. A final also needs reported
+ * confidence. Word membership elsewhere on the page is never sufficient. */
+export function matchesQuietCursor(
+  transcript: string,
+  fromCursor: readonly string[],
+  confidence: number | undefined,
+  final: boolean,
+): boolean {
+  if (final && (!confidence || !hasUsableBrowserConfidence(confidence)))
+    return false;
+  if (!hasUsablePhonicsBrowserConfidence(confidence)) return false;
+  const spoken = tokenizeVietnameseText(transcript);
+  if (!spoken.length || spoken.length > 3) return false;
+  const expected = tokenizeVietnameseText(fromCursor.slice(0, 3).join(" "));
+  return spoken.every((word, index) => word === expected[index]);
+}
+
 /**
  * Controlled lower confidence floor (`>= 0.28`) used EXCLUSIVELY when the
  * spoken tokens match legal Grade-1 phonics cues for the active target word.

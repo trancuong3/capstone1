@@ -54,6 +54,8 @@ export async function installReadingExperience(
   page: Page,
   options: {
     image?: "valid" | "missing" | "broken" | "bad-boxes" | "untrusted-boxes";
+    /** Display-only stress case. No mock comparison is returned for this text. */
+    displayText?: string;
     restored?: boolean;
     terminal?: "correct" | "unresolved";
     incorrectCount?: number;
@@ -64,6 +66,8 @@ export async function installReadingExperience(
     pauseBeforeToken?: number;
     sttUnavailable?: boolean;
     loseEventResponse?: boolean;
+    /** Start on the preparation screen in tests that exercise the real handoff. */
+    prepareFirst?: boolean;
   } = {},
 ) {
   const api = await installApiFixture(page);
@@ -239,9 +243,21 @@ export async function installReadingExperience(
           isReportPage || options.image === "missing"
             ? null
             : "http://127.0.0.1:8000/reading-source.svg",
-        text: "Bé mèo đọc",
-        words:
-          options.image === "bad-boxes"
+        text: options.displayText ?? "Bé mèo đọc",
+        words: options.displayText
+          ? options.displayText.split(/\s+/).map((text, index) => ({
+              word_id: `90000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+              word_index: index,
+              text,
+              bbox: [
+                0.05 + (index % 6) * 0.15,
+                0.1 + Math.floor(index / 6) * 0.09,
+                0.13,
+                0.065,
+              ],
+              line_index: Math.floor(index / 6),
+            }))
+          : options.image === "bad-boxes"
             ? readingWords.map((word) => ({ ...word, bbox: [-1, 0.2, 1, 1] }))
             : readingWords,
       });
@@ -601,10 +617,20 @@ export async function installReadingExperience(
       silent: options.silentMicrophone ?? false,
     },
   );
-  await page.goto(`/reading/${ids.session}?state=reading`);
-  await expect(
-    page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }),
-  ).toBeVisible();
+  if (options.prepareFirst) {
+    api.previewStatus = 200;
+    await page.addInitScript(({ parent, child }) => {
+      sessionStorage.setItem(`viread:selected-child:${parent}`, child);
+    }, ids);
+    await page.goto(
+      `/reading-preparation?bookId=${ids.book}&pageId=${ids.page}&endPageId=${ids.page}`,
+    );
+  } else {
+    await page.goto(`/reading/${ids.session}?state=reading`);
+    await expect(
+      page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }),
+    ).toBeVisible();
+  }
   return {
     api,
     events,

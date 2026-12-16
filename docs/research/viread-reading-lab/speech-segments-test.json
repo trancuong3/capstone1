@@ -1,0 +1,392 @@
+{
+  "scope": "Public FLEURS / DEMAND exploratory study, 20 ms frames at 16 kHz, no concurrent pending tasks, virtual capture time. Inference on local CPU. Book context for reconciliation only when enabled. No child sample verified.",
+  "design": {
+    "set": "validation",
+    "split_offset_count": [
+      "test",
+      60,
+      60
+    ],
+    "fleurs": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+    "noise": {
+      "PCAFETER": "854dd0e5ef334a66abdd02d6d2b3e9d01b685df033d0acd1cd06e471c062550b",
+      "DKITCHEN": "94eda18f9461348d1d070ca69d001e7fa9e51604731509026b4905d2e321561d",
+      "OHALLWAY": "bf0252101b88e3e9d1d16a93d8d266d053f202be6f25eb46c5949687ee855822",
+      "STRAFFIC": "8fa49dcf3996af655a3ecef8d06f0d9ef217c35410e3adce3d461da797987dbb",
+      "NRIVER": "5ebb169c264b60337b0d8366aee9ad93adab3689049f236108282a652f40bd6d"
+    },
+    "first_quiet_dip_ms": 2800,
+    "dip_length_ms": 80,
+    "dip_energy_ratio": 0.16,
+    "short_carry_ms": 160,
+    "dip_short_carry_ms": 100,
+    "orig_carry_ms": 320,
+    "orig_limit_ms": 3600,
+    "longer_limit_ms": 5400,
+    "interims_and_book_reconciliation": true,
+    "whole_clip_filter": false,
+    "bootstrap": {
+      "confidence": 0.95,
+      "seed": 20261216,
+      "draws": 10000
+    },
+    "sherpa_onnx": "2.0.2",
+    "sha256": {
+      "sherpa-stt-worker.js": "8bc6ba9a10d83e7978379b4be2c53b15fec2aba2c8ff757d4bd0da96e3fa5048",
+      "replay-reading-previews.mjs": "866d37e3a5e0bbeaff87e978006a2f476c15ace114319ac58f546cc622dedbb3",
+      "reading-boundary-trials.mjs": "194edbed9f5e6d892dbfd48d8960e180db07ab662f3b7415272d15ede5c1fe54",
+      "local-segment-speech-recognition.ts": "ff32f6d729256140c7676420faf3b0b9018668c244793e2e40dbf5fb49da1cc7",
+      "replay_boundaries.py": "dd4065faedc8bc3af1995a30db392a8eda67eab065002665cee8592828b290fb"
+    }
+  },
+  "methods": {
+    "whole": {
+      "all": {
+        "better": 216,
+        "errors": 430,
+        "ins": 29,
+        "del": 71,
+        "tone_only_sub": 15,
+        "char_errors": 920,
+        "chars": 28200,
+        "tokens": 8394,
+        "tie": 124,
+        "worse": 20,
+        "error_percent": 5.1227,
+        "clips": 360
+      },
+      "vs_original": {
+        "delta_errors": -674,
+        "delta_pp": -8.0295,
+        "paired_prompt_ci95_pp": [
+          -9.9355,
+          -6.2173
+        ],
+        "prompts_better": 54,
+        "prompts_worse": 4,
+        "prompts_equal": 2
+      },
+      "groups": {
+        "clean": {
+          "errors": 50,
+          "ins": 4,
+          "del": 8,
+          "tone_only_sub": 2,
+          "char_errors": 92,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "PCAFETER": {
+          "errors": 112,
+          "ins": 4,
+          "del": 34,
+          "tone_only_sub": 2,
+          "char_errors": 277,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "0dB": {
+          "errors": 241,
+          "ins": 15,
+          "del": 46,
+          "tone_only_sub": 8,
+          "char_errors": 562,
+          "chars": 11643,
+          "tokens": 3465
+        },
+        "DKITCHEN": {
+          "errors": 57,
+          "ins": 6,
+          "del": 5,
+          "tone_only_sub": 3,
+          "char_errors": 115,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "10dB": {
+          "errors": 139,
+          "ins": 10,
+          "del": 17,
+          "tone_only_sub": 5,
+          "char_errors": 266,
+          "chars": 11857,
+          "tokens": 3530
+        },
+        "OHALLWAY": {
+          "errors": 53,
+          "ins": 4,
+          "del": 6,
+          "tone_only_sub": 3,
+          "char_errors": 99,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "STRAFFIC": {
+          "errors": 69,
+          "ins": 5,
+          "del": 9,
+          "tone_only_sub": 2,
+          "char_errors": 144,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "NRIVER": {
+          "errors": 89,
+          "ins": 6,
+          "del": 9,
+          "tone_only_sub": 3,
+          "char_errors": 193,
+          "chars": 4700,
+          "tokens": 1399
+        }
+      },
+      "maxima": {}
+    },
+    "original": {
+      "all": {
+        "tie": 360,
+        "errors": 1104,
+        "ins": 552,
+        "del": 199,
+        "tone_only_sub": 11,
+        "char_errors": 3261,
+        "chars": 28200,
+        "tokens": 8394,
+        "calls": 11035,
+        "preview_samples": 341397760,
+        "finals": 982,
+        "forced": 479,
+        "at_dip": 0,
+        "decode_samples": 48738720,
+        "edits_before_reconciliation_and_join": 1353,
+        "empty": 0,
+        "missing_first_preview": 0,
+        "gained_first_preview": 0,
+        "later_first_preview": 0,
+        "earlier_first_preview": 0,
+        "same_first_preview": 360,
+        "missing_first_final": 0,
+        "gained_first_final": 0,
+        "later_first_final": 0,
+        "earlier_first_final": 0,
+        "same_first_final": 360,
+        "error_percent": 13.1523,
+        "clips": 360
+      },
+      "vs_original": {
+        "delta_errors": 0,
+        "delta_pp": 0.0,
+        "paired_prompt_ci95_pp": [
+          0.0,
+          0.0
+        ],
+        "prompts_better": 0,
+        "prompts_worse": 0,
+        "prompts_equal": 60
+      },
+      "groups": {
+        "clean": {
+          "errors": 131,
+          "ins": 59,
+          "del": 27,
+          "tone_only_sub": 1,
+          "char_errors": 349,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "PCAFETER": {
+          "errors": 255,
+          "ins": 95,
+          "del": 66,
+          "tone_only_sub": 2,
+          "char_errors": 742,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "0dB": {
+          "errors": 562,
+          "ins": 249,
+          "del": 120,
+          "tone_only_sub": 7,
+          "char_errors": 1682,
+          "chars": 11643,
+          "tokens": 3465
+        },
+        "DKITCHEN": {
+          "errors": 167,
+          "ins": 103,
+          "del": 20,
+          "tone_only_sub": 1,
+          "char_errors": 517,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "10dB": {
+          "errors": 411,
+          "ins": 244,
+          "del": 52,
+          "tone_only_sub": 3,
+          "char_errors": 1230,
+          "chars": 11857,
+          "tokens": 3530
+        },
+        "OHALLWAY": {
+          "errors": 151,
+          "ins": 91,
+          "del": 16,
+          "tone_only_sub": 2,
+          "char_errors": 447,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "STRAFFIC": {
+          "errors": 181,
+          "ins": 109,
+          "del": 18,
+          "tone_only_sub": 2,
+          "char_errors": 531,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "NRIVER": {
+          "errors": 219,
+          "ins": 95,
+          "del": 52,
+          "tone_only_sub": 3,
+          "char_errors": 675,
+          "chars": 4700,
+          "tokens": 1399
+        }
+      },
+      "maxima": {
+        "max_final_window_samples": 64800,
+        "first_final_max_extra_ms": 0,
+        "first_preview_max_extra_ms": 0
+      }
+    },
+    "short": {
+      "all": {
+        "better": 116,
+        "errors": 890,
+        "ins": 325,
+        "del": 198,
+        "tone_only_sub": 12,
+        "char_errors": 2508,
+        "chars": 28200,
+        "tokens": 8394,
+        "calls": 11035,
+        "preview_samples": 328478400,
+        "finals": 982,
+        "forced": 479,
+        "at_dip": 0,
+        "decode_samples": 47600160,
+        "edits_before_reconciliation_and_join": 1123,
+        "empty": 0,
+        "missing_first_preview": 0,
+        "gained_first_preview": 0,
+        "later_first_preview": 0,
+        "earlier_first_preview": 1,
+        "same_first_preview": 359,
+        "missing_first_final": 0,
+        "gained_first_final": 0,
+        "later_first_final": 0,
+        "earlier_first_final": 0,
+        "same_first_final": 360,
+        "worse": 19,
+        "tie": 225,
+        "error_percent": 10.6028,
+        "clips": 360
+      },
+      "vs_original": {
+        "delta_errors": -214,
+        "delta_pp": -2.5494,
+        "paired_prompt_ci95_pp": [
+          -3.6921,
+          -1.5294
+        ],
+        "prompts_better": 32,
+        "prompts_worse": 6,
+        "prompts_equal": 22
+      },
+      "groups": {
+        "clean": {
+          "errors": 110,
+          "ins": 37,
+          "del": 27,
+          "tone_only_sub": 1,
+          "char_errors": 280,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "PCAFETER": {
+          "errors": 220,
+          "ins": 59,
+          "del": 66,
+          "tone_only_sub": 3,
+          "char_errors": 633,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "0dB": {
+          "errors": 469,
+          "ins": 146,
+          "del": 119,
+          "tone_only_sub": 8,
+          "char_errors": 1352,
+          "chars": 11643,
+          "tokens": 3465
+        },
+        "DKITCHEN": {
+          "errors": 125,
+          "ins": 57,
+          "del": 20,
+          "tone_only_sub": 1,
+          "char_errors": 353,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "10dB": {
+          "errors": 311,
+          "ins": 142,
+          "del": 52,
+          "tone_only_sub": 3,
+          "char_errors": 876,
+          "chars": 11857,
+          "tokens": 3530
+        },
+        "OHALLWAY": {
+          "errors": 119,
+          "ins": 57,
+          "del": 16,
+          "tone_only_sub": 2,
+          "char_errors": 329,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "STRAFFIC": {
+          "errors": 131,
+          "ins": 57,
+          "del": 17,
+          "tone_only_sub": 2,
+          "char_errors": 356,
+          "chars": 4700,
+          "tokens": 1399
+        },
+        "NRIVER": {
+          "errors": 185,
+          "ins": 58,
+          "del": 52,
+          "tone_only_sub": 3,
+          "char_errors": 557,
+          "chars": 4700,
+          "tokens": 1399
+        }
+      },
+      "maxima": {
+        "max_final_window_samples": 64800,
+        "first_final_max_extra_ms": 0,
+        "first_preview_max_extra_ms": 0
+      }
+    }
+  }
+}

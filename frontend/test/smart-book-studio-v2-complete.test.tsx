@@ -1020,7 +1020,8 @@ describe("Wave 2B Studio V2 Complete Integration", () => {
     const tabs = within(
       screen.getByTestId("reading-mode-switcher"),
     ).getAllByRole("tab");
-    expect(tabs).toHaveLength(3);
+    expect(tabs).toHaveLength(4);
+    expect(tabs.map((tab) => tab.textContent)).toContain("Đọc từng cụm");
     for (const tab of tabs) {
       expect(tab.className).toContain("min-h-11");
     }

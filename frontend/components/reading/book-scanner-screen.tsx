@@ -58,7 +58,10 @@ import {
   readStoredScanJobId,
   writeStoredScanJobId,
 } from "@/lib/cache/scan-job-storage";
-import { preprocessScanImage } from "@/lib/reading/scan-image-preprocess";
+import {
+  preprocessScanImage,
+  ScanImagePreparationError,
+} from "@/lib/reading/scan-image-preprocess";
 import { cn } from "@/lib/utils/cn";
 import type { ReadingPageDTO } from "@/types/reading";
 
@@ -964,6 +967,18 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
           controller.signal.aborted ||
           (error instanceof Error && error.name === "AbortError")
         ) {
+          return;
+        }
+        if (error instanceof ScanImagePreparationError) {
+          setOcrState({
+            status: "error",
+            fileName: rawFile.name,
+            file: null,
+            idempotencyKey: null,
+            message: t("scanner.errorGeneric"),
+            authExpired: false,
+            retryable: false,
+          });
           return;
         }
         const authExpired =

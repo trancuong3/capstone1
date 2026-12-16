@@ -17,7 +17,7 @@ from app.policies.book_access import (
     private_page_image_url,
     private_page_image_urls_async,
 )
-from app.repositories.reading_content_repository import ReadingContentRepository
+from app.repositories.reading_content_repository import ReadingContentRepository, ReportSession
 from app.schemas.reading import (
     FluencyAssessmentCreate,
     ReadingCompletionSummaryDTO,
@@ -134,7 +134,7 @@ class ReadingContentService:
         await self.require_parent(actor_id)
         return await self.repository.sessions_for_parent(actor_id)
 
-    async def require_report_session(self, session_id: UUID, actor_id: UUID) -> ReadingSession:
+    async def require_report_session(self, session_id: UUID, actor_id: UUID) -> ReportSession:
         """Authorize historical results without granting live book or practice access."""
         await self.require_parent(actor_id)
         session = await self.repository.report_session(session_id, actor_id)

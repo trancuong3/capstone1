@@ -126,6 +126,26 @@ class RuntimeProvenanceTests(unittest.TestCase):
             self.assertEqual(result["engine_version"], "0.3.12")
             self.assertIsNone(result["fallback_reason"])
 
+    def test_cached_original_is_verified_once_after_discovery_and_reused(self):
+        with self.runtime(self.active("ORIGINAL")), patch.object(
+            ocr_engine, "_sha256_path", wraps=ocr_engine._sha256_path
+        ) as digest:
+            _, predictor = ocr_engine._get_ocr_engines()
+            _, reused = ocr_engine._get_ocr_engines()
+            self.assertIsInstance(predictor, FakePredictor)
+            self.assertIs(predictor, reused)
+            digest.assert_called_once_with(self.paths["ORIGINAL"])
+
+    def test_file_changed_after_cache_discovery_never_reaches_predictor(self):
+        with self.runtime(self.active("ORIGINAL")), patch.object(
+            ocr_engine, "Predictor"
+        ) as predictor:
+            Path(self.paths["ORIGINAL"]).write_bytes(b"changed after discovery")
+            _, engine = ocr_engine._get_ocr_engines()
+            predictor.assert_not_called()
+            self.assertIsNone(engine)
+            self.assertIsNone(ocr_engine._scan_runtime_context.provenance["checkpoint_sha256"])
+
     def test_flow1_and_flow2_have_different_verified_runtime_digests(self):
         for profile in ("FLOW1_EXTERNAL_TRDG", "FLOW2_ADMIN_VERIFIED"):
             with self.subTest(profile=profile), self.runtime(self.active(profile)):

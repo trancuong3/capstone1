@@ -129,7 +129,7 @@ _FONT_CANDIDATES = {
     "bold": ["arialbd.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf"],
     "italic": ["ariali.ttf", "DejaVuSans-Oblique.ttf", "LiberationSans-Italic.ttf"],
     "serif": ["times.ttf", "DejaVuSerif.ttf", "LiberationSerif-Regular.ttf"],
-    "child": ["comic.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"],
+    "child": ["comic.ttf", "verdana.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"],
 }
 _FONT_DIRS = [
     Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",
@@ -139,11 +139,23 @@ _FONT_DIRS = [
 ]
 
 
-def find_font(style: str) -> Path | None:
+def _covers_text(font: ImageFont.FreeTypeFont, text: str) -> bool:
+    """Reject fonts that render Vietnamese letters as the missing-glyph box."""
+    def glyph(character: str) -> tuple[tuple[int, int], bytes]:
+        mask = font.getmask(character)
+        return mask.size, bytes(mask)
+
+    missing = glyph("\uffff")
+    return all(glyph(ch) != missing for ch in set(text) if not ch.isspace())
+
+
+def find_font(style: str, text: str = "") -> Path | None:
     for directory in _FONT_DIRS:
         for name in _FONT_CANDIDATES[style]:
             candidate = directory / name
-            if candidate.is_file():
+            if candidate.is_file() and (
+                not text or _covers_text(ImageFont.truetype(str(candidate), 34), text)
+            ):
                 return candidate
     return None
 
@@ -167,7 +179,9 @@ def render_page(
     background=(255, 255, 255),
 ) -> tuple[np.ndarray, list[dict[str, object]]]:
     """Draw the lines; return a BGR image and the true pixel box of each word."""
-    font_path = find_font(style)
+    # Do not certify an authored label as ground truth if its glyphs were
+    # never present in the image (notably Ữ, Ủ, ắ and ệ in some fonts).
+    font_path = find_font(style, "".join(lines))
     if font_path is None:
         raise RuntimeError(f"No Vietnamese-capable font found for style {style!r}")
     font = ImageFont.truetype(str(font_path), font_size)

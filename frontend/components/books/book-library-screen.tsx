@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { BookCard } from "@/components/books/book-card";
 import { BookChildHeader } from "@/components/books/book-child-header";
+import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { PaginationBar } from "@/components/common/pagination-bar";
@@ -289,9 +290,10 @@ export function BookLibraryScreen() {
         aria-busy="true"
         className="mx-auto w-full max-w-[1280px] px-4 py-8"
       >
-        <span className="sr-only" role="status">
-          {tc("verification.loading")}
-        </span>
+        <ReadingWaitStatus
+          label={tc("verification.loading")}
+          testId="library-loading-child"
+        />
         <Skeleton className="h-14 w-full max-w-sm rounded-card" />
       </section>
     );
@@ -478,9 +480,12 @@ export function BookLibraryScreen() {
                 : "grid gap-6 sm:grid-cols-2 lg:grid-cols-3",
             )}
           >
-            <span className="sr-only" role="status">
-              {t("catalog.loadingText")}
-            </span>
+            <div className="col-span-full">
+              <ReadingWaitStatus
+                label={t("catalog.loadingText")}
+                testId="library-loading-books"
+              />
+            </div>
             {[0, 1, 2, 3].map((item) => (
               <Skeleton
                 className={cn(

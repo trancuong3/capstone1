@@ -4,11 +4,12 @@ import {
   ArrowLeft,
   ArrowRight,
   BookX,
+  MicOff,
   ClipboardList,
   RefreshCw,
 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { formatGradeRange } from "@/components/books/book-card";
 import { BookChildHeader } from "@/components/books/book-child-header";
@@ -17,6 +18,8 @@ import { BookPageThumbnail } from "@/components/books/book-page-thumbnail";
 import { BookContentReportDialog } from "@/components/books/book-content-report-dialog";
 import { OfflinePackAndQrPanel } from "@/components/books/offline-pack-and-qr-panel";
 import { PrintableBookQr } from "@/components/books/printable-book-qr";
+import { QuietReadingPreview } from "@/components/reading/quiet-reading-preview";
+import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { ReadingScreen } from "@/components/reading/reading-screen";
 import type { OfflineSessionDescriptor } from "@/lib/offline/reading-pack-store";
 import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
@@ -26,12 +29,13 @@ import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useBookService } from "@/hooks/use-book-service";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
-import { preloadReadingVoiceEngines } from "@/lib/reading/voice-preloader";
+import { verifiedReadingRange } from "@/lib/reading/quiet-reading";
 import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
 
@@ -56,6 +60,7 @@ interface BookDetailScreenProps {
 export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const { formatPercent } = useI18n();
   const t = useTranslations("books");
+  const tReading = useTranslations("reading");
   const tc = useTranslations("child");
   const mobileViewport = useIsMobileViewport();
   // Printing from a phone switches matchMedia to the paper width. Keep the
@@ -64,6 +69,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const isMobile = qrLayout === null ? mobileViewport : qrLayout === "mobile";
   const authRuntime = useAuthRuntime();
   const currentUserId = authRuntime.session?.user?.id ?? "";
+  const actorGeneration = useApiActorGeneration();
   const bookService = useBookService();
   const { state: childState, retry: retryChild } = useValidatedSelectedChild();
   const router = useRouter();
@@ -86,6 +92,19 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const [selectedEndPageId, setSelectedEndPageId] = useState<string | null>(
     null,
   );
+  const [quietKey, setQuietKey] = useState<string | null>(null);
+  const quietButton = useRef<HTMLButtonElement>(null);
+  const selectedEndPage =
+    state.status === "ready"
+      ? (state.pages.find((page) => page.page_id === selectedEndPageId) ?? null)
+      : null;
+  const verifiedPages = useMemo(
+    () =>
+      state.status === "ready"
+        ? verifiedReadingRange(state.pages, selectedPage, selectedEndPage)
+        : [],
+    [state, selectedPage, selectedEndPage],
+  );
   const [startState, setStartState] = useState<"idle" | "starting">("idle");
   const [reportTarget, setReportTarget] = useState<{
     pageId: string | null;
@@ -101,6 +120,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     // sách để phụ huynh biết mình đang mở cuốn nào.
     async function loadDetail() {
       setState({ status: "loading" });
+      setQuietKey(null);
       setSelectedPage(null);
       setSelectedEndPageId(null);
       setStartState("idle");
@@ -191,6 +211,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       isActive = false;
     };
   }, [
+    actorGeneration,
     bookId,
     bookService,
     childState,
@@ -198,17 +219,6 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     requestKey,
     targetPageId,
   ]);
-
-  useEffect(() => {
-    if (state.status !== "ready") return;
-    const initialPage = selectedPage ?? state.pages[0] ?? null;
-    void preloadReadingVoiceEngines({
-      bookId: state.book.id,
-      pageId: initialPage?.page_id ?? null,
-      pageRevisionId: initialPage?.current_verified_revision_id ?? null,
-      isPrivateBook: state.book.visibility_scope === "PARENT_PRIVATE",
-    });
-  }, [selectedPage, state]);
 
   useEffect(() => {
     if (
@@ -246,14 +256,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     }
 
     setStartState("starting");
-    // Immediately start preloading STT (WASM/Android) & TTS voices on click so
-    // engines are warm BEFORE the child even enters the reading page!
-    void preloadReadingVoiceEngines({
-      bookId: state.book.id,
-      pageId: selectedPage.page_id,
-      pageRevisionId: selectedPage.current_verified_revision_id,
-      isPrivateBook: state.book.visibility_scope === "PARENT_PRIVATE",
-    });
+    // Preparation also offers silent reading. Defer model downloads until a
+    // microphone or voice action, preserving each device's existing cache.
     // Bước này chỉ chuyển lựa chọn sách và khoảng trang. Màn chuẩn bị sẽ kiểm tra lại hồ sơ
     // trước khi tạo phiên trên máy chủ.
     const params = new URLSearchParams({
@@ -275,9 +279,10 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
         aria-busy="true"
         className="mx-auto w-full max-w-[900px] px-4 py-8"
       >
-        <span className="sr-only" role="status">
-          {tc("verification.loading")}
-        </span>
+        <ReadingWaitStatus
+          label={tc("verification.loading")}
+          testId="book-loading-child"
+        />
         <Skeleton className="h-14 w-full max-w-sm rounded-card" />
       </section>
     );
@@ -308,15 +313,16 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           child={null}
           mobileLabel={t("detail.loadingMobileLabel")}
         />
+        <ReadingWaitStatus
+          label={t("detail.loadingText")}
+          testId="book-loading-detail"
+        />
         <div
           aria-busy="true"
           aria-label={t("detail.loadingAria")}
           className="mx-auto flex w-full max-w-[1130px] flex-col gap-6 sm:flex-row sm:gap-12"
         >
-          <span className="sr-only" role="status">
-            {t("detail.loadingText")}
-          </span>
-          <Skeleton className="h-[518px] w-full rounded-card sm:w-[307px]" />
+          <Skeleton className="h-[196px] w-full rounded-card sm:h-[518px] sm:w-[307px]" />
           <div className="flex flex-1 flex-col gap-4">
             <Skeleton className="h-16 w-3/5" />
             <Skeleton className="h-7 w-2/5" />
@@ -418,8 +424,6 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       </div>
     );
   }
-  const selectedEndPage =
-    pages.find((candidate) => candidate.page_id === selectedEndPageId) ?? null;
   const selectedRangePages =
     selectedPage && selectedEndPage
       ? pages.filter(
@@ -443,6 +447,94 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
         selectedRangePages[selectedRangePages.length - 1]?.page_number !==
           selectedEndPage.page_number),
     );
+
+  const canReadQuietly =
+    verifiedPages.length > 0 &&
+    book.id === bookId &&
+    book.lifecycle_status === "ACTIVE" &&
+    childState.child.id === child.id &&
+    (!currentUserId || child.parent_id === currentUserId);
+  const quietContext = JSON.stringify([
+    actorGeneration,
+    currentUserId,
+    child.id,
+    bookId,
+    targetPageId,
+    selectedPage?.page_id,
+    selectedEndPageId,
+    requestKey,
+  ]);
+  if (canReadQuietly && quietKey === quietContext) {
+    return (
+      <div className="mx-auto w-full max-w-[860px] px-3 py-3 sm:p-6">
+        <QuietReadingPreview
+          key={quietContext}
+          book={book}
+          range={verifiedPages}
+          ownerId={currentUserId || null}
+          actorGeneration={actorGeneration}
+          onExit={() => {
+            setQuietKey(null);
+            requestAnimationFrame(() => quietButton.current?.focus());
+          }}
+        />
+      </div>
+    );
+  }
+
+  const readingActions = (
+    <div
+      className={
+        canReadQuietly
+          ? "grid w-full max-w-[540px] grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-stretch gap-2 md:gap-3"
+          : "w-full md:max-w-[360px]"
+      }
+    >
+      {canReadQuietly ? (
+        <button
+          ref={quietButton}
+          type="button"
+          className="inline-flex min-h-12 min-w-0 items-center justify-center gap-1.5 rounded-control border border-primary/40 bg-sky px-1.5 py-2 text-sm font-bold text-primary-hover hover:bg-border focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-55 md:min-h-16 md:gap-2 md:px-3 md:text-base"
+          aria-label={tReading("preparation.quietOpen")}
+          title={tReading("preparation.quietOpen")}
+          disabled={startState === "starting"}
+          onClick={() => setQuietKey(quietContext)}
+        >
+          <MicOff
+            className="hidden size-4 shrink-0 min-[360px]:block md:size-5"
+            aria-hidden="true"
+          />
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {tReading("preparation.quietShort")}
+          </span>
+        </button>
+      ) : null}
+      <Button
+        id="start-reading-button"
+        className="min-h-12 w-full min-w-0 gap-1.5 px-2 py-2 text-sm md:min-h-16 md:gap-2 md:px-4 md:text-button"
+        disabled={
+          !selectedPage ||
+          !selectedEndPage ||
+          selectedRangeHasGap ||
+          pages.length === 0
+        }
+        isLoading={startState === "starting"}
+        onClick={handleStartReading}
+      >
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          {startState === "starting"
+            ? t("detail.preparingButton")
+            : t("detail.prepareButton")}
+        </span>
+        {startState === "idle" ? (
+          <ArrowRight
+            aria-hidden="true"
+            className="viread-rtl-flip hidden size-5 shrink-0 min-[380px]:block"
+          />
+        ) : null}
+      </Button>
+    </div>
+  );
 
   const bookSummary =
     book.title === "Chú Mèo Nhỏ"
@@ -562,8 +654,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             </section>
           ) : null}
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex min-h-[84px] flex-col justify-between gap-1.5 rounded-control border border-border bg-canvas/50 p-3">
+          <div className="grid grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] gap-2 min-[400px]:grid-cols-2 min-[400px]:gap-3">
+            <div className="flex min-h-[84px] min-w-0 flex-col justify-between gap-1.5 rounded-control border border-border bg-canvas/50 p-3">
               <span className="text-xs font-semibold text-ink">
                 {t("detail.startPageLabel")}
               </span>
@@ -575,7 +667,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                   : t("detail.noPageSelected")}
               </span>
             </div>
-            <div className="flex min-h-[84px] flex-col justify-between gap-1.5 rounded-control border border-border bg-white p-3">
+            <div className="flex min-h-[84px] min-w-0 flex-col justify-between gap-1.5 rounded-control border border-border bg-white p-2.5 min-[400px]:p-3">
               <label
                 className="text-xs font-semibold text-ink"
                 htmlFor="reading-end-page"
@@ -583,7 +675,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                 {t("detail.endPageLabel")}
               </label>
               <select
-                className="min-h-11 w-full rounded-control border border-border bg-white px-2.5 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                className="min-h-11 w-full min-w-0 rounded-control border border-border bg-white px-1 text-base text-ink min-[400px]:px-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 disabled={
                   !selectedPage ||
                   pages.length === 0 ||
@@ -737,30 +829,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           )}
         </div>
 
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-white/95 px-4 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm">
-          <Button
-            id="start-reading-button"
-            className="min-h-12 w-full"
-            disabled={
-              !selectedPage ||
-              !selectedEndPageId ||
-              !child ||
-              selectedRangeHasGap ||
-              pages.length === 0
-            }
-            isLoading={startState === "starting"}
-            onClick={handleStartReading}
-          >
-            {startState === "starting"
-              ? t("detail.preparingButton")
-              : t("detail.prepareButton")}
-            {startState === "idle" ? (
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-5"
-              />
-            ) : null}
-          </Button>
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-white/95 ps-3 pe-24 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pe-52 shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm">
+          {readingActions}
         </div>
       </section>
     );
@@ -889,29 +959,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           </p>
 
           <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-white/95 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm sm:static sm:z-auto sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none">
-            <Button
-              id="start-reading-button"
-              className="min-h-12 w-full sm:min-h-16 sm:w-[360px]"
-              disabled={
-                !selectedPage ||
-                !selectedEndPageId ||
-                !child ||
-                selectedRangeHasGap ||
-                pages.length === 0
-              }
-              isLoading={startState === "starting"}
-              onClick={handleStartReading}
-            >
-              {startState === "starting"
-                ? t("detail.preparingButton")
-                : t("detail.prepareButton")}
-              {startState === "idle" ? (
-                <ArrowRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-5"
-                />
-              ) : null}
-            </Button>
+            {readingActions}
           </div>
 
           <OfflinePackControls

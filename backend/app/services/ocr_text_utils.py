@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from difflib import SequenceMatcher
+from functools import lru_cache
 
 MAX_ALIGNMENT_CELLS = 100_000
 
@@ -115,8 +117,12 @@ def _cer_distance(reference: str, hypothesis: str) -> float:
 
 def token_alignment_cost(left: str, right: str) -> float:
     """Alignment cost using NFC text; accent-folded equality is never accepted."""
-    left_token = normalize_alignment_token(left)
-    right_token = normalize_alignment_token(right)
+    return _normalized_alignment_cost(
+        normalize_alignment_token(left), normalize_alignment_token(right)
+    )
+
+
+def _normalized_alignment_cost(left_token: str, right_token: str) -> float:
     if left_token == right_token:
         return 0.0
     if (
@@ -146,7 +152,7 @@ def align_ocr_tokens(
     """Globally align tokens in order, with explicit gaps and one-to-one pairs."""
     left_count = len(primary_tokens)
     right_count = len(secondary_tokens)
-    if left_count * right_count > max_cells:
+    if not left_count or not right_count or left_count * right_count > max_cells:
         return (
             [
                 {
@@ -168,34 +174,66 @@ def align_ocr_tokens(
             ]
         )
 
+    # The cap still applies to exact matches. No alignment data or page text
+    # is cached between calls, including between two different families.
+    if primary_tokens == secondary_tokens:
+        return [
+            {"operation": "match", "primary_index": i, "secondary_index": i,
+             "similarity": 1.0}
+            for i in range(left_count)
+        ]
+
+    left = [normalize_alignment_token(token) for token in primary_tokens]
+    right = [normalize_alignment_token(token) for token in secondary_tokens]
+    cost = lru_cache(maxsize=1024)(_normalized_alignment_cost)
     gap_cost = 0.45
-    costs = [[0.0] * (right_count + 1) for _ in range(left_count + 1)]
+    # Matching in order, with all necessary gaps at either end, gives a
+    # feasible upper bound. Each extra step outside those two diagonals
+    # requires BOTH an insertion and a deletion to reach the final cell.
+    # Keep all ties inside the band, even with floating-point rounding.
+    gap_pair = 2 * gap_cost
+    bound = sum(min(gap_pair, cost(a, b)) for a, b in zip(left, right))
+    if left_count != right_count:
+        bound = min(bound, sum(
+            min(gap_pair, cost(a, b)) for a, b in zip(reversed(left), reversed(right))
+        ))
+    if bound >= 4 * gap_pair and min(left_count, right_count) >= 16:
+        # A missed word in the middle can make both diagonals look expensive.
+        # Match any ordered subsequence for a second *upper bound* only. We
+        # could delete and insert everything else, including repeated tokens.
+        # Never use the heuristic's pairs as the actual alignment.
+        blocks = SequenceMatcher(None, left, right, autojunk=False).get_matching_blocks()
+        unmatched = min(left_count, right_count) - sum(block.size for block in blocks)
+        bound = min(bound, unmatched * gap_pair)
+    extra = int((bound + 1e-9) / gap_pair)
+    below = max(0, left_count - right_count) + extra
+    above = max(0, right_count - left_count) + extra
+
+    previous = [j * gap_cost for j in range(right_count + 1)]
     steps: list[list[str | None]] = [
         [None] * (right_count + 1) for _ in range(left_count + 1)
     ]
-    for i in range(1, left_count + 1):
-        costs[i][0] = i * gap_cost
-        steps[i][0] = "delete"
     for j in range(1, right_count + 1):
-        costs[0][j] = j * gap_cost
         steps[0][j] = "insert"
 
     for i in range(1, left_count + 1):
-        for j in range(1, right_count + 1):
-            substitution_cost = token_alignment_cost(
-                primary_tokens[i - 1], secondary_tokens[j - 1]
-            )
+        current = [float("inf")] * (right_count + 1)
+        current[0] = i * gap_cost
+        steps[i][0] = "delete"
+        for j in range(max(1, i - below), min(right_count, i + above) + 1):
+            substitution_cost = cost(left[i - 1], right[j - 1])
             options = (
-                (costs[i - 1][j - 1] + substitution_cost, "pair"),
-                (costs[i - 1][j] + gap_cost, "delete"),
-                (costs[i][j - 1] + gap_cost, "insert"),
+                (previous[j - 1] + substitution_cost, "pair"),
+                (previous[j] + gap_cost, "delete"),
+                (current[j - 1] + gap_cost, "insert"),
             )
             best_cost, best_step = options[0]
             for candidate_cost, candidate_step in options[1:]:
                 if candidate_cost < best_cost - 1e-12:
                     best_cost, best_step = candidate_cost, candidate_step
-            costs[i][j] = best_cost
+            current[j] = best_cost
             steps[i][j] = best_step
+        previous = current
 
     aligned: list[dict[str, object]] = []
     i, j = left_count, right_count

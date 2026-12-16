@@ -1,0 +1,643 @@
+{
+  "design": {
+    "baseline_replayed_exactly": true,
+    "detector_active": "all clips before the retry gate. no_second_gate accepts all by definition",
+    "others": "exploratory sensitivity checks",
+    "post_gate": "same LOW_VOLUME subset, no gain or trimming, replay worker only if prepared",
+    "primary_candidate": "silero_0.5",
+    "probe": "90 ms positive frames, reset after 320 ms of negatives",
+    "reference": "speech-quiet-retry.json",
+    "takes": 389
+  },
+  "groups": {
+    "clean_target": {
+      "earshot_0.5": {
+        "detector_active": 20,
+        "eligible": 2,
+        "exact": 2,
+        "nonempty": 2,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 2,
+        "playback_exact": 0,
+        "worker": 2
+      },
+      "no_second_gate": {
+        "detector_active": 20,
+        "eligible": 2,
+        "exact": 2,
+        "nonempty": 2,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 2,
+        "playback_exact": 0,
+        "worker": 2
+      },
+      "silero_0.2": {
+        "detector_active": 20,
+        "eligible": 2,
+        "exact": 2,
+        "nonempty": 2,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 2,
+        "playback_exact": 0,
+        "worker": 2
+      },
+      "silero_0.5": {
+        "detector_active": 16,
+        "eligible": 1,
+        "exact": 1,
+        "nonempty": 1,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 1,
+        "playback_exact": 0,
+        "worker": 1
+      },
+      "webrtc_2": {
+        "detector_active": 20,
+        "eligible": 2,
+        "exact": 2,
+        "nonempty": 2,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 2,
+        "playback_exact": 0,
+        "worker": 2
+      },
+      "webrtc_3": {
+        "detector_active": 11,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      }
+    },
+    "click": {
+      "earshot_0.5": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "no_second_gate": {
+        "detector_active": 4,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "silero_0.2": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "silero_0.5": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "webrtc_2": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "webrtc_3": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      }
+    },
+    "hum": {
+      "earshot_0.5": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "no_second_gate": {
+        "detector_active": 8,
+        "eligible": 6,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "silero_0.2": {
+        "detector_active": 1,
+        "eligible": 1,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "silero_0.5": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "webrtc_2": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "webrtc_3": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      }
+    },
+    "other_voice_only": {
+      "earshot_0.5": {
+        "detector_active": 64,
+        "eligible": 32,
+        "exact": 0,
+        "nonempty": 32,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 32
+      },
+      "no_second_gate": {
+        "detector_active": 64,
+        "eligible": 32,
+        "exact": 0,
+        "nonempty": 32,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 32
+      },
+      "silero_0.2": {
+        "detector_active": 64,
+        "eligible": 32,
+        "exact": 0,
+        "nonempty": 32,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 32
+      },
+      "silero_0.5": {
+        "detector_active": 64,
+        "eligible": 32,
+        "exact": 0,
+        "nonempty": 32,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 32
+      },
+      "webrtc_2": {
+        "detector_active": 64,
+        "eligible": 32,
+        "exact": 0,
+        "nonempty": 32,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 32
+      },
+      "webrtc_3": {
+        "detector_active": 16,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      }
+    },
+    "other_voice_target": {
+      "earshot_0.5": {
+        "detector_active": 32,
+        "eligible": 16,
+        "exact": 0,
+        "nonempty": 16,
+        "off_target": 16,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 16
+      },
+      "no_second_gate": {
+        "detector_active": 32,
+        "eligible": 16,
+        "exact": 0,
+        "nonempty": 16,
+        "off_target": 16,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 16
+      },
+      "silero_0.2": {
+        "detector_active": 32,
+        "eligible": 16,
+        "exact": 0,
+        "nonempty": 16,
+        "off_target": 16,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 16
+      },
+      "silero_0.5": {
+        "detector_active": 32,
+        "eligible": 16,
+        "exact": 0,
+        "nonempty": 16,
+        "off_target": 16,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 16
+      },
+      "webrtc_2": {
+        "detector_active": 32,
+        "eligible": 16,
+        "exact": 0,
+        "nonempty": 16,
+        "off_target": 16,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 16
+      },
+      "webrtc_3": {
+        "detector_active": 6,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      }
+    },
+    "room_only": {
+      "earshot_0.5": {
+        "detector_active": 26,
+        "eligible": 5,
+        "exact": 0,
+        "nonempty": 4,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 4
+      },
+      "no_second_gate": {
+        "detector_active": 200,
+        "eligible": 109,
+        "exact": 0,
+        "nonempty": 32,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 15,
+        "playback_exact": 0,
+        "worker": 34
+      },
+      "silero_0.2": {
+        "detector_active": 14,
+        "eligible": 7,
+        "exact": 0,
+        "nonempty": 5,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 2,
+        "playback_exact": 0,
+        "worker": 5
+      },
+      "silero_0.5": {
+        "detector_active": 3,
+        "eligible": 1,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "webrtc_2": {
+        "detector_active": 46,
+        "eligible": 10,
+        "exact": 0,
+        "nonempty": 9,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 5,
+        "playback_exact": 0,
+        "worker": 9
+      },
+      "webrtc_3": {
+        "detector_active": 10,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      }
+    },
+    "room_target": {
+      "earshot_0.5": {
+        "detector_active": 36,
+        "eligible": 8,
+        "exact": 7,
+        "nonempty": 8,
+        "off_target": 1,
+        "one_of_two": 0,
+        "one_token": 8,
+        "playback_exact": 0,
+        "worker": 8
+      },
+      "no_second_gate": {
+        "detector_active": 40,
+        "eligible": 9,
+        "exact": 7,
+        "nonempty": 9,
+        "off_target": 2,
+        "one_of_two": 0,
+        "one_token": 8,
+        "playback_exact": 0,
+        "worker": 9
+      },
+      "silero_0.2": {
+        "detector_active": 38,
+        "eligible": 8,
+        "exact": 7,
+        "nonempty": 8,
+        "off_target": 1,
+        "one_of_two": 0,
+        "one_token": 8,
+        "playback_exact": 0,
+        "worker": 8
+      },
+      "silero_0.5": {
+        "detector_active": 29,
+        "eligible": 4,
+        "exact": 4,
+        "nonempty": 4,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 4,
+        "playback_exact": 0,
+        "worker": 4
+      },
+      "webrtc_2": {
+        "detector_active": 36,
+        "eligible": 9,
+        "exact": 7,
+        "nonempty": 9,
+        "off_target": 2,
+        "one_of_two": 0,
+        "one_token": 8,
+        "playback_exact": 0,
+        "worker": 9
+      },
+      "webrtc_3": {
+        "detector_active": 5,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      }
+    },
+    "silence": {
+      "earshot_0.5": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "no_second_gate": {
+        "detector_active": 1,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "silero_0.2": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "silero_0.5": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "webrtc_2": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      },
+      "webrtc_3": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      }
+    },
+    "speaker_only": {
+      "earshot_0.5": {
+        "detector_active": 16,
+        "eligible": 8,
+        "exact": 0,
+        "nonempty": 8,
+        "off_target": 0,
+        "one_of_two": 8,
+        "one_token": 8,
+        "playback_exact": 8,
+        "worker": 8
+      },
+      "no_second_gate": {
+        "detector_active": 20,
+        "eligible": 12,
+        "exact": 0,
+        "nonempty": 12,
+        "off_target": 0,
+        "one_of_two": 9,
+        "one_token": 12,
+        "playback_exact": 9,
+        "worker": 12
+      },
+      "silero_0.2": {
+        "detector_active": 20,
+        "eligible": 12,
+        "exact": 0,
+        "nonempty": 12,
+        "off_target": 0,
+        "one_of_two": 9,
+        "one_token": 12,
+        "playback_exact": 9,
+        "worker": 12
+      },
+      "silero_0.5": {
+        "detector_active": 13,
+        "eligible": 7,
+        "exact": 0,
+        "nonempty": 7,
+        "off_target": 0,
+        "one_of_two": 4,
+        "one_token": 7,
+        "playback_exact": 4,
+        "worker": 7
+      },
+      "webrtc_2": {
+        "detector_active": 19,
+        "eligible": 11,
+        "exact": 0,
+        "nonempty": 11,
+        "off_target": 0,
+        "one_of_two": 9,
+        "one_token": 11,
+        "playback_exact": 9,
+        "worker": 11
+      },
+      "webrtc_3": {
+        "detector_active": 0,
+        "eligible": 0,
+        "exact": 0,
+        "nonempty": 0,
+        "off_target": 0,
+        "one_of_two": 0,
+        "one_token": 0,
+        "playback_exact": 0,
+        "worker": 0
+      }
+    }
+  },
+  "scope": "Exploratory gate after an unobserved onset in a simulated short-word retry. No microphones, real children, network access, concurrent frame scheduling or scores.",
+  "sources": {
+    "earshot": "bd9db07647fa10e9837cecec03a3da36d3585c8e8bba19e1bf7f3427b3807417",
+    "libraries": {
+      "numpy": "1.26.4",
+      "onnxruntime": "1.24.4",
+      "webrtcvad-wheels": "2.0.14"
+    },
+    "node": "v24.19.0",
+    "scripts": {
+      "benchmark_viread_quiet_vad.py": "5e89ef535e8e0d146cebf5f5ae30e126c157dfe3b96d63beac0c7d24dee9442e",
+      "compare_activity.py": "a413b45b2dc9146da5112f9d294c274924657e30ea4c27427222c21ebfdc803d",
+      "compare_earshot.py": "22cab271d49042a5756476522a66a01392766001f1b5f93fe3bb701a29d8850c",
+      "earshot-probe.mjs": "d452c0dfe5f64af9840f2173c6dc274835a8544441c4273ce1aeb51bceed7b10"
+    },
+    "silero": "59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b"
+  }
+}

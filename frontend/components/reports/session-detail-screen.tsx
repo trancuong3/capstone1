@@ -614,6 +614,7 @@ function SessionDetailContent({
         sessionId={sessionId}
         fallbackAssessment={detail.assessment}
         collapseTranscript
+        showRegionalNotes
       />
 
       {showComprehensionSectionDirectly

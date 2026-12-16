@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   RefreshCw,
   SlidersHorizontal,
+  TextSelect,
   Users,
   Volume2,
 } from "lucide-react";
@@ -23,13 +24,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { AiProgressBar } from "@/components/common/ai-progress-bar";
+import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { Button, ButtonLink } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
 import { Skeleton } from "@/components/common/skeleton";
@@ -48,11 +50,14 @@ import {
   resolvePostFinishUiState,
   setPendingReadingReview,
 } from "@/lib/reading/post-finish-questions";
-import { ReadingLayout } from "@/components/reading/reading-layout";
+import {
+  ReadingLayout,
+  type RetryFeedback,
+} from "@/components/reading/reading-layout";
 import { ReadingReady } from "@/components/reading/reading-ready";
+import { takeReadingStart } from "@/lib/reading/reading-start-intent";
 import { ReadingReviewTransition } from "@/components/reading/reading-review-transition";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
-import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { cn } from "@/lib/utils/cn";
@@ -144,6 +149,7 @@ import {
 import {
   hasShortWordBlockingAudioIssue,
   hasUnusableAudio,
+  type AudioQualitySnapshot,
 } from "@/lib/reading/audio-quality";
 import {
   PHRASE_CAPTURE_CONFIG,
@@ -158,6 +164,7 @@ import {
   hasUsableTranscript,
   hasUsableBrowserConfidence,
   hasUsableChildWindowBrowserConfidence,
+  matchesQuietCursor,
   hasUsablePhonicsBrowserConfidence,
   isConfidentExactBrowserRead,
   isConfidentPhonicsBrowserRead,
@@ -250,7 +257,7 @@ import {
 import { parseVoiceIntent } from "@/lib/reading/voice-intent";
 import type { SessionPhase } from "@/lib/reading/presence-monitor";
 import type { BookDetailDTO } from "@/types/book";
-import type { ReadingDisplayMode } from "@/types/book-assets";
+import type { ReadingViewMode } from "@/lib/reading/reading-focus";
 import type { ChildProfileDTO } from "@/types/child";
 import type {
   ReadingCompletionSummaryUI,
@@ -901,21 +908,6 @@ interface RetryWordCandidate {
   wordIndex: number;
   originalStatus: "OMISSION" | "MISPRONUNCIATION";
 }
-type RetryFeedback =
-  | "waiting"
-  | "preparing-microphone"
-  | "playing-instruction"
-  | "playing-sample"
-  | "listening"
-  | "processing"
-  | "correct"
-  | "incorrect"
-  | "not-recognized"
-  | "microphone-unavailable"
-  | "speech-unavailable"
-  | "audio-unavailable"
-  | "save-error";
-
 interface PendingRetryEvent {
   readonly candidate: RetryWordCandidate;
   readonly status: "CONFIRMED" | "FAILED" | "UNCERTAIN";
@@ -1176,14 +1168,18 @@ function ReadingSessionScreen({
     "saved" | "no-speech" | "queued"
   >("saved");
   const [isSavingReports, setIsSavingReports] = useState(false);
-  const voicePreloadState = useSyncExternalStore(
+  const ttsStatus = useSyncExternalStore(
     subscribeVoicePreloadState,
-    getVoicePreloadState,
-    getVoicePreloadState,
+    () => getVoicePreloadState().ttsStatus,
+    () => getVoicePreloadState().ttsStatus,
   );
   const [lucBatModeEnabled, setLucBatModeEnabled] = useState(false);
 
-  const isWasmDownloading = voicePreloadState.wasmDownloadActive;
+  const isWasmDownloading = useSyncExternalStore(
+    subscribeVoicePreloadState,
+    () => getVoicePreloadState().wasmDownloadActive,
+    () => false,
+  );
 
   const isTtsSynthesizing = speechPlayer.state === "loading";
   const rawReadingAiWait =
@@ -1207,56 +1203,12 @@ function ReadingSessionScreen({
   }, [rawReadingAiWait]);
   const isReadingAiWait =
     rawReadingAiWait && (isSavingReports || aiWaitLongRunning);
-  const sessionLoadProgress = useAiProgress({
-    active: loadState.status === "loading" || !page,
-    stages: [
-      { atPct: 0, label: tCommon("aiProgress.preparing") },
-      { atPct: 55, label: tCommon("aiProgress.connecting") },
-      { atPct: 86, label: tCommon("aiProgress.finalizing") },
-    ],
-    expectedDurationMs: 5_000,
-  });
-  const wasmModelProgress = useAiProgress({
-    active: isWasmDownloading,
-    realPercent: voicePreloadState.wasmDownloadPercent ?? null,
-    progressMode:
-      voicePreloadState.wasmDownloadPercent !== null &&
-      voicePreloadState.wasmDownloadPercent !== undefined
-        ? "measured"
-        : "staged",
-    stages: [
-      { atPct: 0, label: tCommon("aiProgress.downloadingSpeechModel") },
-      { atPct: 85, label: tCommon("aiProgress.finalizing") },
-    ],
-    expectedDurationMs: 25_000,
-  });
-  const readingAiProgress = useAiProgress({
-    active: isReadingAiWait,
-    stages: isTtsSynthesizing
-      ? [
-          { atPct: 0, label: tCommon("aiProgress.synthesizingVoice") },
-          { atPct: 74, label: tCommon("aiProgress.finalizing") },
-        ]
-      : isSavingReports
-        ? [
-            { atPct: 0, label: tCommon("aiProgress.analyzing") },
-            { atPct: 74, label: tCommon("aiProgress.finalizing") },
-          ]
-        : [
-            { atPct: 0, label: tCommon("aiProgress.transcribing") },
-            { atPct: 48, label: tCommon("aiProgress.analyzing") },
-            { atPct: 84, label: tCommon("aiProgress.finalizing") },
-          ],
-    expectedDurationMs: 4_500,
-  });
   const [isMicRecording, setIsMicRecording] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [isReadingWord, setIsReadingWord] = useState(false);
   const [isPlayingPageSample, setIsPlayingPageSample] = useState(false);
   const [isPlayingTutorAudio, setIsPlayingTutorAudio] = useState(false);
-  const [readingMode, setReadingMode] = useState<ReadingDisplayMode | null>(
-    null,
-  );
+  const [readingMode, setReadingMode] = useState<ReadingViewMode | null>(null);
   const [previewSnapshot, setPreviewSnapshot] =
     useState<RealtimeAlignmentSnapshot | null>(null);
   const [spokenWords, setSpokenWords] = useState<Set<string>>(() => new Set());
@@ -1392,7 +1344,9 @@ function ReadingSessionScreen({
   const activeListeningEpochRef = useRef(0);
   const lastCoachedMismatchSeqRef = useRef(0);
   const retryBrowserCollectorRef = useRef<string[]>([]);
-  const pauseReadingRef = useRef<() => Promise<void>>(async () => undefined);
+  const pauseReadingRef = useRef<(reason?: "background") => Promise<void>>(
+    async () => undefined,
+  );
   const [assistedWordIds, setAssistedWordIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -1421,22 +1375,18 @@ function ReadingSessionScreen({
     () => (page ? buildDuetTurnsForPage(page) : []),
     [page],
   );
+  // A partial transcript can be withdrawn. In focus mode it should never move
+  // the text, a parent/child turn or the target shown in an assistance prompt.
+  const displayWordId =
+    readingMode === "FOCUS" || retryMode
+      ? currentWordId
+      : (previewSnapshot?.currentWordId ?? currentWordId);
   const activeDuetTurn = useMemo(
     () =>
       duetModeEnabled && duetTurns.length >= 2
-        ? resolveActiveDuetTurn(
-            duetTurns,
-            previewSnapshot?.currentWordId ?? currentWordId,
-            correctWordIds,
-          )
+        ? resolveActiveDuetTurn(duetTurns, displayWordId, correctWordIds)
         : null,
-    [
-      correctWordIds,
-      currentWordId,
-      duetModeEnabled,
-      duetTurns,
-      previewSnapshot?.currentWordId,
-    ],
+    [correctWordIds, displayWordId, duetModeEnabled, duetTurns],
   );
   const handleCompleteParentDuetTurn = useCallback(() => {
     if (!activeDuetTurn || activeDuetTurn.role !== "PARENT") return;
@@ -1566,7 +1516,9 @@ function ReadingSessionScreen({
   }, []);
 
   useEffect(() => {
-    if (!pageOptionsOpen) return;
+    // On mobile the options live in a portalled Modal. A document pointerdown
+    // outside the desktop ref used to unmount every option before its click.
+    if (!pageOptionsOpen || isMobile) return;
     function handlePointerDown(event: PointerEvent) {
       if (
         event.target instanceof Node &&
@@ -1586,7 +1538,7 @@ function ReadingSessionScreen({
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [pageOptionsOpen]);
+  }, [pageOptionsOpen, isMobile]);
 
   const isCompanionSpeaking =
     speechPlayer.isPlaying &&
@@ -1636,6 +1588,9 @@ function ReadingSessionScreen({
   const listeningStartRef = useRef<Promise<boolean> | null>(null);
   const listeningStopRef = useRef<Promise<string> | null>(null);
   const listeningGenerationRef = useRef(0);
+  // Returning to the tab alone must never re-enable a delayed microphone request.
+  const captureInterruptedRef = useRef(false);
+  const cancelRetryPromptVoiceRef = useRef<(() => void) | null>(null);
   const retryRecorderActiveRef = useRef(false);
   const retryCaptureTimeoutRef = useRef<number | null>(null);
   const retryRecognitionRestartRef = useRef<number | null>(null);
@@ -1979,7 +1934,7 @@ function ReadingSessionScreen({
     page?.words,
     prefetchSpeech,
     readingPaused,
-    voicePreloadState.ttsStatus,
+    ttsStatus,
     speechPlayerIsPlaying,
     speechPlayerState,
   ]);
@@ -2090,7 +2045,7 @@ function ReadingSessionScreen({
     const cleanupMicrophoneOnLeave = () => {
       listeningGenerationRef.current += 1;
       isListeningActiveRef.current = false;
-      retryModeRef.current = false;
+      if (!mountedRef.current) retryModeRef.current = false;
       retryAttemptIdRef.current += 1;
       retryAbortControllerRef.current?.abort();
       cancelRecording();
@@ -2125,8 +2080,13 @@ function ReadingSessionScreen({
       }
     };
     const handlePageHide = () => {
+      void pauseReadingRef.current("background");
       cleanupMicrophoneOnLeave();
     };
+    const handleVisibility = () => {
+      if (document.hidden) void pauseReadingRef.current("background");
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("pagehide", handlePageHide);
     document.addEventListener("viread:android-background", handlePageHide);
     const handleOnline = () => {
@@ -2150,6 +2110,7 @@ function ReadingSessionScreen({
     window.addEventListener("offline", handleOffline);
     return () => {
       mountedRef.current = false;
+      document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("pagehide", handlePageHide);
       document.removeEventListener("viread:android-background", handlePageHide);
       window.removeEventListener("online", handleOnline);
@@ -2462,29 +2423,6 @@ function ReadingSessionScreen({
       }
     }
   }, [page]);
-
-  // Release microphone, audio playback, and streaming WS cleanly whenever the
-  // tab is hidden or the screen locks.
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const handleVisibility = () => {
-      if (!document.hidden || !mountedRef.current) return;
-      if (
-        isListeningActiveRef.current ||
-        isUsingRecorderRef.current ||
-        speechRecorder.isRecording ||
-        retryModeRef.current ||
-        assistantAudioPlayingRef.current ||
-        speechPlayer.isPlaying
-      ) {
-        void pauseReadingRef.current();
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibility);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibility);
-    };
-  }, [speechPlayer, speechRecorder]);
 
   const offlineIdentityRef = useRef({
     parentAccountId: activeParentAccountId,
@@ -3221,6 +3159,7 @@ function ReadingSessionScreen({
   }
 
   async function startListening(): Promise<boolean> {
+    if (document.hidden || captureInterruptedRef.current) return false;
     if (frozenPageAssessmentsRef.current && !retryModeRef.current) {
       setConfirmFinish(true);
       return false;
@@ -4474,6 +4413,8 @@ function ReadingSessionScreen({
     const generation = listeningGenerationRef.current;
     const isCurrent = () =>
       mountedRef.current &&
+      !document.hidden &&
+      !captureInterruptedRef.current &&
       generation === listeningGenerationRef.current &&
       !assistantAudioPendingRef.current;
     setLatestTranscript(null);
@@ -4773,6 +4714,27 @@ function ReadingSessionScreen({
                 ),
               );
             };
+            const quietCursorMatch = (
+              text: string,
+              confidence: number | undefined,
+              final: boolean,
+            ) => {
+              const active = pageRef.current ?? capturePage;
+              const cursor = engine.getSnapshot().currentWordId;
+              if (!active || !cursor) return false;
+              const at = active.words.findIndex(
+                (word) => word.word_id === cursor,
+              );
+              return (
+                at >= 0 &&
+                matchesQuietCursor(
+                  text,
+                  active.words.slice(at, at + 3).map((word) => word.text),
+                  confidence,
+                  final,
+                )
+              );
+            };
             const newFinals = browserTranscriptCollectorRef.current.addResults(
               event,
               (part, usable, confidence, meta) => {
@@ -4791,22 +4753,12 @@ function ReadingSessionScreen({
                     .slice(startIdx, startIdx + 6)
                     .map((w) => w.text);
                 })();
-                const isWindowQualityMatch =
-                  (meta?.audioQuality?.status === "LOW_VOLUME" ||
-                    meta?.audioQuality?.status === "CLIPPING" ||
-                    meta?.audioQuality?.status === "AUDIO_TOO_SHORT") &&
-                  Boolean(part.trim()) &&
-                  hasUsableChildWindowBrowserConfidence(
-                    part,
-                    immediateWindowWords,
-                    0.9,
-                  );
+                const quality = meta?.audioQuality?.status;
                 if (
-                  meta?.audioQuality &&
-                  !isWindowQualityMatch &&
-                  (meta.audioQuality.status === "LOW_VOLUME" ||
-                    meta.audioQuality.status === "CLIPPING" ||
-                    meta.audioQuality.status === "AUDIO_TOO_SHORT")
+                  quality === "CLIPPING" ||
+                  quality === "AUDIO_TOO_SHORT" ||
+                  (quality === "LOW_VOLUME" &&
+                    !quietCursorMatch(part, confidence, true))
                 ) {
                   markCaptureUncertain(engine, capturePage);
                   rt.dispatch({ type: "UNSURE_POSITION", runId: activeRunId });
@@ -5332,37 +5284,14 @@ function ReadingSessionScreen({
               if (!result || result.isFinal) continue;
               if (!isFencedResult(result)) continue;
               const rawInterim = result[0]?.transcript?.trim() || "";
-              const interimQualityBad = Boolean(
-                result.audioQuality &&
-                (result.audioQuality.status === "LOW_VOLUME" ||
-                  result.audioQuality.status === "CLIPPING" ||
-                  result.audioQuality.status === "AUDIO_TOO_SHORT"),
-              );
-              if (interimQualityBad) {
-                const activePage = pageRef.current ?? capturePage;
-                const curId = engine.getSnapshot().currentWordId;
-                const curIdx = activePage
-                  ? activePage.words.findIndex((w) => w.word_id === curId)
-                  : -1;
-                const previewWindowWords = activePage
-                  ? activePage.words
-                      .slice(
-                        Math.max(0, curIdx >= 0 ? curIdx - 1 : 0),
-                        Math.max(0, curIdx >= 0 ? curIdx - 1 : 0) + 6,
-                      )
-                      .map((w) => w.text)
-                  : [];
-                const interimMatchesWindow =
-                  Boolean(rawInterim) &&
-                  hasUsableChildWindowBrowserConfidence(
-                    rawInterim,
-                    previewWindowWords,
-                    0.9,
-                  );
-                if (!interimMatchesWindow) {
-                  continue;
-                }
-              }
+              const quality = result.audioQuality?.status;
+              if (
+                quality === "CLIPPING" ||
+                quality === "AUDIO_TOO_SHORT" ||
+                (quality === "LOW_VOLUME" &&
+                  !quietCursorMatch(rawInterim, result[0]?.confidence, false))
+              )
+                continue;
               if (
                 rawInterim &&
                 !echoGuard.evaluate({
@@ -6587,6 +6516,7 @@ function ReadingSessionScreen({
   }
 
   async function handleToggleListening() {
+    if (document.hidden) return;
     if (uiStateRef.current === "tts-error") {
       setUiState("reading");
     }
@@ -6627,6 +6557,7 @@ function ReadingSessionScreen({
     } else {
       setIsBusy(true);
       try {
+        captureInterruptedRef.current = false;
         const ok = await startListening();
         if (mountedRef.current && ok) {
           setIsMicRecording(true);
@@ -6644,8 +6575,9 @@ function ReadingSessionScreen({
       setConfirmFinish(true);
       return;
     }
-    if (isBusy) return;
+    if (isBusy || document.hidden) return;
 
+    captureInterruptedRef.current = false;
     setIsBusy(true);
 
     try {
@@ -6721,6 +6653,13 @@ function ReadingSessionScreen({
       setComparisonResult(null);
       setComparisonError(null);
 
+      // The session can finish opening after the child has left and returned.
+      if (document.hidden || captureInterruptedRef.current) {
+        setCanonicalState("PAUSED");
+        setUiState("paused");
+        return;
+      }
+
       // Pre-warm the microphone stream, standby AudioContext/AudioWorklet,
       // and WASM STT + TTS engines during the 3s countdown on Web (never on
       // Android APK where native SpeechRecognizer owns HAL mic) so the first
@@ -6769,6 +6708,8 @@ function ReadingSessionScreen({
             void prepPromise.then(() => {
               if (
                 mountedRef.current &&
+                !document.hidden &&
+                !captureInterruptedRef.current &&
                 getSessionStandbyRecognizer(sessionId) === candidate
               ) {
                 const track = speechRecorder
@@ -6795,7 +6736,37 @@ function ReadingSessionScreen({
     }
   }
 
+  const continueExplicitStart = useEffectEvent(() => {
+    if (loadState.status !== "ready" || !page) return;
+    const { book, child } = loadState.data;
+    const requested = takeReadingStart(sessionId, {
+      parentId: activeParentAccountId ?? "",
+      childId: activeChildProfileId ?? "",
+      bookId: book.id,
+      pageId: page.page_id,
+      revisionId: page.page_revision_id,
+    });
+    if (
+      requested &&
+      child.id === activeChildProfileId &&
+      child.parent_id === activeParentAccountId &&
+      initialPageId === page.page_id &&
+      initialUiState === "ready" &&
+      uiState === "ready" &&
+      canonicalState === "PAGE_READY" &&
+      !isOfflinePackMode &&
+      !frozenPageAssessmentsRef.current &&
+      !captureInterruptedRef.current &&
+      !document.hidden
+    )
+      void startReading();
+  });
+  useEffect(() => {
+    if (loadState.status === "ready" && page) continueExplicitStart();
+  }, [loadState.status, page, sessionId]);
+
   async function resumeReading() {
+    if (document.hidden) return;
     setPresencePaused(false);
     if (frozenPageAssessmentsRef.current && !retryModeRef.current) {
       setConfirmFinish(true);
@@ -6803,6 +6774,7 @@ function ReadingSessionScreen({
     }
     if (isBusy) return;
     if (retryModeRef.current && retryPausedRef.current) {
+      captureInterruptedRef.current = false;
       retryPausedRef.current = false;
       setUiState("reading");
       setCanonicalState("LISTENING");
@@ -6841,9 +6813,42 @@ function ReadingSessionScreen({
     }
   }
 
-  async function pauseReading() {
+  async function pauseReading(reason?: "background") {
+    const background = reason === "background";
+    if (background) {
+      if (!mountedRef.current) return;
+      captureInterruptedRef.current = true;
+      cancelRetryPromptVoiceRef.current?.();
+      resumeCaptureAfterPageTurnRef.current = false;
+      tutorResumeMicAfterPlaybackRef.current = false;
+      tutorResumeListeningRef.current = false;
+      setCountdown(null);
+      if (
+        countdown === null &&
+        !getSessionStandbyRecognizer(sessionId) &&
+        !isStartingListeningRef.current &&
+        !isListeningActiveRef.current &&
+        !isUsingRecorderRef.current &&
+        !speechRecorder.isRecording &&
+        !retryModeRef.current &&
+        !assistantAudioPendingRef.current &&
+        !assistantAudioPlayingRef.current &&
+        !speechPlayer.isPlaying
+      ) {
+        return;
+      }
+    }
     automationRuntimeRef.current?.dispatch({ type: "PAUSE", by: "child" });
-    if (!retryModeRef.current && isBusy && !speechPlayer.isPlaying) return;
+    if (
+      !retryModeRef.current &&
+      isBusy &&
+      !speechPlayer.isPlaying &&
+      !(
+        background &&
+        (isStartingListeningRef.current || assistantAudioPendingRef.current)
+      )
+    )
+      return;
     // Cancel the queue before awaiting microphone shutdown, even on a fast page turn.
     pageCueController.current?.abort();
     if (retryModeRef.current) {
@@ -6901,11 +6906,17 @@ function ReadingSessionScreen({
   });
 
   async function retryMicrophonePermission() {
-    if (isBusy) return;
+    if (isBusy || document.hidden) return;
+    captureInterruptedRef.current = false;
     setIsBusy(true);
     try {
       await services.devicePermissionService.retry("microphone");
-      if (!mountedRef.current) return;
+      if (
+        !mountedRef.current ||
+        document.hidden ||
+        captureInterruptedRef.current
+      )
+        return;
       if (!(await startListening())) {
         return;
       }
@@ -6925,7 +6936,12 @@ function ReadingSessionScreen({
   }
 
   function prepareRetryMicrophone(): Promise<void> | undefined {
-    if (shouldPreferAndroidNativeStt()) return undefined;
+    if (
+      document.hidden ||
+      captureInterruptedRef.current ||
+      shouldPreferAndroidNativeStt()
+    )
+      return undefined;
     const permissionRequest = speechRecorder.prepare();
     void permissionRequest.catch(() => undefined);
     return permissionRequest;
@@ -7399,8 +7415,9 @@ function ReadingSessionScreen({
   }
 
   async function reconnect(mode: ReadingReconnectDemoMode) {
-    if (isBusy) return;
+    if (isBusy || document.hidden) return;
     const resumeMicrophone = uiState === "stt-error";
+    if (resumeMicrophone) captureInterruptedRef.current = false;
     setIsBusy(true);
     ensureAutomationRuntime().dispatch({
       type: "RECOVER_START",
@@ -7883,8 +7900,14 @@ function ReadingSessionScreen({
         !retrySpeechObservedRef.current &&
         elapsed >= config.noSpeechTimeoutMs
       ) {
+        // A native recognizer can leave the WebAudio snapshot from an older take.
+        const activeQuality = retryRecorderActiveRef.current
+          ? quality
+          : undefined;
         cancelRetryRecognition({ retainStream: false });
-        retryUnclearCapture(candidate, "", false);
+        if (!pauseForUnusableRetryInput(activeQuality)) {
+          retryUnclearCapture(candidate, "");
+        }
         return;
       }
 
@@ -8051,16 +8074,44 @@ function ReadingSessionScreen({
     return phrase;
   }
 
+  // Only after the existing no-speech deadline or recording quality gate.
+  // Let the child choose when to resume, without scoring or reopening the mic.
+  function pauseForUnusableRetryInput(quality?: AudioQualitySnapshot): boolean {
+    if (
+      (quality?.status === "BACKGROUND_NOISE" ||
+        quality?.status === "LOW_VOLUME") &&
+      quality.durationMs > 0 &&
+      quality.speechDurationMs === 0 &&
+      !quality.isSpeaking
+    ) {
+      // Quiet audio with detected speech still follows the regular short-word
+      // path. Never decode a timed-out take just because its level was low.
+      setRetryFeedback(
+        quality.status === "LOW_VOLUME" ? "input-quiet" : "input-noise",
+      );
+    } else if (quality?.status === "INVALID_AUDIO" && quality.clipped) {
+      setRetryFeedback("input-clipped");
+    } else if (
+      quality?.status === "NO_AUDIO" ||
+      quality?.status === "INVALID_AUDIO"
+    ) {
+      setRetryFeedback("input-missing");
+    } else {
+      return false;
+    }
+    setLatestTranscript(null);
+    return true;
+  }
+
   function retryUnclearCapture(
     candidate: RetryWordCandidate,
     transcript: string,
-    heardSpeech = true,
+    tooShort = false,
   ): void {
     const spoken = tokenizeVietnameseText(
       stripNonSpeechAnnotations(transcript),
     );
     const meaningfulSpeech =
-      heardSpeech &&
       spoken.length > 0 &&
       !isAssistantPromptBleed(spoken, tokenizeVietnameseText(candidate.text));
     retryListeningWantedRef.current = false;
@@ -8080,7 +8131,7 @@ function ReadingSessionScreen({
     if (retryUnclearStreakRef.current < WORD_HELP_SILENCE_LIMIT) {
       setRetryFeedback("not-recognized");
       setLatestTranscript(
-        transcript
+        transcript || tooShort
           ? t("session.retryUnclearAudio", { word: candidate.text })
           : t("session.retryNoSpeechAudio", { word: candidate.text }),
       );
@@ -8108,7 +8159,11 @@ function ReadingSessionScreen({
       return;
     }
 
-    if (!transcript && retryHelpRoundsRef.current < MAX_WORD_HELP_ROUNDS) {
+    if (
+      !transcript &&
+      !tooShort &&
+      retryHelpRoundsRef.current < MAX_WORD_HELP_ROUNDS
+    ) {
       void offerRetryHelp(candidate);
       return;
     }
@@ -8466,14 +8521,13 @@ function ReadingSessionScreen({
         hasShortWordBlockingAudioIssue(captureQuality) &&
         !(exactBrowserRead && captureQuality?.status === "AUDIO_TOO_SHORT")
       ) {
-        retryUnclearCapture(
-          candidate,
-          captureQuality?.status === "SILENCE" ||
-            captureQuality?.status === "NO_AUDIO"
-            ? ""
-            : "Âm thanh chưa đủ rõ. Bé thử đọc lại nhé.",
-          false,
-        );
+        if (!pauseForUnusableRetryInput(captureQuality)) {
+          retryUnclearCapture(
+            candidate,
+            "",
+            captureQuality?.status === "AUDIO_TOO_SHORT",
+          );
+        }
         return;
       }
 
@@ -8866,6 +8920,8 @@ function ReadingSessionScreen({
   ): Promise<boolean> {
     if (
       typeof window === "undefined" ||
+      document.hidden ||
+      captureInterruptedRef.current ||
       assistantAudioPendingRef.current ||
       assistantAudioPlayingRef.current ||
       !isActiveRetryCandidate(candidate) ||
@@ -8892,6 +8948,8 @@ function ReadingSessionScreen({
     setLatestTranscript(t("session.preparingMicShort"));
 
     const isCurrent = () =>
+      !document.hidden &&
+      !captureInterruptedRef.current &&
       isActiveRetryCandidate(candidate) &&
       attemptId === retryAttemptIdRef.current;
     let captureReady = false;
@@ -9320,6 +9378,7 @@ function ReadingSessionScreen({
     permissionRequest?: Promise<void>,
     guidedHelp = false,
   ): Promise<void> {
+    if (document.hidden || captureInterruptedRef.current) return;
     const generation = retryAttemptIdRef.current;
     const isCurrent = () =>
       isActiveRetryCandidate(candidate) &&
@@ -9575,6 +9634,8 @@ function ReadingSessionScreen({
   }
 
   function startRetrySession(candidates: RetryWordCandidate[]): boolean {
+    if (document.hidden) return false;
+    captureInterruptedRef.current = false;
     retryPausedRef.current = false;
     // Prefer the exact queue shown in the consent dialog. If an older render
     // supplied an empty array, rebuild from the durable word-id map rather
@@ -9966,6 +10027,7 @@ function ReadingSessionScreen({
   // speak the warm question in the locked voice & listen for the child's "Có" / "Không" reply.
   useEffect(() => {
     if (!retryPrompt || retryCandidatesRef.current.length === 0) return;
+    if (document.hidden || captureInterruptedRef.current) return;
     if (!automationRef.current.assist) return;
     const hasRealAudioApi =
       typeof window !== "undefined" &&
@@ -10137,10 +10199,15 @@ function ReadingSessionScreen({
       }
     };
 
-    void runVoiceWrapUp();
-    return () => {
+    const cancelPromptVoice = () => {
       cancelled = true;
       stopRec();
+    };
+    cancelRetryPromptVoiceRef.current = cancelPromptVoice;
+    void runVoiceWrapUp();
+    return () => {
+      cancelRetryPromptVoiceRef.current = null;
+      cancelPromptVoice();
       if (transitioningToRetryRef.current) {
         transitioningToRetryRef.current = false;
       } else {
@@ -10219,16 +10286,8 @@ function ReadingSessionScreen({
         aria-label={t("session.loadingAria")}
         className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 p-4"
       >
-        <span className="sr-only" role="status">
-          {t("session.loadingText")}
-        </span>
-        <AiProgressBar
-          active
-          label={
-            sessionLoadProgress.stageLabel ?? tCommon("aiProgress.preparing")
-          }
-          percent={sessionLoadProgress.percent}
-          size="sm"
+        <ReadingWaitStatus
+          label={t("session.loadingText")}
           testId="reading-session-loading-progress"
         />
         <Skeleton className="h-12 w-full rounded-control" />
@@ -10364,13 +10423,11 @@ function ReadingSessionScreen({
       ].includes(retryFeedback));
   const currentWordText = retryMode
     ? (retryCandidates[retryWordPosition]?.text ?? null)
-    : (page.words.find(
-        (w) => w.word_id === (previewSnapshot?.currentWordId ?? currentWordId),
-      )?.text ?? null);
+    : (page.words.find((w) => w.word_id === displayWordId)?.text ?? null);
   const pageHasVerifiedIllustration =
     Boolean(page.illustration_url) && page.illustration_text_free === true;
-  const activeMobileReadingMode: ReadingDisplayMode =
-    readingMode ??
+  const activeMobileReadingMode: ReadingViewMode =
+    (readingMode === "FOCUS" && !page.words.length ? "TEXT" : readingMode) ??
     (pageHasVerifiedIllustration
       ? "ILLUSTRATED"
       : page.image_url
@@ -10386,6 +10443,7 @@ function ReadingSessionScreen({
     !retryPrompt &&
     !confirmFinish;
 
+  const singlePage = pageProgress?.total_pages === 1;
   const mobileTopBar = (
     <div className="flex w-full min-w-0 flex-wrap items-center gap-0.5">
       <Link
@@ -10402,7 +10460,7 @@ function ReadingSessionScreen({
           className="viread-rtl-flip size-5 shrink-0"
         />
       </Link>
-      {pageProgress ? (
+      {pageProgress && !singlePage ? (
         <div className="flex min-w-0 flex-wrap items-center gap-0.5">
           <Button
             aria-label={t("session.previousPage")}
@@ -10617,50 +10675,58 @@ function ReadingSessionScreen({
         <div className="flex flex-wrap items-center gap-1 sm:gap-2">
           {pageProgress ? (
             <div className="flex min-w-0 flex-nowrap items-center gap-1 sm:gap-1.5">
-              <Button
-                aria-label={t("session.previousPage")}
-                className="h-9! min-h-9! w-auto! min-w-0 gap-1! px-2! py-1! text-xs! sm:h-10! sm:gap-1.5! sm:px-2.5! sm:text-sm!"
-                disabled={
-                  (isBusy && !speechPlayer.isPlaying) ||
-                  (uiState !== "reading" && uiState !== "tts-error") ||
-                  pageProgress.current_index <= 0
-                }
-                onClick={() =>
-                  void navigateWithinRange(pageProgress.current_index - 1)
-                }
-                variant="secondary"
-              >
-                <ChevronLeft
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4 shrink-0"
-                />
-                <span className="hidden sm:inline">
-                  {t("session.previousPage")}
-                </span>
-                <span className="sm:hidden">{t("session.prevPageShort")}</span>
-              </Button>
-              <Button
-                aria-label={t("session.nextPage")}
-                className="h-9! min-h-9! w-auto! min-w-0 gap-1! px-2! py-1! text-xs! sm:h-10! sm:gap-1.5! sm:px-2.5! sm:text-sm!"
-                disabled={
-                  (isBusy && !speechPlayer.isPlaying) ||
-                  (uiState !== "reading" && uiState !== "tts-error") ||
-                  pageProgress.current_index >= pageProgress.total_pages - 1
-                }
-                onClick={() =>
-                  void navigateWithinRange(pageProgress.current_index + 1)
-                }
-                variant="secondary"
-              >
-                <span className="hidden sm:inline">
-                  {t("session.nextPage")}
-                </span>
-                <span className="sm:hidden">{t("session.nextPageShort")}</span>
-                <ChevronRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4 shrink-0"
-                />
-              </Button>
+              {!singlePage ? (
+                <>
+                  <Button
+                    aria-label={t("session.previousPage")}
+                    className="h-9! min-h-9! w-auto! min-w-0 gap-1! px-2! py-1! text-xs! sm:h-10! sm:gap-1.5! sm:px-2.5! sm:text-sm!"
+                    disabled={
+                      (isBusy && !speechPlayer.isPlaying) ||
+                      (uiState !== "reading" && uiState !== "tts-error") ||
+                      pageProgress.current_index <= 0
+                    }
+                    onClick={() =>
+                      void navigateWithinRange(pageProgress.current_index - 1)
+                    }
+                    variant="secondary"
+                  >
+                    <ChevronLeft
+                      aria-hidden="true"
+                      className="viread-rtl-flip size-4 shrink-0"
+                    />
+                    <span className="hidden sm:inline">
+                      {t("session.previousPage")}
+                    </span>
+                    <span className="sm:hidden">
+                      {t("session.prevPageShort")}
+                    </span>
+                  </Button>
+                  <Button
+                    aria-label={t("session.nextPage")}
+                    className="h-9! min-h-9! w-auto! min-w-0 gap-1! px-2! py-1! text-xs! sm:h-10! sm:gap-1.5! sm:px-2.5! sm:text-sm!"
+                    disabled={
+                      (isBusy && !speechPlayer.isPlaying) ||
+                      (uiState !== "reading" && uiState !== "tts-error") ||
+                      pageProgress.current_index >= pageProgress.total_pages - 1
+                    }
+                    onClick={() =>
+                      void navigateWithinRange(pageProgress.current_index + 1)
+                    }
+                    variant="secondary"
+                  >
+                    <span className="hidden sm:inline">
+                      {t("session.nextPage")}
+                    </span>
+                    <span className="sm:hidden">
+                      {t("session.nextPageShort")}
+                    </span>
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="viread-rtl-flip size-4 shrink-0"
+                    />
+                  </Button>
+                </>
+              ) : null}
               {pageProgress.persisted &&
               pageProgress.pages[pageProgress.current_index]?.status !==
                 "COMPLETED" ? (
@@ -10708,7 +10774,8 @@ function ReadingSessionScreen({
               {pageProgress.current_index === pageProgress.total_pages - 1 ? (
                 <span
                   data-reading-end-hint="true"
-                  className="hidden shrink-0 rounded-full bg-sky px-2 py-0.5 text-[11px] font-bold text-primary xl:inline-flex"
+                  className="hidden min-w-0 max-w-full truncate rounded-full bg-sky px-2 py-0.5 text-[11px] font-bold text-primary xl:block"
+                  title={t("session.lastPageHint")}
                   role="status"
                 >
                   {t("session.lastPageHint")}
@@ -10851,7 +10918,9 @@ function ReadingSessionScreen({
               ) : null}
             </div>
           ) : null}
-          <VoiceEngineBadge className="shrink-0" compact />
+          {readingMode !== "FOCUS" ? (
+            <VoiceEngineBadge className="shrink-0" compact />
+          ) : null}
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -10995,31 +11064,21 @@ function ReadingSessionScreen({
           ) : null}
         </div>
       ) : null}
-      {isWasmDownloading ? (
-        <AiProgressBar
-          active
-          detail={voicePreloadState.wasmDownloadFile ?? undefined}
-          label={
-            wasmModelProgress.stageLabel ??
-            tCommon("aiProgress.downloadingSpeechModel")
-          }
-          percent={wasmModelProgress.percent}
-          size="compact"
-          testId="reading-wasm-model-progress"
-        />
-      ) : null}
       {isReadingAiWait ? (
-        <AiProgressBar
-          active
+        <ReadingWaitStatus
           label={
-            readingAiProgress.stageLabel ??
-            (isTtsSynthesizing
-              ? tCommon("aiProgress.synthesizingVoice")
-              : tCommon("aiProgress.transcribing"))
+            isSavingReports
+              ? t("session.finishing")
+              : isTtsSynthesizing
+                ? t("pageViewer.samplePreparing")
+                : t("pageViewer.waitReading")
           }
-          percent={readingAiProgress.percent}
-          size="compact"
           testId="reading-ai-busy-progress"
+        />
+      ) : isWasmDownloading ? (
+        <ReadingWaitStatus
+          label={t("pageViewer.voicePreparing")}
+          testId="reading-wasm-model-progress"
         />
       ) : null}
     </div>
@@ -11042,7 +11101,7 @@ function ReadingSessionScreen({
           audioLevel={speechRecorder.audioLevel}
           book={book}
           child={child}
-          onChoosePage={() => void openPagePicker()}
+          onChoosePage={singlePage ? undefined : () => void openPagePicker()}
           bookTitle={book.title}
           previewSnapshot={previewSnapshot}
           controlsDisabled={controlsDisabled}
@@ -11070,7 +11129,7 @@ function ReadingSessionScreen({
               : correctWordIds
           }
           countdown={countdown}
-          currentWordId={previewSnapshot?.currentWordId ?? currentWordId}
+          currentWordId={displayWordId}
           currentWordText={currentWordText}
           exitHref={detailHref}
           onExit={() => setConfirmFinish(true)}
@@ -11400,6 +11459,29 @@ function ReadingSessionScreen({
                   <BookOpen aria-hidden="true" className="size-4 shrink-0" />
                   {t("pageViewer.readingModeText")}
                 </button>
+                {page.words.length > 0 ? (
+                  <button
+                    aria-selected={activeMobileReadingMode === "FOCUS"}
+                    className={cn(
+                      "flex min-h-11 items-center gap-2 rounded-control border px-3.5 py-2 text-sm font-bold focus-visible:outline-3 focus-visible:outline-primary",
+                      activeMobileReadingMode === "FOCUS"
+                        ? "border-primary bg-primary text-white shadow-xs"
+                        : "border-border bg-white text-ink hover:bg-canvas",
+                    )}
+                    onClick={() => {
+                      setReadingMode("FOCUS");
+                      setPageOptionsOpen(false);
+                    }}
+                    role="tab"
+                    type="button"
+                  >
+                    <TextSelect
+                      aria-hidden="true"
+                      className="size-4 shrink-0"
+                    />
+                    {t("pageViewer.readingModeFocus")}
+                  </button>
+                ) : null}
                 {page.image_url ? (
                   <button
                     aria-selected={activeMobileReadingMode === "ORIGINAL"}
@@ -11523,7 +11605,7 @@ function ReadingSessionScreen({
             ) : null}
 
             <div className="space-y-2">
-              {!retryMode ? (
+              {!retryMode && !singlePage ? (
                 <Button
                   disabled={
                     isBusy ||

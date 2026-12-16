@@ -365,6 +365,8 @@
       "legendAria": "色分けの凡例",
       "wordBreakdownTitle": "ページ上の単語分類（項目をタップして詳細を表示）",
       "noWordsInCategory": "このカテゴリに単語はありません。",
+      "regionalPair": "本の表記は「{book}」、アプリの聞き取りは「{heard}」です。",
+      "regionalNote": "ご家庭で選んだ発音設定では、両者が似て聞こえることがあります。アプリの聞き間違いの可能性もあります。初回の読みの得点は変わりません。",
       "recordedSpeechLabel": "録音された音声",
       "notRecorded": "未記録",
       "otherComparisonsTitle": "このページのその他の比較試行 ({count})",

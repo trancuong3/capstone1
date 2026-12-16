@@ -1,0 +1,471 @@
+{
+  "protocol": "speech-controls-1.1",
+  "n_unique_inputs": 47,
+  "n_runs": 141,
+  "input_hz": 16000,
+  "variants": {
+    "base": "full",
+    "wiener": "full",
+    "dpdfnet2": "mix25"
+  },
+  "detector": "Same onset and 90 ms activity probe on original input for every condition. No decode gating.",
+  "evaluation": "Each clip decoded once as final, no reference prompt or voicedDurationMs override.",
+  "counts": {
+    "base": {
+      "silence": {
+        "clips": 1,
+        "onset_original": 0,
+        "active90_original": 0,
+        "nonempty": 0,
+        "onset_and_nonempty": 0,
+        "active90_and_nonempty": 0,
+        "output_tokens": 0
+      },
+      "hum": {
+        "clips": 4,
+        "onset_original": 0,
+        "active90_original": 0,
+        "nonempty": 4,
+        "onset_and_nonempty": 0,
+        "active90_and_nonempty": 0,
+        "output_tokens": 4
+      },
+      "no_target": {
+        "clips": 20,
+        "onset_original": 19,
+        "active90_original": 18,
+        "nonempty": 17,
+        "onset_and_nonempty": 16,
+        "active90_and_nonempty": 15,
+        "output_tokens": 18
+      },
+      "room_PCAFETER": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 1,
+        "onset_and_nonempty": 1,
+        "active90_and_nonempty": 1,
+        "output_tokens": 1
+      },
+      "room_DKITCHEN": {
+        "clips": 4,
+        "onset_original": 3,
+        "active90_original": 2,
+        "nonempty": 4,
+        "onset_and_nonempty": 3,
+        "active90_and_nonempty": 2,
+        "output_tokens": 4
+      },
+      "room_OHALLWAY": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 4
+      },
+      "room_STRAFFIC": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 5
+      },
+      "room_NRIVER": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 4
+      },
+      "short": {
+        "clips": 16,
+        "onset_original": 16,
+        "active90_original": 16,
+        "nonempty": 16,
+        "onset_and_nonempty": 16,
+        "active90_and_nonempty": 16,
+        "output_tokens": 16,
+        "reference_tokens": 16,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 16
+      },
+      "short_clean": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 4,
+        "reference_tokens": 4,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 4
+      },
+      "tone_sac": {
+        "clips": 8,
+        "onset_original": 8,
+        "active90_original": 8,
+        "nonempty": 8,
+        "onset_and_nonempty": 8,
+        "active90_and_nonempty": 8,
+        "output_tokens": 8,
+        "reference_tokens": 8,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 8
+      },
+      "short_mixed": {
+        "clips": 12,
+        "onset_original": 12,
+        "active90_original": 12,
+        "nonempty": 12,
+        "onset_and_nonempty": 12,
+        "active90_and_nonempty": 12,
+        "output_tokens": 12,
+        "reference_tokens": 12,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 12
+      },
+      "tone_nang": {
+        "clips": 8,
+        "onset_original": 8,
+        "active90_original": 8,
+        "nonempty": 8,
+        "onset_and_nonempty": 8,
+        "active90_and_nonempty": 8,
+        "output_tokens": 8,
+        "reference_tokens": 8,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 8
+      },
+      "sentence": {
+        "clips": 6,
+        "onset_original": 6,
+        "active90_original": 6,
+        "nonempty": 6,
+        "onset_and_nonempty": 6,
+        "active90_and_nonempty": 6,
+        "output_tokens": 102,
+        "reference_tokens": 102,
+        "errors": 2,
+        "tone_only": 2,
+        "exact": 4
+      }
+    },
+    "wiener": {
+      "silence": {
+        "clips": 1,
+        "onset_original": 0,
+        "active90_original": 0,
+        "nonempty": 0,
+        "onset_and_nonempty": 0,
+        "active90_and_nonempty": 0,
+        "output_tokens": 0
+      },
+      "hum": {
+        "clips": 4,
+        "onset_original": 0,
+        "active90_original": 0,
+        "nonempty": 4,
+        "onset_and_nonempty": 0,
+        "active90_and_nonempty": 0,
+        "output_tokens": 4
+      },
+      "no_target": {
+        "clips": 20,
+        "onset_original": 19,
+        "active90_original": 18,
+        "nonempty": 17,
+        "onset_and_nonempty": 16,
+        "active90_and_nonempty": 15,
+        "output_tokens": 19
+      },
+      "room_PCAFETER": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 1,
+        "onset_and_nonempty": 1,
+        "active90_and_nonempty": 1,
+        "output_tokens": 2
+      },
+      "room_DKITCHEN": {
+        "clips": 4,
+        "onset_original": 3,
+        "active90_original": 2,
+        "nonempty": 4,
+        "onset_and_nonempty": 3,
+        "active90_and_nonempty": 2,
+        "output_tokens": 4
+      },
+      "room_OHALLWAY": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 4
+      },
+      "room_STRAFFIC": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 5
+      },
+      "room_NRIVER": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 4
+      },
+      "short": {
+        "clips": 16,
+        "onset_original": 16,
+        "active90_original": 16,
+        "nonempty": 16,
+        "onset_and_nonempty": 16,
+        "active90_and_nonempty": 16,
+        "output_tokens": 16,
+        "reference_tokens": 16,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 16
+      },
+      "short_clean": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 4,
+        "reference_tokens": 4,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 4
+      },
+      "tone_sac": {
+        "clips": 8,
+        "onset_original": 8,
+        "active90_original": 8,
+        "nonempty": 8,
+        "onset_and_nonempty": 8,
+        "active90_and_nonempty": 8,
+        "output_tokens": 8,
+        "reference_tokens": 8,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 8
+      },
+      "short_mixed": {
+        "clips": 12,
+        "onset_original": 12,
+        "active90_original": 12,
+        "nonempty": 12,
+        "onset_and_nonempty": 12,
+        "active90_and_nonempty": 12,
+        "output_tokens": 12,
+        "reference_tokens": 12,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 12
+      },
+      "tone_nang": {
+        "clips": 8,
+        "onset_original": 8,
+        "active90_original": 8,
+        "nonempty": 8,
+        "onset_and_nonempty": 8,
+        "active90_and_nonempty": 8,
+        "output_tokens": 8,
+        "reference_tokens": 8,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 8
+      },
+      "sentence": {
+        "clips": 6,
+        "onset_original": 6,
+        "active90_original": 6,
+        "nonempty": 6,
+        "onset_and_nonempty": 6,
+        "active90_and_nonempty": 6,
+        "output_tokens": 102,
+        "reference_tokens": 102,
+        "errors": 2,
+        "tone_only": 2,
+        "exact": 4
+      }
+    },
+    "dpdfnet2": {
+      "silence": {
+        "clips": 1,
+        "onset_original": 0,
+        "active90_original": 0,
+        "nonempty": 0,
+        "onset_and_nonempty": 0,
+        "active90_and_nonempty": 0,
+        "output_tokens": 0
+      },
+      "hum": {
+        "clips": 4,
+        "onset_original": 0,
+        "active90_original": 0,
+        "nonempty": 4,
+        "onset_and_nonempty": 0,
+        "active90_and_nonempty": 0,
+        "output_tokens": 4
+      },
+      "no_target": {
+        "clips": 20,
+        "onset_original": 19,
+        "active90_original": 18,
+        "nonempty": 17,
+        "onset_and_nonempty": 16,
+        "active90_and_nonempty": 15,
+        "output_tokens": 18
+      },
+      "room_PCAFETER": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 1,
+        "onset_and_nonempty": 1,
+        "active90_and_nonempty": 1,
+        "output_tokens": 1
+      },
+      "room_DKITCHEN": {
+        "clips": 4,
+        "onset_original": 3,
+        "active90_original": 2,
+        "nonempty": 4,
+        "onset_and_nonempty": 3,
+        "active90_and_nonempty": 2,
+        "output_tokens": 4
+      },
+      "room_OHALLWAY": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 4
+      },
+      "room_STRAFFIC": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 5
+      },
+      "room_NRIVER": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 4
+      },
+      "short": {
+        "clips": 16,
+        "onset_original": 16,
+        "active90_original": 16,
+        "nonempty": 16,
+        "onset_and_nonempty": 16,
+        "active90_and_nonempty": 16,
+        "output_tokens": 16,
+        "reference_tokens": 16,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 16
+      },
+      "short_clean": {
+        "clips": 4,
+        "onset_original": 4,
+        "active90_original": 4,
+        "nonempty": 4,
+        "onset_and_nonempty": 4,
+        "active90_and_nonempty": 4,
+        "output_tokens": 4,
+        "reference_tokens": 4,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 4
+      },
+      "tone_sac": {
+        "clips": 8,
+        "onset_original": 8,
+        "active90_original": 8,
+        "nonempty": 8,
+        "onset_and_nonempty": 8,
+        "active90_and_nonempty": 8,
+        "output_tokens": 8,
+        "reference_tokens": 8,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 8
+      },
+      "short_mixed": {
+        "clips": 12,
+        "onset_original": 12,
+        "active90_original": 12,
+        "nonempty": 12,
+        "onset_and_nonempty": 12,
+        "active90_and_nonempty": 12,
+        "output_tokens": 12,
+        "reference_tokens": 12,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 12
+      },
+      "tone_nang": {
+        "clips": 8,
+        "onset_original": 8,
+        "active90_original": 8,
+        "nonempty": 8,
+        "onset_and_nonempty": 8,
+        "active90_and_nonempty": 8,
+        "output_tokens": 8,
+        "reference_tokens": 8,
+        "errors": 0,
+        "tone_only": 0,
+        "exact": 8
+      },
+      "sentence": {
+        "clips": 6,
+        "onset_original": 6,
+        "active90_original": 6,
+        "nonempty": 6,
+        "onset_and_nonempty": 6,
+        "active90_and_nonempty": 6,
+        "output_tokens": 102,
+        "reference_tokens": 102,
+        "errors": 2,
+        "tone_only": 2,
+        "exact": 4
+      }
+    }
+  }
+}

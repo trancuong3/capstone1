@@ -664,8 +664,15 @@ class AssistantPanelErrorBoundary extends Component<
 }
 
 export function ViReadAssistantWidget() {
+  const pathname = usePathname() ?? "/";
+  if (process.env.NODE_ENV === "development" && pathname === "/reading-lab") {
+    return null;
+  }
+  return <AssistantForRoute pathname={pathname} />;
+}
+
+function AssistantForRoute({ pathname }: { pathname: string }) {
   const { t } = useI18n(); // lấy ngôn ngữ hiện tại
-  const pathname = usePathname() ?? "/"; // lấy dường dẫn hiện tại
 
   const storedVisibility = useSyncExternalStore<"hidden" | "minimized">(
     subscribePrefsStore, // theo dõi trạng thái chat bot

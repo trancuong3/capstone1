@@ -98,9 +98,83 @@ async function tick(ms: number) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("AI tutor question flow", () => {
+  it("lets a reader keep every explanation without submitting or skipping twice", async () => {
+    const {
+      getQuestion,
+      submitAnswer,
+      skipQuestion,
+      skipRemaining,
+      onComplete,
+    } = setup([view(1, 2, "Câu đầu?"), view(2, 2, "Câu cuối?")]);
+    const pace = await screen.findByRole("checkbox", { name: "Tự chuyển câu" });
+    expect(pace).toBeChecked();
+    fireEvent.click(pace);
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: /Sai/ }));
+    await tick(30_000);
+    expect(screen.getByText("Câu đầu?")).toBeVisible();
+    expect(screen.getByText(/Đáp án đúng là/)).toBeVisible();
+    expect(getQuestion).toHaveBeenCalledOnce();
+    const next = screen.getByRole("button", { name: "Câu tiếp theo" });
+    fireEvent.click(next);
+    fireEvent.click(next);
+    await tick(0);
+    expect(screen.getByText("Câu cuối?")).toBeVisible();
+    expect(
+      screen.getByRole("checkbox", { name: "Tự chuyển câu" }),
+    ).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /Đúng/ }));
+    await tick(0);
+    act(() => window.dispatchEvent(new Event("pagehide")));
+    await tick(8_000);
+    act(() => window.dispatchEvent(new Event("pageshow")));
+    await tick(30_000);
+    expect(onComplete).not.toHaveBeenCalled();
+    const done = screen.getByRole("button", { name: "Hoàn thành" });
+    fireEvent.click(done);
+    fireEvent.click(done);
+    await tick(15_000);
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(submitAnswer).toHaveBeenCalledTimes(2);
+    expect(getQuestion).toHaveBeenCalledTimes(2);
+    expect(skipQuestion).not.toHaveBeenCalled();
+    expect(skipRemaining).not.toHaveBeenCalled();
+  });
+
+  it("can stop an active reveal and grants a fresh interval when auto advance is restored", async () => {
+    const { onComplete, submitAnswer } = setup([view(1, 1, "Câu hỏi?")]);
+    const pace = await screen.findByRole("checkbox", { name: "Tự chuyển câu" });
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: /Đúng/ }));
+    await tick(1_900);
+    fireEvent.click(pace);
+    await tick(30_000);
+    expect(onComplete).not.toHaveBeenCalled();
+    fireEvent.click(pace);
+    await tick(1_999);
+    expect(onComplete).not.toHaveBeenCalled();
+    await tick(1);
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(submitAnswer).toHaveBeenCalledOnce();
+  });
+
+  it("allows a quick reader to go on without waiting and cancels the old timer", async () => {
+    const { onComplete, submitAnswer } = setup([view(1, 1, "Câu hỏi?")]);
+    const right = await screen.findByRole("button", { name: /Đúng/ });
+    vi.useFakeTimers();
+    fireEvent.click(right);
+    await tick(0);
+    fireEvent.click(screen.getByRole("button", { name: "Hoàn thành" }));
+    expect(onComplete).toHaveBeenCalledOnce();
+    await tick(8_000);
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(submitAnswer).toHaveBeenCalledOnce();
+  });
+
   it.each(["Sai", "Đúng"])(
     "locks %s in yellow, reveals the answer and auto-advances exactly once",
     async (answer) => {
@@ -116,7 +190,6 @@ describe("AI tutor question flow", () => {
       expect(chosen).toHaveAttribute("data-choice-state", "default");
       vi.useFakeTimers();
       fireEvent.click(chosen);
-      await tick(1_999);
       expect(chosen).toHaveAttribute("data-choice-state", "checking");
       expect(chosen).toHaveClass("bg-warning-surface");
       expect(
@@ -130,7 +203,8 @@ describe("AI tutor question flow", () => {
       expect(
         screen.getByRole("button", { name: "Bỏ qua câu này" }),
       ).toBeDisabled();
-      await tick(1);
+      // Resolve the service promise without advancing a single timer.
+      await tick(0);
       expect(correct).toHaveAttribute("data-choice-state", "correct");
       expect(correct).toHaveClass("bg-success-surface");
       expect(wrong).toHaveAttribute(
@@ -164,7 +238,7 @@ describe("AI tutor question flow", () => {
       expect(getQuestion).toHaveBeenCalledTimes(2);
       expect(onComplete).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole("button", { name: /Sai/ }));
-      await tick(2_000);
+      await tick(0);
       expect(screen.getByRole("button", { name: /Đúng/ })).toHaveAttribute(
         "data-choice-state",
         "correct",
@@ -238,7 +312,7 @@ describe("AI tutor question flow", () => {
     });
     expect(right).toBeEnabled();
     fireEvent.click(right);
-    await tick(2_000);
+    await tick(0);
     expect(wrong).toHaveAttribute("data-choice-state", "wrong");
     expect(right).toHaveAttribute("data-choice-state", "correct");
     expect(right).toBeDisabled();
@@ -332,12 +406,46 @@ describe("AI tutor question flow", () => {
     expect(onComplete).toHaveBeenCalledOnce();
   });
 
+  it("gives the child the whole reveal after returning, even when grading finished in a hidden tab", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const { getQuestion, submitAnswer, onComplete } = setup([
+      view(1, 2, "Câu đầu?"),
+      view(2, 2, "Câu tiếp?"),
+    ]);
+    const wrong = await screen.findByRole("button", { name: /Sai/ });
+    vi.useFakeTimers();
+    fireEvent.click(wrong);
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    await tick(8_000);
+    expect(wrong).toHaveAttribute("data-choice-state", "wrong");
+    expect(getQuestion).toHaveBeenCalledOnce();
+
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await tick(1_900);
+    // A second interruption must also stop the old clock, even if the
+    // browser still reports a visible document when it sends pagehide.
+    fireEvent(window, new Event("pagehide"));
+    await tick(8_000);
+    expect(getQuestion).toHaveBeenCalledOnce();
+    fireEvent(window, new Event("pageshow"));
+    await tick(1_999);
+    expect(wrong).toHaveAttribute("data-choice-state", "wrong");
+    expect(getQuestion).toHaveBeenCalledOnce();
+    await tick(1);
+    expect(screen.getByText("Câu tiếp?")).toBeInTheDocument();
+    expect(getQuestion).toHaveBeenCalledTimes(2);
+    expect(submitAnswer).toHaveBeenCalledOnce();
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
   it("cancels pending auto-advance if the child leaves during the reveal", async () => {
     const { onComplete, unmount } = setup([view(1, 1, "Câu hỏi?")]);
     const right = await screen.findByRole("button", { name: /Đúng/ });
     vi.useFakeTimers();
     fireEvent.click(right);
-    await tick(2_000);
+    await tick(0);
     expect(right).toHaveAttribute("data-choice-state", "correct");
     unmount();
     await tick(10_000);

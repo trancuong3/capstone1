@@ -1,0 +1,70 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const read = vi.hoisted(() => vi.fn());
+vi.mock("node:fs/promises", () => ({ readFile: read }));
+import { GET } from "@/app/reading-lab-assets/[...asset]/route";
+
+function get(asset: string[], host = "localhost:3000") {
+  return GET(
+    new Request("http://localhost/reading-lab-assets", { headers: { host } }),
+    {
+      params: Promise.resolve({ asset }),
+    },
+  );
+}
+
+describe("private local demo files", () => {
+  beforeEach(() => {
+    vi.stubEnv("NODE_ENV", "development");
+    read.mockReset().mockResolvedValue(Buffer.from([1, 2, 3]));
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+  it("never serves models on the deployed site", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect((await get(["noise", "encoder.int8.onnx"])).status).toBe(404);
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("rejects a remote host or any non-whitelisted file", async () => {
+    for (const host of [
+      "school.test",
+      "127.0.0.1.example.org",
+      "localhost.example.org",
+      "localhost:3106.bad",
+    ]) {
+      expect((await get(["noise", "dpdfnet2.onnx"], host)).status).toBe(404);
+    }
+    for (const name of [
+      ["..", "secret"],
+      ["noise", "..", "tokens.txt"],
+      ["noise/tokens.txt"],
+      ["noise\\tokens.txt"],
+      [".env"],
+      ["noise", "extra.onnx"],
+    ]) {
+      expect((await get(name)).status).toBe(404);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+  it("allows only known files with their correct type and no shared cache", async () => {
+    for (const [file, type] of [
+      ["noise/gtcrn.wasm", "application/wasm"],
+      ["vision_bundle.mjs", "text/javascript"],
+      ["noise/dpdfnet2.onnx", "application/octet-stream"],
+    ]) {
+      const result = await get(file.split("/"), "127.0.0.1:3106");
+      expect(result.status).toBe(200);
+      expect(result.headers.get("content-type")).toContain(type);
+      expect(result.headers.get("cache-control")).toContain("no-store");
+      expect(result.headers.get("cross-origin-resource-policy")).toBe(
+        "same-origin",
+      );
+    }
+    read.mockRejectedValueOnce(new Error("sensitive path"));
+    const missing = await get(["noise", "tokens.txt"], "[::1]:3000");
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toBe("");
+  });
+});

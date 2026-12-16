@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { ServiceError } from "@/lib/api/service-error";
 import * as wasm from "@/lib/reading/browser-wasm-tts";
+import * as voice from "@/lib/reading/voice-preloader";
+import { setSpeechPreferences } from "@/lib/reading/speech-preferences";
 import {
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
@@ -168,6 +170,67 @@ afterEach(() => {
 });
 
 describe("useSpeechPlayer", () => {
+  it("defers every automatic warmup while keeping explicit playback available", async () => {
+    vi.stubGlobal("Worker", class {});
+    const warm = vi.spyOn(voice, "warmWasmTtsIfNeeded").mockResolvedValue(true);
+    const { result } = renderHook(() => useSpeechPlayer({ autoWarmup: false }));
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      setSpeechPreferences({ speed: 0.85 });
+      setVoicePolicyPreferences({ region: "south" });
+      await vi.dynamicImportSettled();
+    });
+    expect(warm).not.toHaveBeenCalled();
+    expect(speechServiceMock.synthesize).not.toHaveBeenCalled();
+    let playing!: Promise<void>;
+    act(() => {
+      playing = result.current.play("Con đọc nhé.");
+    });
+    await waitFor(() => expect(FakeAudio.instances).toHaveLength(1));
+    await act(async () => {
+      FakeAudio.instances[0].finish();
+      await playing;
+    });
+    expect(speechServiceMock.synthesize).toHaveBeenCalledOnce();
+  });
+
+  it("keeps warmup for spoken activities and retires stale preference and online callbacks", async () => {
+    vi.stubGlobal("Worker", class {});
+    const warm = vi.spyOn(voice, "warmWasmTtsIfNeeded").mockResolvedValue(true);
+    const { rerender, unmount } = renderHook(
+      (autoWarmup: boolean | undefined) => useSpeechPlayer({ autoWarmup }),
+      { initialProps: undefined as boolean | undefined },
+    );
+    await vi.dynamicImportSettled();
+    expect(warm).toHaveBeenCalledOnce();
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await vi.dynamicImportSettled();
+    });
+    expect(warm).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      setSpeechPreferences({ speed: 0.9 });
+      await vi.dynamicImportSettled();
+    });
+    expect(warm).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      setVoicePolicyPreferences({ region: "south" });
+      await vi.dynamicImportSettled();
+    });
+    expect(warm).toHaveBeenCalledTimes(4);
+    warm.mockClear();
+    // A change of mode before the lazy import resolves must retire that warmup.
+    window.dispatchEvent(new Event("online"));
+    rerender(false);
+    window.dispatchEvent(new Event("online"));
+    await vi.dynamicImportSettled();
+    expect(warm).not.toHaveBeenCalled();
+    unmount();
+    window.dispatchEvent(new Event("online"));
+    await vi.dynamicImportSettled();
+    expect(warm).not.toHaveBeenCalled();
+  });
+
   it("waits for playback to end and releases the temporary audio URL", async () => {
     const { result } = renderHook(() => useSpeechPlayer());
     let resolved = false;

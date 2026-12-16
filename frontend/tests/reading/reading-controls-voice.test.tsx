@@ -22,6 +22,7 @@ describe("voice settings in the reading controls", () => {
     render(
       <ReadingControls
         {...handlers}
+        onChoosePage={vi.fn()}
         voiceSettings={
           <ReadingVoiceSettings onPreview={vi.fn()} onStopPreview={vi.fn()} />
         }
@@ -42,7 +43,7 @@ describe("voice settings in the reading controls", () => {
   });
 
   it("keeps the original five-button layout without voice settings", () => {
-    render(<ReadingControls {...handlers} />);
+    render(<ReadingControls {...handlers} onChoosePage={vi.fn()} />);
     const nav = screen.getByRole("navigation", {
       name: "Điều khiển buổi đọc",
     });
@@ -52,6 +53,14 @@ describe("voice settings in the reading controls", () => {
 });
 
 describe("retryMode hides the Chọn trang button", () => {
+  it("uses the space for reading when there is no other page to choose", () => {
+    render(<ReadingControls {...handlers} />);
+    const nav = screen.getByRole("navigation", { name: "Điều khiển buổi đọc" });
+    expect(within(nav).queryByText("Chọn trang")).not.toBeInTheDocument();
+    expect(within(nav).getAllByRole("button")).toHaveLength(4);
+    expect(nav.className).toContain("grid-cols-4");
+  });
+
   it("hides Chọn trang in retryMode", () => {
     render(
       <ReadingControls {...handlers} retryMode={true} onChoosePage={vi.fn()} />,

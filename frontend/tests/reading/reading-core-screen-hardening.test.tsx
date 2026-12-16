@@ -414,6 +414,68 @@ describe("ReadingScreen fencing, EchoGuard onsetAt, audioQuality, self-correctio
     );
   });
 
+  it.each([
+    ["CLIPPING", "Bạn", 0.99],
+    ["AUDIO_TOO_SHORT", "Bạn nhỏ", 0.99],
+    ["LOW_VOLUME", "Bạn", 0],
+    ["LOW_VOLUME", "Bạn", 0.32],
+    ["LOW_VOLUME", "nhỏ Bạn", 0.99],
+    ["LOW_VOLUME", "Bạn Bạn", 0.99],
+  ] as const)(
+    "withholds %s evidence for %s at confidence %s even when the words appear in the passage",
+    async (status, transcript, confidence) => {
+      const page = makePage(["Bạn", "nhỏ", "vui."], 14);
+      const rec = await renderAndStart(page);
+      const target = screen.getByRole("button", { name: "Bạn" });
+      act(() =>
+        rec.sayWithMeta(
+          transcript,
+          {
+            segmentId: "ambiguous-1",
+            sessionId: TEST_SESSION_ID,
+            pageId: page.page_id,
+            audioQuality: {
+              status,
+              rms: 0.001,
+              peak: 0.01,
+              speechDurationMs: status === "AUDIO_TOO_SHORT" ? 40 : 240,
+            },
+          },
+          confidence,
+        ),
+      );
+      expect(target).not.toHaveClass("bg-success-surface");
+      expect(target).not.toHaveClass("bg-red-200");
+      expect(screen.getByText(/chưa nghe rõ tiếng vừa rồi/i)).toBeVisible();
+      act(() => rec.sayWithMeta("Bạn", { segmentId: "clear-2" }));
+      expect(target).toHaveClass("bg-success-surface");
+    },
+  );
+
+  it("retains a quiet, ordered match at the cursor with real reported confidence", async () => {
+    const page = makePage(["Bạn", "nhỏ", "vui."], 14);
+    const rec = await renderAndStart(page);
+    act(() =>
+      rec.sayWithMeta(
+        "bạn nhỏ",
+        {
+          segmentId: "soft-1",
+          audioQuality: {
+            status: "LOW_VOLUME",
+            rms: 0.001,
+            peak: 0.008,
+            speechDurationMs: 650,
+          },
+        },
+        0.84,
+      ),
+    );
+    for (const name of ["Bạn", "nhỏ"])
+      expect(screen.getByRole("button", { name })).toHaveClass(
+        "bg-success-surface",
+      );
+  });
+
   it("never stops mic or interrupts on quick self-correction ('bàn… bạn') and adapts praise to Thầy", async () => {
     lockSessionVoice(TEST_SESSION_ID, {
       voiceId: "local_north_thien_minh",

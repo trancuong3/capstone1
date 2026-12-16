@@ -62,7 +62,12 @@ export interface SpeechPlayer {
   stop(): void;
 }
 
-export function useSpeechPlayer(): SpeechPlayer {
+export function useSpeechPlayer({
+  autoWarmup = true,
+}: {
+  /** Browsing and quiet reading defer device downloads until a voice action. */
+  readonly autoWarmup?: boolean;
+} = {}): SpeechPlayer {
   const mounted = useRef(false);
   const player = useMemo(
     () =>
@@ -140,11 +145,25 @@ export function useSpeechPlayer(): SpeechPlayer {
   );
   useEffect(() => {
     mounted.current = true;
+    // Changing the warmup policy must not interrupt an explicit playback.
+    const onAndroidBackground = () => player.stop();
+    document.addEventListener("viread:android-background", onAndroidBackground);
+    return () => {
+      mounted.current = false;
+      document.removeEventListener(
+        "viread:android-background",
+        onAndroidBackground,
+      );
+      player.dispose();
+    };
+  }, [player]);
+  useEffect(() => {
+    let active = true;
     const warmDeviceVoice = () => {
-      if (typeof Worker !== "function") return;
+      if (!autoWarmup || typeof Worker !== "function") return;
       void import("@/lib/reading/voice-preloader")
         .then(({ warmWasmTtsIfNeeded }) => {
-          if (mounted.current) return warmWasmTtsIfNeeded();
+          if (active && mounted.current) return warmWasmTtsIfNeeded();
         })
         .catch(() => undefined);
     };
@@ -155,25 +174,14 @@ export function useSpeechPlayer(): SpeechPlayer {
     warmDeviceVoice();
     const unsubSpeech = subscribeSpeechPreferences(onPreferencesChange);
     const unsubPolicy = subscribeVoicePolicyPreferences(onPreferencesChange);
-    // Khi ứng dụng Android xuống nền, dừng giọng mẫu để âm
-    // thanh cũ không tiếp tục phát sau khi đổi màn hình.
-    const onAndroidBackground = () => {
-      player.stop();
-    };
-    document.addEventListener("viread:android-background", onAndroidBackground);
-    window.addEventListener("online", warmDeviceVoice);
+    if (autoWarmup) window.addEventListener("online", warmDeviceVoice);
     return () => {
-      mounted.current = false;
-      document.removeEventListener(
-        "viread:android-background",
-        onAndroidBackground,
-      );
+      active = false;
       window.removeEventListener("online", warmDeviceVoice);
       unsubSpeech();
       unsubPolicy();
-      player.dispose();
     };
-  }, [player]);
+  }, [autoWarmup, player]);
   return useMemo(
     () => ({
       ...actions,
