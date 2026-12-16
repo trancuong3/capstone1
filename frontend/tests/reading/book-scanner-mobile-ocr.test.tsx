@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
@@ -51,6 +52,59 @@ vi.mock("@/lib/supabase/config", () => ({
 const BOOK_ID = "60ffdba4-1790-482a-963a-a7351e5ea58a";
 const PAGE_ID = "77777777-7777-4777-8777-777777777777";
 const REV_ID = "88888888-8888-4888-8888-888888888888";
+
+function jpegPage(orientation: number) {
+  const header = new Uint8Array(buildJpegWithExifOrientation(orientation));
+  return new File(
+    [
+      header.slice(0, -2),
+      Uint8Array.from([
+        255, 192, 0, 11, 8, 1, 64, 1, 224, 1, 1, 17, 0, 255, 218, 0, 8, 1, 1, 0,
+        0, 63, 0, 0, 60, 130, 255, 217,
+      ]),
+    ],
+    "page.jpg",
+    { type: "image/jpeg" },
+  );
+}
+
+function stubCanvas() {
+  const transform = vi.fn();
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    save: vi.fn(),
+    restore: vi.fn(),
+    fillRect: vi.fn(),
+    transform,
+    drawImage,
+  } as unknown as CanvasRenderingContext2D);
+  const encode = vi
+    .spyOn(HTMLCanvasElement.prototype, "toBlob")
+    .mockImplementation((callback) =>
+      callback(new Blob(["rendered"], { type: "image/jpeg" })),
+    );
+  return { encode, transform, drawImage };
+}
+
+function cameraFixture() {
+  const track = {
+    readyState: "live",
+    stop: vi.fn(),
+    addEventListener: vi.fn(),
+  };
+  const stream = {
+    getVideoTracks: () => [track],
+    getTracks: () => [track],
+  } as unknown as MediaStream;
+  const getUserMedia = vi.fn(async () => stream);
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia },
+  });
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(4);
+  return { track, stream, getUserMedia };
+}
 
 function buildJpegWithExifOrientation(orientation: number): ArrayBuffer {
   // Minimal valid JPEG SOI + APP1 Exif (little-endian II) + Orientation tag 0x0112 + EOI
@@ -142,6 +196,375 @@ afterEach(() => {
 });
 
 describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
+  it.each(["decode", "context", "encode"] as const)(
+    "does not return a tagged or rotated JPEG on %s failure",
+    async (stage) => {
+      const { encode } = stubCanvas();
+      const close = vi.fn();
+      vi.stubGlobal(
+        "createImageBitmap",
+        vi.fn(async () => {
+          if (stage === "decode") throw new Error("cannot decode");
+          return { width: 480, height: 320, close };
+        }),
+      );
+      if (stage === "context")
+        vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null);
+      if (stage === "encode") encode.mockImplementation((cb) => cb(null));
+      await expect(preprocessScanImage(jpegPage(6))).rejects.toThrow();
+      const upright = jpegPage(1);
+      const safe = await preprocessScanImage(upright, { maxLongEdge: 200 });
+      expect(safe.file).not.toBe(upright);
+      expect(await safe.file.text()).not.toContain("Exif");
+      expect(safe).toMatchObject({
+        width: 480,
+        height: 320,
+        wasTransformed: true,
+      });
+      expect(close).toHaveBeenCalledTimes(stage === "decode" ? 0 : 2);
+    },
+  );
+
+  it("redraws unreadable JPEG headers using native orientation and never uploads the original on failure", async () => {
+    const input = jpegPage(6);
+    vi.spyOn(input, "slice").mockImplementation(() => {
+      throw new Error("header read unavailable");
+    });
+    const { transform, encode } = stubCanvas();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({
+        width: 320,
+        height: 480,
+        close: vi.fn(),
+      })),
+    );
+    const prepared = await preprocessScanImage(input);
+    expect(prepared.file).not.toBe(input);
+    expect(prepared).toMatchObject({
+      width: 320,
+      height: 480,
+      wasTransformed: true,
+    });
+    expect(transform).not.toHaveBeenCalled();
+    encode.mockImplementation((cb) => cb(null));
+    await expect(preprocessScanImage(input)).rejects.toThrow();
+  });
+
+  it.each(["loaded", "aborted", "failed"] as const)(
+    "uses a temporary local image without createImageBitmap and releases it when %s",
+    async (outcome) => {
+      const { transform, drawImage } = stubCanvas();
+      const controller = new AbortController();
+      const createObjectURL = vi
+        .fn<(input: Blob) => string>()
+        .mockReturnValue("blob:local-test");
+      const revokeObjectURL = vi.fn();
+      vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+      vi.stubGlobal("createImageBitmap", undefined);
+      vi.stubGlobal(
+        "Image",
+        class {
+          width = 480;
+          height = 320;
+          onload: (() => void) | null = null;
+          onerror: (() => void) | null = null;
+          removeAttribute = vi.fn();
+          set src(_value: string) {
+            if (outcome === "aborted") controller.abort();
+            else if (outcome === "failed") this.onerror?.();
+            else this.onload?.();
+          }
+        },
+      );
+      const result = preprocessScanImage(jpegPage(6), {
+        signal: controller.signal,
+      });
+      if (outcome === "loaded") {
+        await expect(result).resolves.toMatchObject({
+          width: 320,
+          height: 480,
+          wasTransformed: true,
+        });
+        expect(transform).toHaveBeenCalledExactlyOnceWith(0, 1, -1, 0, 320, 0);
+        expect(drawImage).toHaveBeenCalledOnce();
+      } else {
+        await expect(result).rejects.toMatchObject({
+          name:
+            outcome === "aborted" ? "AbortError" : "ScanImagePreparationError",
+        });
+        expect(drawImage).not.toHaveBeenCalled();
+      }
+      expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith(
+        "blob:local-test",
+      );
+      expect(await createObjectURL.mock.calls[0][0].text()).not.toContain(
+        "Exif",
+      );
+    },
+  );
+
+  it("releases a late camera grant once after pagehide, even with shared StrictMode effects", async () => {
+    const { getUserMedia, track, stream } = cameraFixture();
+    let grant!: (stream: MediaStream) => void;
+    getUserMedia.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          grant = resolve;
+        }),
+    );
+    const { unmount } = render(
+      <StrictMode>
+        <CameraPreview enableScanner />
+      </StrictMode>,
+    );
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    await act(async () => grant(stream));
+    expect(
+      screen.getByRole("button", { name: /Bật lại camera/i }),
+    ).toBeEnabled();
+    unmount();
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(track.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("still retries an active overconstrained camera once, without audio", async () => {
+    const { getUserMedia, track } = cameraFixture();
+    getUserMedia.mockRejectedValueOnce(
+      new DOMException("unsupported size", "OverconstrainedError"),
+    );
+    const { unmount } = render(<CameraPreview enableScanner />);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Chụp & Quét ngay/i }),
+      ).toBeEnabled(),
+    );
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(getUserMedia).toHaveBeenLastCalledWith({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false,
+    });
+    unmount();
+    expect(track.stop).toHaveBeenCalledOnce();
+  });
+
+  it("stops a pending capture before opening the file picker even if the tab stays visible", async () => {
+    const { track } = cameraFixture();
+    let finish!: BlobCallback;
+    stubCanvas().encode.mockImplementation((cb) => {
+      finish = cb;
+    });
+    const pickImage = vi.fn();
+    const { container } = render(
+      <CameraPreview enableScanner onPickDeviceImage={pickImage} />,
+    );
+    const shutter = screen.getByRole("button", { name: /Chụp & Quét ngay/i });
+    await waitFor(() => expect(shutter).toBeEnabled());
+    const toggle = screen.getByRole("button", { name: /Tự động quét/i });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(shutter);
+    fireEvent.click(screen.getByRole("button", { name: /Chọn ảnh nét/i }));
+    expect(pickImage).toHaveBeenCalledOnce();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(track.stop.mock.invocationCallOrder[0]).toBeLessThan(
+      pickImage.mock.invocationCallOrder[0],
+    );
+    expect(container.querySelector("video")).toBeNull();
+    await act(async () => finish(new Blob(["late"], { type: "image/jpeg" })));
+    expect(
+      apiFetchFixture.mock.calls.some(([url]) =>
+        String(url).includes("/match-page"),
+      ),
+    ).toBe(false);
+    expect(
+      screen.getByRole("button", { name: /Bật lại camera/i }),
+    ).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /Bật lại camera/i }));
+    await waitFor(() => expect(shutter).toBeEnabled());
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it.each(["background", "unmount"] as const)(
+    "does not request a fallback stream if constraints fail after %s",
+    async (reason) => {
+      const { getUserMedia } = cameraFixture();
+      let fail!: (err: Error) => void;
+      getUserMedia.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+      );
+      const onUnavailable = vi.fn();
+      const { unmount } = render(
+        <CameraPreview enableScanner onCameraUnavailable={onUnavailable} />,
+      );
+      if (reason === "unmount") unmount();
+      else
+        act(() => {
+          document.dispatchEvent(new Event("viread:android-background"));
+        });
+      await act(async () =>
+        fail(new DOMException("stale", "OverconstrainedError")),
+      );
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      expect(onUnavailable).not.toHaveBeenCalled();
+    },
+  );
+
+  it("resumes a new live preview after holding a matched frame and going into the background", async () => {
+    const { getUserMedia, track } = cameraFixture();
+    stubCanvas();
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(
+      "data:image/jpeg;base64,AA==",
+    );
+    apiFetchFixture.mockImplementation(async () =>
+      Response.json({
+        framing_valid: true,
+        matched: true,
+        status_code: "MATCHED",
+        message: "Khớp trang",
+        book_id: BOOK_ID,
+        confidence: 0.95,
+        matched_page: ocrSuccessPayload.matched_page,
+        spotlight_lines: [
+          {
+            line_index: 0,
+            word_count: 1,
+            text: "Cánh",
+            points: [
+              [0, 0],
+              [1, 0],
+              [1, 1],
+              [0, 1],
+            ],
+          },
+        ],
+      }),
+    );
+    const { container } = render(<CameraPreview enableScanner />);
+    const shutter = screen.getByRole("button", { name: /Chụp & Quét ngay/i });
+    await waitFor(() => expect(shutter).toBeEnabled());
+    fireEvent.click(screen.getByTestId("toggle-spotlight-hold-btn"));
+    fireEvent.click(shutter);
+    await screen.findByTestId("camera-line-spotlight-overlay");
+    expect(container.querySelector("img")).not.toBeNull();
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    act(() => {
+      document.dispatchEvent(new Event("viread:android-background"));
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Bật lại camera/i }));
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(shutter).toBeEnabled());
+    expect(container.querySelector("video")?.srcObject).toBeTruthy();
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.queryByTestId("camera-line-spotlight-overlay")).toBeNull();
+  });
+
+  it("keeps the compressed image and color profile while dropping pre-scan private metadata", async () => {
+    const decode = vi.fn();
+    vi.stubGlobal("createImageBitmap", decode);
+    const raw = new Uint8Array(buildJpegWithExifOrientation(1));
+    const icc = [255, 226, 0, 5, 35, 36, 37];
+    const image = [
+      255, 194, 0, 11, 8, 3, 0, 4, 0, 1, 1, 17, 0, 255, 218, 0, 8, 1, 1, 0, 0,
+      63, 0, 0, 60, 130, 255, 0, 14, 255, 217,
+    ];
+    const file = new File(
+      [
+        Uint8Array.from([
+          ...raw.subarray(0, -2),
+          ...icc,
+          255,
+          225,
+          0,
+          6,
+          88,
+          77,
+          80,
+          33,
+          255,
+          237,
+          0,
+          6,
+          73,
+          80,
+          84,
+          67,
+          255,
+          254,
+          0,
+          5,
+          65,
+          66,
+          67,
+          ...image,
+        ]),
+      ],
+      "page.jpg",
+      { type: "image/jpeg", lastModified: 100 },
+    );
+    const r = await preprocessScanImage(file);
+    expect(r).toMatchObject({
+      width: 1024,
+      height: 768,
+      wasTransformed: true,
+      exifOrientation: 1,
+    });
+    expect(r.file.lastModified).toBe(100);
+    expect(new Uint8Array(await r.file.arrayBuffer())).toEqual(
+      Uint8Array.from([255, 216, ...icc, ...image]),
+    );
+    expect((await preprocessScanImage(r.file)).file).toBe(r.file);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it("respects big endian EXIF and ignores a malformed IFD that crosses the APP1 boundary", () => {
+    const bytes = buildJpegWithExifOrientation(8);
+    const view = new DataView(bytes);
+    view.setUint16(12, 0x4d4d);
+    view.setUint16(14, 42);
+    view.setUint32(16, 8);
+    view.setUint16(20, 1);
+    view.setUint16(22, 0x112);
+    view.setUint16(24, 3);
+    view.setUint32(26, 1);
+    view.setUint16(30, 8);
+    expect(readJpegExifOrientation(bytes)).toBe(8);
+    view.setUint16(4, 16);
+    expect(readJpegExifOrientation(bytes)).toBe(1);
+    for (let i = 0; i < bytes.byteLength; i++)
+      expect(readJpegExifOrientation(bytes.slice(0, i))).toBe(1);
+  });
+
+  it("never treats a truncated header as a compact scan and cancels an outstanding decode", async () => {
+    const controller = new AbortController();
+    const close = vi.fn();
+    const decode = vi.fn(async () => {
+      controller.abort();
+      return { width: 480, height: 320, close };
+    });
+    vi.stubGlobal("createImageBitmap", decode);
+    const input = new File(
+      [
+        Uint8Array.from([
+          255, 216, 255, 192, 0, 11, 8, 1, 64, 1, 224, 1, 1, 17, 0, 255, 225,
+          255, 255, 69,
+        ]),
+      ],
+      "incomplete.jpg",
+      { type: "image/jpeg" },
+    );
+    await expect(
+      preprocessScanImage(input, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(decode).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("parses JPEG EXIF orientation 1..8 and computes upright OCR-optimal dimensions", () => {
     for (const expected of [1, 3, 6, 8]) {
       const buf = buildJpegWithExifOrientation(expected);
@@ -201,6 +624,8 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
     });
 
     const prepared = await preprocessScanImage(rawCameraPhoto);
+    const source = vi.mocked(createImageBitmap).mock.calls[0][0] as Blob;
+    expect(readJpegExifOrientation(await source.arrayBuffer())).toBe(1);
     expect(prepared.wasTransformed).toBe(true);
     expect(prepared.exifOrientation).toBe(6);
     expect(prepared.width).toBe(1536);
@@ -398,6 +823,26 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
     expect(
       await screen.findByText(/Định dạng ảnh chưa hỗ trợ/i),
     ).toBeInTheDocument();
+
+    // A rotated JPEG that failed preparation must never reach either OCR endpoint.
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn().mockRejectedValue(new Error("decode failed")),
+    );
+    await user.upload(fileInput, jpegPage(6));
+    expect(
+      await screen.findByText(/Chưa nhận diện được trang sách lúc này/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Thử lại với ảnh này/i }),
+    ).toBeNull();
+    expect(
+      apiFetchFixture.mock.calls.some(
+        ([url, init]) =>
+          init?.method === "POST" &&
+          String(url).includes("/reading/scan-page-ocr"),
+      ),
+    ).toBe(false);
 
     // Accept WebP mobile camera photo and complete OCR
     const webpFile = new File(["RIFFwebpdata"], "trang-3.webp", {

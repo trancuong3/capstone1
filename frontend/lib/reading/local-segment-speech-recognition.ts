@@ -25,6 +25,13 @@ import {
   getBrowserWasmSttClient,
 } from "@/lib/reading/browser-wasm-stt";
 import { getVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
+import {
+  detectSpeechActivity,
+  INITIAL_NOISE_FLOOR,
+  SpeechBandMeter16k,
+} from "@/lib/reading/speech-band-meter";
+import { SPEECH_CAPTURE_WORKLET } from "@/lib/reading/speech-capture-worklet";
+import { SpeechPreRoll } from "@/lib/reading/speech-pre-roll";
 import { tokenizeVietnameseText } from "@/lib/reading/vietnamese-text";
 import {
   fetchVoiceEngineHealth,
@@ -121,11 +128,6 @@ export interface LocalSegmentSpeechRecognitionOptions {
 }
 
 const TARGET_SAMPLE_RATE = 16_000;
-const MIN_SPEECH_RMS_ONSET = 0.0028;
-const MIN_SPEECH_RMS_HOLD = 0.0016;
-const INITIAL_NOISE_FLOOR = 0.0018;
-const MAX_NOISE_FLOOR = 0.0055;
-const MIN_NOISE_FLOOR = 0.0009;
 const SILENCE_FLUSH_MS = 300;
 const MIN_SILENCE_FLUSH_MS = 150;
 const MAX_SILENCE_FLUSH_MS = 2_000;
@@ -782,7 +784,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private captureOriginAt: number | null = null;
   private capturedSamples = 0;
   private captureCutoffFrame: number | null = null;
-  private preRoll: Float32Array = new Float32Array(0);
+  private readonly preRoll = new SpeechPreRoll(PRE_ROLL_SAMPLES);
   private speechChunks: Float32Array[] = [];
   private speechSamples = 0;
   private segmentPreRollSamples = 0;
@@ -1714,7 +1716,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   }
 
   private resetSegmentState(): void {
-    this.preRoll = new Float32Array(0);
+    this.preRoll.clear();
     this.speechChunks = [];
     this.speechSamples = 0;
     this.segmentPreRollSamples = 0;
@@ -2452,6 +2454,14 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       this.sourceNode = source;
       const resampler = new StatefulResampler16k(ctx.sampleRate);
       this.resampler = resampler;
+      const meter = new SpeechBandMeter16k();
+      this.noiseFloor = INITIAL_NOISE_FLOOR;
+      // Keep filter state across frames but never across microphone captures.
+      // Worklet and legacy WebViews use exactly the same activity signal.
+      const consumeCapture = (mono16: Float32Array) => {
+        meter.measure(mono16);
+        this.consumeSamples16k(mono16, meter);
+      };
 
       let workletAttached = false;
       if (
@@ -2462,38 +2472,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         typeof URL.createObjectURL === "function"
       ) {
         try {
-          const workletCode = `
-            class ViReadCaptureProcessor extends AudioWorkletProcessor {
-              constructor() {
-                super();
-                this._buf = [];
-                this._len = 0;
-                this._firstFrame = 0;
-                this._targetChunk = Math.max(256, Math.round(sampleRate * 0.02));
-              }
-              process(inputs) {
-                const input = inputs[0]?.[0];
-                if (!input) return true;
-                if (this._len === 0) this._firstFrame = currentFrame;
-                this._buf.push(new Float32Array(input));
-                this._len += input.length;
-                if (this._len >= this._targetChunk) {
-                  const out = new Float32Array(this._len);
-                  let off = 0;
-                  for (const part of this._buf) {
-                    out.set(part, off);
-                    off += part.length;
-                  }
-                  this._buf = [];
-                  this._len = 0;
-                  this.port.postMessage({ samples: out, firstFrame: this._firstFrame }, [out.buffer]);
-                }
-                return true;
-              }
-            }
-            registerProcessor("viread-capture-processor", ViReadCaptureProcessor);
-          `;
-          const blob = new Blob([workletCode], {
+          const blob = new Blob([SPEECH_CAPTURE_WORKLET], {
             type: "application/javascript",
           });
           const workletUrl = URL.createObjectURL(blob);
@@ -2522,7 +2501,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
             if (!raw?.length) return;
             const mono16 = resampler.process(raw);
             if (mono16.length > 0) {
-              this.consumeSamples16k(mono16);
+              consumeCapture(mono16);
             }
           };
           this.workletNode = worklet;
@@ -2552,7 +2531,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           const raw = ev.inputBuffer.getChannelData(0);
           const mono16 = resampler.process(raw);
           if (mono16.length > 0) {
-            this.consumeSamples16k(mono16);
+            consumeCapture(mono16);
           }
         };
         source.connect(processor);
@@ -2587,7 +2566,10 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     }
   }
 
-  private consumeSamples16k(chunk: Float32Array): void {
+  private consumeSamples16k(
+    chunk: Float32Array,
+    activity?: SpeechBandMeter16k,
+  ): void {
     let sumSq = 0;
     let peak = 0;
     let clippedInChunk = 0;
@@ -2600,23 +2582,22 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     }
     const isClippedChunk =
       clippedInChunk >= 16 && clippedInChunk / Math.max(1, chunk.length) > 0.05;
-    const rms = Math.sqrt(sumSq / Math.max(1, chunk.length));
-    const chunkClipRatio = clippedInChunk / Math.max(1, chunk.length);
-    const onsetThreshold = Math.max(
-      MIN_SPEECH_RMS_ONSET,
-      this.noiseFloor * 2.0,
+    const rawRms = Math.sqrt(sumSq / Math.max(1, chunk.length));
+    // The detector may reject low-frequency interference, never boost a quiet
+    // frame or let filter ringing create speech after real silence.
+    const { isOnsetFrame, isVoicedFrame, quietFloor } = detectSpeechActivity(
+      rawRms,
+      peak,
+      this.noiseFloor,
+      activity,
     );
-    const holdThreshold = Math.max(MIN_SPEECH_RMS_HOLD, this.noiseFloor * 1.4);
-    const isOnsetFrame = rms >= onsetThreshold || peak >= onsetThreshold * 3.0;
-    const isVoicedFrame = rms >= holdThreshold || peak >= holdThreshold * 3.0;
+    const chunkClipRatio = clippedInChunk / Math.max(1, chunk.length);
 
     if (!this.active && this.standbyMode) {
-      // Calibrate against quiet room sound without retaining pre-countdown speech.
-      if (rms < STANDBY_QUIET_RMS_CAP) {
-        this.noiseFloor = Math.min(
-          MAX_NOISE_FLOOR,
-          Math.max(MIN_NOISE_FLOOR, this.noiseFloor * 0.95 + rms * 0.05),
-        );
+      // Standby calibration requires a genuinely quiet input. A loud signal
+      // rejected by the band meter must not lower the floor during countdown.
+      if (rawRms < STANDBY_QUIET_RMS_CAP) {
+        this.noiseFloor = quietFloor;
       }
       return;
     }
@@ -2649,27 +2630,18 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         const wsActive = this.ensureWsTurnStarted(turnId);
         this.wsStreamingCurrentSegment = wsActive;
         if (this.preRoll.length > 0) {
-          if (wsActive) this.streamWsPcmChunk(this.preRoll);
-          this.speechChunks.push(this.preRoll);
-          this.speechSamples += this.preRoll.length;
-          this.preRoll = new Float32Array(0);
+          const previous = this.preRoll.drain();
+          if (wsActive) this.streamWsPcmChunk(previous);
+          this.speechChunks.push(previous);
+          this.speechSamples += previous.length;
         }
         if (wsActive) this.streamWsPcmChunk(chunk);
         this.speechChunks.push(chunk);
         this.speechSamples += chunk.length;
         this.voicedSamples += chunk.length;
       } else {
-        this.noiseFloor = Math.min(
-          MAX_NOISE_FLOOR,
-          Math.max(MIN_NOISE_FLOOR, this.noiseFloor * 0.95 + rms * 0.05),
-        );
-        const merged = new Float32Array(this.preRoll.length + chunk.length);
-        merged.set(this.preRoll, 0);
-        merged.set(chunk, this.preRoll.length);
-        this.preRoll =
-          merged.length > PRE_ROLL_SAMPLES
-            ? merged.slice(merged.length - PRE_ROLL_SAMPLES)
-            : merged;
+        this.noiseFloor = quietFloor;
+        this.preRoll.append(chunk);
       }
       return;
     }
@@ -2750,13 +2722,9 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         this.flushCurrentSegment(false);
       } else {
         // Sub-120ms non-speech click/pop followed by silence: discard cleanly while preserving quiet pre-roll.
-        const quietTail = chunk.slice();
         this.resetSegmentState();
         this.quietFrameStreak = 0;
-        this.preRoll =
-          quietTail.length > PRE_ROLL_SAMPLES
-            ? quietTail.slice(quietTail.length - PRE_ROLL_SAMPLES)
-            : quietTail;
+        this.preRoll.append(chunk);
       }
     } else if (
       voicedMs >= CLAUSE_FLUSH_MIN_SPEECH_MS &&
@@ -3085,7 +3053,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.overlapEndSample = emitsWithOverlapCarry ? this.capturedSamples : null;
     this.quietFrameStreak = 0;
     if (preservedPreRoll) {
-      this.preRoll = preservedPreRoll;
+      this.preRoll.append(preservedPreRoll);
     }
 
     // Trim excess trailing silence beyond 160ms before encoding WAV so trailing room noise

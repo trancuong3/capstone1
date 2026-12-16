@@ -365,6 +365,8 @@
       "legendAria": "Leyenda de colores",
       "wordBreakdownTitle": "Desglose de palabras en la página (toque un elemento para ver detalles)",
       "noWordsInCategory": "No hay palabras en esta categoría.",
+      "regionalPair": "En el libro aparece «{book}». La aplicación transcribió «{heard}».",
+      "regionalNote": "Estas palabras pueden sonar parecidas según la pronunciación que ha elegido tu familia. La aplicación también puede haber oído mal. La puntuación de la primera lectura se mantiene.",
       "recordedSpeechLabel": "Voz registrada",
       "notRecorded": "No registrado",
       "otherComparisonsTitle": "Otros intentos de comparación para esta página ({count})",

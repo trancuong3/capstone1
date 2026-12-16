@@ -365,6 +365,8 @@
       "legendAria": "Chú giải màu đối chiếu",
       "wordBreakdownTitle": "Kết quả từng nhóm từ",
       "noWordsInCategory": "Mục này chưa có từ.",
+      "regionalPair": "Sách viết “{book}”. Máy ghi lại “{heard}”.",
+      "regionalNote": "Theo cách phát âm gia đình đang chọn, hai tiếng này có thể nghe giống nhau. Máy cũng có thể nghe nhầm. Điểm lượt đầu vẫn giữ nguyên.",
       "recordedSpeechLabel": "Lời bé đọc",
       "notRecorded": "Chưa ghi nhận",
       "otherComparisonsTitle": "Lượt đọc khác ({count})",

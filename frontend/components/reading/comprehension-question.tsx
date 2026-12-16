@@ -21,14 +21,13 @@ import {
 } from "react";
 
 import { BookChildHeader } from "@/components/books/book-child-header";
-import { AiProgressBar } from "@/components/common/ai-progress-bar";
+import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { Button } from "@/components/common/button";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { ReadingReviewOwl } from "@/components/reading/reading-review-transition";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
-import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useReadingServices } from "@/hooks/use-reading-services";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
@@ -340,7 +339,6 @@ const REMIND_SILENCE_MS = 10_000;
 const SECOND_REMIND_SILENCE_MS = 12_000;
 const MAX_SILENCE_REMINDERS = 2;
 const BARE_LETTER_SETTLE_MS = 850;
-const CHECKING_MS = 2_000;
 const REVEAL_MS = 2_000;
 const MAX_REVEAL_MS = 6_000;
 
@@ -399,24 +397,6 @@ export function ComprehensionQuestion({
     null,
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const questionGenProgress = useAiProgress({
-    active:
-      loadState.status === "loading" && !(loadKey === 0 && initialLoading),
-    stages: [
-      { atPct: 0, label: tCommon("aiProgress.generatingQuestion") },
-      { atPct: 58, label: tCommon("aiProgress.analyzing") },
-      { atPct: 86, label: tCommon("aiProgress.finalizing") },
-    ],
-    expectedDurationMs: 6_000,
-  });
-  const evalAnswerProgress = useAiProgress({
-    active: isSubmitting,
-    stages: [
-      { atPct: 0, label: tCommon("aiProgress.evaluatingAnswer") },
-      { atPct: 72, label: tCommon("aiProgress.finalizing") },
-    ],
-    expectedDurationMs: 3_500,
-  });
   const [progress, setProgress] = useState<{
     position?: number;
     total?: number;
@@ -444,10 +424,25 @@ export function ComprehensionQuestion({
   const silenceReminderCountRef = useRef(0);
   const turnLockedRef = useRef(false);
   const [skipFailed, setSkipFailed] = useState(false);
-  const answerTimerRef = useRef<AbortController | null>(null);
+  // This preference belongs to this quiz only. A ref lets a tap cancel a
+  // running reveal without restarting the explanation or activating the mic.
+  const [autoNext, setAutoNext] = useState(true);
+  const autoNextRef = useRef(true);
+  const revealRef = useRef<{
+    question: ComprehensionQuestionViewModelUI;
+    feedback: string;
+    timer?: AbortController;
+  } | null>(null);
   const choiceButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const voicePausedRef = useRef(false);
-  const pausedByVisibilityRef = useRef(false);
+  // Android can stop audio before WebView reports a visibility change.
+  const suspendedRef = useRef<VoicePhase | null>(null);
+  const voicePhaseRef = useRef<VoicePhase>("idle");
+  const pageHiddenRef = useRef(false);
+  const isAway = useCallback(
+    () => document.hidden || suspendedRef.current !== null,
+    [],
+  );
   const activeQuestionRef = useRef<ComprehensionQuestionViewModelUI | null>(
     null,
   );
@@ -538,14 +533,8 @@ export function ComprehensionQuestion({
       }
       speechPlayerRef.current.stop();
     };
-    const handlePageHide = () => {
-      cleanupVoice();
-    };
-    window.addEventListener("pagehide", handlePageHide);
     return () => {
       mountedRef.current = false;
-      answerTimerRef.current?.abort();
-      window.removeEventListener("pagehide", handlePageHide);
       setActiveVoiceSession(null);
       cleanupVoice();
     };
@@ -557,7 +546,8 @@ export function ComprehensionQuestion({
       gen: number,
       options?: { readonly adaptPersona?: boolean },
     ): Promise<boolean> => {
-      if (!mountedRef.current || gen !== flowGenRef.current) return false;
+      if (!mountedRef.current || gen !== flowGenRef.current || isAway())
+        return false;
       const spokenText =
         options?.adaptPersona === false
           ? text
@@ -576,7 +566,7 @@ export function ComprehensionQuestion({
         echoGuard.playbackEnded(id, performance.now());
       }
     },
-    [echoGuard],
+    [echoGuard, isAway],
   );
 
   // Remembered across reloads so the progress bar does not jump while loading.
@@ -619,12 +609,79 @@ export function ComprehensionQuestion({
     (value: ComprehensionQuestionViewModelUI) => Promise<void>
   >(async () => undefined);
 
+  // The answer is already saved. Only the explanation and its clock may
+  // restart on return. Neither can trigger another submission or recording.
+  const continueAfterFeedback = useCallback(() => {
+    const reveal = revealRef.current;
+    if (!reveal || reveal.question !== activeQuestionRef.current || isAway())
+      return;
+    revealRef.current = null;
+    reveal.timer?.abort();
+    advanceToNextQuestion(reveal.question.question.id);
+  }, [advanceToNextQuestion, isAway]);
+
+  const showFeedback = useCallback(
+    async (withAudio = true) => {
+      const reveal = revealRef.current;
+      if (
+        !reveal ||
+        reveal.timer ||
+        reveal.question !== activeQuestionRef.current ||
+        isAway()
+      )
+        return;
+      const timer = new AbortController();
+      reveal.timer = timer;
+      const { signal } = timer;
+      const speech =
+        withAudio && hasQuizVoiceCapabilities() && !voicePausedRef.current
+          ? speakGuarded(reveal.feedback, flowGenRef.current, {
+              adaptPersona: false,
+            })
+          : undefined;
+      try {
+        await Promise.race([
+          Promise.all([delayWithSignal(REVEAL_MS, signal), speech]),
+          delayWithSignal(MAX_REVEAL_MS, signal),
+        ]);
+        if (
+          !signal.aborted &&
+          autoNextRef.current &&
+          revealRef.current === reveal
+        ) {
+          continueAfterFeedback();
+        }
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      } finally {
+        timer.abort();
+        if (reveal.timer === timer) reveal.timer = undefined;
+      }
+    },
+    [continueAfterFeedback, isAway, speakGuarded],
+  );
+
+  const changePace = (automatic: boolean) => {
+    if (isAway()) return;
+    autoNextRef.current = automatic;
+    setAutoNext(automatic);
+    const reveal = revealRef.current;
+    if (!reveal) return;
+    if (!automatic) {
+      reveal.timer?.abort();
+      reveal.timer = undefined;
+    } else if (!reveal.timer) {
+      // Give a fresh reading interval when resuming, without speaking twice.
+      void showFeedback(false);
+    }
+  };
+
   // Ghi dấu bỏ qua cho câu hiện tại hoặc cả phần còn lại trước khi chuyển tiếp. Nếu lưu
   // lỗi, giữ nguyên câu để bé có thể thử lại.
   const skipQuestions = useCallback(
     async (scope: "current" | "remaining") => {
       const active = activeQuestionRef.current;
-      if (!active || turnLockedRef.current) return;
+      if (!active || turnLockedRef.current || isAway()) return;
       turnLockedRef.current = true;
       stopAllVoice();
       setVoicePhase(voicePausedRef.current ? "paused" : "idle");
@@ -647,7 +704,7 @@ export function ComprehensionQuestion({
         setSkipFailed(true);
         if (
           !voicePausedRef.current &&
-          !document.hidden &&
+          !isAway() &&
           hasQuizVoiceCapabilities()
         ) {
           startVoiceListenRef.current(active, flowGenRef.current);
@@ -658,7 +715,13 @@ export function ComprehensionQuestion({
       if (scope === "current") advanceToNextQuestion(active.question.id);
       else onCompleteRef.current();
     },
-    [advanceToNextQuestion, comprehensionService, sessionId, stopAllVoice],
+    [
+      advanceToNextQuestion,
+      comprehensionService,
+      isAway,
+      sessionId,
+      stopAllVoice,
+    ],
   );
 
   // Khóa lượt trả lời để thao tác chạm và nhận dạng giọng nói đến cùng lúc không gửi hai
@@ -666,14 +729,10 @@ export function ComprehensionQuestion({
   const submitAnswer = useCallback(
     async (answer: string) => {
       const active = activeQuestionRef.current;
-      if (!active || turnLockedRef.current) return;
+      if (!active || turnLockedRef.current || isAway()) return;
       // One synchronous lock covers touch, speech, grading and the entire reveal.
       turnLockedRef.current = true;
       stopAllVoice();
-      const gen = flowGenRef.current;
-      const timer = new AbortController();
-      answerTimerRef.current = timer;
-      const { signal } = timer;
       setVoicePhase(voicePausedRef.current ? "paused" : "idle");
       setSelectedAnswer(answer);
       setIsSubmitting(true);
@@ -682,17 +741,15 @@ export function ComprehensionQuestion({
 
       let graded: ComprehensionAnswerResultDTO;
       try {
-        [graded] = await Promise.all([
-          comprehensionService.submitAnswer(
-            sessionId,
-            active.question.id,
-            answer,
-          ),
-          delayWithSignal(CHECKING_MS, signal),
-        ]);
+        // Show the saved result as soon as it arrives. The separate reveal
+        // timer below still leaves time to read or hear the explanation.
+        graded = await comprehensionService.submitAnswer(
+          sessionId,
+          active.question.id,
+          answer,
+        );
       } catch (error) {
-        if (signal.aborted || activeQuestionRef.current !== active) return;
-        timer.abort();
+        if (!mountedRef.current || activeQuestionRef.current !== active) return;
         turnLockedRef.current = false;
         setIsSubmitting(false);
         setSelectedAnswer(null);
@@ -707,13 +764,13 @@ export function ComprehensionQuestion({
         if (
           hasQuizVoiceCapabilities() &&
           !voicePausedRef.current &&
-          !document.hidden
+          !isAway()
         ) {
           startVoiceListenRef.current(active, flowGenRef.current);
         }
         return;
       }
-      if (signal.aborted || activeQuestionRef.current !== active) return;
+      if (!mountedRef.current || activeQuestionRef.current !== active) return;
 
       // The server can replay the original choice after a lost response.
       // Nếu phản hồi lần đầu bị mất, máy chủ có thể trả lại đáp án bé đã nộp trước đó. Đánh
@@ -728,11 +785,7 @@ export function ComprehensionQuestion({
         matchesCorrectChoice(choice, graded.correct_answer),
       );
       const correctLabel = correct?.label ?? graded.correct_answer?.trim();
-      const canSpeak =
-        hasQuizVoiceCapabilities() &&
-        gen === flowGenRef.current &&
-        !voicePausedRef.current &&
-        !document.hidden;
+      const canSpeak = hasQuizVoiceCapabilities() && !voicePausedRef.current;
       const feedback = graded.is_correct
         ? canSpeak
           ? prompts.next("quizCorrect")
@@ -741,29 +794,15 @@ export function ComprehensionQuestion({
           ? t("comprehension.correctAnswerFeedback", { answer: correctLabel })
           : t("comprehension.choiceStateWrong");
       setFeedbackNote(feedback);
-      // Let a short spoken explanation finish, but never strand a child if
-      // playback stalls. The reveal has its own clock even with voice off.
-      const speech = canSpeak
-        ? speakGuarded(feedback, gen, { adaptPersona: false })
-        : undefined;
-      try {
-        await Promise.race([
-          Promise.all([delayWithSignal(REVEAL_MS, signal), speech]),
-          delayWithSignal(MAX_REVEAL_MS, signal),
-        ]);
-        if (!signal.aborted) advanceToNextQuestion(active.question.id);
-      } catch (error) {
-        if (!signal.aborted) throw error;
-      } finally {
-        timer.abort();
-      }
+      revealRef.current = { question: active, feedback };
+      await showFeedback();
     },
     [
-      advanceToNextQuestion,
       comprehensionService,
+      isAway,
       prompts,
       sessionId,
-      speakGuarded,
+      showFeedback,
       stopAllVoice,
       t,
     ],
@@ -774,6 +813,7 @@ export function ComprehensionQuestion({
       if (
         !mountedRef.current ||
         gen !== flowGenRef.current ||
+        isAway() ||
         voicePausedRef.current
       ) {
         return;
@@ -795,6 +835,7 @@ export function ComprehensionQuestion({
         if (
           !mountedRef.current ||
           gen !== flowGenRef.current ||
+          isAway() ||
           voicePausedRef.current
         ) {
           return;
@@ -882,6 +923,7 @@ export function ComprehensionQuestion({
             if (
               !mountedRef.current ||
               gen !== flowGenRef.current ||
+              isAway() ||
               voicePausedRef.current ||
               turnLockedRef.current ||
               activeQuestionRef.current?.question.id !== boundQuestionId
@@ -911,6 +953,7 @@ export function ComprehensionQuestion({
             !mountedRef.current ||
             gen !== flowGenRef.current ||
             recognitionRef.current !== rec ||
+            isAway() ||
             turnLockedRef.current ||
             activeQuestionRef.current?.question.id !== boundQuestionId
           ) {
@@ -1106,6 +1149,7 @@ export function ComprehensionQuestion({
                 !mountedRef.current ||
                 gen !== flowGenRef.current ||
                 voicePausedRef.current ||
+                isAway() ||
                 turnLockedRef.current
               ) {
                 return;
@@ -1157,6 +1201,7 @@ export function ComprehensionQuestion({
       clearRestartTimer,
       clearVoiceSettleTimer,
       echoGuard,
+      isAway,
       prompts,
       sessionId,
       speakGuarded,
@@ -1170,6 +1215,10 @@ export function ComprehensionQuestion({
   const readQuestionAloud = useCallback(
     async (value: ComprehensionQuestionViewModelUI) => {
       if (!mountedRef.current || voicePausedRef.current) return;
+      if (isAway()) {
+        suspendedRef.current = "reading";
+        return;
+      }
       // Only auto-start voice walkthrough when the browser supports voice
       // recognition or speech synthesis (keeps non-audio unit environments calm).
       if (!hasBrowserAudioOrVoiceApi()) return;
@@ -1304,11 +1353,12 @@ export function ComprehensionQuestion({
         startVoiceListenRef.current(value, gen);
       }
     },
-    [prompts, sessionId, speakGuarded, speechService, stopAllVoice],
+    [isAway, prompts, sessionId, speakGuarded, speechService, stopAllVoice],
   );
 
   useEffect(() => {
     onCompleteRef.current = onComplete;
+    voicePhaseRef.current = voicePhase;
     speechPlayerRef.current = speechPlayer;
     startVoiceListenRef.current = startVoiceListen;
     readQuestionAloudRef.current = readQuestionAloud;
@@ -1344,53 +1394,99 @@ export function ComprehensionQuestion({
     return () => {
       active = false;
       activeQuestionRef.current = null;
-      answerTimerRef.current?.abort();
+      revealRef.current?.timer?.abort();
+      revealRef.current = null;
     };
   }, [comprehensionService, loadKey, sessionId]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        if (!voicePausedRef.current) {
-          pausedByVisibilityRef.current = true;
-        }
-        stopAllVoice();
-        setVoicePhase(voicePausedRef.current ? "paused" : "idle");
-      } else if (pausedByVisibilityRef.current) {
-        pausedByVisibilityRef.current = false;
-        const activeValue = activeQuestionRef.current;
-        if (
-          mountedRef.current &&
-          !voicePausedRef.current &&
-          !turnLockedRef.current &&
-          activeValue &&
-          hasQuizVoiceCapabilities()
-        ) {
-          startVoiceListenRef.current(activeValue, flowGenRef.current);
-        }
-      }
-    };
-    const handleAndroidBackground = () => {
-      if (!voicePausedRef.current) {
-        pausedByVisibilityRef.current = true;
+    const suspend = () => {
+      // Preserve the first interruption. A tab can fire visibilitychange,
+      // pagehide and the Android event for the same trip to the background.
+      suspendedRef.current ??=
+        recognitionRef.current || turnLockedRef.current
+          ? "listening"
+          : voicePhaseRef.current;
+      const reveal = revealRef.current;
+      if (reveal) {
+        reveal.timer?.abort();
+        reveal.timer = undefined;
       }
       stopAllVoice();
       setVoicePhase(voicePausedRef.current ? "paused" : "idle");
     };
+    const resume = () => {
+      const from = suspendedRef.current;
+      if (
+        !from ||
+        document.hidden ||
+        pageHiddenRef.current ||
+        !mountedRef.current
+      )
+        return;
+      suspendedRef.current = null;
+      if (revealRef.current) {
+        void showFeedback();
+        return;
+      }
+      const active = activeQuestionRef.current;
+      if (!active || voicePausedRef.current || turnLockedRef.current) return;
+      if (from === "reading") {
+        void readQuestionAloudRef.current(active);
+      } else if (from === "listening" && hasQuizVoiceCapabilities()) {
+        startVoiceListenRef.current(active, flowGenRef.current);
+      }
+    };
+    const handleVisibilityChange = () =>
+      document.hidden ? suspend() : resume();
+    const handlePageHide = () => {
+      pageHiddenRef.current = true;
+      suspend();
+    };
+    const handlePageShow = () => {
+      pageHiddenRef.current = false;
+      resume();
+    };
+    // Unplugging a headset can send the Android background event while
+    // WebView stays visible and focused. Let the next real interaction
+    // continue silently even if there is no corresponding resume event.
+    const resumeSilently = (event: Event) => {
+      if (
+        !suspendedRef.current ||
+        !event.isTrusted ||
+        document.hidden ||
+        pageHiddenRef.current ||
+        !document.hasFocus()
+      )
+        return;
+      voicePausedRef.current = true;
+      setVoicePausedByUser(true);
+      setVoicePhase("paused");
+      resume();
+    };
+    if (document.hidden) suspend();
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    document.addEventListener(
-      "viread:android-background",
-      handleAndroidBackground,
-    );
+    document.addEventListener("viread:android-background", suspend);
+    document.addEventListener("viread:android-resume", resume);
+    window.addEventListener("viread:android-resume", resume);
+    window.addEventListener("focus", resume);
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("pageshow", handlePageShow);
+    window.addEventListener("pointerdown", resumeSilently, true);
+    window.addEventListener("keydown", resumeSilently, true);
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      document.removeEventListener(
-        "viread:android-background",
-        handleAndroidBackground,
-      );
+      document.removeEventListener("viread:android-background", suspend);
+      document.removeEventListener("viread:android-resume", resume);
+      window.removeEventListener("viread:android-resume", resume);
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("pageshow", handlePageShow);
+      window.removeEventListener("pointerdown", resumeSilently, true);
+      window.removeEventListener("keydown", resumeSilently, true);
     };
-  }, [stopAllVoice]);
+  }, [showFeedback, stopAllVoice]);
 
   useEffect(() => {
     if (!readingChoiceId) return;
@@ -1425,14 +1521,12 @@ export function ComprehensionQuestion({
   const handleToggleVoicePause = () => {
     if (voicePausedByUser) {
       voicePausedRef.current = false;
-      pausedByVisibilityRef.current = false;
       setVoicePausedByUser(false);
       if (loadState.status === "ready" && !turnLockedRef.current) {
         startVoiceListen(loadState.value, flowGenRef.current);
       }
     } else {
       voicePausedRef.current = true;
-      pausedByVisibilityRef.current = false;
       setVoicePausedByUser(true);
       setVoicePhase("paused");
       setLastHeardTranscript(null);
@@ -1525,14 +1619,8 @@ export function ComprehensionQuestion({
             aria-label={t("comprehension.loadingAria")}
             className="space-y-4"
           >
-            <AiProgressBar
-              active
-              label={
-                questionGenProgress.stageLabel ??
-                tCommon("aiProgress.generatingQuestion")
-              }
-              percent={questionGenProgress.percent}
-              size="sm"
+            <ReadingWaitStatus
+              label={t("comprehension.loadingAria")}
               testId="comprehension-question-loading-progress"
             />
             <Skeleton className="h-44 rounded-2xl" />
@@ -1576,6 +1664,17 @@ export function ComprehensionQuestion({
                     {loadState.value.progress_label}
                   </p>
                   <VoiceEngineBadge compact />
+                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-2 text-sm font-bold text-primary-hover focus-within:outline-2 focus-within:outline-primary">
+                    <input
+                      type="checkbox"
+                      checked={autoNext}
+                      className="size-5 shrink-0 accent-primary"
+                      onChange={(event) =>
+                        changePace(event.currentTarget.checked)
+                      }
+                    />
+                    {t("comprehension.autoNext")}
+                  </label>
                 </div>
                 <div
                   className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
@@ -1589,6 +1688,7 @@ export function ComprehensionQuestion({
                       speechPlayer.isPlaying && !speechPlayer.isPaused
                     }
                     onPreview={(sample) => {
+                      if (isAway()) return;
                       stopAllVoice();
                       return speechPlayer.play(sample, {
                         coaching: true,
@@ -1607,8 +1707,8 @@ export function ComprehensionQuestion({
                     type="button"
                     disabled={turnLocked}
                     onClick={() => {
+                      if (isAway()) return;
                       voicePausedRef.current = false;
-                      pausedByVisibilityRef.current = false;
                       setVoicePausedByUser(false);
                       setLastHeardTranscript(null);
                       void readQuestionAloud(loadState.value);
@@ -1677,14 +1777,24 @@ export function ComprehensionQuestion({
                 </span>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant={result ? "primary" : "outline"}
                   size="compact"
                   fullWidth={false}
                   className="min-h-11 rounded-full px-4 text-sm"
-                  disabled={turnLocked}
-                  onClick={() => void skipQuestions("current")}
+                  disabled={!result && turnLocked}
+                  onClick={
+                    result
+                      ? continueAfterFeedback
+                      : () => void skipQuestions("current")
+                  }
                 >
-                  {t("comprehension.skipQuestion")}
+                  {result
+                    ? questionPosition !== undefined &&
+                      questionTotal !== undefined &&
+                      questionPosition < questionTotal
+                      ? t("comprehension.nextQuestion")
+                      : t("comprehension.finish")
+                    : t("comprehension.skipQuestion")}
                   <SkipForward
                     aria-hidden="true"
                     className="viread-rtl-flip size-4"
@@ -1836,16 +1946,9 @@ export function ComprehensionQuestion({
 
             {isSubmitting ? (
               <div className="rounded-2xl border border-amber-400/50 bg-warning-surface/50 px-4 py-3">
-                <AiProgressBar
-                  active
-                  label={
-                    evalAnswerProgress.stageLabel ??
-                    tCommon("aiProgress.evaluatingAnswer")
-                  }
-                  percent={evalAnswerProgress.percent}
-                  size="compact"
+                <ReadingWaitStatus
+                  label={t("pageViewer.answerChecking")}
                   testId="comprehension-answer-evaluating-progress"
-                  tone="warning"
                 />
               </div>
             ) : null}

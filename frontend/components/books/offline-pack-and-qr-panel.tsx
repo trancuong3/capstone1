@@ -50,7 +50,7 @@ export function OfflinePackAndQrPanel({
   const t = useTranslations("books");
   const tCommon = useTranslations("common");
   const { formatNumber, t: tRoot } = useI18n();
-  const speechPlayer = useSpeechPlayer();
+  const speechPlayer = useSpeechPlayer({ autoWarmup: false });
   const stopSpeech = speechPlayer.stop;
 
   const [storedPack, setStoredPack] = useState<StoredOfflineReadingPack | null>(

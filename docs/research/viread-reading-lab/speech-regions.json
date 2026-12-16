@@ -1,0 +1,408 @@
+{
+  "protocol": {
+    "id": "vimd-test-3-per-province-v1",
+    "source": "nguyendv02/ViMD_Dataset",
+    "revision": "3a5b30157034e7eadd5c75fae1a820c6f9383398",
+    "split": "test",
+    "sampling": "one clip per speaker label, smaller row group first, then local ordinal and shard",
+    "purpose": "non-commercial exploratory research only",
+    "child_data_verified": false,
+    "asr_revision": "83e140db6d23fbb8480fd5fb868f74ab80e7092c",
+    "model_sha256": {
+      "encoder.int8.onnx": "8ef5286dd427eb108055c2ddc1982aa31e544706072d5ea228729292dacade68",
+      "decoder.onnx": "cf2aa385b82c9d5d40cd29c3188af52d0249b3b78f0d4b7eb84ad502d50c7e7f",
+      "joiner.int8.onnx": "7311d2e17b810ecea515d79c71cc4668af8759256a06fa01d27047772320c821",
+      "tokens.txt": "ca8171f8bbd516c050b627582f2125c8f5f1f6ed967ab41b0fa9aae2cf61b492",
+      "dpdfnet2.onnx": "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9"
+    },
+    "worker_sha256": "8bc6ba9a10d83e7978379b4be2c53b15fec2aba2c8ff757d4bd0da96e3fa5048",
+    "bridge_sha256": "f606049c0072c0c5331aa1f66e4de05bc99dccbc7c0c3f9cfb5c1d6bcb9d95ac",
+    "decoder": "modified_beam_search 4 paths, blank penalty 0",
+    "audio": "mono mean, polyphase resampling to 16 kHz, full recordings, no added noise",
+    "filter": "DPDFNet2 12 dB, RMS-matched 75% enhanced + 25% input, before worker",
+    "comparison_code_sha256": "dba8c2b967afb08b04771197281fdf391825e8f570549c2c531c0d370851e3c1",
+    "engines_sha256": "0b3cba33632fde1d02061af348cb27f10faa32723070953714d4796869df356f"
+  },
+  "speaker_unit": "one clip per distinct source speaker label, no biometric matching",
+  "bootstrap": {
+    "sample_unit": "province within region, all paired speakers together",
+    "draws": 10000,
+    "base_seed": 20261216,
+    "confidence": 0.95,
+    "interval": "percentile, exploratory, no correction for multiple comparisons"
+  },
+  "groups": {
+    "all": {
+      "provinces": 63,
+      "speakers_and_clips": 189,
+      "seconds": 3612.938,
+      "median_clip_seconds": 19.723,
+      "longer_than_30_seconds": 9,
+      "original": {
+        "tokens": 12249,
+        "errors": 989,
+        "del": 536,
+        "ins": 204,
+        "tone_only_sub": 19,
+        "chars": 40113,
+        "char_errors": 2636,
+        "position_only": 1,
+        "changed_tone": 18,
+        "hoi_nga": 0,
+        "sub": 249,
+        "token_error_pct": 8.0741,
+        "equal_speaker_token_error_pct": 8.8617,
+        "changed_tone_per_100_tokens": 0.147,
+        "char_error_pct": 6.5714
+      },
+      "dpdfnet2_mix25": {
+        "tokens": 12249,
+        "errors": 984,
+        "del": 514,
+        "ins": 212,
+        "tone_only_sub": 15,
+        "chars": 40113,
+        "char_errors": 2609,
+        "position_only": 1,
+        "changed_tone": 14,
+        "hoi_nga": 0,
+        "sub": 258,
+        "token_error_pct": 8.0333,
+        "equal_speaker_token_error_pct": 8.7083,
+        "changed_tone_per_100_tokens": 0.1143,
+        "char_error_pct": 6.5041
+      },
+      "filter_minus_original": {
+        "token_error_pp": -0.0408,
+        "token_error_ci95_pp": [
+          -0.2875,
+          0.2016
+        ],
+        "changed_tone_pp": -0.0327,
+        "changed_tone_ci95_pp": [
+          -0.0662,
+          -0.0079
+        ],
+        "clips_fewer_errors": 35,
+        "clips_equal_errors": 120,
+        "clips_more_errors": 34
+      }
+    },
+    "North": {
+      "provinces": 25,
+      "speakers_and_clips": 75,
+      "seconds": 1441.018,
+      "median_clip_seconds": 19.685,
+      "longer_than_30_seconds": 6,
+      "original": {
+        "tokens": 5054,
+        "errors": 382,
+        "del": 233,
+        "ins": 80,
+        "tone_only_sub": 4,
+        "chars": 16586,
+        "char_errors": 1048,
+        "position_only": 0,
+        "changed_tone": 4,
+        "hoi_nga": 0,
+        "sub": 69,
+        "token_error_pct": 7.5584,
+        "equal_speaker_token_error_pct": 8.2917,
+        "changed_tone_per_100_tokens": 0.0791,
+        "char_error_pct": 6.3186
+      },
+      "dpdfnet2_mix25": {
+        "tokens": 5054,
+        "errors": 373,
+        "del": 215,
+        "ins": 85,
+        "tone_only_sub": 2,
+        "chars": 16586,
+        "char_errors": 1017,
+        "position_only": 0,
+        "changed_tone": 2,
+        "hoi_nga": 0,
+        "sub": 73,
+        "token_error_pct": 7.3803,
+        "equal_speaker_token_error_pct": 7.9278,
+        "changed_tone_per_100_tokens": 0.0396,
+        "char_error_pct": 6.1317
+      },
+      "filter_minus_original": {
+        "token_error_pp": -0.1781,
+        "token_error_ci95_pp": [
+          -0.6698,
+          0.3013
+        ],
+        "changed_tone_pp": -0.0396,
+        "changed_tone_ci95_pp": [
+          -0.0985,
+          0.0
+        ],
+        "clips_fewer_errors": 17,
+        "clips_equal_errors": 45,
+        "clips_more_errors": 13
+      }
+    },
+    "Central": {
+      "provinces": 19,
+      "speakers_and_clips": 57,
+      "seconds": 1050.009,
+      "median_clip_seconds": 19.361,
+      "longer_than_30_seconds": 1,
+      "original": {
+        "tokens": 3467,
+        "errors": 355,
+        "del": 168,
+        "ins": 94,
+        "tone_only_sub": 9,
+        "chars": 11248,
+        "char_errors": 938,
+        "position_only": 0,
+        "changed_tone": 9,
+        "hoi_nga": 0,
+        "sub": 93,
+        "token_error_pct": 10.2394,
+        "equal_speaker_token_error_pct": 10.6887,
+        "changed_tone_per_100_tokens": 0.2596,
+        "char_error_pct": 8.3393
+      },
+      "dpdfnet2_mix25": {
+        "tokens": 3467,
+        "errors": 358,
+        "del": 168,
+        "ins": 95,
+        "tone_only_sub": 7,
+        "chars": 11248,
+        "char_errors": 944,
+        "position_only": 0,
+        "changed_tone": 7,
+        "hoi_nga": 0,
+        "sub": 95,
+        "token_error_pct": 10.3259,
+        "equal_speaker_token_error_pct": 10.6288,
+        "changed_tone_per_100_tokens": 0.2019,
+        "char_error_pct": 8.3926
+      },
+      "filter_minus_original": {
+        "token_error_pp": 0.0865,
+        "token_error_ci95_pp": [
+          -0.2533,
+          0.4268
+        ],
+        "changed_tone_pp": -0.0577,
+        "changed_tone_ci95_pp": [
+          -0.1481,
+          0.0
+        ],
+        "clips_fewer_errors": 9,
+        "clips_equal_errors": 37,
+        "clips_more_errors": 11
+      }
+    },
+    "South": {
+      "provinces": 19,
+      "speakers_and_clips": 57,
+      "seconds": 1121.911,
+      "median_clip_seconds": 20.427,
+      "longer_than_30_seconds": 2,
+      "original": {
+        "tokens": 3728,
+        "errors": 252,
+        "del": 135,
+        "ins": 30,
+        "tone_only_sub": 6,
+        "chars": 12279,
+        "char_errors": 650,
+        "position_only": 1,
+        "changed_tone": 5,
+        "hoi_nga": 0,
+        "sub": 87,
+        "token_error_pct": 6.7597,
+        "equal_speaker_token_error_pct": 7.7847,
+        "changed_tone_per_100_tokens": 0.1341,
+        "char_error_pct": 5.2936
+      },
+      "dpdfnet2_mix25": {
+        "tokens": 3728,
+        "errors": 253,
+        "del": 131,
+        "ins": 32,
+        "tone_only_sub": 6,
+        "chars": 12279,
+        "char_errors": 648,
+        "position_only": 1,
+        "changed_tone": 5,
+        "hoi_nga": 0,
+        "sub": 90,
+        "token_error_pct": 6.7865,
+        "equal_speaker_token_error_pct": 7.8146,
+        "changed_tone_per_100_tokens": 0.1341,
+        "char_error_pct": 5.2773
+      },
+      "filter_minus_original": {
+        "token_error_pp": 0.0268,
+        "token_error_ci95_pp": [
+          -0.3265,
+          0.3624
+        ],
+        "changed_tone_pp": 0.0,
+        "changed_tone_ci95_pp": [
+          0.0,
+          0.0
+        ],
+        "clips_fewer_errors": 9,
+        "clips_equal_errors": 38,
+        "clips_more_errors": 10
+      }
+    },
+    "North_upland_2024": {
+      "provinces": 14,
+      "speakers_and_clips": 42,
+      "seconds": 768.01,
+      "median_clip_seconds": 18.817,
+      "longer_than_30_seconds": 1,
+      "original": {
+        "tokens": 2656,
+        "errors": 183,
+        "del": 127,
+        "ins": 29,
+        "tone_only_sub": 2,
+        "chars": 8820,
+        "char_errors": 535,
+        "position_only": 0,
+        "changed_tone": 2,
+        "hoi_nga": 0,
+        "sub": 27,
+        "token_error_pct": 6.8901,
+        "equal_speaker_token_error_pct": 7.7677,
+        "changed_tone_per_100_tokens": 0.0753,
+        "char_error_pct": 6.0658
+      },
+      "dpdfnet2_mix25": {
+        "tokens": 2656,
+        "errors": 170,
+        "del": 106,
+        "ins": 35,
+        "tone_only_sub": 1,
+        "chars": 8820,
+        "char_errors": 490,
+        "position_only": 0,
+        "changed_tone": 1,
+        "hoi_nga": 0,
+        "sub": 29,
+        "token_error_pct": 6.4006,
+        "equal_speaker_token_error_pct": 7.1174,
+        "changed_tone_per_100_tokens": 0.0377,
+        "char_error_pct": 5.5556
+      },
+      "filter_minus_original": {
+        "token_error_pp": -0.4895,
+        "token_error_ci95_pp": [
+          -1.2461,
+          0.1535
+        ],
+        "changed_tone_pp": -0.0377,
+        "changed_tone_ci95_pp": [
+          -0.121,
+          0.0
+        ],
+        "clips_fewer_errors": 8,
+        "clips_equal_errors": 29,
+        "clips_more_errors": 5
+      }
+    },
+    "North_other_2024": {
+      "provinces": 11,
+      "speakers_and_clips": 33,
+      "seconds": 673.007,
+      "median_clip_seconds": 22.028,
+      "longer_than_30_seconds": 5,
+      "original": {
+        "tokens": 2398,
+        "errors": 199,
+        "del": 106,
+        "ins": 51,
+        "tone_only_sub": 2,
+        "chars": 7766,
+        "char_errors": 513,
+        "position_only": 0,
+        "changed_tone": 2,
+        "hoi_nga": 0,
+        "sub": 42,
+        "token_error_pct": 8.2986,
+        "equal_speaker_token_error_pct": 8.9586,
+        "changed_tone_per_100_tokens": 0.0834,
+        "char_error_pct": 6.6057
+      },
+      "dpdfnet2_mix25": {
+        "tokens": 2398,
+        "errors": 203,
+        "del": 109,
+        "ins": 50,
+        "tone_only_sub": 1,
+        "chars": 7766,
+        "char_errors": 527,
+        "position_only": 0,
+        "changed_tone": 1,
+        "hoi_nga": 0,
+        "sub": 44,
+        "token_error_pct": 8.4654,
+        "equal_speaker_token_error_pct": 8.9594,
+        "changed_tone_per_100_tokens": 0.0417,
+        "char_error_pct": 6.786
+      },
+      "filter_minus_original": {
+        "token_error_pp": 0.1668,
+        "token_error_ci95_pp": [
+          -0.3967,
+          0.7982
+        ],
+        "changed_tone_pp": -0.0417,
+        "changed_tone_ci95_pp": [
+          -0.1274,
+          0.0
+        ],
+        "clips_fewer_errors": 9,
+        "clips_equal_errors": 16,
+        "clips_more_errors": 8
+      }
+    }
+  },
+  "original_descriptive_gaps": {
+    "Central_minus_North": {
+      "token_error_pp": 2.681,
+      "token_error_ci95_pp": [
+        -1.0599,
+        7.11
+      ]
+    },
+    "South_minus_North": {
+      "token_error_pp": -0.7987,
+      "token_error_ci95_pp": [
+        -3.3098,
+        1.6535
+      ]
+    },
+    "North_upland_2024_minus_North_other_2024": {
+      "token_error_pp": -1.4085,
+      "token_error_ci95_pp": [
+        -5.3385,
+        2.4938
+      ]
+    }
+  },
+  "verification": {
+    "viewer_first_wav_parquet_matches": 14,
+    "runner_sha256": "acae579aae306816fe33c2b6f50101179ea82535a17876d000dd41f79376cbba",
+    "tokenizer_source_sha256": "a6c900a4536c3eb8f8226949631751b0fe9a31850c7f22c83b682e3d8c4fd13c",
+    "libraries": {
+      "numpy": "1.26.4",
+      "scipy": "1.17.1",
+      "soundfile": "0.14.0",
+      "rapidfuzz": "3.14.7",
+      "sherpa-onnx": "2.0.2",
+      "pyarrow": "20.0.0"
+    }
+  }
+}

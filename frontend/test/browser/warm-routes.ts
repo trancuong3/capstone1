@@ -38,6 +38,7 @@ export default async function warmRoutes(): Promise<void> {
       "/books",
       `/books/${book}`,
       "/book-scanner",
+      "/reading-lab",
       "/book-reports",
       `/reading-preparation?bookId=${book}&pageId=${page}&endPageId=${page}`,
       "/sessions",

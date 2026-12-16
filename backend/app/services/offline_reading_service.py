@@ -15,6 +15,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.models import (
     Book,
@@ -69,6 +70,13 @@ OFFLINE_SYNC_NAMESPACE = UUID("b4e70942-8a3f-4c9d-9e51-2f6d0a18c403")
 MAX_OFFLINE_PACK_PAGES = 120
 
 
+def _line_indices(meta: dict, key: str) -> list[int]:
+    values = meta.get(key)
+    if not isinstance(values, (list, tuple)):
+        return []
+    return sorted({v for v in values if type(v) is int and v >= 0})
+
+
 def derive_offline_sync_session_id(
     actor_id: UUID, child_id: UUID, client_sync_id: str
 ) -> UUID:
@@ -106,7 +114,13 @@ class OfflineReadingService:
         book_id: UUID,
         *,
         base_url: str | None = None,
+        text_only: bool = False,
+        page_id: UUID | None = None,
+        page_revision_id: UUID | None = None,
     ) -> OfflineReadingPackResponse:
+        # Never silently widen a stale or incomplete page request to the whole book.
+        if text_only != (page_id is not None) or text_only != (page_revision_id is not None):
+            raise HTTPException(status_code=422, detail="A text preview requires a page and its revision.")
         await self._require_parent_role(actor_id)
 
         book_row = await self.db.scalar(
@@ -128,7 +142,7 @@ class OfflineReadingService:
             "PARENT_PRIVATE" if book_is_priv else "CATALOG"
         )
 
-        pages_res = await self.db.execute(
+        page_query = (
             select(BookPage, PageRevision)
             .join(Book, Book.Id == BookPage.BookId)
             .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
@@ -143,7 +157,19 @@ class OfflineReadingService:
                 ),
             )
             .order_by(BookPage.PageNumber)
-            .limit(MAX_OFFLINE_PACK_PAGES)
+        )
+        if text_only:
+            page_query = page_query.where(
+                BookPage.Id == page_id,
+                PageRevision.Id == page_revision_id,
+                PageRevision.PageId == BookPage.Id,
+                PageRevision.VerificationStatus == "VERIFIED",
+            ).options(
+                load_only(BookPage.Id, BookPage.PageNumber, BookPage.Width, BookPage.Height),
+                load_only(PageRevision.Id, PageRevision.VerifiedText, PageRevision.ProcessingMeta),
+            )
+        pages_res = await self.db.execute(
+            page_query.limit(1 if text_only else MAX_OFFLINE_PACK_PAGES)
         )
         page_pairs = pages_res.all()
         if not page_pairs:
@@ -166,6 +192,9 @@ class OfflineReadingService:
         words_by_rev: dict[UUID, list[ReadingPageWordDTO]] = defaultdict(list)
         for row in words_res.scalars().all():
             box = ReadingContentService._valid_bbox(row.BoundingBox)
+            if text_only and box is None:
+                # No image overlay is exposed. Preserve verified text even without geometry.
+                box = (0.0, 0.0, 0.0, 0.0)
             if box is None or not str(row.Text or "").strip():
                 continue
             words_by_rev[row.PageRevisionId].append(
@@ -177,6 +206,45 @@ class OfflineReadingService:
                     line_index=max(0, int(getattr(row, "LineIndex", 0) or 0)),
                 )
             )
+
+        def pack_response(pages: list[ReadingPageDTO]) -> OfflineReadingPackResponse:
+            return OfflineReadingPackResponse(
+                pack_version=1,
+                generated_at=datetime.now(timezone.utc),
+                book=OfflineReadingPackBookRead(
+                    book_id=book_id,
+                    title=book_title,
+                    author=book_author,
+                    min_grade=min_grade,
+                    max_grade=max_grade,
+                    visibility_scope=visibility_scope,
+                    page_count=len(pages),
+                ),
+                pages=pages,
+            )
+
+        if text_only:
+            # Only the selected page passes the same visibility and revision filters above.
+            # Do not resolve signed images, build duet turns or prepare audio for a preview.
+            page, revision = page_pairs[0]
+            text = (revision.VerifiedText or "").strip()
+            words = words_by_rev.get(revision.Id, [])
+            if not text or not words:
+                raise HTTPException(status_code=409, detail="Verified page text unavailable.")
+            meta = revision.ProcessingMeta if isinstance(revision.ProcessingMeta, dict) else {}
+            preview = ReadingPageDTO(
+                page_id=page.Id,
+                page_revision_id=revision.Id,
+                page_number=page.PageNumber,
+                width=max(1, int(page.Width or 1000)),
+                height=max(1, int(page.Height or 1400)),
+                text=text,
+                words=words,
+                paragraph_start_line_indices=_line_indices(meta, "paragraph_start_line_indices"),
+                indented_line_indices=_line_indices(meta, "indented_line_indices"),
+            )
+            await self._release_db()
+            return pack_response([preview])
 
         illustrations_by_page: dict[UUID, tuple[UUID, str | None]] = {}
         try:
@@ -431,20 +499,8 @@ class OfflineReadingService:
 
             pmeta = snap["processing_meta"]
 
-            def _safe_lines(key: str) -> list[int]:
-                raw_val = pmeta.get(key, [])
-                if not isinstance(raw_val, (list, tuple)):
-                    return []
-                return sorted(
-                    {
-                        v
-                        for v in raw_val
-                        if isinstance(v, int) and not isinstance(v, bool) and v >= 0
-                    }
-                )
-
-            para_lines = _safe_lines("paragraph_start_line_indices")
-            indented_lines = _safe_lines("indented_line_indices")
+            para_lines = _line_indices(pmeta, "paragraph_start_line_indices")
+            indented_lines = _line_indices(pmeta, "indented_line_indices")
             words = snap["words"]
             duet_segments = build_duet_segments_for_page(
                 words,
@@ -483,20 +539,7 @@ class OfflineReadingService:
                 )
             )
 
-        return OfflineReadingPackResponse(
-            pack_version=1,
-            generated_at=datetime.now(timezone.utc),
-            book=OfflineReadingPackBookRead(
-                book_id=book_id,
-                title=book_title,
-                author=book_author,
-                min_grade=min_grade,
-                max_grade=max_grade,
-                visibility_scope=visibility_scope,
-                page_count=len(pages_dto),
-            ),
-            pages=pages_dto,
-        )
+        return pack_response(pages_dto)
 
     # Khi nhận lại một phiên đã lưu, kiểm tra bé và sách rồi trả số trang, báo cáo và sự
     # kiện thực tế của lần lưu trước.

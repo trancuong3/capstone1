@@ -1,0 +1,476 @@
+{
+  "baseline": "49dccf4c2d4180e4e6610c7fe978979558b0f849",
+  "scope": "Synthetic estimate boxes versus real Vietnamese Tesseract. An occurrence is hidden on one side in each stress line. Not a full-pipeline or user study.",
+  "metric": "moved_outside counts transfers where the measured center falls outside the intended rendered word. measured_inside counts retained transfers.",
+  "tesseract": "5.5.3.20260724",
+  "lines_per_page": 4,
+  "groups": {
+    "complete": {
+      "before": {
+        "pages": 3,
+        "paired_words": 75,
+        "measured_boxes": 75,
+        "position_conflicts": 0,
+        "geometry_valid": 3,
+        "moved_outside": 0,
+        "measured_inside": 75
+      },
+      "after": {
+        "pages": 3,
+        "paired_words": 75,
+        "measured_boxes": 75,
+        "position_conflicts": 0,
+        "geometry_valid": 3,
+        "moved_outside": 0,
+        "measured_inside": 75
+      }
+    },
+    "missing_first": {
+      "before": {
+        "pages": 3,
+        "paired_words": 58,
+        "measured_boxes": 53,
+        "position_conflicts": 0,
+        "geometry_valid": 3,
+        "moved_outside": 0,
+        "measured_inside": 53
+      },
+      "after": {
+        "pages": 3,
+        "paired_words": 58,
+        "measured_boxes": 53,
+        "position_conflicts": 0,
+        "geometry_valid": 3,
+        "moved_outside": 0,
+        "measured_inside": 53
+      }
+    },
+    "missing_second": {
+      "before": {
+        "pages": 3,
+        "paired_words": 57,
+        "measured_boxes": 51,
+        "position_conflicts": 0,
+        "geometry_valid": 0,
+        "moved_outside": 6,
+        "measured_inside": 45
+      },
+      "after": {
+        "pages": 3,
+        "paired_words": 48,
+        "measured_boxes": 45,
+        "position_conflicts": 9,
+        "geometry_valid": 3,
+        "moved_outside": 0,
+        "measured_inside": 45
+      }
+    },
+    "extra_first": {
+      "before": {
+        "pages": 3,
+        "paired_words": 63,
+        "measured_boxes": 63,
+        "position_conflicts": 0,
+        "geometry_valid": 3,
+        "moved_outside": 0,
+        "measured_inside": 63
+      },
+      "after": {
+        "pages": 3,
+        "paired_words": 63,
+        "measured_boxes": 63,
+        "position_conflicts": 0,
+        "geometry_valid": 3,
+        "moved_outside": 0,
+        "measured_inside": 63
+      }
+    },
+    "extra_second": {
+      "before": {
+        "pages": 3,
+        "paired_words": 63,
+        "measured_boxes": 63,
+        "position_conflicts": 0,
+        "geometry_valid": 3,
+        "moved_outside": 12,
+        "measured_inside": 51
+      },
+      "after": {
+        "pages": 3,
+        "paired_words": 51,
+        "measured_boxes": 51,
+        "position_conflicts": 12,
+        "geometry_valid": 3,
+        "moved_outside": 0,
+        "measured_inside": 51
+      }
+    },
+    "all": {
+      "before": {
+        "pages": 15,
+        "paired_words": 316,
+        "measured_boxes": 305,
+        "position_conflicts": 0,
+        "geometry_valid": 12,
+        "moved_outside": 18,
+        "measured_inside": 287
+      },
+      "after": {
+        "pages": 15,
+        "paired_words": 295,
+        "measured_boxes": 287,
+        "position_conflicts": 21,
+        "geometry_valid": 15,
+        "moved_outside": 0,
+        "measured_inside": 287
+      }
+    }
+  },
+  "rows": [
+    {
+      "font": "arial.ttf",
+      "case": "complete",
+      "gaps": 0,
+      "before": {
+        "pages": 1,
+        "paired_words": 25,
+        "measured_boxes": 25,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 25
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 25,
+        "measured_boxes": 25,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 25
+      }
+    },
+    {
+      "font": "arial.ttf",
+      "case": "missing_first",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 20,
+        "measured_boxes": 19,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 19
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 20,
+        "measured_boxes": 19,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 19
+      }
+    },
+    {
+      "font": "arial.ttf",
+      "case": "missing_second",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 19,
+        "measured_boxes": 17,
+        "position_conflicts": 0,
+        "geometry_valid": 0,
+        "moved_outside": 2,
+        "measured_inside": 15
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 16,
+        "measured_boxes": 15,
+        "position_conflicts": 3,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 15
+      }
+    },
+    {
+      "font": "arial.ttf",
+      "case": "extra_first",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 21,
+        "measured_boxes": 21,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 21
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 21,
+        "measured_boxes": 21,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 21
+      }
+    },
+    {
+      "font": "arial.ttf",
+      "case": "extra_second",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 21,
+        "measured_boxes": 21,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 4,
+        "measured_inside": 17
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 17,
+        "measured_boxes": 17,
+        "position_conflicts": 4,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 17
+      }
+    },
+    {
+      "font": "times.ttf",
+      "case": "complete",
+      "gaps": 0,
+      "before": {
+        "pages": 1,
+        "paired_words": 25,
+        "measured_boxes": 25,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 25
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 25,
+        "measured_boxes": 25,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 25
+      }
+    },
+    {
+      "font": "times.ttf",
+      "case": "missing_first",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 19,
+        "measured_boxes": 17,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 17
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 19,
+        "measured_boxes": 17,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 17
+      }
+    },
+    {
+      "font": "times.ttf",
+      "case": "missing_second",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 19,
+        "measured_boxes": 17,
+        "position_conflicts": 0,
+        "geometry_valid": 0,
+        "moved_outside": 2,
+        "measured_inside": 15
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 16,
+        "measured_boxes": 15,
+        "position_conflicts": 3,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 15
+      }
+    },
+    {
+      "font": "times.ttf",
+      "case": "extra_first",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 21,
+        "measured_boxes": 21,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 21
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 21,
+        "measured_boxes": 21,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 21
+      }
+    },
+    {
+      "font": "times.ttf",
+      "case": "extra_second",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 21,
+        "measured_boxes": 21,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 4,
+        "measured_inside": 17
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 17,
+        "measured_boxes": 17,
+        "position_conflicts": 4,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 17
+      }
+    },
+    {
+      "font": "arialbd.ttf",
+      "case": "complete",
+      "gaps": 0,
+      "before": {
+        "pages": 1,
+        "paired_words": 25,
+        "measured_boxes": 25,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 25
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 25,
+        "measured_boxes": 25,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 25
+      }
+    },
+    {
+      "font": "arialbd.ttf",
+      "case": "missing_first",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 19,
+        "measured_boxes": 17,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 17
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 19,
+        "measured_boxes": 17,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 17
+      }
+    },
+    {
+      "font": "arialbd.ttf",
+      "case": "missing_second",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 19,
+        "measured_boxes": 17,
+        "position_conflicts": 0,
+        "geometry_valid": 0,
+        "moved_outside": 2,
+        "measured_inside": 15
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 16,
+        "measured_boxes": 15,
+        "position_conflicts": 3,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 15
+      }
+    },
+    {
+      "font": "arialbd.ttf",
+      "case": "extra_first",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 21,
+        "measured_boxes": 21,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 21
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 21,
+        "measured_boxes": 21,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 21
+      }
+    },
+    {
+      "font": "arialbd.ttf",
+      "case": "extra_second",
+      "gaps": 4,
+      "before": {
+        "pages": 1,
+        "paired_words": 21,
+        "measured_boxes": 21,
+        "position_conflicts": 0,
+        "geometry_valid": 1,
+        "moved_outside": 4,
+        "measured_inside": 17
+      },
+      "after": {
+        "pages": 1,
+        "paired_words": 17,
+        "measured_boxes": 17,
+        "position_conflicts": 4,
+        "geometry_valid": 1,
+        "moved_outside": 0,
+        "measured_inside": 17
+      }
+    }
+  ]
+}

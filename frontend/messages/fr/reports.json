@@ -365,6 +365,8 @@
       "legendAria": "Légende des couleurs",
       "wordBreakdownTitle": "Répartition des mots sur la page (touchez un élément pour les détails)",
       "noWordsInCategory": "Aucun mot dans cette catégorie.",
+      "regionalPair": "Le livre indique « {book} ». L’application a transcrit « {heard} ».",
+      "regionalNote": "Ces mots peuvent se prononcer de façon similaire selon le réglage choisi par votre famille. L’application a aussi pu mal entendre. Le score de la première lecture reste inchangé.",
       "recordedSpeechLabel": "Discours enregistré",
       "notRecorded": "Non enregistré",
       "otherComparisonsTitle": "Autres tentatives de comparaison pour cette page ({count})",

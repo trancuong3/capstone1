@@ -1,0 +1,750 @@
+{
+  "corpus": "Synthetic teacher previews, two nearly identical sentences, not child speech",
+  "model_revision": "83e140db6d23fbb8480fd5fb868f74ab80e7092c",
+  "files": {
+    "encoder.int8.onnx": "8ef5286dd427eb108055c2ddc1982aa31e544706072d5ea228729292dacade68",
+    "decoder.onnx": "cf2aa385b82c9d5d40cd29c3188af52d0249b3b78f0d4b7eb84ad502d50c7e7f",
+    "joiner.int8.onnx": "7311d2e17b810ecea515d79c71cc4668af8759256a06fa01d27047772320c821",
+    "tokens.txt": "ca8171f8bbd516c050b627582f2125c8f5f1f6ed967ab41b0fa9aae2cf61b492",
+    "dpdfnet2.onnx": "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9"
+  },
+  "sherpa_onnx": "2.0.2",
+  "rate": 16000,
+  "profiles": 8,
+  "clips": 16,
+  "unique_waveforms": 16,
+  "reference_texts": 2,
+  "median_clip_ms": 4718.9,
+  "median_decode_ms": 113.3,
+  "median_enhance_ms": 1377.5,
+  "conditions": {
+    "clean": {
+      "original": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 10,
+          "chars": 912,
+          "char_errors": 17,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        }
+      },
+      "hp75": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 4,
+          "chars": 228,
+          "char_errors": 8,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 8,
+          "chars": 912,
+          "char_errors": 15,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        }
+      },
+      "dpdfnet2_12db": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 9,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 10,
+          "chars": 912,
+          "char_errors": 16,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        }
+      }
+    },
+    "hum": {
+      "original": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 10,
+          "chars": 912,
+          "char_errors": 17,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        }
+      },
+      "hp75": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 10,
+          "chars": 912,
+          "char_errors": 17,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        }
+      },
+      "dpdfnet2_12db": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 10,
+          "chars": 912,
+          "char_errors": 17,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        }
+      }
+    },
+    "rumble": {
+      "original": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 10,
+          "chars": 912,
+          "char_errors": 17,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        }
+      },
+      "hp75": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 10,
+          "chars": 912,
+          "char_errors": 17,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        }
+      },
+      "dpdfnet2_12db": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 5,
+          "chars": 228,
+          "char_errors": 9,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 8,
+          "chars": 912,
+          "char_errors": 18,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 2,
+          "chars": 342,
+          "char_errors": 8,
+          "clipped_inputs": 0
+        }
+      }
+    },
+    "fan": {
+      "original": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 12,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 11,
+          "chars": 912,
+          "char_errors": 22,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 0,
+          "chars": 342,
+          "char_errors": 0,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 5,
+          "chars": 342,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        }
+      },
+      "hp75": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 8,
+          "chars": 228,
+          "char_errors": 16,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 15,
+          "chars": 912,
+          "char_errors": 31,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 0,
+          "chars": 342,
+          "char_errors": 0,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 7,
+          "chars": 342,
+          "char_errors": 15,
+          "clipped_inputs": 0
+        }
+      },
+      "dpdfnet2_12db": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 13,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 15,
+          "chars": 912,
+          "char_errors": 33,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 0,
+          "chars": 342,
+          "char_errors": 0,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 9,
+          "chars": 342,
+          "char_errors": 20,
+          "clipped_inputs": 0
+        }
+      }
+    },
+    "mix": {
+      "original": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 6,
+          "chars": 228,
+          "char_errors": 11,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 12,
+          "chars": 912,
+          "char_errors": 20,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 5,
+          "chars": 342,
+          "char_errors": 8,
+          "clipped_inputs": 0
+        }
+      },
+      "hp75": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 7,
+          "chars": 228,
+          "char_errors": 14,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 12,
+          "chars": 912,
+          "char_errors": 19,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 1,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 4,
+          "chars": 342,
+          "char_errors": 4,
+          "clipped_inputs": 0
+        }
+      },
+      "dpdfnet2_12db": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 7,
+          "chars": 228,
+          "char_errors": 14,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 12,
+          "chars": 912,
+          "char_errors": 23,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 1,
+          "chars": 342,
+          "char_errors": 2,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 4,
+          "chars": 342,
+          "char_errors": 7,
+          "clipped_inputs": 0
+        }
+      }
+    },
+    "hiss": {
+      "original": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 8,
+          "chars": 228,
+          "char_errors": 15,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 25,
+          "chars": 912,
+          "char_errors": 59,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 8,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 14,
+          "chars": 342,
+          "char_errors": 36,
+          "clipped_inputs": 0
+        }
+      },
+      "hp75": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 8,
+          "chars": 228,
+          "char_errors": 15,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 25,
+          "chars": 912,
+          "char_errors": 59,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 8,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 14,
+          "chars": 342,
+          "char_errors": 36,
+          "clipped_inputs": 0
+        }
+      },
+      "dpdfnet2_12db": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 7,
+          "chars": 228,
+          "char_errors": 15,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 20,
+          "chars": 912,
+          "char_errors": 50,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 2,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 11,
+          "chars": 342,
+          "char_errors": 29,
+          "clipped_inputs": 0
+        }
+      }
+    },
+    "competing_preview": {
+      "original": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 8,
+          "chars": 228,
+          "char_errors": 12,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 14,
+          "chars": 912,
+          "char_errors": 24,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 4,
+          "chars": 342,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 2,
+          "chars": 342,
+          "char_errors": 2,
+          "clipped_inputs": 0
+        }
+      },
+      "hp75": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 8,
+          "chars": 228,
+          "char_errors": 12,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 14,
+          "chars": 912,
+          "char_errors": 24,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 4,
+          "chars": 342,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 2,
+          "chars": 342,
+          "char_errors": 2,
+          "clipped_inputs": 0
+        }
+      },
+      "dpdfnet2_12db": {
+        "central": {
+          "clips": 4,
+          "tokens": 68,
+          "errors": 12,
+          "chars": 228,
+          "char_errors": 27,
+          "clipped_inputs": 0
+        },
+        "all": {
+          "clips": 16,
+          "tokens": 272,
+          "errors": 20,
+          "chars": 912,
+          "char_errors": 43,
+          "clipped_inputs": 0
+        },
+        "north": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 5,
+          "chars": 342,
+          "char_errors": 10,
+          "clipped_inputs": 0
+        },
+        "south": {
+          "clips": 6,
+          "tokens": 102,
+          "errors": 3,
+          "chars": 342,
+          "char_errors": 6,
+          "clipped_inputs": 0
+        }
+      }
+    }
+  }
+}

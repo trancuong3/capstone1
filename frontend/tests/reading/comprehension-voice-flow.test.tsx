@@ -255,6 +255,176 @@ describe("comprehension voice matcher (G24)", () => {
 });
 
 describe("hands-free voice comprehension quiz flow (G24)", () => {
+  it.each(["tab", "page", "android"] as const)(
+    "waits for the %s to return before reading a late question, then listens only once",
+    async (surface) => {
+      vi.useFakeTimers();
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+      const question = makeQuizQuestion(1, 1, "Bé đi đâu?", [
+        "Đi học",
+        "Đi bơi",
+        "Đi chơi",
+      ]);
+      const getQuestion = vi.fn().mockResolvedValue(question);
+      servicesHook.mockReturnValue({
+        comprehensionService: { getQuestion },
+      } as unknown as ReadingServices);
+      render(
+        <ComprehensionQuestion
+          child={childFixture}
+          onComplete={vi.fn()}
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+      if (surface === "tab") {
+        hidden.mockReturnValue(true);
+        fireEvent(document, new Event("visibilitychange"));
+      } else if (surface === "page") {
+        fireEvent(window, new Event("pagehide"));
+      } else {
+        fireEvent(document, new Event("viread:android-background"));
+      }
+      await tick(15_000);
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+      expect(speechPlayerMock.prefetch).not.toHaveBeenCalled();
+      expect(QuizRecognition.instances).toHaveLength(0);
+
+      if (surface === "tab") {
+        hidden.mockReturnValue(false);
+        fireEvent(document, new Event("visibilitychange"));
+      } else if (surface === "page") {
+        fireEvent(window, new Event("pageshow"));
+      } else {
+        fireEvent(window, new Event("viread:android-resume"));
+      }
+      fireEvent(document, new Event("visibilitychange"));
+      fireEvent(window, new Event("focus"));
+      await tick(0);
+      expect(speechPlayerMock.play.mock.calls.map(([line]) => line)).toEqual([
+        question.question.prompt,
+        "Đáp án A: Đi học",
+        "Đáp án B: Đi bơi",
+        "Đáp án C: Đi chơi",
+        "Bé chọn đáp án nào?",
+      ]);
+      expect(QuizRecognition.instances).toHaveLength(1);
+      expect(getQuestion).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("replays interrupted feedback on Android without reopening the mic or resubmitting", async () => {
+    vi.useFakeTimers();
+    const question = makeQuizQuestion(1, 1, "Bé đi đâu?", [
+      "Đi học",
+      "Đi bơi",
+      "Đi chơi",
+    ]);
+    const submitAnswer = vi.fn().mockResolvedValue({
+      question_id: question.question.id,
+      submitted_answer: "Đi bơi",
+      correct_answer: "Đi học",
+      is_correct: false,
+    });
+    servicesHook.mockReturnValue({
+      comprehensionService: {
+        getQuestion: vi.fn().mockResolvedValue(question),
+        submitAnswer,
+      },
+    } as unknown as ReadingServices);
+    const onComplete = vi.fn();
+    render(
+      <ComprehensionQuestion
+        child={childFixture}
+        onComplete={onComplete}
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+    await tick(0);
+    speechPlayerMock.play
+      .mockClear()
+      .mockImplementationOnce(() => new Promise<void>(() => undefined));
+    fireEvent.click(screen.getByRole("button", { name: /Đi bơi/ }));
+    await tick(1_000);
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    fireEvent(document, new Event("viread:android-background"));
+    await tick(10_000);
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(lastRec().stopped).toBe(true);
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    fireEvent(window, new Event("focus"));
+    fireEvent(document, new Event("visibilitychange"));
+    await tick(1_999);
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+    expect(speechPlayerMock.play.mock.calls[1]).toEqual(
+      speechPlayerMock.play.mock.calls[0],
+    );
+    expect(onComplete).not.toHaveBeenCalled();
+    await tick(1);
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(submitAnswer).toHaveBeenCalledOnce();
+    expect(QuizRecognition.instances).toHaveLength(1);
+  });
+
+  it.each(["paused", "denied"])(
+    "does not reopen a %s microphone on return or lose the saved answer",
+    async (reason) => {
+      vi.useFakeTimers();
+      const question = makeQuizQuestion(1, 1, "Bé đi đâu?", [
+        "Đi học",
+        "Đi bơi",
+        "Đi chơi",
+      ]);
+      const submitAnswer = vi.fn().mockResolvedValue({
+        question_id: question.question.id,
+        submitted_answer: "Đi học",
+        correct_answer: "Đi học",
+        is_correct: true,
+      });
+      servicesHook.mockReturnValue({
+        comprehensionService: {
+          getQuestion: vi.fn().mockResolvedValue(question),
+          submitAnswer,
+        },
+      } as unknown as ReadingServices);
+      const onComplete = vi.fn();
+      render(
+        <ComprehensionQuestion
+          child={childFixture}
+          onComplete={onComplete}
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+      await tick(0);
+      if (reason === "paused") {
+        fireEvent.click(screen.getByRole("button", { name: /Tạm dừng nghe/ }));
+      } else {
+        act(() => lastRec().onerror?.({ error: "not-allowed" }));
+      }
+      expect(lastRec().stopped).toBe(true);
+      speechPlayerMock.play.mockClear();
+      fireEvent(window, new Event("pagehide"));
+      fireEvent(window, new Event("focus"));
+      fireEvent(window, new Event("pageshow"));
+      await tick(0);
+      expect(QuizRecognition.instances).toHaveLength(1);
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: /Đi học/ }));
+      fireEvent(document, new Event("viread:android-background"));
+      await tick(10_000);
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+      expect(onComplete).not.toHaveBeenCalled();
+      fireEvent(document, new Event("viread:android-resume"));
+      await tick(2_000);
+      expect(QuizRecognition.instances).toHaveLength(1);
+      expect(speechPlayerMock.play).toHaveBeenCalledTimes(
+        reason === "paused" ? 0 : 1,
+      );
+      expect(onComplete).toHaveBeenCalledOnce();
+      expect(submitAnswer).toHaveBeenCalledOnce();
+    },
+  );
+
   it("completes 3 questions with 0 clicks: reads question & A/B/C, blocks echo, accepts voice A/B/C & content, auto-advances", async () => {
     vi.useFakeTimers();
     let now = 1_000;
@@ -326,7 +496,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     now += 2_000;
     act(() => lastRec().say("đáp án A"));
 
-    await tick(2_000);
+    await tick(0);
     expect(screen.getByRole("button", { name: /Con mèo/ })).toHaveAttribute(
       "data-choice-state",
       "correct",
@@ -557,13 +727,12 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
 
     now += 2_000;
     act(() => q1Rec.say("Bạn Lan"));
-    await tick(1_999);
     expect(screen.getByRole("button", { name: /Bạn Lan/ })).toHaveAttribute(
       "data-choice-state",
       "checking",
     );
     expect(q1Rec.stopped).toBe(true);
-    await tick(1);
+    await tick(0);
     const btnB = screen.getByRole("button", { name: /Bạn An/ });
     expect(btnB).toHaveAttribute("data-choice-state", "correct");
     expect(btnB).toBeDisabled();
@@ -1088,7 +1257,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
 
     const countBeforeTouch = QuizRecognition.instances.length;
     fireEvent.click(screen.getByRole("button", { name: /Quả táo đỏ/ }));
-    await tick(2_000);
+    await tick(0);
     expect(screen.getByRole("button", { name: /Quả táo đỏ/ })).toHaveAttribute(
       "data-choice-state",
       "wrong",

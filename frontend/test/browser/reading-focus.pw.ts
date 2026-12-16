@@ -1,0 +1,106 @@
+import { expect, test, type Page } from "@playwright/test";
+import { installReadingExperience } from "./reading-experience-fixture";
+
+const source =
+  "Mỗi ngày Mây đi qua đồi để đến lớp cùng bạn Na. Dưới tán cây, các bạn nghe chú chim sâu hót líu lo.";
+async function choose(page: Page, name: string) {
+  if (page.viewportSize()!.width < 640) {
+    await page
+      .getByRole("button", { name: "Tùy chọn trang", exact: true })
+      .click();
+  }
+  await page.getByRole("tab", { name, exact: true }).click();
+}
+
+test("One phrase at a time preserves a readable target and leaves the microphone off", async ({
+  page,
+}, testInfo) => {
+  const fixture = await installReadingExperience(page, {
+    image: "missing",
+    displayText: source,
+  });
+  await choose(page, "Đọc từng cụm");
+  const viewer = page.locator('[data-reading-mode="FOCUS"]');
+  await expect(viewer).toBeVisible();
+  await expect(viewer.locator("[data-word-id]")).toHaveCount(12);
+  await expect(viewer.getByText("Cụm 1/2")).toBeVisible();
+  const toolbar = page.locator("[data-reading-controls]");
+  await expect(toolbar.getByRole("button")).toHaveCount(4);
+  await expect(toolbar.getByText("Nghe cả trang")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Giọng đọc", exact: true }),
+  ).toBeVisible();
+  const first = viewer.locator("[data-word-id]").first();
+  const size = () =>
+    first.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const initial = await size();
+  await viewer.getByRole("button", { name: "Tăng cỡ chữ" }).click();
+  expect(await size()).toBeGreaterThan(initial);
+  await expect(first).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("reading-focus.png") });
+  await viewer.getByRole("button", { name: "Cụm tiếp theo" }).click();
+  await expect(viewer.getByText("Cụm 2/2")).toBeVisible();
+  await expect(first).toHaveAttribute("aria-label", "Dưới");
+  await expect(first).toBeInViewport();
+  await viewer.getByRole("button", { name: "Cụm trước" }).click();
+  await expect(first).toHaveAttribute("aria-label", "Mỗi");
+  await choose(page, "Đọc chữ");
+  await expect(page.locator("[data-render-mode] [data-word-id]")).toHaveCount(
+    24,
+  );
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(page.viewportSize()!.width);
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __readingProbe: { microphoneRequests: number };
+          }
+        ).__readingProbe.microphoneRequests,
+    ),
+  ).toBe(0);
+  expect(fixture.comparisons).toHaveLength(0);
+  expect(fixture.unexpected).toEqual([]);
+});
+
+test("Narrow phone allows large text and group navigation without window scrolling", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "Small touch viewport");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await installReadingExperience(page, {
+    image: "missing",
+    displayText: source,
+  });
+  await choose(page, "Đọc từng cụm");
+  const panel = page.locator("[data-reading-scroll-container]").first();
+  await page.getByRole("button", { name: "Tăng cỡ chữ" }).click();
+  const initialY = await page.evaluate(() => window.scrollY);
+  await page.screenshot({
+    path: testInfo.outputPath("reading-focus-narrow.png"),
+  });
+  await expect(panel.locator("[data-word-id]").first()).toBeInViewport();
+  expect(
+    await panel.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  await panel.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await panel.getByRole("button", { name: "Cụm tiếp theo" }).click();
+  await expect(panel.locator("[data-word-id]").first()).toBeInViewport();
+  expect(await page.evaluate(() => window.scrollY)).toBe(initialY);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+  for (const button of await page
+    .locator("[data-reading-controls]")
+    .getByRole("button")
+    .all()) {
+    await expect(button).toBeInViewport({ ratio: 0.98 });
+    const box = await button.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+  }
+});

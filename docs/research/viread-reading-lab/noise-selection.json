@@ -1,0 +1,52 @@
+{
+  "experiment": "fleurs-v1",
+  "worker_sha256": "8bc6ba9a10d83e7978379b4be2c53b15fec2aba2c8ff757d4bd0da96e3fa5048",
+  "locked_before_reading_test_counts": true,
+  "primary": "dpdfnet2",
+  "endpoint": "pooled UTF-8 NFC lowercase token edit errors / reference tokens, all six conditions (5 noisy + 1 no added noise)",
+  "selection_order": [
+    "total_errors",
+    "clean_errors",
+    "tone_only_sub",
+    "prefer_more_input"
+  ],
+  "bootstrap": {
+    "seed": 20261216,
+    "draws": 10000,
+    "cluster": "prompt",
+    "unit": "percentage points vs base",
+    "confidence": 0.95
+  },
+  "dev": {
+    "cases": 24,
+    "conditions": 6,
+    "tokens": 3258
+  },
+  "test": {
+    "cases": 60,
+    "conditions": 6
+  },
+  "selected": {
+    "base": {
+      "method": "full",
+      "errors": 136
+    },
+    "gtcrn": {
+      "method": "mix50",
+      "errors": 136
+    },
+    "rnnoise": {
+      "method": "mix50",
+      "errors": 129
+    },
+    "dpdfnet2": {
+      "method": "mix25",
+      "errors": 117
+    },
+    "dfnet3": {
+      "method": "mix50",
+      "errors": 134
+    }
+  },
+  "decision": "Only the primary paired interval excluding zero in the beneficial direction supports an aggregate improvement. Report clean speech, tone, deletions, per-noise outcomes and compute costs separately. No automatic release based on this corpus. Additional engines and subgroups remain exploratory."
+}

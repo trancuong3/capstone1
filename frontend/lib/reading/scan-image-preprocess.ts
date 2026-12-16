@@ -8,7 +8,7 @@
  *    under the 12 MB limit and complete fast over mobile Wi-Fi/4G while preserving sharp
  *    Vietnamese diacritics (`ấ, ể, ữ, ặ, đ`) at high JPEG quality (0.90).
  * 3. Passed through untouched for multipage/document formats (PDF, DOCX, BMP, TIFF) or
- *    already-compact upright images.
+ *    compact upright images without removable camera metadata.
  */
 
 const DEFAULT_MAX_LONG_EDGE = 2048;
@@ -49,7 +49,8 @@ export interface OcrTargetDimensions {
 function isOptimizableRasterPhoto(file: File): boolean {
   const mime = (file.type || "").toLowerCase();
   if (RASTER_PHOTO_MIMES.has(mime)) return true;
-  if (mime && !mime.startsWith("image/")) return false;
+  if (mime && mime !== "application/octet-stream" && !mime.startsWith("image/"))
+    return false;
   const lower = file.name.toLowerCase();
   return (
     lower.endsWith(".jpg") ||
@@ -59,64 +60,129 @@ function isOptimizableRasterPhoto(file: File): boolean {
   );
 }
 
-/**
- * Parse EXIF Orientation tag (0x0112) from the first 64 KB of a JPEG file.
- * Returns 1..8 when present and valid; returns 1 for non-JPEG or untagged files.
- */
-export function readJpegExifOrientation(buffer: ArrayBuffer): number {
-  const view = new DataView(buffer);
-  if (view.byteLength < 12 || view.getUint16(0, false) !== 0xffd8) {
-    return 1;
-  }
+interface JpegHeader {
+  orientation: number;
+  width: number;
+  height: number;
+  metadata: [number, number][];
+  complete: boolean;
+}
 
-  let offset = 2;
-  while (offset + 4 <= view.byteLength) {
-    const marker = view.getUint16(offset, false);
-    offset += 2;
-    if (marker === 0xffda || marker === 0xffd9) {
-      break;
-    }
-    if ((marker & 0xff00) !== 0xff00) {
-      break;
-    }
-    if (offset + 2 > view.byteLength) break;
-    const segmentLength = view.getUint16(offset, false);
-    if (segmentLength < 2 || offset + segmentLength > view.byteLength) {
-      break;
-    }
-
-    // APP1 marker (0xFFE1) starting with "Exif\0\0"
-    if (marker === 0xffe1 && segmentLength >= 10) {
-      const exifHeader = view.getUint32(offset + 2, false);
-      const exifNull = view.getUint16(offset + 6, false);
-      if (exifHeader === 0x45786966 && exifNull === 0x0000) {
-        const tiffStart = offset + 8;
-        if (tiffStart + 8 > view.byteLength) return 1;
-        const byteOrder = view.getUint16(tiffStart, false);
-        const littleEndian = byteOrder === 0x4949;
-        if (!littleEndian && byteOrder !== 0x4d4d) return 1;
-        if (view.getUint16(tiffStart + 2, littleEndian) !== 0x002a) return 1;
-
-        const ifdOffset = view.getUint32(tiffStart + 4, littleEndian);
-        const ifdStart = tiffStart + ifdOffset;
-        if (ifdStart + 2 > view.byteLength) return 1;
-
-        const entries = view.getUint16(ifdStart, littleEndian);
-        for (let i = 0; i < entries; i += 1) {
-          const entryOffset = ifdStart + 2 + i * 12;
-          if (entryOffset + 12 > view.byteLength) break;
-          const tag = view.getUint16(entryOffset, littleEndian);
-          if (tag === 0x0112) {
-            const value = view.getUint16(entryOffset + 8, littleEndian);
-            return value >= 1 && value <= 8 ? value : 1;
-          }
-        }
-        return 1;
-      }
-    }
-    offset += segmentLength;
+// IFD0 only. A malformed EXIF offset must never read the following JPEG segment.
+function orientationInExif(
+  view: DataView,
+  start: number,
+  end: number,
+): number | null {
+  if (start + 8 > end) return null;
+  const order = view.getUint16(start);
+  if (order !== 0x4949 && order !== 0x4d4d) return null;
+  const little = order === 0x4949;
+  if (view.getUint16(start + 2, little) !== 42) return null;
+  const ifd = start + view.getUint32(start + 4, little);
+  if (ifd < start + 8 || ifd + 2 > end) return null;
+  const entries = view.getUint16(ifd, little);
+  if (ifd + 2 + entries * 12 > end) return null;
+  for (let i = 0; i < entries; i++) {
+    const tag = ifd + 2 + 12 * i;
+    if (view.getUint16(tag, little) !== 0x0112) continue;
+    if (
+      view.getUint16(tag + 2, little) !== 3 ||
+      view.getUint32(tag + 4, little) !== 1
+    )
+      return null;
+    const value = view.getUint16(tag + 8, little);
+    return value >= 1 && value <= 8 ? value : null;
   }
   return 1;
+}
+
+/** Inspect only bounded JPEG metadata. Trust dimensions for the no-decode path
+ * after a single supported frame header and the start of the first scan. */
+function inspectJpeg(buffer: ArrayBuffer): JpegHeader | null {
+  const view = new DataView(buffer);
+  if (view.byteLength < 4 || view.getUint16(0) !== 0xffd8) return null;
+  const info: JpegHeader = {
+    orientation: 1,
+    width: 0,
+    height: 0,
+    metadata: [],
+    complete: false,
+  };
+  let offset = 2,
+    hasExif = false;
+  while (offset + 2 <= view.byteLength) {
+    if (view.getUint8(offset) !== 0xff) break;
+    while (offset + 1 < view.byteLength && view.getUint8(offset + 1) === 0xff)
+      offset++;
+    if (offset + 2 > view.byteLength) break;
+    const marker = view.getUint16(offset);
+    const start = offset;
+    offset += 2;
+    if (marker === 0xffd9) {
+      info.complete = true;
+      info.width = info.height = 0;
+      return info;
+    }
+    if (offset + 2 > view.byteLength) break;
+    const length = view.getUint16(offset);
+    const end = offset + length;
+    if (length < 2 || end > view.byteLength) break;
+    if (marker === 0xffda) {
+      if (length >= 8 && length === 6 + 2 * view.getUint8(offset + 2))
+        info.complete = true;
+      return info;
+    }
+    if (marker === 0xffe1 || marker === 0xffed || marker === 0xfffe) {
+      if (info.metadata.length >= 128) break;
+      if (
+        marker === 0xffe1 &&
+        length >= 8 &&
+        view.getUint32(offset + 2) === 0x45786966 &&
+        view.getUint16(offset + 6) === 0
+      ) {
+        const value = orientationInExif(view, offset + 8, end);
+        if (value === null || hasExif) break;
+        info.orientation = value;
+        hasExif = true;
+      }
+      // APP1 (EXIF/XMP), APP13 (IPTC), and comments may contain private data.
+      // Keep ICC profiles and image coding tables intact.
+      info.metadata.push([start, end]);
+    }
+    if (marker === 0xffc0 || marker === 0xffc1 || marker === 0xffc2) {
+      if (
+        info.width ||
+        length < 11 ||
+        length !== 8 + 3 * view.getUint8(offset + 7)
+      )
+        break;
+      info.height = view.getUint16(offset + 3);
+      info.width = view.getUint16(offset + 5);
+      if (!info.height || !info.width) break;
+    }
+    offset = end;
+  }
+  return info;
+}
+
+export function readJpegExifOrientation(buffer: ArrayBuffer): number {
+  return inspectJpeg(buffer)?.orientation ?? 1;
+}
+
+function withoutJpegMetadata(file: File, header: JpegHeader): File {
+  if (!header.metadata.length) return file;
+  const parts: Blob[] = [];
+  let start = 0;
+  for (const [from, to] of header.metadata) {
+    if (start < from) parts.push(file.slice(start, from));
+    start = to;
+  }
+  parts.push(file.slice(start));
+  return new File(parts, file.name, {
+    type: "image/jpeg",
+    lastModified: file.lastModified,
+  });
 }
 
 export function computeOcrOptimalDimensions(
@@ -189,26 +255,41 @@ function normalizeOutputJpegName(originalName: string): string {
   return `${base || "page-scan"}.jpg`;
 }
 
-async function decodeRawBitmap(
-  file: File,
-  detectedExif: number,
-): Promise<{ bitmap: ImageBitmap; manualOrientation: number } | null> {
-  if (typeof createImageBitmap !== "function") {
-    return null;
+export class ScanImagePreparationError extends Error {
+  constructor() {
+    super("Could not safely prepare this photo.");
+    this.name = "ScanImagePreparationError";
   }
+}
+
+function checkCancelled(signal?: AbortSignal) {
+  if (signal?.aborted)
+    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+}
+
+/** Older mobile WebViews can still decode a local JPEG with an image element.
+ * The object URL only lives until the image loads or the attempt is cancelled. */
+async function loadLocalImage(file: File, signal?: AbortSignal) {
+  const image = new Image();
+  const url = URL.createObjectURL(file);
+  let cancel: (() => void) | undefined;
   try {
-    const bitmap = await createImageBitmap(file, {
-      imageOrientation: "none",
+    await new Promise<void>((resolve, reject) => {
+      cancel = () => {
+        image.removeAttribute("src");
+        reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+      };
+      image.onload = () => resolve();
+      image.onerror = () => reject(new ScanImagePreparationError());
+      if (signal?.aborted) return cancel();
+      signal?.addEventListener("abort", cancel, { once: true });
+      image.src = url;
     });
-    return { bitmap, manualOrientation: detectedExif };
-  } catch {
-    try {
-      // Fallback when browser already auto-applied EXIF orientation during decode
-      const bitmap = await createImageBitmap(file);
-      return { bitmap, manualOrientation: 1 };
-    } catch {
-      return null;
-    }
+    return image;
+  } finally {
+    if (cancel) signal?.removeEventListener("abort", cancel);
+    image.onload = image.onerror = null;
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -216,9 +297,9 @@ export async function preprocessScanImage(
   file: File,
   options: PreprocessScanImageOptions = {},
 ): Promise<PreprocessScanImageResult> {
-  options.signal?.throwIfAborted?.();
+  checkCancelled(options.signal);
 
-  if (!isOptimizableRasterPhoto(file) || typeof document === "undefined") {
+  if (!isOptimizableRasterPhoto(file)) {
     return {
       file,
       wasTransformed: false,
@@ -233,29 +314,58 @@ export async function preprocessScanImage(
   const maxPassThroughBytes =
     options.maxPassThroughBytes ?? DEFAULT_MAX_PASSTHROUGH_BYTES;
 
-  let exifOrientation = 1;
+  let header: JpegHeader | null = null;
+  let headerReadFailed = false;
   try {
-    const headBuffer = await file.slice(0, 65_536).arrayBuffer();
-    exifOrientation = readJpegExifOrientation(headBuffer);
+    header = inspectJpeg(await file.slice(0, 65_536).arrayBuffer());
   } catch {
-    exifOrientation = 1;
+    // Some older WebViews cannot read a Blob header. Use the native decoder.
+    headerReadFailed = true;
   }
-  options.signal?.throwIfAborted?.();
+  checkCancelled(options.signal);
 
-  const decoded = await decodeRawBitmap(file, exifOrientation);
-  if (!decoded) {
+  // The default decoder in modern browsers applies EXIF even when a caller
+  // requests imageOrientation "none". Only rotate a copy with the tag removed.
+  const exifOrientation = header?.orientation ?? 1;
+  const source = header?.complete ? withoutJpegMetadata(file, header) : file;
+  const manualOrientation = header?.complete ? exifOrientation : 1;
+  const jpeg =
+    header !== null ||
+    /^image\/(?:pjpeg|jpe?g)$/iu.test(file.type) ||
+    /\.jpe?g$/iu.test(file.name);
+  // A failed decode or canvas export must never restore EXIF/GPS or expose
+  // sideways pixels. Only the stripped, verified upright JPEG can fall back.
+  const verifiedUpright =
+    header?.complete &&
+    header.width > 0 &&
+    header.height > 0 &&
+    manualOrientation === 1;
+  const mustRedraw = headerReadFailed || (jpeg && !verifiedUpright);
+  if (
+    header &&
+    verifiedUpright &&
+    Math.max(header.width, header.height) <= maxLongEdge &&
+    source.size <= maxPassThroughBytes
+  ) {
     return {
-      file,
-      wasTransformed: false,
+      file: source,
+      wasTransformed: source !== file,
       exifOrientation,
-      width: 0,
-      height: 0,
+      width: header.width,
+      height: header.height,
     };
   }
-
-  const { bitmap, manualOrientation } = decoded;
+  let bitmap: ImageBitmap | HTMLImageElement | undefined;
   try {
-    options.signal?.throwIfAborted?.();
+    bitmap =
+      typeof createImageBitmap === "function"
+        ? await createImageBitmap(source)
+        : jpeg || headerReadFailed
+          ? await loadLocalImage(source, options.signal)
+          : undefined;
+    checkCancelled(options.signal);
+    if (!bitmap || !bitmap.width || !bitmap.height)
+      throw new ScanImagePreparationError();
     const target = computeOcrOptimalDimensions(
       bitmap.width,
       bitmap.height,
@@ -264,14 +374,12 @@ export async function preprocessScanImage(
     );
 
     const needsTransform =
-      manualOrientation !== 1 ||
-      target.scaled ||
-      file.size > maxPassThroughBytes;
+      mustRedraw || target.scaled || source.size > maxPassThroughBytes;
 
     if (!needsTransform) {
       return {
-        file,
-        wasTransformed: false,
+        file: source,
+        wasTransformed: source !== file,
         exifOrientation,
         width: target.width,
         height: target.height,
@@ -283,13 +391,7 @@ export async function preprocessScanImage(
     canvas.height = target.height;
     const ctx = canvas.getContext("2d");
     if (!ctx || typeof canvas.toBlob !== "function") {
-      return {
-        file,
-        wasTransformed: false,
-        exifOrientation,
-        width: bitmap.width,
-        height: bitmap.height,
-      };
+      throw new ScanImagePreparationError();
     }
 
     ctx.fillStyle = "#FFFFFF";
@@ -312,16 +414,10 @@ export async function preprocessScanImage(
     const blob = await new Promise<Blob | null>((resolve) => {
       canvas.toBlob((out) => resolve(out), "image/jpeg", jpegQuality);
     });
-    options.signal?.throwIfAborted?.();
+    checkCancelled(options.signal);
 
     if (!blob || blob.size <= 0) {
-      return {
-        file,
-        wasTransformed: false,
-        exifOrientation,
-        width: target.width,
-        height: target.height,
-      };
+      throw new ScanImagePreparationError();
     }
 
     const optimizedFile = new File([blob], normalizeOutputJpegName(file.name), {
@@ -335,7 +431,17 @@ export async function preprocessScanImage(
       width: target.width,
       height: target.height,
     };
+  } catch {
+    checkCancelled(options.signal);
+    if (mustRedraw) throw new ScanImagePreparationError();
+    return {
+      file: source,
+      wasTransformed: source !== file,
+      exifOrientation,
+      width: header?.width || bitmap?.width || 0,
+      height: header?.height || bitmap?.height || 0,
+    };
   } finally {
-    bitmap.close?.();
+    if (bitmap && "close" in bitmap) bitmap.close?.();
   }
 }

@@ -1,8 +1,10 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookDetailScreen } from "@/components/books/book-detail-screen";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
+import * as voice from "@/lib/reading/voice-preloader";
+import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
 import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
 import {
   apiFetchFixture,
@@ -76,6 +78,98 @@ beforeEach(() => {
   searchParamsMock.mockReset().mockReturnValue(new URLSearchParams());
 });
 describe("BookDetailScreen with real API adapters", () => {
+  it("opens just the chosen verified text in one tap, restores the selection and clears it on account change", async () => {
+    const loaded: string[] = [];
+    const preload = vi
+      .spyOn(voice, "preloadReadingVoiceEngines")
+      .mockResolvedValue(undefined);
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/offline-pack")) return readyResponse(input);
+      loaded.push(url.search);
+      return Response.json({
+        generated_at: "2026-12-01T00:00:00Z",
+        book: {
+          book_id: TEST_BOOK_ID,
+          title: bookFixture.title,
+          min_grade: 1,
+          max_grade: 3,
+          page_count: 1,
+        },
+        pages: [
+          {
+            page_id: secondPage.page_id,
+            page_number: 2,
+            page_revision_id: secondPage.current_verified_revision_id,
+            width: 800,
+            height: 1100,
+            confidence: null,
+            text: "Nắng.",
+            words: [
+              {
+                word_id: "16000000-0000-4000-8000-000000000001",
+                word_index: 0,
+                text: "Nắng.",
+                line_index: 0,
+                bbox: [0.1, 0.1, 0.2, 0.1],
+              },
+            ],
+          },
+        ],
+      });
+    });
+    const user = userEvent.setup();
+    renderDetail();
+    await user.click(
+      await screen.findByRole("button", { name: "Chọn trang 2" }),
+    );
+    const entry = () =>
+      screen.getByRole("button", { name: "Đọc thử không cần micro" });
+    expect(loaded).toHaveLength(0);
+    await user.click(entry());
+    expect(await screen.findByRole("button", { name: "Nắng." })).toBeVisible();
+    expect(loaded).toHaveLength(1);
+    expect(Object.fromEntries(new URLSearchParams(loaded[0]))).toEqual({
+      page_id: secondPage.page_id,
+      page_revision_id: secondPage.current_verified_revision_id,
+      text_only: "true",
+    });
+    expect(screen.queryByRole("combobox", { name: "Chọn trang" })).toBeNull();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(entry()).toHaveFocus());
+    expect(
+      screen.getByRole("button", { name: "Chọn trang 2" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await user.click(entry());
+    expect(await screen.findByRole("button", { name: "Nắng." })).toBeVisible();
+    act(() => resetApiReadCacheForActorSwitch());
+    expect(screen.queryByTestId("quiet-reading")).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: "Chuẩn bị đọc" }),
+    ).toBeVisible();
+    expect(preload).not.toHaveBeenCalled();
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(
+      apiFetchFixture.mock.calls.some(([input]) =>
+        String(input).includes("/reading/sessions"),
+      ),
+    ).toBe(false);
+  });
+
+  it("does not offer the one-tap reader for a gap in the selected pages", async () => {
+    apiFetchFixture.mockImplementation(async (input) =>
+      new URL(String(input)).pathname.endsWith("/preview")
+        ? Response.json([pagePreviewFixture, { ...secondPage, page_number: 3 }])
+        : readyResponse(input),
+    );
+    renderDetail();
+    expect(
+      await screen.findByRole("button", { name: "Chuẩn bị đọc" }),
+    ).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Đọc thử không cần micro" }),
+    ).toBeNull();
+  });
   it("prints an access reminder for a private book with no pages and handles an unavailable printer", async () => {
     vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://viread.vercel.app");
     apiFetchFixture.mockImplementation(async (input) => {
@@ -115,6 +209,11 @@ describe("BookDetailScreen with real API adapters", () => {
   });
 
   it("preserves page selection and opens shared preparation without creating a session", async () => {
+    vi.stubGlobal("Worker", class {});
+    const warm = vi.spyOn(voice, "warmWasmTtsIfNeeded").mockResolvedValue(true);
+    const preload = vi
+      .spyOn(voice, "preloadReadingVoiceEngines")
+      .mockResolvedValue(undefined);
     apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
     const user = userEvent.setup();
     renderDetail();
@@ -133,10 +232,14 @@ describe("BookDetailScreen with real API adapters", () => {
     );
     expect(screen.getByText(/Phạm vi đọc: Trang 2–2/)).toBeInTheDocument();
 
+    window.dispatchEvent(new Event("online"));
+    await vi.dynamicImportSettled();
+    expect(warm).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Chuẩn bị đọc" }));
     expect(pushMock).toHaveBeenCalledWith(
       `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${secondPage.page_id}&endPageId=${secondPage.page_id}`,
     );
+    expect(preload).not.toHaveBeenCalled();
     expect(
       apiFetchFixture.mock.calls.every(
         ([input]) => !String(input).includes("/reading/sessions"),
@@ -194,6 +297,9 @@ describe("BookDetailScreen with real API adapters", () => {
       screen.getByRole("button", { name: "Chọn trang 1" }),
     ).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "Chuẩn bị đọc" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Đọc thử không cần micro" }),
+    ).toBeNull();
     expect(pushMock).not.toHaveBeenCalled();
   });
 

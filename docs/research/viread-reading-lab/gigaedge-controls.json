@@ -1,0 +1,216 @@
+{
+  "exploratory_only": true,
+  "negative_protocol": "speech-controls-1.1, first 25",
+  "negative_counts": {
+    "quality48": {
+      "silence": {
+        "clips": 1,
+        "nonempty": 0,
+        "output_tokens": 0,
+        "active90_original": 0,
+        "active90_and_nonempty": 0
+      },
+      "hum": {
+        "clips": 4,
+        "nonempty": 0,
+        "output_tokens": 0,
+        "active90_original": 0,
+        "active90_and_nonempty": 0
+      },
+      "no_target": {
+        "clips": 20,
+        "nonempty": 17,
+        "output_tokens": 18,
+        "active90_original": 18,
+        "active90_and_nonempty": 15
+      }
+    },
+    "base": {
+      "silence": {
+        "clips": 1,
+        "nonempty": 0,
+        "output_tokens": 0,
+        "active90_original": 0,
+        "active90_and_nonempty": 0
+      },
+      "hum": {
+        "clips": 4,
+        "nonempty": 4,
+        "output_tokens": 4,
+        "active90_original": 0,
+        "active90_and_nonempty": 0
+      },
+      "no_target": {
+        "clips": 20,
+        "nonempty": 17,
+        "output_tokens": 18,
+        "active90_original": 18,
+        "active90_and_nonempty": 15
+      }
+    },
+    "dpdfnet2": {
+      "silence": {
+        "clips": 1,
+        "nonempty": 0,
+        "output_tokens": 0,
+        "active90_original": 0,
+        "active90_and_nonempty": 0
+      },
+      "hum": {
+        "clips": 4,
+        "nonempty": 4,
+        "output_tokens": 4,
+        "active90_original": 0,
+        "active90_and_nonempty": 0
+      },
+      "no_target": {
+        "clips": 20,
+        "nonempty": 17,
+        "output_tokens": 18,
+        "active90_original": 18,
+        "active90_and_nonempty": 15
+      }
+    }
+  },
+  "paired_filter_timing": {
+    "input": "two central seconds of first two dev prompts, five DEMAND backgrounds, 0 dB",
+    "unique_inputs": 10,
+    "runs_per_method": 20,
+    "excludes": "initialization, ASR, ViRead worker, microphone, browser",
+    "quality48_includes": "16-48-16 kHz SDK resampling and local pipe transfer",
+    "dpdfnet2_includes": "12 dB attenuation limit, 100 ms tail padding, mix25",
+    "stats": {
+      "quality48": {
+        "median_ms": 343.22,
+        "p95_ms": 743.71
+      },
+      "dpdfnet2_mix25": {
+        "median_ms": 859.663,
+        "p95_ms": 1696.473
+      }
+    },
+    "milliseconds": [
+      {
+        "clip": 0,
+        "first": "quality48",
+        "quality48": 351.454,
+        "dpdfnet2_mix25": 1001.199
+      },
+      {
+        "clip": 0,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 1112.671,
+        "quality48": 1338.769
+      },
+      {
+        "clip": 1,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 1477.306,
+        "quality48": 467.029
+      },
+      {
+        "clip": 1,
+        "first": "quality48",
+        "quality48": 288.568,
+        "dpdfnet2_mix25": 866.978
+      },
+      {
+        "clip": 2,
+        "first": "quality48",
+        "quality48": 264.75,
+        "dpdfnet2_mix25": 900.173
+      },
+      {
+        "clip": 2,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 772.198,
+        "quality48": 290.937
+      },
+      {
+        "clip": 3,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 824.208,
+        "quality48": 712.391
+      },
+      {
+        "clip": 3,
+        "first": "quality48",
+        "quality48": 668.714,
+        "dpdfnet2_mix25": 802.615
+      },
+      {
+        "clip": 4,
+        "first": "quality48",
+        "quality48": 288.007,
+        "dpdfnet2_mix25": 749.516
+      },
+      {
+        "clip": 4,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 809.02,
+        "quality48": 422.375
+      },
+      {
+        "clip": 5,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 902.077,
+        "quality48": 273.903
+      },
+      {
+        "clip": 5,
+        "first": "quality48",
+        "quality48": 310.154,
+        "dpdfnet2_mix25": 781.124
+      },
+      {
+        "clip": 6,
+        "first": "quality48",
+        "quality48": 247.423,
+        "dpdfnet2_mix25": 723.328
+      },
+      {
+        "clip": 6,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 778.263,
+        "quality48": 229.507
+      },
+      {
+        "clip": 7,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 1122.559,
+        "quality48": 468.042
+      },
+      {
+        "clip": 7,
+        "first": "quality48",
+        "quality48": 500.772,
+        "dpdfnet2_mix25": 1818.568
+      },
+      {
+        "clip": 8,
+        "first": "quality48",
+        "quality48": 368.682,
+        "dpdfnet2_mix25": 852.348
+      },
+      {
+        "clip": 8,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 1690.047,
+        "quality48": 357.425
+      },
+      {
+        "clip": 9,
+        "first": "dpdfnet2_mix25",
+        "dpdfnet2_mix25": 1056.416,
+        "quality48": 295.378
+      },
+      {
+        "clip": 9,
+        "first": "quality48",
+        "quality48": 334.986,
+        "dpdfnet2_mix25": 844.449
+      }
+    ]
+  },
+  "peak_job_commit_bytes": 265302016
+}

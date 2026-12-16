@@ -1,0 +1,156 @@
+{
+  "source": "pykeio/earshot 2.0.0",
+  "exploratory": true,
+  "sha256": "bd9db07647fa10e9837cecec03a3da36d3585c8e8bba19e1bf7f3427b3807417",
+  "wasm_bytes": 54294,
+  "node": "v24.19.0",
+  "frame_samples": 256,
+  "rate": 16000,
+  "clips": 623,
+  "criteria": "90 ms positive within clip, reset after 320 ms. See speech-vad.json.",
+  "timing_scope": "Warmed Node WASM plus frame copy, excludes module setup and transport.",
+  "ms_per_audio_second_median": 1.7457,
+  "ms_per_audio_second_p95": 2.8532,
+  "counts": {
+    "extra_DKITCHEN": {
+      "clips": 40,
+      "earshot_0.2": 40,
+      "earshot_0.5": 24
+    },
+    "extra_NRIVER": {
+      "clips": 40,
+      "earshot_0.2": 30,
+      "earshot_0.5": 2
+    },
+    "extra_OHALLWAY": {
+      "clips": 40,
+      "earshot_0.2": 29,
+      "earshot_0.5": 3
+    },
+    "extra_PCAFETER": {
+      "clips": 40,
+      "earshot_0.2": 40,
+      "earshot_0.5": 40
+    },
+    "extra_STRAFFIC": {
+      "clips": 40,
+      "earshot_0.2": 22,
+      "earshot_0.5": 0
+    },
+    "extra_ambient": {
+      "clips": 200,
+      "earshot_0.2": 161,
+      "earshot_0.5": 69
+    },
+    "fleurs": {
+      "clips": 360,
+      "earshot_0.2": 360,
+      "earshot_0.5": 360
+    },
+    "fleurs_0dB": {
+      "clips": 150,
+      "earshot_0.2": 150,
+      "earshot_0.5": 150
+    },
+    "fleurs_10dB": {
+      "clips": 150,
+      "earshot_0.2": 150,
+      "earshot_0.5": 150
+    },
+    "fleurs_DKITCHEN": {
+      "clips": 60,
+      "earshot_0.2": 60,
+      "earshot_0.5": 60
+    },
+    "fleurs_NRIVER": {
+      "clips": 60,
+      "earshot_0.2": 60,
+      "earshot_0.5": 60
+    },
+    "fleurs_OHALLWAY": {
+      "clips": 60,
+      "earshot_0.2": 60,
+      "earshot_0.5": 60
+    },
+    "fleurs_PCAFETER": {
+      "clips": 60,
+      "earshot_0.2": 60,
+      "earshot_0.5": 60
+    },
+    "fleurs_STRAFFIC": {
+      "clips": 60,
+      "earshot_0.2": 60,
+      "earshot_0.5": 60
+    },
+    "fleurs_clean": {
+      "clips": 60,
+      "earshot_0.2": 60,
+      "earshot_0.5": 60
+    },
+    "hum": {
+      "clips": 4,
+      "earshot_0.2": 0,
+      "earshot_0.5": 0
+    },
+    "no_target": {
+      "clips": 20,
+      "earshot_0.2": 13,
+      "earshot_0.5": 8
+    },
+    "no_target_DKITCHEN": {
+      "clips": 4,
+      "earshot_0.2": 4,
+      "earshot_0.5": 4
+    },
+    "no_target_NRIVER": {
+      "clips": 4,
+      "earshot_0.2": 2,
+      "earshot_0.5": 0
+    },
+    "no_target_OHALLWAY": {
+      "clips": 4,
+      "earshot_0.2": 3,
+      "earshot_0.5": 0
+    },
+    "no_target_PCAFETER": {
+      "clips": 4,
+      "earshot_0.2": 4,
+      "earshot_0.5": 4
+    },
+    "no_target_STRAFFIC": {
+      "clips": 4,
+      "earshot_0.2": 0,
+      "earshot_0.5": 0
+    },
+    "other_voice_only": {
+      "clips": 16,
+      "earshot_0.2": 16,
+      "earshot_0.5": 16
+    },
+    "sentence": {
+      "clips": 6,
+      "earshot_0.2": 6,
+      "earshot_0.5": 6
+    },
+    "short": {
+      "clips": 16,
+      "earshot_0.2": 16,
+      "earshot_0.5": 16
+    },
+    "short_clean": {
+      "clips": 4,
+      "earshot_0.2": 4,
+      "earshot_0.5": 4
+    },
+    "short_mixed": {
+      "clips": 12,
+      "earshot_0.2": 12,
+      "earshot_0.5": 12
+    },
+    "silence": {
+      "clips": 1,
+      "earshot_0.2": 0,
+      "earshot_0.5": 0
+    }
+  }
+}

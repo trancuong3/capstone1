@@ -1,0 +1,954 @@
+{
+  "baseline": "49dccf4c2d4180e4e6610c7fe978979558b0f849",
+  "rows": [
+    {
+      "id": "vi_blur_01",
+      "condition": "blur",
+      "sha256": "66ed770134501d81d05944f09c4dd924dc10a92d485e86dbac2682e5f823c006",
+      "expected": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+      "characters": 108,
+      "before": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_blur_02",
+      "condition": "blur",
+      "sha256": "eef5af2f006a510fdd9771e017112a886e4d6300ff6fe87cdc653e277fefa323",
+      "expected": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+      "characters": 117,
+      "before": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThây giáo dạy chúng em viết chữ đẹp.",
+        "errors": 1
+      },
+      "after": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThây giáo dạy chúng em viết chữ đẹp.",
+        "errors": 1
+      }
+    },
+    {
+      "id": "vi_blur_03",
+      "condition": "blur",
+      "sha256": "448b6f3700843e09794d99c3a618c09b18f7730a0239b4b5b630f4c74632816d",
+      "expected": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+      "characters": 107,
+      "before": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quản bên mâm cơm Ấm cúng.",
+        "errors": 2
+      },
+      "after": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quản bên mâm cơm Ấm cúng.",
+        "errors": 2
+      }
+    },
+    {
+      "id": "vi_bold_01",
+      "condition": "bold",
+      "sha256": "271b4add14efda3e5b061d82e32c9645eb9547385a267af967758fa09ecd5c58",
+      "expected": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+      "characters": 108,
+      "before": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cỗ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 1
+      },
+      "after": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cỗ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 1
+      }
+    },
+    {
+      "id": "vi_bold_02",
+      "condition": "bold",
+      "sha256": "bf7d9bb35a5bd27ec84099668727c1b941ae3e04e47cf5017f97dd140607a11a",
+      "expected": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+      "characters": 117,
+      "before": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_bold_03",
+      "condition": "bold",
+      "sha256": "08dc77c14e39407c3af2a5033d36d7b4f6f295da65e153670c1b85b58c5f565d",
+      "expected": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+      "characters": 107,
+      "before": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_childrens_font_01",
+      "condition": "childrens_font",
+      "sha256": "1d5f2436a1ba38c9894b77a3c8dd1318cfd3116e7f0bd8ac3f89a9d5898e1067",
+      "expected": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+      "characters": 66,
+      "before": {
+        "text": "BA SÁNG CIA AN\nHôm nay †r[li n[ng đilp.\nMỸ[ chulln b[] bánh mì và sLla.",
+        "errors": 16
+      },
+      "after": {
+        "text": "BA SÁNG CñA AN\nHôm nay †r[li n[ng đĩlp.\nMI[ chulln b[] bánh mì và sLla.",
+        "errors": 16
+      }
+    },
+    {
+      "id": "vi_childrens_font_02",
+      "condition": "childrens_font",
+      "sha256": "80d3091576ac62d57de3c82f39b947254f5279de218b9a9801a2aab6f7128d4d",
+      "expected": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+      "characters": 81,
+      "before": {
+        "text": "An ngÏÌi vào bàn ấn.\nÔng bà đang ngĩ [Ï phòng khách.\nAn chào ông bà r[li xu[Ïng nhà.",
+        "errors": 11
+      },
+      "after": {
+        "text": "An ngÏÌi vào bàn ăn.\nÔng bà đang ngĩ¡ [Ï phòng khách.\nAn chào ông bà r[li xu[Ïng nhà.",
+        "errors": 10
+      }
+    },
+    {
+      "id": "vi_childrens_font_03",
+      "condition": "childrens_font",
+      "sha256": "11534c86920f4e30e9dc5929b12759d0eea1609c417758045d8016168a38910a",
+      "expected": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+      "characters": 78,
+      "before": {
+        "text": "B[la sáng †h[l† là ngon.\nAn nói li c[lm Lln mi.\nChú mèo nhÏ] n[lm ngÏ1 d[[li gilc cây.",
+        "errors": 23
+      },
+      "after": {
+        "text": "B[la sáng †h[l† là ngon.\nAn nói li c[lm Lln mÏi.\nChú mèo nhi] n[lm ngÏ1 d[[li gilc cây.",
+        "errors": 24
+      }
+    },
+    {
+      "id": "vi_clean_01",
+      "condition": "clean",
+      "sha256": "6a48b5c19727e4f64279f57af21899e2d89e6ba63b8ad9606cdb8696155294a3",
+      "expected": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+      "characters": 66,
+      "before": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      },
+      "after": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_clean_02",
+      "condition": "clean",
+      "sha256": "cce27f930d8b41cdd5312f08bb677f301d0fd6ab847f79220a92ec066caf1bb3",
+      "expected": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+      "characters": 81,
+      "before": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      },
+      "after": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_clean_03",
+      "condition": "clean",
+      "sha256": "ff3ca1850afbcdb305e0329965f7d2ad54ab0b779f48a2dbd7dd1e5d64cfef51",
+      "expected": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+      "characters": 78,
+      "before": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_compressed_01",
+      "condition": "compressed",
+      "sha256": "311ef2f23ec554c81aff8824b5baf588a0f617badc973b1115433e073e2da1bf",
+      "expected": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+      "characters": 108,
+      "before": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_compressed_02",
+      "condition": "compressed",
+      "sha256": "17ba22bf7bb16c5e4002dedb053e40ccc672800e640e38c7a425c3b3c2e030eb",
+      "expected": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+      "characters": 117,
+      "before": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_compressed_03",
+      "condition": "compressed",
+      "sha256": "455309cccff793c8907c74ffe1eccbb69b976313837d4c8df5e51b7bda43051f",
+      "expected": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+      "characters": 107,
+      "before": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_curved_01",
+      "condition": "curved",
+      "sha256": "e9293961dd16c154bff89db8ee676b0512a5e646511828fe5deb288b063a1ed0",
+      "expected": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+      "characters": 66,
+      "before": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      },
+      "after": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_curved_02",
+      "condition": "curved",
+      "sha256": "7e2a7b0497d87132bafca929d126ab3f74477530f85eb3629a1a5bdfcc2b2323",
+      "expected": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+      "characters": 81,
+      "before": {
+        "text": "An ngồi vào bàn ăn,\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 1
+      },
+      "after": {
+        "text": "An ngồi vào bàn ăn,\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 1
+      }
+    },
+    {
+      "id": "vi_curved_03",
+      "condition": "curved",
+      "sha256": "7b93a76ac93563de369b952f5682cda1f48c7669b3b6949df61af5dd455f4d44",
+      "expected": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+      "characters": 78,
+      "before": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ,\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 1
+      },
+      "after": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_diacritic_matrix_01",
+      "condition": "diacritic_matrix",
+      "sha256": "ea220f3dfd05d2393e01989f3b38298842439c62036022ad6aaad50cfd97de12",
+      "expected": "BỮA BỪA BỦA SÁNG SẢNG SANG SÃNG\nNGỒI NGỜI NGÀI PHÒNG PHONG PHỎNG\nKHÁCH KHẮCH KHACH BÀN BẢN BÁN",
+      "characters": 94,
+      "before": {
+        "text": "BỮA BỪA BỦA SÁNG SẢNG SANG SÃNG\nNGÒI NGỜI NGÀI PHÒNG PHONG PHÒNG\nKHÁCH KHÁCH KHACH BÀN BẢN BÁN",
+        "errors": 3
+      },
+      "after": {
+        "text": "BỮA BỪA BỦA SÁNG SẢNG SANG SÃNG\nNGÒI NGỜI NGÀI PHÒNG PHONG PHÒNG\nKHÁCH KHÁCH KHACH BÀN BẢN BÁN",
+        "errors": 3
+      }
+    },
+    {
+      "id": "vi_diacritic_matrix_02",
+      "condition": "diacritic_matrix",
+      "sha256": "c6792da7a0fc381cbc98a958e1ab94f78f1355545b882ed87ef9e55dfa41d6a3",
+      "expected": "ĂN AN ÂN SỮA SỦA SUA MẸ MẺ ME\nBỐ BỎ BO CẢM CÁM CAM ƠN ON\nĐI DI ĐẸP DEP NHÀ NHA XUỐNG XUÔNG",
+      "characters": 90,
+      "before": {
+        "text": "ĂN AN ÂN SỮA SỦA SUA MẸ MẺ ME\nBỒ BỎ BO CẢM CÁM CAM ƠN ON\nĐI DI ĐẸP DEP NHÀ NHA XUỐNG XUÔNG",
+        "errors": 1
+      },
+      "after": {
+        "text": "ĂN AN ÂN SỮA SỦA SUA MẸ MẺ ME\nBÓ BỎ BO CẢM CÁM CAM ƠN ON\nĐI DI ĐẸP DEP NHÀ NHA XUỐNG XUÔNG",
+        "errors": 1
+      }
+    },
+    {
+      "id": "vi_diacritic_matrix_03",
+      "condition": "diacritic_matrix",
+      "sha256": "ce5390fa7ab6ad6ae496535b966cc376749b80e4a27f592b7a38a9a2b10373e1",
+      "expected": "TRỜI TRƠI NẮNG NANG NẰNG CHÀO CHAO\nGIƯỜNG GIUONG CHUẨN CHUÂN BỊ BI\nRỬA RUA BUA NGOI KHẮC MÉ BÒ",
+      "characters": 94,
+      "before": {
+        "text": "TRỜI TRƠI NẮNG NANG NẴNG CHÀO CHAO\nGIƯỜNG GIUONG CHUẨN CHUÂN BỊ BI\nRỬA RUA BUA NGOI KHÁC MẺ BÒ",
+        "errors": 3
+      },
+      "after": {
+        "text": "TRỜI TRƠI NẮNG NANG NẰNG CHÀO CHAO\nGIƯỜNG GIUONG CHUĂN CHUÂN BỊ BI\nRỬA RUA BUA NGOI KHẮC MÉ BÒ",
+        "errors": 1
+      }
+    },
+    {
+      "id": "vi_diacritic_matrix_lowercase_01",
+      "condition": "diacritic_matrix_lowercase",
+      "sha256": "8a476f56196102ac78d5c745726b05b925cab2d4a20b9a45126388a6a24ee095",
+      "expected": "bữa bừa bủa sáng sảng sang sãng\nngồi ngời ngài phòng phong phỏng\nkhách khắch khach bàn bản bán",
+      "characters": 94,
+      "before": {
+        "text": "bữa bừa bủa sáng sảng sang sãng\nngồi ngời ngài phòng phong phỏng\nkhách khắch khach bàn bản bán",
+        "errors": 0
+      },
+      "after": {
+        "text": "bữa bừa bủa sáng sảng sang sãng\nngồi ngời ngài phòng phong phỏng\nkhách khắch khach bàn bản bán",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_diacritic_matrix_lowercase_02",
+      "condition": "diacritic_matrix_lowercase",
+      "sha256": "4efbd2b3909da350c0d1eca5d5eaac9d27f035716dc58da40873c2fcfbd77d38",
+      "expected": "ăn an ân sữa sủa sua mẹ mẻ me\nbố bỏ bo cảm cám cam ơn on\nđi di đẹp dep nhà nha xuống xuông",
+      "characters": 90,
+      "before": {
+        "text": "ăn an ân sữa sủa sua mẹ mẻ me\nbố bỏ bo cảm cám cam ơn on\nđi di đẹp dep nhà nha xuống xuông",
+        "errors": 0
+      },
+      "after": {
+        "text": "ăn an ân sữa sủa sua mẹ mẻ me\nbố bỏ bo cảm cám cam ơn on\nđi di đẹp dep nhà nha xuống xuông",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_diacritic_matrix_lowercase_03",
+      "condition": "diacritic_matrix_lowercase",
+      "sha256": "2346119fb339c2b7ba2db7322174a4987bf3a0848770f50cba4e04d9761d7735",
+      "expected": "trời trơi nắng nang nằng chào chao\ngiường giuong chuẩn chuân bị bi\nrửa rua bua ngoi khắc mé bò",
+      "characters": 94,
+      "before": {
+        "text": "trời trơi nắng nang nằng chào chao\ngiường giuong chuẩn chuân bị bi\nrửa rua bua ngoi khắc mé bò",
+        "errors": 0
+      },
+      "after": {
+        "text": "trời trơi nắng nang nằng chào chao\ngiường giuong chuẩn chuân bị bi\nrửa rua bua ngoi khắc mé bò",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_dialogue_01",
+      "condition": "dialogue",
+      "sha256": "7f2fff440bf8eb747765a559a983146dda5671c8b964ee05f529efcbcd04204a",
+      "expected": "– Con chào ông ạ!\n– Ừ, cháu ngoan lắm.\n– Ông ơi, kia là con gì?",
+      "characters": 63,
+      "before": {
+        "text": "Con chào ông ạt\nỪ, cháu ngoan lắm.\nÔng ơi, kia là con gì?",
+        "errors": 7
+      },
+      "after": {
+        "text": "— Con chào ông ạt\n— Ừ, cháu ngoan lắm.\n— Ông ơi, kia là con gì?",
+        "errors": 4
+      }
+    },
+    {
+      "id": "vi_dialogue_02",
+      "condition": "dialogue",
+      "sha256": "9c9991b48d6fbd51d6b7bdf4f70319979ebba4e6b38fd4f0049e0b5ef2b54e7d",
+      "expected": "– Đó là con cò, cháu ạ.\nBé reo lên: “A, cò bay rồi!”\nÔng cười: “Cò về tổ đấy.”",
+      "characters": 78,
+      "before": {
+        "text": "Đó là con cò, cháu ạ.\nBé reo lên: “A, cò bay rồi!\nÔng cười: “Cò về tổ đáy.”",
+        "errors": 4
+      },
+      "after": {
+        "text": "— Đó là con cò, cháu ạ.\nBé reo lên: “A, cò bay rồi!”\nÔng cười: “Cò về tổ đấy.”",
+        "errors": 1
+      }
+    },
+    {
+      "id": "vi_dialogue_03",
+      "condition": "dialogue",
+      "sha256": "5a791fee8cf9822bc248b77ff773bde05f4df341d6c9a24fe3f3ac223d45a83f",
+      "expected": "“Thế tổ cò ở đâu ạ?”\n“Ở rặng tre cuối làng.”\nHai ông cháu cùng nhìn theo...",
+      "characters": 75,
+      "before": {
+        "text": "“Thế tổ cò ở đâu ạ?”\n“Ở rặng tre cuối làng.”\nHai ông cháu cùng nhìn theo...",
+        "errors": 0
+      },
+      "after": {
+        "text": "“Thế tổ cò ở đâu ạ?”\n“Ở rặng tre cuối làng.”\nHai ông cháu cùng nhìn theo...",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_italic_01",
+      "condition": "italic",
+      "sha256": "03ae81ebe9db3bf4e7efd3aac4e4d938941856f91a0612383a995e9032aa551f",
+      "expected": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+      "characters": 66,
+      "before": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      },
+      "after": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_italic_02",
+      "condition": "italic",
+      "sha256": "8c30816ffdc4b484b577c88ed4e26e58503088e0f6b82fba3df9c2173c561e93",
+      "expected": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+      "characters": 81,
+      "before": {
+        "text": "An ngôi vào bàn ăn.\nÔng bà đang ngôi ở phòng khách.\nAn chào ông bà rôi xuống nhà.",
+        "errors": 3
+      },
+      "after": {
+        "text": "An ngôi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rôi xuống nhà.",
+        "errors": 2
+      }
+    },
+    {
+      "id": "vi_italic_03",
+      "condition": "italic",
+      "sha256": "a20907cf62c7235124cc6e38fca1f4bf45117c2f7c3d5c2f7bc9532cebab5551",
+      "expected": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+      "characters": 78,
+      "before": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới góc cây.",
+        "errors": 1
+      }
+    },
+    {
+      "id": "vi_low_light_01",
+      "condition": "low_light",
+      "sha256": "f1ad237cfddaef77ec2da4f2b34fdb7af138d43ebd8a40200a3acd418822c4d6",
+      "expected": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+      "characters": 66,
+      "before": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      },
+      "after": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_low_light_02",
+      "condition": "low_light",
+      "sha256": "a9d0520e81005d7f3109a0a92321ec2da65abda06e688bfa2664b64fa79e6201",
+      "expected": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+      "characters": 81,
+      "before": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      },
+      "after": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_low_light_03",
+      "condition": "low_light",
+      "sha256": "3c2d49366cc9d9342e9cbcb3848d7f533a207da3018b5cf1407159f814bce4e5",
+      "expected": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+      "characters": 78,
+      "before": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_mixed_background_01",
+      "condition": "mixed_background",
+      "sha256": "3e36178bca80814174bfc766a551fa86e9942c0c814d22e5ee65fd88253cd6ba",
+      "expected": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+      "characters": 66,
+      "before": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      },
+      "after": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_mixed_background_02",
+      "condition": "mixed_background",
+      "sha256": "cb19fc7cdebfee121aacbf70351b9b3f997f950158af8d5c81c8d9d0fc283fcc",
+      "expected": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+      "characters": 81,
+      "before": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      },
+      "after": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_mixed_background_03",
+      "condition": "mixed_background",
+      "sha256": "161bfbc216b51e03056e7a31db1d0a46762488fc4aa8ced03c410b5501da79fa",
+      "expected": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+      "characters": 78,
+      "before": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_near_edge_01",
+      "condition": "near_edge",
+      "sha256": "ebdcd075c8d8c2ee2f233751a80db323d8370f5698f740a4c463669798f209b6",
+      "expected": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+      "characters": 66,
+      "before": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      },
+      "after": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_near_edge_02",
+      "condition": "near_edge",
+      "sha256": "72d59360d23832c7703195e0e92720a426b81b2e5e747187015abdd20843e6aa",
+      "expected": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+      "characters": 81,
+      "before": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      },
+      "after": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_near_edge_03",
+      "condition": "near_edge",
+      "sha256": "de5c2e58c2a25b5618dcf54d312083b9eb24a85cb6f68e957b234580a0ccf2ba",
+      "expected": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+      "characters": 78,
+      "before": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_noise_01",
+      "condition": "noise",
+      "sha256": "bfeb6b6a24a2c0db577723cc2fce58866ee914af30584f206d439c1ad66075ad",
+      "expected": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+      "characters": 66,
+      "before": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa:",
+        "errors": 1
+      },
+      "after": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_noise_02",
+      "condition": "noise",
+      "sha256": "731496f036a58540b990f15db342a2f1b6be649ef43cdfbba747a8501215bf77",
+      "expected": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+      "characters": 81,
+      "before": {
+        "text": "Ẩn ngồi vào bản ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 2
+      },
+      "after": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_noise_03",
+      "condition": "noise",
+      "sha256": "aa377a67bda4f44fa7207fde47d884c4d12e97cdba2ce4d5f271910f0c8468b1",
+      "expected": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+      "characters": 78,
+      "before": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ. l\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 2
+      },
+      "after": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_over_exposed_01",
+      "condition": "over_exposed",
+      "sha256": "cbe9730b3119b1b6d4ce76656a3e28785c5fd6ca02af925824a866afacfbadb6",
+      "expected": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+      "characters": 108,
+      "before": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_over_exposed_02",
+      "condition": "over_exposed",
+      "sha256": "da638346a5c0fa2cde83e184a68009445a22fdeefa936ee74bbdb29448b2a4c5",
+      "expected": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+      "characters": 117,
+      "before": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_over_exposed_03",
+      "condition": "over_exposed",
+      "sha256": "e12e84a860941963f4fbe74b550a16879c67cfb79569d3d7e8ad3547ee130ea3",
+      "expected": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+      "characters": 107,
+      "before": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_punctuation_01",
+      "condition": "punctuation",
+      "sha256": "c396b9440af1d2ff01601e23cb8136c8d9ef8b2c5c5b16008bffb7d9106c90c9",
+      "expected": "“Mẹ ơi, con đói rồi!” An nói.\nMẹ hỏi: “Con muốn ăn gì?”\nAn đáp: “Bánh mì, sữa và trứng ạ.”",
+      "characters": 90,
+      "before": {
+        "text": "“Mẹ ơi, con đói rồi! An nói.\nMẹ hỏi: “Con muốn ăn gì?”\nAn đáp: “Bánh mì, sữa và trứng ạ.”",
+        "errors": 1
+      },
+      "after": {
+        "text": "“Mẹ ơi, con đói rồi!” An nói.\nMẹ hỏi: “Con muốn ăn gì?”\nAn đáp: “Bánh mì, sữa và trứng ạ.”",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_punctuation_02",
+      "condition": "punctuation",
+      "sha256": "91de815f667a61ae225daec149e43812028e0375db3c1911b5d2a8a079cfacf8",
+      "expected": "Ôi, trời đẹp quá! Mình đi chơi nhé?\nBà kể: ngày xưa, có một chú thỏ...\nThỏ (rất nhanh) chạy; rùa thì chậm.",
+      "characters": 106,
+      "before": {
+        "text": "Ôi, trời đẹp quát Mình đi chơi nhé?\nBà kể: ngày xưa, có một chú thỏ...\nThỏ (rất nhanh) chạy; rùa thì chậm.",
+        "errors": 1
+      },
+      "after": {
+        "text": "Ôi, trời đẹp quá! Mình đi chơi nhé?\nBà kể: ngày xưa, có một chú thỏ...\nThỏ (rất nhanh) chạy; rùa thì chậm.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_punctuation_03",
+      "condition": "punctuation",
+      "sha256": "e4694d5abbcc5543188ecd810d39d18d62d96f11cc590234c6492720a3c1ea03",
+      "expected": "Chợ có: cam, táo, lê; rau, củ, quả.\n“Tại sao?” – bé hỏi. “Vì trời mưa.”\nHôm nay là thứ hai, ngày 10/11.",
+      "characters": 103,
+      "before": {
+        "text": "Chợ có: cam, táo, lê; rau, củ, quả.\n“Tại sao?” bé hỏi. “Vì trời mưa.”\nHôm nay là thứ hai, ngày 10/11.",
+        "errors": 2
+      },
+      "after": {
+        "text": "Chợ có: cam, táo, lê; rau, củ, quả.\n“Tại sao?” — bé hỏi. “Vì trời mưa.”\nHôm nay là thứ hai, ngày 10/11.",
+        "errors": 1
+      }
+    },
+    {
+      "id": "vi_rotated_01",
+      "condition": "rotated",
+      "sha256": "9b890957367404a8d640ca6abc09e31b2f761315f7ab634706d960cf61bf0797",
+      "expected": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+      "characters": 108,
+      "before": {
+        "text": "Những bông hoa nở rực rỡ trong Vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 1
+      },
+      "after": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_rotated_02",
+      "condition": "rotated",
+      "sha256": "f56a0e47752d212eb159bc0d98af82ea0ab2cdaed9a44e688650c00f149189d1",
+      "expected": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+      "characters": 117,
+      "before": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_rotated_03",
+      "condition": "rotated",
+      "sha256": "edd982b654ba7de880df20d0e5b540ac67840886c67d39a7fa5c010562a50d26",
+      "expected": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+      "characters": 107,
+      "before": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_serif_01",
+      "condition": "serif",
+      "sha256": "7febd36f03b010e4910946035fc9378e861cfb65f7e25a443321beefd29c0a37",
+      "expected": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+      "characters": 108,
+      "before": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cễ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 1
+      },
+      "after": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_serif_02",
+      "condition": "serif",
+      "sha256": "b62d52e23ea2b54999c686dec452ef4482076508b129cd19fd0c1925b8f2aa71",
+      "expected": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+      "characters": 117,
+      "before": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiển hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 1
+      },
+      "after": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_serif_03",
+      "condition": "serif",
+      "sha256": "5cecaa569d9bab0d27012c6da5cf51ff07e7eca0ac149d7e9ad9fe7dd3cd9115",
+      "expected": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+      "characters": 107,
+      "before": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kế chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 1
+      },
+      "after": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_shadow_01",
+      "condition": "shadow",
+      "sha256": "c8cef0e77277f5fda057f9f06b1aaa1e4b468dade8ec2317e65e0f80381a3066",
+      "expected": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+      "characters": 108,
+      "before": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_shadow_02",
+      "condition": "shadow",
+      "sha256": "1e4e63fd1222e3b3d6388b3996db44924e754ef7fbfbb3bff9529d1d887e670f",
+      "expected": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+      "characters": 117,
+      "before": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_shadow_03",
+      "condition": "shadow",
+      "sha256": "d1ab55fcaebd3c424751c23b59d11d6f63abc3ba5ac42ce90ecd3b6fd162cbc5",
+      "expected": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+      "characters": 107,
+      "before": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_small_text_01",
+      "condition": "small_text",
+      "sha256": "2dea0c859094adc5c6f843e69fb7a25a8f1f610b465631a760118ba57a25ce63",
+      "expected": "Những bông hoa nở rực rỡ trong vườn.\nBé Lan thích đọc truyện cổ tích mỗi tối.\nĐàn chim hót líu lo trên cành.",
+      "characters": 108,
+      "before": {
+        "text": "Những bông hoa nở rực rỡ trong vườn\nBé Lan thích đọc truyện cỗ tích mỗi tối\nĐàn chim hót liu lo trên cành.",
+        "errors": 4
+      },
+      "after": {
+        "text": "Những bông hoa nở rực rỡ trong vườn\nBé Lan thích đọc truyện cỗ tích mỗi tối\nĐàn chim hót líu lo trên cảnh.",
+        "errors": 4
+      }
+    },
+    {
+      "id": "vi_small_text_02",
+      "condition": "small_text",
+      "sha256": "f43db6e554942a374a958185b663f13f261d33335c646819051afe2e3e16a140",
+      "expected": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+      "characters": 117,
+      "before": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Buổi chiều, hai chị em thả diều ngoài đồng.\nDòng sông quê em nước chảy hiền hòa.\nThầy giáo dạy chúng em viết chữ đẹp.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_small_text_03",
+      "condition": "small_text",
+      "sha256": "f6843d35d4489b310af4a613fd9ff4143e5bba4cf91e102fc26bc0adceb76fdc",
+      "expected": "Trăng rằm sáng tỏ giữa trời đêm.\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+      "characters": 107,
+      "before": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm\nBà kê chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng.",
+        "errors": 2
+      },
+      "after": {
+        "text": "Trăng rằm sáng tỏ giữa trời đêm\nBà kể chuyện ngày xưa cho cháu nghe.\nCả nhà quây quần bên mâm cơm ấm cúng",
+        "errors": 2
+      }
+    },
+    {
+      "id": "vi_uneven_light_01",
+      "condition": "uneven_light",
+      "sha256": "415eaff77dfe213b31ffc6332c5712e4d46275badb38e4ca38f068ac1fc8632a",
+      "expected": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+      "characters": 66,
+      "before": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      },
+      "after": {
+        "text": "BỮA SÁNG CỦA AN\nHôm nay trời nắng đẹp.\nMẹ chuẩn bị bánh mì và sữa.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_uneven_light_02",
+      "condition": "uneven_light",
+      "sha256": "dcbf8b40b674d55732ff5b44dd6ae6c67eb7a4d14e6ca84f0c6f5ac4da78f613",
+      "expected": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+      "characters": 81,
+      "before": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      },
+      "after": {
+        "text": "An ngồi vào bàn ăn.\nÔng bà đang ngồi ở phòng khách.\nAn chào ông bà rồi xuống nhà.",
+        "errors": 0
+      }
+    },
+    {
+      "id": "vi_uneven_light_03",
+      "condition": "uneven_light",
+      "sha256": "b24b203d92f13d0841822f12671ce91b00ee34ab9d0bdc142d4875a0e5ea5a15",
+      "expected": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+      "characters": 78,
+      "before": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      },
+      "after": {
+        "text": "Bữa sáng thật là ngon.\nAn nói lời cảm ơn mẹ.\nChú mèo nhỏ nằm ngủ dưới gốc cây.",
+        "errors": 0
+      }
+    }
+  ],
+  "totals": {
+    "before": 96,
+    "after": 75
+  }
+}

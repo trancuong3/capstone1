@@ -1,0 +1,996 @@
+{
+  "scope": "Four authored Vietnamese pages, eight EXIF tags per page. Only the client changes. Both use the same current recognition code. Balanced stress test, not the frequency of real phone orientations.",
+  "engine": "hybrid",
+  "groups": {
+    "all": {
+      "before": {
+        "pages": 32,
+        "chars": 2128,
+        "errors": 1700,
+        "marked": 448,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      },
+      "after": {
+        "pages": 32,
+        "chars": 2128,
+        "errors": 8,
+        "marked": 448,
+        "marked_correct": 448,
+        "empty": 0,
+        "exact": 24
+      }
+    },
+    "upright": {
+      "before": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      },
+      "after": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      }
+    },
+    "exif_1": {
+      "before": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      },
+      "after": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      }
+    },
+    "rotated_or_mirrored": {
+      "before": {
+        "pages": 28,
+        "chars": 1862,
+        "errors": 1699,
+        "marked": 392,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "pages": 28,
+        "chars": 1862,
+        "errors": 7,
+        "marked": 392,
+        "marked_correct": 392,
+        "empty": 0,
+        "exact": 21
+      }
+    },
+    "exif_2": {
+      "before": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 216,
+        "marked": 56,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      }
+    },
+    "exif_3": {
+      "before": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 227,
+        "marked": 56,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      }
+    },
+    "exif_4": {
+      "before": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 228,
+        "marked": 56,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      }
+    },
+    "exif_5": {
+      "before": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 258,
+        "marked": 56,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      }
+    },
+    "exif_6": {
+      "before": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 257,
+        "marked": 56,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      }
+    },
+    "exif_7": {
+      "before": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 257,
+        "marked": 56,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      }
+    },
+    "exif_8": {
+      "before": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 256,
+        "marked": 56,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "pages": 4,
+        "chars": 266,
+        "errors": 1,
+        "marked": 56,
+        "marked_correct": 56,
+        "empty": 0,
+        "exact": 3
+      }
+    }
+  },
+  "rows": [
+    {
+      "page": 1,
+      "orientation": 1,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 1,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 1,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 0
+      }
+    },
+    {
+      "page": 1,
+      "orientation": 2,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 55,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 1,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 0
+      }
+    },
+    {
+      "page": 1,
+      "orientation": 3,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 57,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 1,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 0
+      }
+    },
+    {
+      "page": 1,
+      "orientation": 4,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 57,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 1,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 0
+      }
+    },
+    {
+      "page": 1,
+      "orientation": 5,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 64,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 1,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 0
+      }
+    },
+    {
+      "page": 1,
+      "orientation": 6,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 64,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 1,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 0
+      }
+    },
+    {
+      "page": 1,
+      "orientation": 7,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 64,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 1,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 0
+      }
+    },
+    {
+      "page": 1,
+      "orientation": 8,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 63,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 1,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 0
+      }
+    },
+    {
+      "page": 2,
+      "orientation": 1,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 0,
+        "marked": 13,
+        "marked_correct": 13,
+        "empty": 0,
+        "exact": 1
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 0,
+        "marked": 13,
+        "marked_correct": 13,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 2,
+      "orientation": 2,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 52,
+        "marked": 13,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 0,
+        "marked": 13,
+        "marked_correct": 13,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 2,
+      "orientation": 3,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 56,
+        "marked": 13,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 0,
+        "marked": 13,
+        "marked_correct": 13,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 2,
+      "orientation": 4,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 55,
+        "marked": 13,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 0,
+        "marked": 13,
+        "marked_correct": 13,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 2,
+      "orientation": 5,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 64,
+        "marked": 13,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 0,
+        "marked": 13,
+        "marked_correct": 13,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 2,
+      "orientation": 6,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 64,
+        "marked": 13,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 0,
+        "marked": 13,
+        "marked_correct": 13,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 2,
+      "orientation": 7,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 64,
+        "marked": 13,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 0,
+        "marked": 13,
+        "marked_correct": 13,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 2,
+      "orientation": 8,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 64,
+        "marked": 13,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 66,
+        "errors": 0,
+        "marked": 13,
+        "marked_correct": 13,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 3,
+      "orientation": 1,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 0,
+        "marked": 15,
+        "marked_correct": 15,
+        "empty": 0,
+        "exact": 1
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 0,
+        "marked": 15,
+        "marked_correct": 15,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 3,
+      "orientation": 2,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 58,
+        "marked": 15,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 0,
+        "marked": 15,
+        "marked_correct": 15,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 3,
+      "orientation": 3,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 62,
+        "marked": 15,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 0,
+        "marked": 15,
+        "marked_correct": 15,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 3,
+      "orientation": 4,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 60,
+        "marked": 15,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 0,
+        "marked": 15,
+        "marked_correct": 15,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 3,
+      "orientation": 5,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 70,
+        "marked": 15,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 0,
+        "marked": 15,
+        "marked_correct": 15,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 3,
+      "orientation": 6,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 70,
+        "marked": 15,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 0,
+        "marked": 15,
+        "marked_correct": 15,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 3,
+      "orientation": 7,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 69,
+        "marked": 15,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 0,
+        "marked": 15,
+        "marked_correct": 15,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 3,
+      "orientation": 8,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 69,
+        "marked": 15,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 72,
+        "errors": 0,
+        "marked": 15,
+        "marked_correct": 15,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 4,
+      "orientation": 1,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 0,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 1
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 0,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 4,
+      "orientation": 2,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 51,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 0,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 4,
+      "orientation": 3,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 52,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 0,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 4,
+      "orientation": 4,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 56,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 0,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 4,
+      "orientation": 5,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 60,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 0,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 4,
+      "orientation": 6,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 59,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 0,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 4,
+      "orientation": 7,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 60,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 0,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 1
+      }
+    },
+    {
+      "page": 4,
+      "orientation": 8,
+      "before": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 60,
+        "marked": 14,
+        "marked_correct": 0,
+        "empty": 0,
+        "exact": 0
+      },
+      "after": {
+        "engine": "paddleocr_vietocr_dual",
+        "pages": 1,
+        "chars": 62,
+        "errors": 0,
+        "marked": 14,
+        "marked_correct": 14,
+        "empty": 0,
+        "exact": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,239 @@
+import { expect, test, type Page } from "@playwright/test";
+import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
+
+interface ScannerProbe {
+  stream?: MediaStream;
+  readyAt: number;
+  opens: number;
+  audioRequests: number;
+  paint: "text" | "blank";
+}
+
+async function prepare(page: Page, paint: ScannerProbe["paint"]) {
+  const api = await installApiFixture(page);
+  api.previewStatus = 200;
+  await page.addInitScript(
+    ({ parent, child, paint }) => {
+      sessionStorage.setItem(`viread:selected-child:${parent}`, child);
+      const probe: ScannerProbe = {
+        opens: 0,
+        audioRequests: 0,
+        readyAt: 0,
+        paint,
+      };
+      Object.assign(window, { __scanTest: probe });
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        configurable: true,
+        value: async (constraints: MediaStreamConstraints) => {
+          if (constraints.audio) probe.audioRequests++;
+          if (!constraints.video || constraints.audio)
+            throw new Error("This test allows only a synthetic video source");
+          probe.opens++;
+          const paper = document.createElement("canvas");
+          paper.width = 960;
+          paper.height = 720;
+          const ctx = paper.getContext("2d")!;
+          const paintPage = () => {
+            ctx.fillStyle = "#faf9f2";
+            ctx.fillRect(0, 0, paper.width, paper.height);
+            if (probe.paint === "text") {
+              ctx.fillStyle = "#212121";
+              ctx.font = "36px sans-serif";
+              const lines = [
+                "Buổi sớm, nắng đậu trên cành.",
+                "Chú mèo mở mắt đón bình minh.",
+                "Bé nhặt một chiếc lá vàng.",
+                "Gió nhẹ đưa lá về bên suối.",
+                "Tiếng chim hót trên đỉnh núi.",
+                "Đàn bướm bay về vườn hoa.",
+              ];
+              lines.forEach((line, i) => ctx.fillText(line, 142, 145 + i * 82));
+            }
+          };
+          paintPage();
+          const stream = paper.captureStream(20);
+          const timer = window.setInterval(() => {
+            if (!stream.active) {
+              window.clearInterval(timer);
+              return;
+            }
+            paintPage();
+          }, 50);
+          probe.stream = stream;
+          probe.readyAt = performance.now();
+          return stream;
+        },
+      });
+    },
+    { parent: ids.parent, child: ids.child, paint },
+  );
+  const times: number[] = [];
+  let release!: () => void;
+  const delay = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let resumeAt = 0;
+  await page.route("**/reading/match-page", async (route) => {
+    const headers = {
+      "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+      "access-control-allow-headers": "authorization,content-type,accept",
+      "access-control-allow-methods": "POST,OPTIONS",
+    };
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers()["content-type"]).toContain(
+      "multipart/form-data",
+    );
+    times.push(await elapsed(page));
+    if (times.length === 1) {
+      await delay;
+      resumeAt = await elapsed(page);
+    }
+    await route.fulfill({
+      headers,
+      json: {
+        framing_valid: true,
+        matched: false,
+        status_code: "LOW_CONFIDENCE",
+        message: "Giữ yên trang sách nhé.",
+        confidence: 0.4,
+        matched_page: null,
+      },
+    });
+  });
+  await page.goto(`/book-scanner?childId=${ids.child}`);
+  const open = page.getByRole("button", { name: "Bật camera để quét" });
+  await expect(open).toBeVisible();
+  expect(await cameraState(page)).toMatchObject({ opens: 0, audioRequests: 0 });
+  await open.click();
+  const toggle = page.getByRole("button", { name: /Tự động quét/ });
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toBeEnabled();
+  return { times, release, toggle, resumeAt: () => resumeAt };
+}
+
+function elapsed(page: Page) {
+  return page.evaluate(
+    () =>
+      performance.now() -
+      (window as unknown as { __scanTest: ScannerProbe }).__scanTest.readyAt,
+  );
+}
+
+function cameraState(page: Page) {
+  return page.evaluate(() => {
+    const probe = (window as unknown as { __scanTest: ScannerProbe })
+      .__scanTest;
+    return {
+      opens: probe.opens,
+      audioRequests: probe.audioRequests,
+      state: probe.stream?.getVideoTracks()[0]?.readyState,
+    };
+  });
+}
+
+test("stable book text starts the first scan early, then respects backpressure and the normal cooldown", async ({
+  page,
+}, testInfo) => {
+  const scan = await prepare(page, "text");
+  try {
+    await expect.poll(() => scan.times.length).toBe(1);
+    expect(scan.times[0]).toBeGreaterThanOrEqual(840);
+    expect(scan.times[0]).toBeLessThan(3500);
+    await expect(page.getByTestId("camera-scan-progress")).toBeVisible();
+    await expect.poll(() => elapsed(page)).toBeGreaterThan(4200);
+    expect(scan.times).toHaveLength(1);
+  } finally {
+    scan.release();
+  }
+  await expect(
+    page.getByText("Giữ yên trang sách nhé.", { exact: true }),
+  ).toBeVisible();
+  await expect.poll(() => scan.times.length).toBe(2);
+  expect(scan.times[1] - scan.resumeAt()).toBeGreaterThanOrEqual(3490);
+  await scan.toggle.click();
+  await expect(scan.toggle).toHaveAttribute("aria-pressed", "false");
+  expect(await cameraState(page)).toEqual({
+    opens: 1,
+    audioRequests: 0,
+    state: "live",
+  });
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("viread:android-background")),
+  );
+  await expect(
+    page.getByRole("button", { name: "Bật lại camera" }),
+  ).toBeVisible();
+  expect(await cameraState(page)).toEqual({
+    opens: 1,
+    audioRequests: 0,
+    state: "ended",
+  });
+  console.log(
+    JSON.stringify({
+      project: testInfo.project.name,
+      firstPostMs: Math.round(scan.times[0]),
+      retryAfterReleaseMs: Math.round(scan.times[1] - scan.resumeAt()),
+    }),
+  );
+});
+
+test("a blank preview cannot accelerate the first scan", async ({
+  page,
+}, testInfo) => {
+  const scan = await prepare(page, "blank");
+  scan.release();
+  await expect.poll(() => scan.times.length).toBe(1);
+  expect(scan.times[0]).toBeGreaterThanOrEqual(3490);
+  console.log(
+    JSON.stringify({
+      project: testInfo.project.name,
+      blankPostMs: Math.round(scan.times[0]),
+    }),
+  );
+});
+
+test("turning auto-scan off cancels early and ordinary shots but leaves the shutter usable", async ({
+  page,
+}) => {
+  const scan = await prepare(page, "text");
+  scan.release();
+  await scan.toggle.click();
+  await expect(scan.toggle).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => elapsed(page)).toBeGreaterThan(3800);
+  expect(scan.times).toHaveLength(0);
+  await page.getByRole("button", { name: "Chụp & Quét ngay" }).click();
+  await expect.poll(() => scan.times.length).toBe(1);
+  await expect(
+    page.getByText("Giữ yên trang sách nhé.", { exact: true }),
+  ).toBeVisible();
+  expect(await cameraState(page)).toMatchObject({ opens: 1, audioRequests: 0 });
+});
+
+test("choosing a file releases the live camera until the user resumes it", async ({
+  page,
+}) => {
+  const scan = await prepare(page, "blank");
+  scan.release();
+  const picker = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: /Chọn ảnh nét/i }).click();
+  const chooser = await picker;
+  expect(await cameraState(page)).toEqual({
+    opens: 1,
+    audioRequests: 0,
+    state: "ended",
+  });
+  await chooser.setFiles([]);
+  const resume = page.getByRole("button", { name: "Bật lại camera" });
+  await expect(resume).toBeVisible();
+  await expect.poll(() => elapsed(page)).toBeGreaterThan(3800);
+  expect(scan.times).toHaveLength(0);
+  await resume.click();
+  await expect(scan.toggle).toBeEnabled();
+  expect(await cameraState(page)).toEqual({
+    opens: 2,
+    audioRequests: 0,
+    state: "live",
+  });
+});

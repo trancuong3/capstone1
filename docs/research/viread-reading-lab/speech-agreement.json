@@ -1,0 +1,775 @@
+{
+  "protocol": {
+    "id": "vimd-same-clip-greedy-beam4-v1",
+    "source": "nguyendv02/ViMD_Dataset",
+    "split": "test",
+    "revision": "3a5b30157034e7eadd5c75fae1a820c6f9383398",
+    "sampling": "same 189 distinct speaker labels as speech-regions.json, no added noise",
+    "decoder": "same 16 kHz mono float32 full waveform, greedy 1 vs modified beam 4, no prompts",
+    "asr_revision": "83e140db6d23fbb8480fd5fb868f74ab80e7092c",
+    "model_sha256": {
+      "encoder.int8.onnx": "8ef5286dd427eb108055c2ddc1982aa31e544706072d5ea228729292dacade68",
+      "decoder.onnx": "cf2aa385b82c9d5d40cd29c3188af52d0249b3b78f0d4b7eb84ad502d50c7e7f",
+      "joiner.int8.onnx": "7311d2e17b810ecea515d79c71cc4668af8759256a06fa01d27047772320c821",
+      "tokens.txt": "ca8171f8bbd516c050b627582f2125c8f5f1f6ed967ab41b0fa9aae2cf61b492"
+    },
+    "worker_sha256": "8bc6ba9a10d83e7978379b4be2c53b15fec2aba2c8ff757d4bd0da96e3fa5048",
+    "region_runner_sha256": "acae579aae306816fe33c2b6f50101179ea82535a17876d000dd41f79376cbba",
+    "agreement_runner_sha256": "2ea96c7235c3720f7eefa0aaeb71f8650a498243282d91c3920271d5e1dccc98",
+    "mask": "beam anchored, flag any non-unique equal-token pairing across all optimal edit paths",
+    "scope": "non-commercial exploratory recognition study, no verified child labels",
+    "threads_per_decoder": 1,
+    "decode_in_parallel": false
+  },
+  "verification": {
+    "viewer_first_wav_parquet_matches": 14,
+    "runner_sha256": "acae579aae306816fe33c2b6f50101179ea82535a17876d000dd41f79376cbba",
+    "tokenizer_source_sha256": "a6c900a4536c3eb8f8226949631751b0fe9a31850c7f22c83b682e3d8c4fd13c",
+    "libraries": {
+      "numpy": "1.26.4",
+      "scipy": "1.17.1",
+      "soundfile": "0.14.0",
+      "rapidfuzz": "3.14.7",
+      "sherpa-onnx": "2.0.2",
+      "pyarrow": "20.0.0"
+    }
+  },
+  "bootstrap": {
+    "draws": 10000,
+    "unit": "province, stratified by region",
+    "confidence": 0.95,
+    "base_seed": 20261216,
+    "multiple_testing": "uncorrected exploratory"
+  },
+  "groups": {
+    "all": {
+      "provinces": 63,
+      "counts": {
+        "clips": 189,
+        "reference_tokens": 12249,
+        "beam_tokens": 11917,
+        "greedy_tokens": 11831,
+        "beam_errors": 989,
+        "greedy_errors": 1056,
+        "both_empty_clips": 0,
+        "identical_clips": 111,
+        "identical_with_errors": 96,
+        "beam_wrong_emitted": 453,
+        "beam_correct_emitted": 11464,
+        "flagged_emitted": 168,
+        "flagged_wrong": 37,
+        "flagged_correct": 131,
+        "stable_emitted": 11749,
+        "stable_wrong": 416,
+        "simple_flagged_emitted": 162,
+        "simple_flagged_wrong": 37,
+        "ambiguous_emitted": 41,
+        "shared_substitutions": 229,
+        "stable_shared_substitutions": 229,
+        "beam_tone_changes": 18,
+        "stable_tone_changes": 17,
+        "same_reference_tone_changes": 17,
+        "beam_deletions": 536,
+        "greedy_deletions": 608,
+        "same_reference_deletions": 501,
+        "beam_gaps": 12106,
+        "possible_extra_greedy_gaps": 42,
+        "flagged_gaps_with_deletions": 11,
+        "flagged_missing_tokens": 42,
+        "unflagged_missing_tokens": 494,
+        "unflagged_total_errors": 910
+      },
+      "rates": {
+        "beam_token_error_pct": 8.0741,
+        "greedy_token_error_pct": 8.6211,
+        "stable_coverage_pct": 98.5902,
+        "stable_error_pct": 3.5407,
+        "flagged_error_pct": 22.0238,
+        "emitted_error_detection_pct": 8.1678,
+        "correct_emitted_flagged_pct": 1.1427,
+        "same_deletions_among_beam_deletions_pct": 93.4701,
+        "tone_change_errors_unflagged_pct": 94.4444,
+        "unflagged_all_errors_pct": 92.0121,
+        "unflagged_errors_per_100_reference": 7.4292,
+        "simple_flag_coverage_pct": 1.3594,
+        "simple_emitted_error_detection_pct": 8.1678
+      },
+      "ci95": {
+        "beam_token_error_pct": [
+          6.7474,
+          9.5801
+        ],
+        "greedy_token_error_pct": [
+          7.2559,
+          10.1199
+        ],
+        "stable_coverage_pct": [
+          98.0491,
+          99.0389
+        ],
+        "stable_error_pct": [
+          2.797,
+          4.4146
+        ],
+        "flagged_error_pct": [
+          13.0042,
+          33.8028
+        ],
+        "emitted_error_detection_pct": [
+          5.3521,
+          10.883
+        ],
+        "correct_emitted_flagged_pct": [
+          0.7248,
+          1.667
+        ],
+        "same_deletions_among_beam_deletions_pct": [
+          87.2376,
+          98.2456
+        ],
+        "tone_change_errors_unflagged_pct": [
+          83.3333,
+          100.0
+        ],
+        "unflagged_all_errors_pct": [
+          88.1277,
+          95.3003
+        ],
+        "unflagged_errors_per_100_reference": [
+          6.2115,
+          8.776
+        ],
+        "simple_flag_coverage_pct": [
+          0.926,
+          1.8844
+        ],
+        "simple_emitted_error_detection_pct": [
+          5.3521,
+          10.883
+        ]
+      }
+    },
+    "North": {
+      "provinces": 25,
+      "counts": {
+        "clips": 75,
+        "reference_tokens": 5054,
+        "beam_tokens": 4901,
+        "greedy_tokens": 4885,
+        "beam_errors": 382,
+        "greedy_errors": 396,
+        "both_empty_clips": 0,
+        "identical_clips": 48,
+        "identical_with_errors": 40,
+        "beam_wrong_emitted": 149,
+        "beam_correct_emitted": 4752,
+        "flagged_emitted": 60,
+        "flagged_wrong": 12,
+        "flagged_correct": 48,
+        "stable_emitted": 4841,
+        "stable_wrong": 137,
+        "simple_flagged_emitted": 59,
+        "simple_flagged_wrong": 12,
+        "ambiguous_emitted": 21,
+        "shared_substitutions": 60,
+        "stable_shared_substitutions": 60,
+        "beam_tone_changes": 4,
+        "stable_tone_changes": 3,
+        "same_reference_tone_changes": 3,
+        "beam_deletions": 233,
+        "greedy_deletions": 244,
+        "same_reference_deletions": 212,
+        "beam_gaps": 4976,
+        "possible_extra_greedy_gaps": 29,
+        "flagged_gaps_with_deletions": 6,
+        "flagged_missing_tokens": 28,
+        "unflagged_missing_tokens": 205,
+        "unflagged_total_errors": 342
+      },
+      "rates": {
+        "beam_token_error_pct": 7.5584,
+        "greedy_token_error_pct": 7.8354,
+        "stable_coverage_pct": 98.7758,
+        "stable_error_pct": 2.83,
+        "flagged_error_pct": 20.0,
+        "emitted_error_detection_pct": 8.0537,
+        "correct_emitted_flagged_pct": 1.0101,
+        "same_deletions_among_beam_deletions_pct": 90.9871,
+        "tone_change_errors_unflagged_pct": 75.0,
+        "unflagged_all_errors_pct": 89.5288,
+        "unflagged_errors_per_100_reference": 6.7669,
+        "simple_flag_coverage_pct": 1.2038,
+        "simple_emitted_error_detection_pct": 8.0537
+      },
+      "ci95": {
+        "beam_token_error_pct": [
+          5.7299,
+          9.6379
+        ],
+        "greedy_token_error_pct": [
+          5.9297,
+          9.9693
+        ],
+        "stable_coverage_pct": [
+          97.7633,
+          99.4539
+        ],
+        "stable_error_pct": [
+          1.9286,
+          3.8986
+        ],
+        "flagged_error_pct": [
+          6.7791,
+          41.8605
+        ],
+        "emitted_error_detection_pct": [
+          3.5714,
+          12.3154
+        ],
+        "correct_emitted_flagged_pct": [
+          0.3822,
+          2.0526
+        ],
+        "same_deletions_among_beam_deletions_pct": [
+          77.6189,
+          98.9902
+        ],
+        "tone_change_errors_unflagged_pct": null,
+        "unflagged_all_errors_pct": [
+          79.9499,
+          96.3636
+        ],
+        "unflagged_errors_per_100_reference": [
+          5.0276,
+          8.7624
+        ],
+        "simple_flag_coverage_pct": [
+          0.5461,
+          2.1657
+        ],
+        "simple_emitted_error_detection_pct": [
+          3.5714,
+          12.3154
+        ]
+      }
+    },
+    "Central": {
+      "provinces": 19,
+      "counts": {
+        "clips": 57,
+        "reference_tokens": 3467,
+        "beam_tokens": 3393,
+        "greedy_tokens": 3352,
+        "beam_errors": 355,
+        "greedy_errors": 385,
+        "both_empty_clips": 0,
+        "identical_clips": 32,
+        "identical_with_errors": 29,
+        "beam_wrong_emitted": 187,
+        "beam_correct_emitted": 3206,
+        "flagged_emitted": 64,
+        "flagged_wrong": 15,
+        "flagged_correct": 49,
+        "stable_emitted": 3329,
+        "stable_wrong": 172,
+        "simple_flagged_emitted": 62,
+        "simple_flagged_wrong": 15,
+        "ambiguous_emitted": 10,
+        "shared_substitutions": 89,
+        "stable_shared_substitutions": 89,
+        "beam_tone_changes": 9,
+        "stable_tone_changes": 9,
+        "same_reference_tone_changes": 9,
+        "beam_deletions": 168,
+        "greedy_deletions": 202,
+        "same_reference_deletions": 160,
+        "beam_gaps": 3450,
+        "possible_extra_greedy_gaps": 7,
+        "flagged_gaps_with_deletions": 2,
+        "flagged_missing_tokens": 8,
+        "unflagged_missing_tokens": 160,
+        "unflagged_total_errors": 332
+      },
+      "rates": {
+        "beam_token_error_pct": 10.2394,
+        "greedy_token_error_pct": 11.1047,
+        "stable_coverage_pct": 98.1138,
+        "stable_error_pct": 5.1667,
+        "flagged_error_pct": 23.4375,
+        "emitted_error_detection_pct": 8.0214,
+        "correct_emitted_flagged_pct": 1.5284,
+        "same_deletions_among_beam_deletions_pct": 95.2381,
+        "tone_change_errors_unflagged_pct": 100.0,
+        "unflagged_all_errors_pct": 93.5211,
+        "unflagged_errors_per_100_reference": 9.576,
+        "simple_flag_coverage_pct": 1.8273,
+        "simple_emitted_error_detection_pct": 8.0214
+      },
+      "ci95": {
+        "beam_token_error_pct": [
+          7.2181,
+          14.2495
+        ],
+        "greedy_token_error_pct": [
+          7.9328,
+          15.0043
+        ],
+        "stable_coverage_pct": [
+          96.9143,
+          99.0306
+        ],
+        "stable_error_pct": [
+          3.3322,
+          7.5863
+        ],
+        "flagged_error_pct": [
+          8.9744,
+          43.1818
+        ],
+        "emitted_error_detection_pct": [
+          3.4483,
+          11.6751
+        ],
+        "correct_emitted_flagged_pct": [
+          0.7162,
+          2.7261
+        ],
+        "same_deletions_among_beam_deletions_pct": [
+          86.7925,
+          100.0
+        ],
+        "tone_change_errors_unflagged_pct": null,
+        "unflagged_all_errors_pct": [
+          89.655,
+          97.4359
+        ],
+        "unflagged_errors_per_100_reference": [
+          6.8678,
+          13.1376
+        ],
+        "simple_flag_coverage_pct": [
+          0.9048,
+          3.0429
+        ],
+        "simple_emitted_error_detection_pct": [
+          3.4483,
+          11.6751
+        ]
+      }
+    },
+    "South": {
+      "provinces": 19,
+      "counts": {
+        "clips": 57,
+        "reference_tokens": 3728,
+        "beam_tokens": 3623,
+        "greedy_tokens": 3594,
+        "beam_errors": 252,
+        "greedy_errors": 275,
+        "both_empty_clips": 0,
+        "identical_clips": 31,
+        "identical_with_errors": 27,
+        "beam_wrong_emitted": 117,
+        "beam_correct_emitted": 3506,
+        "flagged_emitted": 44,
+        "flagged_wrong": 10,
+        "flagged_correct": 34,
+        "stable_emitted": 3579,
+        "stable_wrong": 107,
+        "simple_flagged_emitted": 41,
+        "simple_flagged_wrong": 10,
+        "ambiguous_emitted": 10,
+        "shared_substitutions": 80,
+        "stable_shared_substitutions": 80,
+        "beam_tone_changes": 5,
+        "stable_tone_changes": 5,
+        "same_reference_tone_changes": 5,
+        "beam_deletions": 135,
+        "greedy_deletions": 162,
+        "same_reference_deletions": 129,
+        "beam_gaps": 3680,
+        "possible_extra_greedy_gaps": 6,
+        "flagged_gaps_with_deletions": 3,
+        "flagged_missing_tokens": 6,
+        "unflagged_missing_tokens": 129,
+        "unflagged_total_errors": 236
+      },
+      "rates": {
+        "beam_token_error_pct": 6.7597,
+        "greedy_token_error_pct": 7.3766,
+        "stable_coverage_pct": 98.7855,
+        "stable_error_pct": 2.9897,
+        "flagged_error_pct": 22.7273,
+        "emitted_error_detection_pct": 8.547,
+        "correct_emitted_flagged_pct": 0.9698,
+        "same_deletions_among_beam_deletions_pct": 95.5556,
+        "tone_change_errors_unflagged_pct": 100.0,
+        "unflagged_all_errors_pct": 93.6508,
+        "unflagged_errors_per_100_reference": 6.3305,
+        "simple_flag_coverage_pct": 1.1317,
+        "simple_emitted_error_detection_pct": 8.547
+      },
+      "ci95": {
+        "beam_token_error_pct": [
+          5.1805,
+          8.3973
+        ],
+        "greedy_token_error_pct": [
+          5.6806,
+          9.1258
+        ],
+        "stable_coverage_pct": [
+          98.3033,
+          99.2356
+        ],
+        "stable_error_pct": [
+          2.1424,
+          4.0161
+        ],
+        "flagged_error_pct": [
+          8.5714,
+          41.6667
+        ],
+        "emitted_error_detection_pct": [
+          3.0303,
+          15.2174
+        ],
+        "correct_emitted_flagged_pct": [
+          0.5682,
+          1.3976
+        ],
+        "same_deletions_among_beam_deletions_pct": [
+          90.2098,
+          100.0
+        ],
+        "tone_change_errors_unflagged_pct": null,
+        "unflagged_all_errors_pct": [
+          88.7499,
+          97.8992
+        ],
+        "unflagged_errors_per_100_reference": [
+          4.8662,
+          7.8511
+        ],
+        "simple_flag_coverage_pct": [
+          0.7321,
+          1.5487
+        ],
+        "simple_emitted_error_detection_pct": [
+          3.0303,
+          15.2174
+        ]
+      }
+    },
+    "North_upland_2024": {
+      "provinces": 14,
+      "counts": {
+        "clips": 42,
+        "reference_tokens": 2656,
+        "beam_tokens": 2558,
+        "greedy_tokens": 2559,
+        "beam_errors": 183,
+        "greedy_errors": 187,
+        "both_empty_clips": 0,
+        "identical_clips": 33,
+        "identical_with_errors": 26,
+        "beam_wrong_emitted": 56,
+        "beam_correct_emitted": 2502,
+        "flagged_emitted": 30,
+        "flagged_wrong": 1,
+        "flagged_correct": 29,
+        "stable_emitted": 2528,
+        "stable_wrong": 55,
+        "simple_flagged_emitted": 29,
+        "simple_flagged_wrong": 1,
+        "ambiguous_emitted": 21,
+        "shared_substitutions": 25,
+        "stable_shared_substitutions": 25,
+        "beam_tone_changes": 2,
+        "stable_tone_changes": 2,
+        "same_reference_tone_changes": 2,
+        "beam_deletions": 127,
+        "greedy_deletions": 127,
+        "same_reference_deletions": 112,
+        "beam_gaps": 2600,
+        "possible_extra_greedy_gaps": 25,
+        "flagged_gaps_with_deletions": 2,
+        "flagged_missing_tokens": 20,
+        "unflagged_missing_tokens": 107,
+        "unflagged_total_errors": 162
+      },
+      "rates": {
+        "beam_token_error_pct": 6.8901,
+        "greedy_token_error_pct": 7.0407,
+        "stable_coverage_pct": 98.8272,
+        "stable_error_pct": 2.1756,
+        "flagged_error_pct": 3.3333,
+        "emitted_error_detection_pct": 1.7857,
+        "correct_emitted_flagged_pct": 1.1591,
+        "same_deletions_among_beam_deletions_pct": 88.189,
+        "tone_change_errors_unflagged_pct": 100.0,
+        "unflagged_all_errors_pct": 88.5246,
+        "unflagged_errors_per_100_reference": 6.0994,
+        "simple_flag_coverage_pct": 1.1337,
+        "simple_emitted_error_detection_pct": 1.7857
+      },
+      "ci95": {
+        "beam_token_error_pct": [
+          4.6695,
+          9.8408
+        ],
+        "greedy_token_error_pct": [
+          4.7542,
+          9.9874
+        ],
+        "stable_coverage_pct": [
+          97.0462,
+          99.8137
+        ],
+        "stable_error_pct": [
+          1.5336,
+          2.9819
+        ],
+        "flagged_error_pct": [
+          0.0,
+          33.3333
+        ],
+        "emitted_error_detection_pct": [
+          0.0,
+          5.7692
+        ],
+        "correct_emitted_flagged_pct": [
+          0.1489,
+          2.9921
+        ],
+        "same_deletions_among_beam_deletions_pct": [
+          64.7541,
+          100.0
+        ],
+        "tone_change_errors_unflagged_pct": null,
+        "unflagged_all_errors_pct": [
+          70.0,
+          100.0
+        ],
+        "unflagged_errors_per_100_reference": [
+          3.9195,
+          9.0608
+        ],
+        "simple_flag_coverage_pct": [
+          0.1863,
+          2.8276
+        ],
+        "simple_emitted_error_detection_pct": [
+          0.0,
+          5.7692
+        ]
+      }
+    },
+    "North_other_2024": {
+      "provinces": 11,
+      "counts": {
+        "clips": 33,
+        "reference_tokens": 2398,
+        "beam_tokens": 2343,
+        "greedy_tokens": 2326,
+        "beam_errors": 199,
+        "greedy_errors": 209,
+        "both_empty_clips": 0,
+        "identical_clips": 15,
+        "identical_with_errors": 14,
+        "beam_wrong_emitted": 93,
+        "beam_correct_emitted": 2250,
+        "flagged_emitted": 30,
+        "flagged_wrong": 11,
+        "flagged_correct": 19,
+        "stable_emitted": 2313,
+        "stable_wrong": 82,
+        "simple_flagged_emitted": 30,
+        "simple_flagged_wrong": 11,
+        "ambiguous_emitted": 0,
+        "shared_substitutions": 35,
+        "stable_shared_substitutions": 35,
+        "beam_tone_changes": 2,
+        "stable_tone_changes": 1,
+        "same_reference_tone_changes": 1,
+        "beam_deletions": 106,
+        "greedy_deletions": 117,
+        "same_reference_deletions": 100,
+        "beam_gaps": 2376,
+        "possible_extra_greedy_gaps": 4,
+        "flagged_gaps_with_deletions": 4,
+        "flagged_missing_tokens": 8,
+        "unflagged_missing_tokens": 98,
+        "unflagged_total_errors": 180
+      },
+      "rates": {
+        "beam_token_error_pct": 8.2986,
+        "greedy_token_error_pct": 8.7156,
+        "stable_coverage_pct": 98.7196,
+        "stable_error_pct": 3.5452,
+        "flagged_error_pct": 36.6667,
+        "emitted_error_detection_pct": 11.828,
+        "correct_emitted_flagged_pct": 0.8444,
+        "same_deletions_among_beam_deletions_pct": 94.3396,
+        "tone_change_errors_unflagged_pct": 50.0,
+        "unflagged_all_errors_pct": 90.4523,
+        "unflagged_errors_per_100_reference": 7.5063,
+        "simple_flag_coverage_pct": 1.2804,
+        "simple_emitted_error_detection_pct": 11.828
+      },
+      "ci95": {
+        "beam_token_error_pct": [
+          5.664,
+          11.4533
+        ],
+        "greedy_token_error_pct": [
+          5.9906,
+          11.8976
+        ],
+        "stable_coverage_pct": [
+          98.0648,
+          99.3052
+        ],
+        "stable_error_pct": [
+          1.865,
+          5.5771
+        ],
+        "flagged_error_pct": [
+          17.8571,
+          52.5033
+        ],
+        "emitted_error_detection_pct": [
+          6.25,
+          18.4211
+        ],
+        "correct_emitted_flagged_pct": [
+          0.4026,
+          1.3665
+        ],
+        "same_deletions_among_beam_deletions_pct": [
+          89.2157,
+          100.0
+        ],
+        "tone_change_errors_unflagged_pct": null,
+        "unflagged_all_errors_pct": [
+          84.8958,
+          95.8333
+        ],
+        "unflagged_errors_per_100_reference": [
+          5.206,
+          10.2018
+        ],
+        "simple_flag_coverage_pct": [
+          0.6948,
+          1.9352
+        ],
+        "simple_emitted_error_detection_pct": [
+          6.25,
+          18.4211
+        ]
+      }
+    }
+  },
+  "timing": {
+    "scope": "warm sequential CPU, full speech clip, excludes input reading and resampling",
+    "worker_in_python_cpu": false,
+    "beam_first": 95,
+    "greedy_first": 94,
+    "clip_seconds": {
+      "median": 19.723,
+      "p95": 29.466
+    },
+    "steps": {
+      "worker": {
+        "wall_ms": {
+          "median": 17.061,
+          "p95": 27.568
+        },
+        "wall_ms_per_audio_second": {
+          "median": 0.832,
+          "p95": 1.145
+        }
+      },
+      "beam": {
+        "wall_ms": {
+          "median": 1336.38,
+          "p95": 2226.693
+        },
+        "wall_ms_per_audio_second": {
+          "median": 67.155,
+          "p95": 80.562
+        },
+        "python_cpu_ms": {
+          "median": 1328.125,
+          "p95": 2203.125
+        }
+      },
+      "greedy": {
+        "wall_ms": {
+          "median": 1117.137,
+          "p95": 1813.046
+        },
+        "wall_ms_per_audio_second": {
+          "median": 55.005,
+          "p95": 68.143
+        },
+        "python_cpu_ms": {
+          "median": 1093.75,
+          "p95": 1775.0
+        }
+      },
+      "align": {
+        "wall_ms": {
+          "median": 0.053,
+          "p95": 11.801
+        },
+        "wall_ms_per_audio_second": {
+          "median": 0.004,
+          "p95": 0.437
+        },
+        "python_cpu_ms": {
+          "median": 0.0,
+          "p95": 15.625
+        }
+      },
+      "add_greedy_to_beam": {
+        "wall_ms": {
+          "median": 1117.761,
+          "p95": 1822.885
+        },
+        "wall_ms_per_audio_second": {
+          "median": 55.112,
+          "p95": 68.361
+        },
+        "python_cpu_ms": {
+          "median": 1109.375,
+          "p95": 1790.625
+        }
+      },
+      "add_beam_to_greedy": {
+        "wall_ms": {
+          "median": 1338.709,
+          "p95": 2237.369
+        },
+        "wall_ms_per_audio_second": {
+          "median": 67.39,
+          "p95": 80.904
+        },
+        "python_cpu_ms": {
+          "median": 1328.125,
+          "p95": 2212.5
+        }
+      },
+      "both_and_one_worker": {
+        "wall_ms": {
+          "median": 2489.331,
+          "p95": 4135.215
+        },
+        "wall_ms_per_audio_second": {
+          "median": 122.818,
+          "p95": 146.683
+        }
+      }
+    }
+  }
+}

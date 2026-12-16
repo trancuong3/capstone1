@@ -365,6 +365,8 @@
       "legendAria": "Farblegende",
       "wordBreakdownTitle": "Wortaufschlüsselung auf der Seite (tippe auf einen Eintrag für Details)",
       "noWordsInCategory": "Keine Wörter in dieser Kategorie.",
+      "regionalPair": "Im Buch steht „{book}“. Die App hat „{heard}“ erkannt.",
+      "regionalNote": "Bei der von Ihrer Familie gewählten Aussprache können diese Wörter ähnlich klingen. Auch die App kann sich verhören. Das Ergebnis des ersten Lesens bleibt unverändert.",
       "recordedSpeechLabel": "Aufgezeichnete Sprache",
       "notRecorded": "Nicht aufgezeichnet",
       "otherComparisonsTitle": "Weitere Vergleichsversuche für diese Seite ({count})",

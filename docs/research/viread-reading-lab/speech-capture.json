@@ -1,0 +1,136 @@
+{
+  "baseline": "49dccf4c2d4180e4e6610c7fe978979558b0f849",
+  "node": "v24.19.0",
+  "seconds": 60,
+  "scope": "New Float32Array backing stores only. Not total RAM or latency. Packet hashes include sample offsets, lengths and payloads. The pending tail is not emitted until a full packet.",
+  "quiet_16k_frame_320": {
+    "sha256": "9a5d7c59dd86247fcc604aa5115709deb2bf064e919508982bc15f146a0766ba",
+    "before": {
+      "buffers": 5978,
+      "bytes": 175667840
+    },
+    "after": {
+      "buffers": 2,
+      "bytes": 57600
+    }
+  },
+  "worklet": [
+    {
+      "sampleRate": 16000,
+      "sizes": [
+        128
+      ],
+      "packets": 2500,
+      "emitted": 960000,
+      "sha256": "30d8e9a6dbfb3cf07eb4370b4db17b2fa6f854b00b095e8e8979897cf0be429d",
+      "before": {
+        "buffers": 10000,
+        "bytes": 7680000
+      },
+      "after": {
+        "buffers": 2500,
+        "bytes": 3840000
+      }
+    },
+    {
+      "sampleRate": 16000,
+      "sizes": [
+        64,
+        128,
+        176,
+        256,
+        512,
+        128
+      ],
+      "packets": 2278,
+      "emitted": 960000,
+      "sha256": "86093fa52b03b4434449a35fa851211989a43853b735645598c49390cde8d3fe",
+      "before": {
+        "buffers": 6836,
+        "bytes": 7680000
+      },
+      "after": {
+        "buffers": 3039,
+        "bytes": 5106304
+      }
+    },
+    {
+      "sampleRate": 44100,
+      "sizes": [
+        128
+      ],
+      "packets": 2953,
+      "emitted": 2645888,
+      "sha256": "51810cc68abf13f0a280dc0f1cee9a93d569e53debb9588a0b6481d44b9bd6df",
+      "before": {
+        "buffers": 23625,
+        "bytes": 21167552
+      },
+      "after": {
+        "buffers": 2954,
+        "bytes": 10587136
+      }
+    },
+    {
+      "sampleRate": 44100,
+      "sizes": [
+        64,
+        128,
+        176,
+        256,
+        512,
+        128
+      ],
+      "packets": 2093,
+      "emitted": 2645424,
+      "sha256": "da2d2f8598b6225f34bb95d74be31b94fbfce52b35c9ff57f445833023bee3b8",
+      "before": {
+        "buffers": 14655,
+        "bytes": 21165696
+      },
+      "after": {
+        "buffers": 4187,
+        "bytes": 18086592
+      }
+    },
+    {
+      "sampleRate": 48000,
+      "sizes": [
+        128
+      ],
+      "packets": 2812,
+      "emitted": 2879488,
+      "sha256": "7289ca13ed642cccb6969fb1b7c9fb9d6493225c0e4153f5667b69ebde627149",
+      "before": {
+        "buffers": 25312,
+        "bytes": 23037952
+      },
+      "after": {
+        "buffers": 2813,
+        "bytes": 11522048
+      }
+    },
+    {
+      "sampleRate": 48000,
+      "sizes": [
+        64,
+        128,
+        176,
+        256,
+        512,
+        128
+      ],
+      "packets": 2278,
+      "emitted": 2879264,
+      "sha256": "e7dd4168c8ba3fbb384ad0e85b1248281136de0f0ea2b7b1e7bf87f8fa0b49f6",
+      "before": {
+        "buffers": 15950,
+        "bytes": 23037056
+      },
+      "after": {
+        "buffers": 4557,
+        "bytes": 20851584
+      }
+    }
+  ]
+}

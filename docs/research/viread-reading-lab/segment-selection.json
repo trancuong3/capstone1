@@ -1,0 +1,41 @@
+{
+  "study": "viread-segmentation-v1",
+  "locked_before_validation": true,
+  "development": {
+    "source": "speech-segments-dev.json",
+    "unique_prompts": 24,
+    "mixes_per_prompt": 6,
+    "selection": "Minimize post-join edits among choices never delaying the first final dispatch on development, without interim or reference-aware reconciliation.",
+    "original_edits": 464,
+    "selected_edits": 411,
+    "selected": "short",
+    "overlap_ms": 160,
+    "original_overlap_ms": 320,
+    "maximum_active_ms": 3600
+  },
+  "validation": {
+    "split": "test",
+    "start_at_zero_based_prompt_index": 60,
+    "unique_prompts": 60,
+    "mixes_per_prompt": 6,
+    "holdout": "Disjoint from first 60 test prompts and from the 12-prompt bridge in ViRead. Training overlap with FLEURS unknown.",
+    "interims_and_book_reconciliation": true,
+    "only_methods": [
+      "original",
+      "short"
+    ],
+    "primary": "difference in pooled token edit rate after reconciliation, paired bootstrap clustered by prompt",
+    "secondary": [
+      "insertions",
+      "deletions",
+      "substitutions differing by tone only",
+      "first interim and first final positions",
+      "clean and cafeteria subgroup",
+      "peak final window",
+      "samples submitted"
+    ],
+    "do_not_roll_out_if": "first preview consistently delayed, deletions increase materially, benefit uncertain, or evidence of disrupted short replies, real repetitions, or local device latency. Require a separate child study before any educational claim.",
+    "seed": 20261216,
+    "resamples": 10000
+  }
+}

@@ -115,6 +115,7 @@ function ReportCard({
   activeIndex,
   isMobile,
   collapseTranscript,
+  showRegionalNotes,
 }: {
   readonly group: SessionPageReportGroup;
   readonly activeReport: SavedReadingReport;
@@ -134,6 +135,7 @@ function ReportCard({
   readonly activeIndex: number;
   readonly isMobile: boolean;
   readonly collapseTranscript: boolean;
+  readonly showRegionalNotes: boolean;
 }) {
   const { formatDateTime } = useI18n();
   const t = useTranslations("reports");
@@ -368,7 +370,11 @@ function ReportCard({
                     })}
                   </span>
                 </header>
-                <ReportPassage result={activeReport} page={resolvedPage} />
+                <ReportPassage
+                  result={activeReport}
+                  page={resolvedPage}
+                  showRegionalNotes={showRegionalNotes}
+                />
                 {(activeReport.self_corrected_word_ids?.length ?? 0) > 0 ? (
                   <p className="mt-2.5 inline-flex items-center gap-1.5 self-start rounded-control border border-green-600/30 bg-green-100 px-2.5 py-0.5 text-xs font-bold text-green-900">
                     <span aria-hidden="true">↺</span>
@@ -633,12 +639,14 @@ export function SessionReadingReports({
   fallbackAssessment,
   allowDelete = true,
   collapseTranscript = false,
+  showRegionalNotes = false,
 }: {
   readonly sessionId: string;
   readonly showAssessment?: boolean;
   readonly fallbackAssessment?: ReadingAssessmentMetricsDTO | null;
   readonly allowDelete?: boolean;
   readonly collapseTranscript?: boolean;
+  readonly showRegionalNotes?: boolean;
 }) {
   const t = useTranslations("reports");
   const isMobile = useIsMobileViewport();
@@ -925,6 +933,7 @@ export function SessionReadingReports({
             activeIndex={activeIndex}
             activeReport={activeReport}
             collapseTranscript={collapseTranscript}
+            showRegionalNotes={showRegionalNotes}
             deletingId={deletingId}
             group={activeGroup}
             groups={groups}

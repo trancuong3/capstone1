@@ -1,0 +1,458 @@
+{
+  "exploratory_only": true,
+  "run": {
+    "version": "fleurs-v1",
+    "engine": "gigaedge-quality48-v1",
+    "split": "test",
+    "worker": "8bc6ba9a10d83e7978379b4be2c53b15fec2aba2c8ff757d4bd0da96e3fa5048",
+    "blend": false,
+    "sha256": {
+      "gigaedge-enhance-windows-x64-onnx-v1.0.0.zip": "a2159f2a40abea8a28d9a7a526c902bfecf4488f999186801b3af67c7ed59cc1",
+      "model.onnx": "ff227f44600ca71fb54b4902c5ebe698ce812a110c2d4b400f96d959a69dde85",
+      "config.yaml": "6f8fb18bd7b868d8079265c0c061778a0f5bdc55d942ae30c1c369aeaacb5309",
+      "LICENSE.txt": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925"
+    }
+  },
+  "fleurs_revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+  "bootstrap": {
+    "seed": 20261216,
+    "draws": 10000,
+    "cluster": "prompt",
+    "unit": "percentage points vs named comparator",
+    "confidence": 0.95
+  },
+  "observations": 360,
+  "unique_prompts": 60,
+  "seconds_including_noise_repeats": 3110.76,
+  "baseline": {
+    "errors": 450,
+    "tokens": 8112,
+    "ins": 30,
+    "del": 121,
+    "tone_only_sub": 24,
+    "chars": 27594,
+    "char_errors": 1032,
+    "sub": 299,
+    "token_error_pct": 5.5473,
+    "char_error_pct": 3.7399
+  },
+  "dpdfnet2": {
+    "method": "mix25",
+    "overall": {
+      "errors": 445,
+      "tokens": 8112,
+      "ins": 26,
+      "del": 122,
+      "tone_only_sub": 25,
+      "chars": 27594,
+      "char_errors": 1051,
+      "sub": 297,
+      "token_error_pct": 5.4857,
+      "char_error_pct": 3.8088
+    },
+    "vs_base": {
+      "delta_errors": -5,
+      "delta_pp": -0.0616,
+      "paired_prompt_ci95_pp": [
+        -0.349,
+        0.2203
+      ],
+      "prompts_better": 19,
+      "prompts_worse": 12,
+      "prompts_equal": 29,
+      "clips_better": 30,
+      "clips_worse": 21,
+      "clips_equal": 309
+    },
+    "groups": {
+      "DKITCHEN": {
+        "errors": 61,
+        "tokens": 1352,
+        "ins": 2,
+        "del": 16,
+        "tone_only_sub": 4,
+        "chars": 4599,
+        "char_errors": 153,
+        "sub": 43,
+        "token_error_pct": 4.5118,
+        "char_error_pct": 3.3268
+      },
+      "noisy": {
+        "errors": 387,
+        "tokens": 6760,
+        "ins": 21,
+        "del": 108,
+        "tone_only_sub": 21,
+        "chars": 22995,
+        "char_errors": 928,
+        "sub": 258,
+        "token_error_pct": 5.7249,
+        "char_error_pct": 4.0357
+      },
+      "10dB": {
+        "errors": 157,
+        "tokens": 3372,
+        "ins": 10,
+        "del": 36,
+        "tone_only_sub": 12,
+        "chars": 11492,
+        "char_errors": 347,
+        "sub": 111,
+        "token_error_pct": 4.656,
+        "char_error_pct": 3.0195
+      },
+      "NRIVER": {
+        "errors": 78,
+        "tokens": 1352,
+        "ins": 4,
+        "del": 16,
+        "tone_only_sub": 5,
+        "chars": 4599,
+        "char_errors": 182,
+        "sub": 58,
+        "token_error_pct": 5.7692,
+        "char_error_pct": 3.9574
+      },
+      "0dB": {
+        "errors": 230,
+        "tokens": 3388,
+        "ins": 11,
+        "del": 72,
+        "tone_only_sub": 9,
+        "chars": 11503,
+        "char_errors": 581,
+        "sub": 147,
+        "token_error_pct": 6.7887,
+        "char_error_pct": 5.0509
+      },
+      "OHALLWAY": {
+        "errors": 63,
+        "tokens": 1352,
+        "ins": 6,
+        "del": 15,
+        "tone_only_sub": 3,
+        "chars": 4599,
+        "char_errors": 138,
+        "sub": 42,
+        "token_error_pct": 4.6598,
+        "char_error_pct": 3.0007
+      },
+      "PCAFETER": {
+        "errors": 119,
+        "tokens": 1352,
+        "ins": 5,
+        "del": 48,
+        "tone_only_sub": 5,
+        "chars": 4599,
+        "char_errors": 307,
+        "sub": 66,
+        "token_error_pct": 8.8018,
+        "char_error_pct": 6.6754
+      },
+      "STRAFFIC": {
+        "errors": 66,
+        "tokens": 1352,
+        "ins": 4,
+        "del": 13,
+        "tone_only_sub": 4,
+        "chars": 4599,
+        "char_errors": 148,
+        "sub": 49,
+        "token_error_pct": 4.8817,
+        "char_error_pct": 3.2181
+      },
+      "clean": {
+        "errors": 58,
+        "tokens": 1352,
+        "ins": 5,
+        "del": 14,
+        "tone_only_sub": 4,
+        "chars": 4599,
+        "char_errors": 123,
+        "sub": 39,
+        "token_error_pct": 4.2899,
+        "char_error_pct": 2.6745
+      }
+    }
+  },
+  "quality48": {
+    "method": "full",
+    "overall": {
+      "errors": 560,
+      "tokens": 8112,
+      "ins": 35,
+      "del": 178,
+      "tone_only_sub": 22,
+      "chars": 27594,
+      "char_errors": 1363,
+      "sub": 347,
+      "token_error_pct": 6.9034,
+      "char_error_pct": 4.9395
+    },
+    "vs_base": {
+      "delta_errors": 110,
+      "delta_pp": 1.356,
+      "paired_prompt_ci95_pp": [
+        0.8873,
+        1.8465
+      ],
+      "prompts_better": 5,
+      "prompts_worse": 38,
+      "prompts_equal": 17,
+      "clips_better": 18,
+      "clips_worse": 67,
+      "clips_equal": 275
+    },
+    "groups": {
+      "DKITCHEN": {
+        "errors": 74,
+        "tokens": 1352,
+        "ins": 5,
+        "del": 20,
+        "tone_only_sub": 3,
+        "chars": 4599,
+        "char_errors": 171,
+        "sub": 49,
+        "token_error_pct": 5.4734,
+        "char_error_pct": 3.7182
+      },
+      "noisy": {
+        "errors": 498,
+        "tokens": 6760,
+        "ins": 30,
+        "del": 165,
+        "tone_only_sub": 19,
+        "chars": 22995,
+        "char_errors": 1228,
+        "sub": 303,
+        "token_error_pct": 7.3669,
+        "char_error_pct": 5.3403
+      },
+      "10dB": {
+        "errors": 171,
+        "tokens": 3372,
+        "ins": 17,
+        "del": 37,
+        "tone_only_sub": 10,
+        "chars": 11492,
+        "char_errors": 359,
+        "sub": 117,
+        "token_error_pct": 5.0712,
+        "char_error_pct": 3.1239
+      },
+      "NRIVER": {
+        "errors": 98,
+        "tokens": 1352,
+        "ins": 4,
+        "del": 28,
+        "tone_only_sub": 5,
+        "chars": 4599,
+        "char_errors": 243,
+        "sub": 66,
+        "token_error_pct": 7.2485,
+        "char_error_pct": 5.2838
+      },
+      "0dB": {
+        "errors": 327,
+        "tokens": 3388,
+        "ins": 13,
+        "del": 128,
+        "tone_only_sub": 9,
+        "chars": 11503,
+        "char_errors": 869,
+        "sub": 186,
+        "token_error_pct": 9.6517,
+        "char_error_pct": 7.5546
+      },
+      "OHALLWAY": {
+        "errors": 69,
+        "tokens": 1352,
+        "ins": 6,
+        "del": 16,
+        "tone_only_sub": 3,
+        "chars": 4599,
+        "char_errors": 153,
+        "sub": 47,
+        "token_error_pct": 5.1036,
+        "char_error_pct": 3.3268
+      },
+      "PCAFETER": {
+        "errors": 166,
+        "tokens": 1352,
+        "ins": 9,
+        "del": 67,
+        "tone_only_sub": 4,
+        "chars": 4599,
+        "char_errors": 443,
+        "sub": 90,
+        "token_error_pct": 12.2781,
+        "char_error_pct": 9.6325
+      },
+      "STRAFFIC": {
+        "errors": 91,
+        "tokens": 1352,
+        "ins": 6,
+        "del": 34,
+        "tone_only_sub": 4,
+        "chars": 4599,
+        "char_errors": 218,
+        "sub": 51,
+        "token_error_pct": 6.7308,
+        "char_error_pct": 4.7402
+      },
+      "clean": {
+        "errors": 62,
+        "tokens": 1352,
+        "ins": 5,
+        "del": 13,
+        "tone_only_sub": 3,
+        "chars": 4599,
+        "char_errors": 135,
+        "sub": 44,
+        "token_error_pct": 4.5858,
+        "char_error_pct": 2.9354
+      }
+    }
+  },
+  "quality48_vs_dpdfnet2": {
+    "delta_errors": 115,
+    "delta_pp": 1.4177,
+    "paired_prompt_ci95_pp": [
+      1.006,
+      1.8645
+    ],
+    "prompts_better": 3,
+    "prompts_worse": 38,
+    "prompts_equal": 19,
+    "clips_better": 9,
+    "clips_worse": 69,
+    "clips_equal": 282
+  },
+  "baseline_groups": {
+    "DKITCHEN": {
+      "errors": 62,
+      "tokens": 1352,
+      "ins": 4,
+      "del": 15,
+      "tone_only_sub": 3,
+      "chars": 4599,
+      "char_errors": 142,
+      "sub": 43,
+      "token_error_pct": 4.5858,
+      "char_error_pct": 3.0876
+    },
+    "noisy": {
+      "errors": 391,
+      "tokens": 6760,
+      "ins": 25,
+      "del": 107,
+      "tone_only_sub": 20,
+      "chars": 22995,
+      "char_errors": 904,
+      "sub": 259,
+      "token_error_pct": 5.784,
+      "char_error_pct": 3.9313
+    },
+    "10dB": {
+      "errors": 153,
+      "tokens": 3372,
+      "ins": 10,
+      "del": 35,
+      "tone_only_sub": 10,
+      "chars": 11492,
+      "char_errors": 339,
+      "sub": 108,
+      "token_error_pct": 4.5374,
+      "char_error_pct": 2.9499
+    },
+    "NRIVER": {
+      "errors": 87,
+      "tokens": 1352,
+      "ins": 7,
+      "del": 18,
+      "tone_only_sub": 5,
+      "chars": 4599,
+      "char_errors": 200,
+      "sub": 62,
+      "token_error_pct": 6.4349,
+      "char_error_pct": 4.3488
+    },
+    "0dB": {
+      "errors": 238,
+      "tokens": 3388,
+      "ins": 15,
+      "del": 72,
+      "tone_only_sub": 10,
+      "chars": 11503,
+      "char_errors": 565,
+      "sub": 151,
+      "token_error_pct": 7.0248,
+      "char_error_pct": 4.9118
+    },
+    "OHALLWAY": {
+      "errors": 62,
+      "tokens": 1352,
+      "ins": 6,
+      "del": 14,
+      "tone_only_sub": 4,
+      "chars": 4599,
+      "char_errors": 132,
+      "sub": 42,
+      "token_error_pct": 4.5858,
+      "char_error_pct": 2.8702
+    },
+    "PCAFETER": {
+      "errors": 114,
+      "tokens": 1352,
+      "ins": 5,
+      "del": 48,
+      "tone_only_sub": 4,
+      "chars": 4599,
+      "char_errors": 290,
+      "sub": 61,
+      "token_error_pct": 8.432,
+      "char_error_pct": 6.3057
+    },
+    "STRAFFIC": {
+      "errors": 66,
+      "tokens": 1352,
+      "ins": 3,
+      "del": 12,
+      "tone_only_sub": 4,
+      "chars": 4599,
+      "char_errors": 140,
+      "sub": 51,
+      "token_error_pct": 4.8817,
+      "char_error_pct": 3.0441
+    },
+    "clean": {
+      "errors": 59,
+      "tokens": 1352,
+      "ins": 5,
+      "del": 14,
+      "tone_only_sub": 4,
+      "chars": 4599,
+      "char_errors": 128,
+      "sub": 40,
+      "token_error_pct": 4.3639,
+      "char_error_pct": 2.7832
+    }
+  },
+  "empty_hypotheses": {
+    "baseline": 0,
+    "dpdfnet2": 0,
+    "quality48": 0
+  },
+  "quality48_filter_wall_time": {
+    "includes": "native C SDK, context, resampling, padding, Python and local pipe transfer",
+    "excludes": "cold start, worker preprocessing, ASR, browser, microphone",
+    "median_ms": 1051.175,
+    "p95_ms": 1669.289,
+    "aggregate_real_time_factor": 0.12751,
+    "median_ms_per_second": 120.705,
+    "p95_ms_per_second": 176.379
+  },
+  "job": {
+    "peak_job_commit_bytes": 584482816
+  }
+}

@@ -365,6 +365,8 @@
       "legendAria": "顏色對照說明",
       "wordBreakdownTitle": "頁面詞彙分類（點擊項目查看詳情）",
       "noWordsInCategory": "此分類中沒有詞彙。",
+      "regionalPair": "書上寫的是「{book}」，應用程式辨識為「{heard}」。",
+      "regionalNote": "依照家人目前選擇的發音設定，這兩個音節聽起來可能很相似，也可能是應用程式辨識有誤。首次朗讀的分數維持不變。",
       "recordedSpeechLabel": "已記錄語音",
       "notRecorded": "未記錄",
       "otherComparisonsTitle": "此頁面的其他比對記錄 ({count})",

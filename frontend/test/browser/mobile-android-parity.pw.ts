@@ -304,16 +304,21 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     await startSessionBtn.click();
     await page.waitForURL(/\/reading\/[0-9a-f-]+/i, { timeout: 25_000 });
 
-    // Inside /reading/[sessionId], tap the child reading-room "Bắt đầu đọc" gate to open the live page + mic
+    // A fresh explicit start can reach the page directly. Slow or interrupted
+    // navigation falls back to a separate ready screen before opening the mic.
     const inRoomStartBtn = page.getByRole("button", { name: /^Bắt đầu đọc$/i });
-    await expect(inRoomStartBtn).toBeVisible({ timeout: 20_000 });
-    await assertMobileScreenHealth(
-      page,
-      projectName,
-      "07a_reading_room_ready",
-      [inRoomStartBtn],
-    );
-    await inRoomStartBtn.click();
+    const inRoomPause = page.getByRole("button", {
+      name: /Tạm dừng buổi đọc/i,
+    });
+    await expect(inRoomStartBtn.or(inRoomPause).first()).toBeVisible({
+      timeout: 20_000,
+    });
+    if (
+      (await inRoomStartBtn.isVisible()) &&
+      (await inRoomStartBtn.isEnabled())
+    ) {
+      await inRoomStartBtn.click();
+    }
 
     await expect(page.getByText(/Mèo/i).first()).toBeVisible({
       timeout: 25_000,

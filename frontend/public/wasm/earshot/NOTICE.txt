@@ -1,0 +1,10 @@
+ViRead experimental speech activity detector
+Earshot 2.0.0, Copyright (c) 2025-2026 pyke.io
+https://github.com/pykeio/earshot/releases/tag/2.0.0
+https://crates.io/crates/earshot/2.0.0
+Used under the MIT license included in LICENSE-MIT.
+
+ViRead compiled the unmodified crate with its own mono 16 kHz WebAssembly adapter.
+Source and reproducible build instructions are in scripts/viread_noise/earshot.rs
+and scripts/viread_noise/build_earshot.py. Only used in lab examples and research replay.
+It does not identify or grade a speaker.

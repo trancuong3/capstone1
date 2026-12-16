@@ -1,0 +1,118 @@
+{
+  "exploratory": true,
+  "source": "zzasdf/viet_iter3_pseudo_label",
+  "revision": "e827965a37aab92a4455566fac49c0e80a23afef",
+  "weights_bytes": 77100477,
+  "fleurs_test_vs_current_base": {
+    "delta_errors": 100,
+    "delta_pp": 1.2327,
+    "paired_prompt_ci95_pp": [
+      0.3037,
+      2.1538
+    ],
+    "prompts_better": 13,
+    "prompts_worse": 28,
+    "prompts_equal": 19
+  },
+  "fleurs": {
+    "all": {
+      "errors": 550,
+      "tokens": 8112,
+      "ins": 30,
+      "del": 179,
+      "tone_only_sub": 25,
+      "chars": 27594,
+      "char_errors": 1471,
+      "sub": 341,
+      "token_error_pct": 6.7801,
+      "char_error_pct": 5.3309
+    },
+    "clean": {
+      "errors": 78,
+      "tokens": 1352,
+      "ins": 6,
+      "del": 22,
+      "tone_only_sub": 4,
+      "chars": 4599,
+      "char_errors": 192,
+      "sub": 50,
+      "token_error_pct": 5.7692,
+      "char_error_pct": 4.1748
+    },
+    "PCAFETER": {
+      "errors": 135,
+      "tokens": 1352,
+      "ins": 8,
+      "del": 46,
+      "tone_only_sub": 5,
+      "chars": 4599,
+      "char_errors": 372,
+      "sub": 81,
+      "token_error_pct": 9.9852,
+      "char_error_pct": 8.0887
+    },
+    "DKITCHEN": {
+      "errors": 76,
+      "tokens": 1352,
+      "ins": 4,
+      "del": 26,
+      "tone_only_sub": 4,
+      "chars": 4599,
+      "char_errors": 201,
+      "sub": 46,
+      "token_error_pct": 5.6213,
+      "char_error_pct": 4.3705
+    },
+    "OHALLWAY": {
+      "errors": 76,
+      "tokens": 1352,
+      "ins": 5,
+      "del": 23,
+      "tone_only_sub": 4,
+      "chars": 4599,
+      "char_errors": 208,
+      "sub": 48,
+      "token_error_pct": 5.6213,
+      "char_error_pct": 4.5227
+    },
+    "STRAFFIC": {
+      "errors": 83,
+      "tokens": 1352,
+      "ins": 5,
+      "del": 26,
+      "tone_only_sub": 4,
+      "chars": 4599,
+      "char_errors": 220,
+      "sub": 52,
+      "token_error_pct": 6.1391,
+      "char_error_pct": 4.7836
+    },
+    "NRIVER": {
+      "errors": 102,
+      "tokens": 1352,
+      "ins": 2,
+      "del": 36,
+      "tone_only_sub": 4,
+      "chars": 4599,
+      "char_errors": 278,
+      "sub": 64,
+      "token_error_pct": 7.5444,
+      "char_error_pct": 6.0448
+    }
+  },
+  "teacher_previews_clean": {
+    "errors": 10,
+    "tokens": 272,
+    "ins": 0,
+    "del": 0,
+    "tone_only_sub": 2,
+    "chars": 912,
+    "char_errors": 14,
+    "sub": 10,
+    "token_error_pct": 3.6765,
+    "char_error_pct": 1.5351
+  },
+  "timing_not_serialized": {
+    "worker_and_decode_median_ms": 621.2
+  }
+}

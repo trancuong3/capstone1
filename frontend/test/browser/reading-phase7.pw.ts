@@ -262,15 +262,17 @@ test("Phase 7: microphone indicator stays static and audio releases on pause", a
   await page.getByRole("button", { name: startName }).click();
   const indicator = page
     .getByRole("button", { name: stopName })
-    .locator("span.animate-ping");
+    .getByTestId("reading-mic-indicator");
   await expect(indicator).toBeVisible();
   const animation = await indicator.evaluate((element) => {
     const style = getComputedStyle(element);
     return {
+      name: style.animationName,
       duration: parseFloat(style.animationDuration),
       count: style.animationIterationCount,
     };
   });
+  expect(animation.name).toBe("none");
   expect(animation.duration).toBeLessThanOrEqual(0.001);
   expect(animation.count).toBe("1");
   await page.getByRole("button", { name: "Tạm dừng buổi đọc" }).click();

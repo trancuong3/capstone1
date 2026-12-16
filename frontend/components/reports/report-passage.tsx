@@ -2,6 +2,7 @@
 
 import { BookPageContent } from "@/components/reading/book-page-content";
 import { useTranslations } from "@/hooks/use-i18n";
+import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
 import {
   reportFluencyClasses,
   reportWordFluencyForPage,
@@ -55,21 +56,72 @@ function matchesSavedWords(page: ReadingPage, result: PageResult) {
 export function ReportPassage({
   result,
   page,
+  showRegionalNotes = false,
 }: {
   readonly result: PageResult;
   readonly page?: ReadingPage;
+  readonly showRegionalNotes?: boolean;
 }) {
   const t = useTranslations("reading");
   const tr = useTranslations("reports");
   const selfCorrectedWordIds = new Set(result.self_corrected_word_ids);
-  if (page && matchesSavedWords(page, result)) {
+  if (
+    page &&
+    page.page_id === result.page_id &&
+    page.page_revision_id === result.page_revision_id &&
+    matchesSavedWords(page, result)
+  ) {
+    const pairs = new Map<string, { book: string; heard: string }>();
+    if (showRegionalNotes && hasSavedWordPassage(result)) {
+      const snapshot = result.summary.initial_assessment;
+      for (const entry of result.alignment) {
+        const id = entry.regional_variant_word_id;
+        const index = entry.book_index;
+        if (!id || index === null || entry.status !== "SUBSTITUTE") continue;
+        const word = snapshot?.[index];
+        if (
+          word?.word_id !== id ||
+          word.word_index !== index ||
+          word.status !== "MISPRONUNCIATION" ||
+          word.self_corrected ||
+          selfCorrectedWordIds.has(id) ||
+          entry.spoken_index !== index ||
+          !entry.book_word ||
+          !entry.spoken_word
+        )
+          continue;
+        const book = normalizeVietnameseWord(entry.book_word);
+        const heard = normalizeVietnameseWord(entry.spoken_word);
+        if (
+          book &&
+          heard &&
+          book !== heard &&
+          normalizeVietnameseWord(word.text) === book
+        )
+          pairs.set(`${book}/${heard}`, { book, heard });
+      }
+    }
     return (
-      <BookPageContent
-        comparisonResult={result}
-        page={page}
-        readOnly
-        selfCorrectedWordIds={selfCorrectedWordIds}
-      />
+      <>
+        <BookPageContent
+          comparisonResult={result}
+          page={page}
+          readOnly
+          selfCorrectedWordIds={selfCorrectedWordIds}
+        />
+        {pairs.size > 0 ? (
+          <aside className="mt-3 rounded-control border border-primary/20 bg-sky p-3 text-base leading-relaxed text-ink">
+            <ul className="space-y-1 font-bold">
+              {Array.from(pairs, ([key, pair]) => (
+                <li key={key}>
+                  {tr("sessions.readingReports.regionalPair", pair)}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1">{tr("sessions.readingReports.regionalNote")}</p>
+          </aside>
+        ) : null}
+      </>
     );
   }
   // Nếu không lấy được đúng bản trang, dựng đoạn đọc từ các từ đã chốt trong báo cáo khi

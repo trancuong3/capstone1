@@ -1,11 +1,11 @@
 "use client";
 
-import { ArrowLeft, CircleHelp, Volume2 } from "lucide-react";
+import { ArrowLeft, BookOpen, CircleHelp, Volume2 } from "lucide-react";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 
 import type { BookDetailDTO } from "@/types/book";
-import type { ReadingDisplayMode } from "@/types/book-assets";
+import type { ReadingViewMode } from "@/lib/reading/reading-focus";
 import type { ChildProfileDTO } from "@/types/child";
 import { BookCover } from "@/components/books/book-cover";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
@@ -22,6 +22,25 @@ import type { ComparisonResult } from "@/lib/api/comparison-service";
 import type { LucBatWordAnnotation } from "@/lib/reading/luc-bat-cadence";
 import type { RealtimeAlignmentSnapshot } from "@/lib/reading/realtime-alignment";
 import { cn } from "@/lib/utils/cn";
+
+export type RetryFeedback =
+  | "waiting"
+  | "preparing-microphone"
+  | "playing-instruction"
+  | "playing-sample"
+  | "listening"
+  | "processing"
+  | "correct"
+  | "incorrect"
+  | "not-recognized"
+  | "input-quiet"
+  | "input-noise"
+  | "input-clipped"
+  | "input-missing"
+  | "microphone-unavailable"
+  | "speech-unavailable"
+  | "audio-unavailable"
+  | "save-error";
 
 interface ReadingLayoutProps {
   selfCorrectedWordIds?: ReadonlySet<string>;
@@ -53,20 +72,7 @@ interface ReadingLayoutProps {
   onSkipRetryWord?: () => void;
   retryWordPosition?: number;
   retryWordCount?: number;
-  retryFeedback?:
-    | "waiting"
-    | "preparing-microphone"
-    | "playing-instruction"
-    | "playing-sample"
-    | "listening"
-    | "processing"
-    | "correct"
-    | "incorrect"
-    | "not-recognized"
-    | "microphone-unavailable"
-    | "speech-unavailable"
-    | "audio-unavailable"
-    | "save-error";
+  retryFeedback?: RetryFeedback;
   onRetryRead?: () => void;
   onRetryMicrophonePermission?: () => void;
   onRetrySave?: () => void;
@@ -101,8 +107,8 @@ interface ReadingLayoutProps {
   companionBubble?: CompanionBubbleState | null;
   isCompanionSpeaking?: boolean;
   onDismissCompanion?: () => void;
-  readingMode?: ReadingDisplayMode | null;
-  onReadingModeChange?: (mode: ReadingDisplayMode) => void;
+  readingMode?: ReadingViewMode | null;
+  onReadingModeChange?: (mode: ReadingViewMode) => void;
   lucBatAnnotations?: ReadonlyMap<string, LucBatWordAnnotation> | null;
   /** Optional compact page-range / navigation strip rendered inside the top band. */
   topBar?: ReactNode;
@@ -187,15 +193,27 @@ export function ReadingLayout({
   const { formatNumber } = useI18n();
   const t = useTranslations("reading");
   const tc = useTranslations("child");
+  const inputHint =
+    retryFeedback === "input-quiet"
+      ? t("layout.retryInputQuiet")
+      : retryFeedback === "input-noise"
+        ? t("layout.retryInputNoise")
+        : retryFeedback === "input-clipped"
+          ? t("layout.retryInputClipped")
+          : retryFeedback === "input-missing"
+            ? t("layout.retryInputMissing")
+            : null;
   const isMobile = useIsMobileViewport();
   const [internalReadingMode, setInternalReadingMode] =
-    useState<ReadingDisplayMode | null>(null);
+    useState<ReadingViewMode | null>(null);
   const activeReadingMode =
     readingMode !== undefined ? readingMode : internalReadingMode;
   const handleReadingModeChange = onReadingModeChange ?? setInternalReadingMode;
+  const focused =
+    activeReadingMode === "FOCUS" && page.words.length > 0 && !retryMode;
   const pageHasVerifiedIllustration =
     Boolean(page.illustration_url) && page.illustration_text_free === true;
-  const resolvedInitialReadingMode: ReadingDisplayMode | undefined =
+  const resolvedInitialReadingMode: ReadingViewMode | undefined =
     activeReadingMode ??
     (pageHasVerifiedIllustration ? "ILLUSTRATED" : undefined);
   const suppressSecondaryBanners = Boolean(phonicsPanel) && !retryMode;
@@ -389,6 +407,28 @@ export function ReadingLayout({
           initialReadingMode={resolvedInitialReadingMode}
           omitHeaderOnMobile={isMobile}
           readingMode={activeReadingMode}
+          focusFollowing={isMicRecording || isPlayingSample || retryMode}
+          focusSettings={
+            focused && (voiceSettings || (onChoosePage && !isMobile)) ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-1">
+                {voiceSettings ? (
+                  <div className="flex min-w-0">{voiceSettings}</div>
+                ) : null}
+                {!isMobile && onChoosePage ? (
+                  <button
+                    type="button"
+                    onClick={onChoosePage}
+                    disabled={controlsDisabled}
+                    aria-label={t("controls.choosePageAria")}
+                    className="inline-flex min-h-11 items-center gap-1 rounded-control px-2 text-sm font-semibold text-ink hover:bg-sky focus-visible:outline-3 focus-visible:outline-primary disabled:opacity-55"
+                  >
+                    <BookOpen aria-hidden="true" className="size-5" />
+                    {t("controls.choosePage")}
+                  </button>
+                ) : null}
+              </div>
+            ) : null
+          }
           onReadingModeChange={handleReadingModeChange}
           illustration={
             book && (
@@ -443,79 +483,106 @@ export function ReadingLayout({
           >
             {retryMode ? (
               <div
-                className="mx-auto flex w-full max-w-[1008px] flex-wrap items-center gap-2 rounded-card border border-border bg-white px-3 py-1.5 sm:gap-3 sm:px-4 sm:py-2"
+                className={cn(
+                  "mx-auto w-full max-w-[1008px] items-center gap-2 rounded-card border border-border bg-white px-3 py-1.5 sm:gap-3 sm:px-4 sm:py-2",
+                  inputHint
+                    ? "grid grid-cols-2 sm:grid-cols-[1fr_auto_auto]"
+                    : "flex flex-wrap",
+                )}
                 aria-live="polite"
               >
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-primary">
-                    {t("layout.retryHeader", {
-                      current: formatNumber(retryWordPosition),
-                      total: formatNumber(retryWordCount),
-                    })}
-                  </p>
-
-                  <p className="mt-1 break-words text-base font-bold text-ink">
-                    {retryFeedback === "preparing-microphone"
-                      ? t("layout.retryStatusPreparingMic")
-                      : retryFeedback === "playing-instruction"
-                        ? t("layout.retryStatusInstructing")
-                        : retryFeedback === "playing-sample"
-                          ? t("layout.retryStatusSample")
-                          : retryFeedback === "listening"
-                            ? isMicRecording
-                              ? t("layout.retryStatusListening")
-                              : t("layout.retryStatusEnablingMic")
-                            : retryFeedback === "processing"
-                              ? t("layout.retryStatusChecking")
-                              : retryFeedback === "correct"
-                                ? t("layout.retryStatusSelfCorrected")
-                                : retryFeedback === "incorrect"
-                                  ? t("layout.retryStatusIncorrect")
-                                  : retryFeedback === "not-recognized"
-                                    ? t("layout.retryStatusUnclear")
-                                    : retryFeedback === "microphone-unavailable"
-                                      ? t("layout.retryStatusMicError")
-                                      : retryFeedback === "speech-unavailable"
-                                        ? t("layout.retryStatusSttUnavailable")
-                                        : retryFeedback === "audio-unavailable"
-                                          ? t(
-                                              "layout.retryStatusTtsUnavailable",
-                                            )
-                                          : retryFeedback === "save-error"
-                                            ? t("layout.retryStatusSaveError")
-                                            : t("layout.retryStatusDefault")}
-                  </p>
-
-                  <p
-                    className="viread-learning-content mt-1 w-fit max-w-full break-words rounded-control bg-warning-surface px-2.5 py-0.5 text-lg font-extrabold text-ink sm:px-3 sm:py-1 sm:text-xl"
-                    dir="ltr"
-                    lang="vi"
-                  >
-                    <span className="sr-only">
-                      {t("layout.retryWordSrPrefix")}
+                {inputHint ? (
+                  <div className="col-span-2 flex min-w-0 items-center gap-2 sm:col-span-1">
+                    <span
+                      className="viread-learning-content max-w-[38%] rounded-control bg-warning-surface px-2 py-1 text-base font-extrabold text-ink [overflow-wrap:anywhere]"
+                      lang="vi"
+                      dir="ltr"
+                    >
+                      <span className="sr-only">
+                        {t("layout.retryWordSrPrefix")}
+                      </span>
+                      {currentWordText}
                     </span>
-                    {currentWordText}
-                  </p>
+                    <p className="min-w-0 flex-1 text-sm font-semibold leading-snug text-ink">
+                      {inputHint}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-primary">
+                      {t("layout.retryHeader", {
+                        current: formatNumber(retryWordPosition),
+                        total: formatNumber(retryWordCount),
+                      })}
+                    </p>
 
-                  {retryContextPhrase ? (
+                    <p className="mt-1 break-words text-base font-bold text-ink">
+                      {retryFeedback === "preparing-microphone"
+                        ? t("layout.retryStatusPreparingMic")
+                        : retryFeedback === "playing-instruction"
+                          ? t("layout.retryStatusInstructing")
+                          : retryFeedback === "playing-sample"
+                            ? t("layout.retryStatusSample")
+                            : retryFeedback === "listening"
+                              ? isMicRecording
+                                ? t("layout.retryStatusListening")
+                                : t("layout.retryStatusEnablingMic")
+                              : retryFeedback === "processing"
+                                ? t("layout.retryStatusChecking")
+                                : retryFeedback === "correct"
+                                  ? t("layout.retryStatusSelfCorrected")
+                                  : retryFeedback === "incorrect"
+                                    ? t("layout.retryStatusIncorrect")
+                                    : retryFeedback === "not-recognized"
+                                      ? t("layout.retryStatusUnclear")
+                                      : retryFeedback ===
+                                          "microphone-unavailable"
+                                        ? t("layout.retryStatusMicError")
+                                        : retryFeedback === "speech-unavailable"
+                                          ? t(
+                                              "layout.retryStatusSttUnavailable",
+                                            )
+                                          : retryFeedback ===
+                                              "audio-unavailable"
+                                            ? t(
+                                                "layout.retryStatusTtsUnavailable",
+                                              )
+                                            : retryFeedback === "save-error"
+                                              ? t("layout.retryStatusSaveError")
+                                              : t("layout.retryStatusDefault")}
+                    </p>
+
                     <p
-                      className="viread-learning-content mt-1 break-words text-sm font-bold text-ink sm:mt-1.5 sm:text-lg"
+                      className="viread-learning-content mt-1 w-fit max-w-full break-words rounded-control bg-warning-surface px-2.5 py-0.5 text-lg font-extrabold text-ink sm:px-3 sm:py-1 sm:text-xl"
                       dir="ltr"
                       lang="vi"
                     >
-                      {retryContextPhrase}
+                      <span className="sr-only">
+                        {t("layout.retryWordSrPrefix")}
+                      </span>
+                      {currentWordText}
                     </p>
-                  ) : null}
-                  {latestTranscript ? (
-                    <p
-                      className="viread-learning-content mt-1 line-clamp-2 text-sm font-medium text-ink"
-                      dir="ltr"
-                      lang="vi"
-                    >
-                      {latestTranscript}
-                    </p>
-                  ) : null}
-                </div>
+
+                    {retryContextPhrase ? (
+                      <p
+                        className="viread-learning-content mt-1 break-words text-sm font-bold text-ink sm:mt-1.5 sm:text-lg"
+                        dir="ltr"
+                        lang="vi"
+                      >
+                        {retryContextPhrase}
+                      </p>
+                    ) : null}
+                    {latestTranscript ? (
+                      <p
+                        className="viread-learning-content mt-1 line-clamp-2 text-sm font-medium text-ink"
+                        dir="ltr"
+                        lang="vi"
+                      >
+                        {latestTranscript}
+                      </p>
+                    ) : null}
+                  </div>
+                )}
                 {onSkipRetryWord ? (
                   <button
                     type="button"
@@ -537,7 +604,8 @@ export function ReadingLayout({
                     {t("layout.retryMic")}
                   </button>
                 ) : null}
-                {(retryFeedback === "incorrect" ||
+                {(inputHint ||
+                  retryFeedback === "incorrect" ||
                   retryFeedback === "not-recognized" ||
                   retryFeedback === "audio-unavailable" ||
                   retryFeedback === "speech-unavailable") &&
@@ -698,6 +766,7 @@ export function ReadingLayout({
         ) : null}
 
         <ReadingControls
+          focused={focused}
           audioLevel={audioLevel}
           pauseDisabled={controlsDisabled}
           disabled={controlsDisabled}

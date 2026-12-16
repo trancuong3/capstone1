@@ -16,9 +16,66 @@ from app.schemas.reading import (
     ReadingComparisonReportRead,
     ReadingSessionReportsRead,
 )
-from app.services.reading_assessment import build_initial_snapshot
+from app.services.reading_assessment import build_initial_snapshot, initial_snapshot
 from app.services.reading_content_service import ReadingContentService
-from app.services.text_alignment import align_text, summarize_alignment
+from app.services.text_alignment import align_text, normalize_text, summarize_alignment
+
+
+def _annotate_report_variants(report: ReadingComparisonReportRead, profile: str | None) -> None:
+    """Explain unambiguous saved substitutions on the response DTO only.
+
+    Never re-align speech, change a score, write back to JSONB, or infer a
+    profile. An insertion, omission or shifted index makes this page ineligible.
+    """
+    # Only a decision made for this request may authorize a hint, including
+    # when an old row contains unexpected fields.
+    has_substitution = False
+    for item in report.alignment:
+        item.pop("regional_variant_word_id", None)
+        has_substitution = has_substitution or item.get("status") == "SUBSTITUTE"
+    if not has_substitution or profile not in ("NORTH_TOLERANT", "CENTRAL_TOLERANT", "SOUTH_TOLERANT"):
+        return
+    snapshot = initial_snapshot(report.summary)
+    if not snapshot or len(snapshot) != len(report.alignment):
+        return
+    spoken = normalize_text(report.transcript)
+    if len(spoken) != len(snapshot):
+        return
+
+    from app.services.regional_phonetics_service import is_regional_phonetic_variant
+    from app.services.vietnamese_phonics import normalize_vietnamese_word
+
+    corrected = {str(word_id) for word_id in report.self_corrected_word_ids}
+    pairs: list[tuple[int, str]] = []
+    decisions: dict[tuple[str, str], bool] = {}
+    for position, (word, item) in enumerate(zip(snapshot, report.alignment)):
+        reference = normalize_vietnamese_word(word["text"])
+        heard = spoken[position]
+        if (
+            word["word_index"] != position
+            or any(type(item.get(key)) is not int or item[key] != position
+                   for key in ("book_index", "spoken_index"))
+            or item.get("status") != ("MATCH" if reference == heard else "SUBSTITUTE")
+            or not isinstance(item.get("book_word"), str)
+            or not isinstance(item.get("spoken_word"), str)
+            or normalize_vietnamese_word(item["book_word"]) != reference
+            or normalize_vietnamese_word(item["spoken_word"]) != heard
+        ):
+            return
+        if (
+            item["status"] == "SUBSTITUTE"
+            and word["status"] == "MISPRONUNCIATION"
+            and not word.get("self_corrected")
+            and word["word_id"] not in corrected
+            and reference.isalpha() and heard.isalpha()
+        ):
+            pair = (reference, heard)
+            if pair not in decisions:
+                decisions[pair] = is_regional_phonetic_variant(reference, heard, profile)[0]
+            if decisions[pair]:
+                pairs.append((position, word["word_id"]))
+    for position, word_id in pairs:
+        report.alignment[position]["regional_variant_word_id"] = word_id
 
 
 class ReadingComparisonService:
@@ -288,7 +345,7 @@ class ReadingComparisonService:
     async def list_for_session(
         self, session_id: UUID, actor_id: UUID
     ) -> ReadingSessionReportsRead:
-        await self.content.require_report_session(session_id, actor_id)
+        session = await self.content.require_report_session(session_id, actor_id)
         reports = await self.repository.list_for_session(session_id)
         events = await self.content.repository.events_for_session(session_id)
         from app.services.reading_assessment import aggregate_assessment
@@ -306,20 +363,23 @@ class ReadingComparisonService:
             ):
                 key = (event.PageId, event.PageRevisionId)
                 corrected_by_page.setdefault(key, set()).add(event.WordId)
+        profile = (
+            getattr(session, "phonetic_profile", None)
+            if getattr(session, "State", None) in ("FINISHED", "COMPLETED")
+            and getattr(session, "Id", None) == session_id
+            else None
+        )
+        saved_reports = []
+        for report in reports:
+            corrected = corrected_by_page.get((report.PageId, report.PageRevisionId), set())
+            saved = self._to_read(report, sorted(corrected, key=str))
+            _annotate_report_variants(saved, profile if saved.session_id == session_id else None)
+            saved_reports.append(saved)
         return ReadingSessionReportsRead(
             assessment=assessment,
             session_id=session_id,
             total=len(reports),
-            reports=[
-                self._to_read(
-                    report,
-                    sorted(
-                        corrected_by_page.get((report.PageId, report.PageRevisionId), set()),
-                        key=str,
-                    ),
-                )
-                for report in reports
-            ],
+            reports=saved_reports,
         )
 
     # Kiểm tra quyền trên báo cáo và áp dụng quy tắc giữ bằng chứng phiên trước khi xóa bản được

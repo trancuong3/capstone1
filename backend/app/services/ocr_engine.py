@@ -951,8 +951,9 @@ def _get_ocr_engines() -> tuple[PaddleOCR, Predictor | None]:
                             from vietocr.tool.utils import download_weights
 
                             cached_weight = download_weights(viet_config["weights"], quiet=True)
-                        if _sha256_path(cached_weight) != _ORIGINAL_VIETOCR_SHA256:
-                            raise ValueError("VietOCR Original checkpoint hash mismatch")
+                        # Cache discovery already rejects invalid candidates.
+                        # Both cached and downloaded files are verified against
+                        # the locked digest immediately before Predictor below.
                         viet_config["weights"] = cached_weight
 
                     if target_device == "cpu":
@@ -1759,13 +1760,12 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
     orig_height, orig_width = image.shape[:2]
 
     target_lang = os.getenv("TESSERACT_LANG", "vie")
-    gray = _normalize_text_background(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
-    _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    prepared = _prepare_tesseract_fallback(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
 
     try:
         dict_output = getattr(_output, "DICT", "dict")
         result = _pt.image_to_data(
-            otsu,
+            prepared,
             lang=target_lang,
             config="--oem 1 --psm 6",
             output_type=dict_output,
@@ -1777,24 +1777,22 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
     words: list[dict[str, object]] = []
     lines: dict[tuple[int, int, int], list[str]] = {}
     line_index_map: dict[tuple[int, int, int], int] = {}
+    blocks = result.get("block_num")
+    paragraphs = result.get("par_num")
 
     for index, raw_text in enumerate(result.get("text", [])):
         token = unicodedata.normalize("NFC", str(raw_text)).strip()
-        if not token or not any(c.isalnum() for c in token):
+        if not token:
             continue
         try:
             left = int(result["left"][index])
             top = int(result["top"][index])
             w = int(result["width"][index])
             h = int(result["height"][index])
-            block_num = max(0, int(result.get("block_num", [0] * (index + 1))[index]))
-            par_num = max(0, int(result.get("par_num", [0] * (index + 1))[index]))
+            block_num = max(0, int(blocks[index])) if blocks is not None else 0
+            par_num = max(0, int(paragraphs[index])) if paragraphs is not None else 0
             line_num = max(0, int(result["line_num"][index]))
         except (KeyError, TypeError, ValueError, IndexError):
-            continue
-
-        normalized = normalize_word(token)
-        if not normalized:
             continue
 
         clamped_bbox = _normalized_box((left, top, w, h), orig_width, orig_height)
@@ -1802,6 +1800,20 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
             continue
 
         line_key = (block_num, par_num, line_num)
+        if not any(c.isalnum() for c in token):
+            # Preserve a separate dialogue dash or closing quote only on
+            # lines with actual words. It has no word index or reading score.
+            # Keep only common book punctuation in context. An isolated
+            # noisy ':' before a line is not a reading cue. The verifier
+            # treats a standalone ASCII hyphen/apostrophe as a word.
+            if token in ("–", "—", "“", "‘", "«", "(", "…", "...") or (
+                line_key in line_index_map and token in ("”", "’", "»", ")", ".", ",", "!", "?", ":", ";")
+            ):
+                lines.setdefault(line_key, []).append(token)
+            continue
+        normalized = normalize_word(token)
+        if not normalized:
+            continue
         if line_key not in line_index_map:
             line_index_map[line_key] = len(line_index_map)
         seq_line_index = line_index_map[line_key]
@@ -1856,7 +1868,7 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
             "ocr_evidence_contract": "tesseract_raw_word_score_v1",
             "language": target_lang,
             "word_count": len(words),
-            "line_count": len(lines),
+            "line_count": len(line_index_map),
         },
     }
 
@@ -2177,7 +2189,7 @@ def _configure_tesseract() -> bool:
     return True
 
 
-def _normalize_text_background(gray: np.ndarray) -> np.ndarray:
+def _normalize_text_background(gray: np.ndarray, *, small_page: bool = False) -> np.ndarray:
     """Dark text on an evenly lit light background, as Tesseract expects.
 
     Shadows and uneven lighting defeat Tesseract's own binarization. The
@@ -2202,9 +2214,45 @@ def _normalize_text_background(gray: np.ndarray) -> np.ndarray:
         ksize = max(3, int(round(small_sigma * 6.0)) | 1)
         small_bg = cv2.GaussianBlur(small, (ksize, ksize), sigmaX=small_sigma)
         background = cv2.resize(small_bg, (w, h), interpolation=cv2.INTER_LINEAR)
+    elif small_page and min(h, w) >= 96:
+        # Work at quarter resolution only for the low-frequency illumination
+        # estimate. The original pixels and the word coordinate system stay intact.
+        small = cv2.resize(gray, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
+        small_bg = cv2.GaussianBlur(small, (0, 0), sigmaX=sigma / 4.0)
+        background = cv2.resize(small_bg, (w, h), interpolation=cv2.INTER_LINEAR)
     else:
         background = cv2.GaussianBlur(gray, (0, 0), sigmaX=sigma)
     return cv2.divide(gray, background, scale=255)
+
+
+def _prepare_tesseract_fallback(gray: np.ndarray) -> np.ndarray:
+    """Keep faint Vietnamese marks in the single-engine page reading.
+
+    Erosion is a stroke-width probe only. Never submit an eroded page to
+    Tesseract. When most ink survives it, retain the existing binary input
+    for thick strokes. Otherwise enhance local edges gently and leave the
+    final binarization to Tesseract. This still requires one OCR pass.
+    """
+    gray = _normalize_text_background(gray, small_page=True)
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    count = cv2.countNonZero(ink)
+    kernel = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    core = cv2.countNonZero(cv2.erode(ink, kernel))
+    if not count or core * 2 >= count:
+        return cv2.bitwise_not(ink, dst=ink)
+    # Both arrays are private copies. Reuse those buffers for full-size
+    # photos instead of retaining another three page-sized intermediates.
+    if core * 4 >= count:
+        # A 3x3 median removes speckle but can destroy fine tones. Only use
+        # it when strokes have a substantial core and at least 1 in 1000
+        # pixels is an isolated dark point with no dark neighbour.
+        neighbours = np.ones((3, 3), dtype=np.uint8)
+        neighbours[1, 1] = 0
+        cv2.subtract(ink, cv2.dilate(ink, neighbours), dst=ink)
+        if cv2.countNonZero(ink) >= max(8, ink.size / 1000):
+            cv2.medianBlur(gray, 3, dst=gray)
+    blurred = cv2.GaussianBlur(gray, (0, 0), sigmaX=1.0, dst=ink)
+    return cv2.addWeighted(gray, 1.5, blurred, -0.5, 0, dst=gray)
 
 
 def _same_base_letters(first: str, second: str) -> bool:
@@ -2237,6 +2285,26 @@ def _normalized_box(
     return _clamp_normalized_bbox(left, top, box_width, box_height, width, height)
 
 
+def _gap_run_boxes(
+    tokens: list[str], bounds: list[list[float]], gaps: set[int],
+) -> list[tuple[str, list[float]]]:
+    """Include the whole repeated run that a gap could otherwise shift.
+
+    Comparison without marks is used only to abstain on conflicting
+    positions. It can never create an association or count as agreement.
+    """
+    pending = list(gaps)
+    while pending:
+        index = pending.pop()
+        for other in (index - 1, index + 1):
+            if 0 <= other < len(tokens) and other not in gaps and _same_base_letters(
+                tokens[index], tokens[other]
+            ):
+                gaps.add(other)
+                pending.append(other)
+    return [(tokens[index], bounds[index]) for index in gaps]
+
+
 def _attach_tesseract_line_readings(
     image: np.ndarray,
     words: list[dict[str, object]],
@@ -2245,8 +2313,9 @@ def _attach_tesseract_line_readings(
 
     Tesseract is the second Vietnamese-capable recognizer. Its lines are
     matched to pipeline lines by box overlap, then tokens are paired by the
-    same order-preserving alignment used between PaddleOCR and VietOCR, so an
-    approximate word box can never attach a token to the wrong word.
+    same order-preserving alignment used between PaddleOCR and VietOCR.
+    When a gap leaves a conflicting position, keep the original estimate
+    and do not count the disputed observation as a second engine's vote.
     """
     import time
 
@@ -2328,15 +2397,16 @@ def _attach_tesseract_line_readings(
             x, y, box_width, box_height = (float(value) for value in word["bbox"])
         except (KeyError, TypeError, ValueError):
             continue
+        bounds = [x * width, y * height, (x + box_width) * width, (y + box_height) * height]
         line = pipeline_lines.setdefault(
-            int(word["line_index"]),
-            {"words": [], "box": [x * width, y * height, (x + box_width) * width, (y + box_height) * height]},
+            int(word["line_index"]), {"words": [], "bounds": [], "box": bounds.copy()},
         )
         line["words"].append(word)
+        line["bounds"].append(bounds)
         box = line["box"]
-        box[0], box[1] = min(box[0], x * width), min(box[1], y * height)
-        box[2] = max(box[2], (x + box_width) * width)
-        box[3] = max(box[3], (y + box_height) * height)
+        box[0], box[1] = min(box[0], bounds[0]), min(box[1], bounds[1])
+        box[2] = max(box[2], bounds[2])
+        box[3] = max(box[3], bounds[3])
 
     def overlap(first: list[float], second: list[float]) -> float:
         inter_w = min(first[2], second[2]) - max(first[0], second[0])
@@ -2351,9 +2421,10 @@ def _attach_tesseract_line_readings(
 
     candidates = sorted(
         (
-            (overlap(line["box"], tesseract_line["box"]), line_index, key)
+            (score, line_index, key)
             for line_index, line in pipeline_lines.items()
             for key, tesseract_line in tesseract_lines.items()
+            if (score := overlap(line["box"], tesseract_line["box"])) >= 0.4
         ),
         reverse=True,
     )
@@ -2361,24 +2432,50 @@ def _attach_tesseract_line_readings(
     used_tesseract: set[tuple[int, int, int]] = set()
     paired = 0
     measured_boxes = 0
-    for score, line_index, key in candidates:
-        if score < 0.4:
-            break
+    position_conflicts = 0
+    for _, line_index, key in candidates:
         if line_index in used_pipeline or key in used_tesseract:
             continue
         used_pipeline.add(line_index)
         used_tesseract.add(key)
         line_words = pipeline_lines[line_index]["words"]
         tesseract_tokens = tesseract_lines[key]["tokens"]
-        for step in align_ocr_tokens(
-            [str(word["text"]) for word in line_words], tesseract_tokens
-        ):
+        line_tokens = [str(word["text"]) for word in line_words]
+        alignment = align_ocr_tokens(line_tokens, tesseract_tokens)
+        estimates = pipeline_lines[line_index]["bounds"]
+        token_boxes = tesseract_lines[key]["token_boxes"]
+        observations = [[x, y, x + w, y + h] for x, y, w, h in token_boxes]
+        omitted = _gap_run_boxes(
+            line_tokens, estimates,
+            {int(s["primary_index"]) for s in alignment if s["operation"] == "delete"},
+        )
+        extras = _gap_run_boxes(
+            tesseract_tokens, observations,
+            {int(s["secondary_index"]) for s in alignment if s["operation"] == "insert"},
+        )
+        for step in alignment:
             if step["operation"] not in {"match", "substitute"}:
                 continue
-            word = line_words[int(step["primary_index"])]
+            i, j = int(step["primary_index"]), int(step["secondary_index"])
+            # A missing occurrence in "Bà bà ơi!" may tie on text. Keep
+            # geometry out of unique text matches. Only veto a conflict
+            # with a plausible repetition, never create a new match.
+            if (omitted or extras) and overlap(estimates[i], observations[j]) < 0.5 and (
+                any(
+                    overlap(observations[j], box) > 0.5 and _same_base_letters(token, line_tokens[i])
+                    for token, box in omitted
+                )
+                or any(
+                    overlap(estimates[i], box) > 0.5 and _same_base_letters(token, tesseract_tokens[j])
+                    for token, box in extras
+                )
+            ):
+                position_conflicts += 1
+                continue
+            word = line_words[i]
             evidence = word.get("ocr_evidence")
             if isinstance(evidence, dict) and isinstance(evidence.get("engine_outputs"), dict):
-                tesseract_token = tesseract_tokens[int(step["secondary_index"])]
+                tesseract_token = tesseract_tokens[j]
                 evidence["engine_outputs"]["tesseract"] = tesseract_token
                 paired += 1
                 # The pipeline box is a proportional estimate inside the line
@@ -2386,10 +2483,7 @@ def _attach_tesseract_line_readings(
                 # when both read the same letters its box replaces the
                 # estimate (marks may differ; the letters locate the word).
                 if _same_base_letters(str(word["text"]), tesseract_token):
-                    measured = _normalized_box(
-                        tesseract_lines[key]["token_boxes"][int(step["secondary_index"])],
-                        width, height,
-                    )
+                    measured = _normalized_box(token_boxes[j], width, height)
                     if measured is not None:
                         word["bbox_estimated"] = list(word["bbox"])
                         word["bbox"] = measured
@@ -2397,6 +2491,7 @@ def _attach_tesseract_line_readings(
                         measured_boxes += 1
     stats = finish("success", paired)
     stats["measured_boxes"] = measured_boxes
+    stats["position_conflicts"] = position_conflicts
     # Tesseract's own page reading, kept so each engine can be measured
     # against ground truth on its own (never used to color a word).
     stats["page_lines"] = [

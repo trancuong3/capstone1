@@ -10,6 +10,7 @@ const alignmentSchema = z.object({
   book_index: z.number().nullable(),
   spoken_index: z.number().nullable(),
   status: z.enum(["MATCH", "DELETE", "INSERT", "SUBSTITUTE"]),
+  regional_variant_word_id: z.guid().optional().catch(undefined),
 });
 
 const summarySchema = z.object({

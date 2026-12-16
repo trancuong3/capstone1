@@ -365,6 +365,8 @@
       "legendAria": "颜色对照图例",
       "wordBreakdownTitle": "页面词汇分类（点击项目查看详情）",
       "noWordsInCategory": "此分类中没有词汇。",
+      "regionalPair": "书上写的是“{book}”，应用识别为“{heard}”。",
+      "regionalNote": "按家人当前选择的发音设置，这两个音节听起来可能很相似，也可能是应用识别有误。首次朗读的分数保持不变。",
       "recordedSpeechLabel": "已记录的语音",
       "notRecorded": "未记录",
       "otherComparisonsTitle": "该页面的其他比对记录 ({count})",

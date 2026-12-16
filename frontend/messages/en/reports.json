@@ -365,6 +365,8 @@
       "legendAria": "Color legend",
       "wordBreakdownTitle": "Word breakdown on page (tap an item for details)",
       "noWordsInCategory": "No words in this category.",
+      "regionalPair": "The book says “{book}”. The app transcribed “{heard}”.",
+      "regionalNote": "These words may sound alike with your family’s current pronunciation setting. The app may also have misheard. The first reading score is unchanged.",
       "recordedSpeechLabel": "Recorded speech",
       "notRecorded": "Not recorded",
       "otherComparisonsTitle": "Other comparison attempts for this page ({count})",

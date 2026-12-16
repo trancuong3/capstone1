@@ -1,0 +1,231 @@
+{
+  "scope": "Exploratory research only. One source speaker label. Prompt corrections include large text mismatches, not labelled reading errors. No training or parameter selection. No child data verified.",
+  "data": {
+    "repo": "TrangLe2108/DNU-ViSpeech",
+    "revision": "33b2a469901cb71b243403254d3cfef25170526c",
+    "split": "test",
+    "metadata": "624982d0a5f479a6cb3dd23efeb0e1f0baacbc6d8bb5b6d80d3c52e125ca798a",
+    "license": "CC BY-NC 4.0",
+    "attribution": "Lê Thị Thùy Trang, DNU-ViSpeech v1.1",
+    "rows": 3345,
+    "pairs": 30,
+    "distinct_speaker_labels": 1,
+    "selection": "all verified transcript changes and same-speaker unused accepted prompt-confirmed controls minimizing absolute duration gap, target order and tie break by public checksum",
+    "seconds": {
+      "corrected": 263.8562,
+      "control": 264.0108
+    },
+    "largest_control_duration_gap_seconds": 0.077
+  },
+  "design": {
+    "recognizer_revision": "83e140db6d23fbb8480fd5fb868f74ab80e7092c",
+    "hashes": {
+      "encoder.int8.onnx": "8ef5286dd427eb108055c2ddc1982aa31e544706072d5ea228729292dacade68",
+      "decoder.onnx": "cf2aa385b82c9d5d40cd29c3188af52d0249b3b78f0d4b7eb84ad502d50c7e7f",
+      "joiner.int8.onnx": "7311d2e17b810ecea515d79c71cc4668af8759256a06fa01d27047772320c821",
+      "tokens.txt": "ca8171f8bbd516c050b627582f2125c8f5f1f6ed967ab41b0fa9aae2cf61b492",
+      "dpdfnet2.onnx": "ce35d6025fc71df0ef10d1540e1b7916837bbfe5f6896deb744508d2cad487a9"
+    },
+    "worker": "8bc6ba9a10d83e7978379b4be2c53b15fec2aba2c8ff757d4bd0da96e3fa5048",
+    "script": "acb9968db537119b99965553e83307b2c6949398f438e820008474f3d7a58051",
+    "decoder": "Zipformer INT8, beam 4, zero blank penalty, no hints",
+    "normalization": "DNU-ASR-v1.1 on all three texts, checked against published fields",
+    "added_noise": "DEMAND PCAFETER channel 01, 0 dB full-clip RMS per recording, shared start in final two thirds by longest paired duration",
+    "noise_sha": "854dd0e5ef334a66abdd02d6d2b3e9d01b685df033d0acd1cd06e471c062550b",
+    "attenuation_limit_db": 12,
+    "original_fraction": 0.25,
+    "rate": 16000,
+    "libraries": {
+      "numpy": "1.26.4",
+      "rapidfuzz": "3.14.7",
+      "sherpa-onnx": "2.0.2",
+      "soundfile": "0.14.0"
+    }
+  },
+  "groups": {
+    "corrected": {
+      "as_recorded": {
+        "original": {
+          "clips": 30,
+          "reference_tokens": 1012,
+          "prompt_tokens": 982,
+          "reference_prompt_distance": 561,
+          "asr_reference_errors": 22,
+          "asr_prompt_distance": 560,
+          "deletions": 4,
+          "insertions": 2,
+          "tone_substitutions": 1,
+          "reference_exact": 18,
+          "prompt_exact": 3,
+          "empty": 0,
+          "closer_to_reference": 23,
+          "at_equal_distance": 2,
+          "closer_to_prompt": 5,
+          "reference_differs": 30,
+          "different_and_prompt_exact": 3
+        },
+        "dpdfnet2_mix25": {
+          "clips": 30,
+          "reference_tokens": 1012,
+          "prompt_tokens": 982,
+          "reference_prompt_distance": 561,
+          "asr_reference_errors": 22,
+          "asr_prompt_distance": 559,
+          "deletions": 4,
+          "insertions": 2,
+          "tone_substitutions": 1,
+          "reference_exact": 18,
+          "prompt_exact": 3,
+          "empty": 0,
+          "closer_to_reference": 23,
+          "at_equal_distance": 1,
+          "closer_to_prompt": 6,
+          "reference_differs": 30,
+          "different_and_prompt_exact": 3
+        },
+        "change": {
+          "fewer": 0,
+          "same": 30,
+          "more": 0
+        }
+      },
+      "cafeteria_0dB": {
+        "original": {
+          "clips": 30,
+          "reference_tokens": 1012,
+          "prompt_tokens": 982,
+          "reference_prompt_distance": 561,
+          "asr_reference_errors": 83,
+          "asr_prompt_distance": 601,
+          "deletions": 26,
+          "insertions": 4,
+          "tone_substitutions": 1,
+          "reference_exact": 4,
+          "prompt_exact": 0,
+          "empty": 0,
+          "closer_to_reference": 23,
+          "at_equal_distance": 3,
+          "closer_to_prompt": 4,
+          "reference_differs": 30,
+          "different_and_prompt_exact": 0
+        },
+        "dpdfnet2_mix25": {
+          "clips": 30,
+          "reference_tokens": 1012,
+          "prompt_tokens": 982,
+          "reference_prompt_distance": 561,
+          "asr_reference_errors": 76,
+          "asr_prompt_distance": 585,
+          "deletions": 24,
+          "insertions": 3,
+          "tone_substitutions": 1,
+          "reference_exact": 5,
+          "prompt_exact": 0,
+          "empty": 0,
+          "closer_to_reference": 24,
+          "at_equal_distance": 1,
+          "closer_to_prompt": 5,
+          "reference_differs": 30,
+          "different_and_prompt_exact": 0
+        },
+        "change": {
+          "fewer": 9,
+          "same": 13,
+          "more": 8
+        }
+      }
+    },
+    "control": {
+      "as_recorded": {
+        "original": {
+          "clips": 30,
+          "reference_tokens": 903,
+          "prompt_tokens": 903,
+          "reference_prompt_distance": 0,
+          "asr_reference_errors": 21,
+          "asr_prompt_distance": 21,
+          "deletions": 10,
+          "insertions": 4,
+          "tone_substitutions": 3,
+          "reference_exact": 22,
+          "prompt_exact": 22,
+          "empty": 0,
+          "closer_to_reference": 0,
+          "at_equal_distance": 30,
+          "closer_to_prompt": 0,
+          "reference_differs": 0,
+          "different_and_prompt_exact": 0
+        },
+        "dpdfnet2_mix25": {
+          "clips": 30,
+          "reference_tokens": 903,
+          "prompt_tokens": 903,
+          "reference_prompt_distance": 0,
+          "asr_reference_errors": 21,
+          "asr_prompt_distance": 21,
+          "deletions": 10,
+          "insertions": 4,
+          "tone_substitutions": 3,
+          "reference_exact": 22,
+          "prompt_exact": 22,
+          "empty": 0,
+          "closer_to_reference": 0,
+          "at_equal_distance": 30,
+          "closer_to_prompt": 0,
+          "reference_differs": 0,
+          "different_and_prompt_exact": 0
+        },
+        "change": {
+          "fewer": 0,
+          "same": 30,
+          "more": 0
+        }
+      },
+      "cafeteria_0dB": {
+        "original": {
+          "clips": 30,
+          "reference_tokens": 903,
+          "prompt_tokens": 903,
+          "reference_prompt_distance": 0,
+          "asr_reference_errors": 93,
+          "asr_prompt_distance": 93,
+          "deletions": 50,
+          "insertions": 4,
+          "tone_substitutions": 2,
+          "reference_exact": 10,
+          "prompt_exact": 10,
+          "empty": 0,
+          "closer_to_reference": 0,
+          "at_equal_distance": 30,
+          "closer_to_prompt": 0,
+          "reference_differs": 0,
+          "different_and_prompt_exact": 0
+        },
+        "dpdfnet2_mix25": {
+          "clips": 30,
+          "reference_tokens": 903,
+          "prompt_tokens": 903,
+          "reference_prompt_distance": 0,
+          "asr_reference_errors": 103,
+          "asr_prompt_distance": 103,
+          "deletions": 69,
+          "insertions": 4,
+          "tone_substitutions": 2,
+          "reference_exact": 8,
+          "prompt_exact": 8,
+          "empty": 0,
+          "closer_to_reference": 0,
+          "at_equal_distance": 30,
+          "closer_to_prompt": 0,
+          "reference_differs": 0,
+          "different_and_prompt_exact": 0
+        },
+        "change": {
+          "fewer": 4,
+          "same": 16,
+          "more": 10
+        }
+      }
+    }
+  }
+}

@@ -68,6 +68,18 @@ function canCacheShellResponse(response) {
   return true;
 }
 
+function canServeStaticAsset(response, pathname) {
+  if (!canCacheShellResponse(response)) return false;
+  // Next dev reuses the same chunk URLs across builds. Cache Storage does not
+  // enforce HTTP revalidation, so stale JS and new HTML could disagree even on
+  // a reload. Also check old cache entries, without deleting offline books.
+  if (!pathname.startsWith("/_next/static/")) return true;
+  const policy = response.headers.get("Cache-Control") || "";
+  return !/(?:^|,)\s*(?:no-cache\b|max-age\s*=\s*"?0"?\s*(?:,|$))/i.test(
+    policy,
+  );
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
@@ -76,7 +88,7 @@ self.addEventListener("install", (event) => {
         Promise.allSettled(
           PRECACHE_SHELL_URLS.map((url) =>
             fetch(url, { credentials: "same-origin" }).then((res) => {
-              if (res.ok) return cache.put(url, res);
+              if (canCacheShellResponse(res)) return cache.put(url, res);
               return undefined;
             }),
           ),
@@ -151,9 +163,9 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       caches.open(SHELL_CACHE_NAME).then(async (cache) => {
         const cached = await cache.match(request);
-        if (cached) return cached;
+        if (canServeStaticAsset(cached, url.pathname)) return cached;
         const networkResponse = await fetch(request);
-        if (canCacheShellResponse(networkResponse)) {
+        if (canServeStaticAsset(networkResponse, url.pathname)) {
           void cache.put(request, networkResponse.clone());
         }
         return networkResponse;

@@ -2425,6 +2425,233 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     },
   );
 
+  describe("background microphone safety", () => {
+    function mockVisibility() {
+      let hidden = false;
+      vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+      return (value: boolean) =>
+        act(async () => {
+          hidden = value;
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+    }
+
+    async function advanceSeconds(seconds: number) {
+      for (let tick = 0; tick < seconds; tick += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+      }
+    }
+
+    function expectSafePause() {
+      expect(
+        screen.getByRole("dialog", { name: "Bé đang nghỉ một chút" }),
+      ).toBeInTheDocument();
+      expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+      expect(compareTranscriptMock).not.toHaveBeenCalled();
+      expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+    }
+
+    it.each(["hidden", "pagehide", "viread:android-background"] as const)(
+      "cancels countdown on %s and waits for a new microphone gesture",
+      async (event) => {
+        const setHidden = mockVisibility();
+        renderReading("ready");
+        const start = await screen.findByRole("button", {
+          name: "Bắt đầu đọc",
+        });
+        vi.useFakeTimers();
+        try {
+          await act(async () => fireEvent.click(start));
+          await advanceSeconds(2);
+          expect(speechRecorderMock.prepare).toHaveBeenCalledOnce();
+          expect(speechRecorderMock.start).not.toHaveBeenCalled();
+          if (event === "hidden") await setHidden(true);
+          else {
+            await act(async () => {
+              const target = event === "pagehide" ? window : document;
+              target.dispatchEvent(new Event(event));
+            });
+          }
+          await advanceSeconds(2);
+          expect(speechRecorderMock.start).not.toHaveBeenCalled();
+          await setHidden(false);
+          await advanceSeconds(4);
+          expectSafePause();
+          expect(speechRecorderMock.cancel).toHaveBeenCalled();
+          await act(async () =>
+            fireEvent.click(screen.getByRole("button", { name: "Đọc tiếp" })),
+          );
+          await advanceSeconds(4);
+          expect(speechRecorderMock.start).not.toHaveBeenCalled();
+          await act(async () =>
+            fireEvent.click(
+              screen.getByRole("button", {
+                name: "Bé đọc với nhận diện giọng nói",
+              }),
+            ),
+          );
+          expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("does not prewarm or start the mic after a delayed session start across hide and return", async () => {
+      const setHidden = mockVisibility();
+      let finishStart: () => void = () => undefined;
+      services.readingSocketAdapter.sendControl.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStart = () => resolve("LISTENING");
+          }),
+      );
+      renderReading("ready");
+      const start = await screen.findByRole("button", { name: "Bắt đầu đọc" });
+      vi.useFakeTimers();
+      try {
+        await act(async () => fireEvent.click(start));
+        await setHidden(true);
+        await setHidden(false);
+        await act(async () => finishStart());
+        await advanceSeconds(5);
+        expect(speechRecorderMock.prepare).not.toHaveBeenCalled();
+        expect(speechRecorderMock.start).not.toHaveBeenCalled();
+        expectSafePause();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("discards pending microphone setup after hide and return during manual start", async () => {
+      const setHidden = mockVisibility();
+      let finishStart: () => void = () => undefined;
+      speechRecorderMock.start.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishStart = resolve;
+          }),
+      );
+      renderReading("reading");
+      const mic = await screen.findByRole("button", {
+        name: "Bé đọc với nhận diện giọng nói",
+      });
+      vi.useFakeTimers();
+      try {
+        await act(async () => fireEvent.click(mic));
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+        await setHidden(true);
+        await setHidden(false);
+        const browserConstructor = vi.fn();
+        Object.defineProperty(window, "SpeechRecognition", {
+          configurable: true,
+          value: browserConstructor,
+        });
+        await act(async () => finishStart());
+        await advanceSeconds(4);
+        expect(browserConstructor).not.toHaveBeenCalled();
+        expect(speechRecorderMock.cancel).toHaveBeenCalled();
+        expectSafePause();
+      } finally {
+        await act(async () => finishStart());
+        vi.useRealTimers();
+      }
+    });
+
+    it("requires another tap if permission was granted after leaving the tab", async () => {
+      const setHidden = mockVisibility();
+      let grant: () => void = () => undefined;
+      services.devicePermissionService.retry.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            grant = () => resolve("ready");
+          }),
+      );
+      renderReading("microphone-denied");
+      const retry = await screen.findByRole("button", { name: "Thử lại" });
+      await act(async () => fireEvent.click(retry));
+      await setHidden(true);
+      await setHidden(false);
+      await act(async () => grant());
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      expect(retry).toBeEnabled();
+      await act(async () => fireEvent.click(retry));
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    });
+
+    it("stops the yes/no listener and its pending restart when the tab is hidden", async () => {
+      const setHidden = mockVisibility();
+      class PromptRecognition {
+        static instances: PromptRecognition[] = [];
+        onerror: ((event: { error?: string }) => void) | null = null;
+        onend: (() => void) | null = null;
+        start = vi.fn();
+        stop = vi.fn();
+        constructor() {
+          PromptRecognition.instances.push(this);
+        }
+      }
+      Object.defineProperty(window, "SpeechRecognition", {
+        configurable: true,
+        value: PromptRecognition,
+      });
+      const originalAudioContext = window.AudioContext;
+      Object.defineProperty(window, "AudioContext", {
+        configurable: true,
+        value: class FakeAudioContext {},
+      });
+      try {
+        restoreWrongWordPrompt();
+        renderReading("ready");
+        const retry = await screen.findByRole("button", {
+          name: "Đồng ý, đọc lại",
+        });
+        await waitFor(() =>
+          expect(PromptRecognition.instances[0]?.start).toHaveBeenCalledOnce(),
+        );
+        const prompt = PromptRecognition.instances[0];
+        vi.useFakeTimers();
+        act(() => {
+          prompt.onerror?.({ error: "no-speech" });
+          prompt.onend?.();
+        });
+        await setHidden(true);
+        await setHidden(false);
+        await advanceSeconds(1);
+        expect(prompt.start).toHaveBeenCalledOnce();
+        expect(prompt.stop).toHaveBeenCalledOnce();
+        expect(PromptRecognition.instances).toHaveLength(1);
+        expect(retry).toBeEnabled();
+        expect(speechRecorderMock.start).not.toHaveBeenCalled();
+        expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        Object.defineProperty(window, "AudioContext", {
+          configurable: true,
+          value: originalAudioContext,
+        });
+      }
+    });
+
+    it("keeps the countdown running on a visible visibilitychange event", async () => {
+      const setHidden = mockVisibility();
+      renderReading("ready");
+      const start = await screen.findByRole("button", { name: "Bắt đầu đọc" });
+      vi.useFakeTimers();
+      try {
+        await act(async () => fireEvent.click(start));
+        await advanceSeconds(2);
+        await setHidden(false);
+        await advanceSeconds(2);
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("does not start a second recorder when countdown ends during microphone setup", async () => {
     let finishStart: () => void = () => undefined;
     speechRecorderMock.start.mockImplementationOnce(
@@ -3496,7 +3723,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     try {
       fireEvent.click(wrong);
       expect(wrong).toHaveAttribute("data-choice-state", "checking");
-      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      await act(async () => vi.advanceTimersByTimeAsync(0));
       expect(wrong).toHaveAttribute("data-choice-state", "wrong");
       expect(right).toHaveAttribute("data-choice-state", "correct");
       expect(right).toBeDisabled();
@@ -3870,7 +4097,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     }
   });
 
-  it("stopping voice preview inside ReadingVoiceSettings during wrong-word retry falls back cleanly and never auto-opens the retry microphone", async () => {
+  function restoreWrongWordPrompt() {
     const getPracticeState = vi.fn().mockResolvedValue({
       session_id: TEST_SESSION_ID,
       legacy_evidence_present: false,
@@ -3900,6 +4127,10 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       ],
     });
     Object.assign(services.readingService, { getPracticeState });
+  }
+
+  it("stopping voice preview inside ReadingVoiceSettings during wrong-word retry falls back cleanly and never auto-opens the retry microphone", async () => {
+    restoreWrongWordPrompt();
     speechServiceMock.transcribe.mockResolvedValue({
       text: "",
       language_code: "vi",

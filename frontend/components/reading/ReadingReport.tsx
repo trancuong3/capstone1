@@ -166,7 +166,7 @@ function ReadingReportContent({ result, sessionId }: Props) {
                   </span>
                 </header>
 
-                <ReportPassage result={result} page={page} />
+                <ReportPassage result={result} page={page} showRegionalNotes />
               </article>
             )}
           </div>

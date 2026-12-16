@@ -1,6 +1,12 @@
 "use client";
 
-import { ArrowDown, BookOpen, Eye, Image as ImageIcon } from "lucide-react";
+import {
+  ArrowDown,
+  BookOpen,
+  Eye,
+  Image as ImageIcon,
+  TextSelect,
+} from "lucide-react";
 import Image from "next/image";
 import {
   memo,
@@ -30,7 +36,7 @@ import {
 } from "@/lib/reading/word-presentation";
 import type { LucBatWordAnnotation } from "@/lib/reading/luc-bat-cadence";
 import { cn } from "@/lib/utils/cn";
-import type { ReadingDisplayMode } from "@/types/book-assets";
+import type { ReadingViewMode } from "@/lib/reading/reading-focus";
 import type { ReadingPageWordDTO } from "@/types/reading";
 
 interface BookPageViewerProps extends PageWordEvidence {
@@ -42,11 +48,13 @@ interface BookPageViewerProps extends PageWordEvidence {
   spokenWords?: Set<string>;
   illustrationUrl?: string | null;
   illustrationTextFree?: boolean;
-  initialReadingMode?: ReadingDisplayMode;
+  initialReadingMode?: ReadingViewMode;
   retryMode?: boolean;
   retryFocusKey?: string | null;
-  readingMode?: ReadingDisplayMode | null;
-  onReadingModeChange?: (mode: ReadingDisplayMode) => void;
+  readingMode?: ReadingViewMode | null;
+  onReadingModeChange?: (mode: ReadingViewMode) => void;
+  focusFollowing?: boolean;
+  focusSettings?: ReactNode;
   omitHeaderOnMobile?: boolean;
   lucBatAnnotations?: ReadonlyMap<string, LucBatWordAnnotation> | null;
 }
@@ -176,6 +184,7 @@ function isSafeIllustrationUrl(url: string | null | undefined): string | null {
 }
 
 export function BookPageViewer(props: BookPageViewerProps) {
+  const [focusSize, setFocusSize] = useState(1);
   const refreshedPageIdsRef = useRef<Set<string>>(new Set());
   const claimExpiredImageRefresh = useCallback((pageId: string) => {
     if (refreshedPageIdsRef.current.has(pageId)) {
@@ -188,6 +197,8 @@ export function BookPageViewer(props: BookPageViewerProps) {
     <PageSurface
       key={`${props.page.page_id}:${props.page.page_revision_id}:${props.page.image_url ?? "text"}`}
       claimExpiredImageRefresh={claimExpiredImageRefresh}
+      focusSize={focusSize}
+      onFocusSize={setFocusSize}
       {...props}
     />
   );
@@ -196,6 +207,8 @@ export function BookPageViewer(props: BookPageViewerProps) {
 function PageSurface(
   props: BookPageViewerProps & {
     readonly claimExpiredImageRefresh: (pageId: string) => boolean;
+    readonly focusSize: number;
+    readonly onFocusSize: (size: number) => void;
   },
 ) {
   const { formatNumber } = useI18n();
@@ -251,7 +264,7 @@ function PageSurface(
   const activeImageUrl = refreshedImageUrl ?? page.image_url;
   const isPrivateSource = isPrivateApiMediaUrl(activeImageUrl);
 
-  // V2 3-mode Storybook Reading state: switcher is always available on rendered pages.
+  // Keep the local focus preference separate from the book asset contract.
   const resolvedIllustrationProp =
     illustrationUrl !== undefined ? illustrationUrl : page.illustration_url;
   const resolvedIllustrationTextFree =
@@ -281,25 +294,27 @@ function PageSurface(
     string | null
   >(null);
 
-  const defaultV2Mode: ReadingDisplayMode =
-    readingMode === "ORIGINAL" || initialReadingMode === "ORIGINAL"
-      ? "ORIGINAL"
-      : readingMode === "TEXT" || initialReadingMode === "TEXT"
-        ? "TEXT"
-        : hasVerifiedIllustration
-          ? "ILLUSTRATED"
-          : isV2Explicit
-            ? "TEXT"
-            : activeImageUrl
-              ? "ORIGINAL"
-              : "TEXT";
+  const defaultV2Mode: ReadingViewMode =
+    readingMode === "FOCUS" || initialReadingMode === "FOCUS"
+      ? "FOCUS"
+      : readingMode === "ORIGINAL" || initialReadingMode === "ORIGINAL"
+        ? "ORIGINAL"
+        : readingMode === "TEXT" || initialReadingMode === "TEXT"
+          ? "TEXT"
+          : hasVerifiedIllustration
+            ? "ILLUSTRATED"
+            : isV2Explicit
+              ? "TEXT"
+              : activeImageUrl
+                ? "ORIGINAL"
+                : "TEXT";
 
   const [selectedReadingMode, setSelectedReadingMode] =
-    useState<ReadingDisplayMode>(defaultV2Mode);
+    useState<ReadingViewMode>(defaultV2Mode);
   const [hasUserSelectedMode, setHasUserSelectedMode] = useState(false);
 
   const handleSelectReadingMode = useCallback(
-    (nextMode: ReadingDisplayMode) => {
+    (nextMode: ReadingViewMode) => {
       setHasUserSelectedMode(true);
       setSelectedReadingMode(nextMode);
       onReadingModeChange?.(nextMode);
@@ -307,8 +322,13 @@ function PageSurface(
     [onReadingModeChange],
   );
 
+  const requestedReadingMode = readingMode ?? selectedReadingMode;
   useEffect(() => {
-    if (!illustrationNeedsAuth || !safeIllustrationUrl) {
+    if (
+      requestedReadingMode !== "ILLUSTRATED" ||
+      !illustrationNeedsAuth ||
+      !safeIllustrationUrl
+    ) {
       return;
     }
     const controller = new AbortController();
@@ -342,9 +362,14 @@ function PageSurface(
       controller.abort();
       if (createdBlob) {
         revokePrivateBlobUrl(createdBlob);
+        setIllustrationAuthState((current) =>
+          current.blobUrl === createdBlob
+            ? { ...current, blobUrl: null }
+            : current,
+        );
       }
     };
-  }, [illustrationNeedsAuth, safeIllustrationUrl]);
+  }, [illustrationNeedsAuth, safeIllustrationUrl, requestedReadingMode]);
 
   const resolvedIllustrationSrc = !hasVerifiedIllustration
     ? null
@@ -366,17 +391,14 @@ function PageSurface(
 
   const canShowIllustratedMode = hasVerifiedIllustration && !illustrationFailed;
 
-  const requestedReadingMode: ReadingDisplayMode =
-    readingMode !== undefined && readingMode !== null
-      ? readingMode
-      : selectedReadingMode;
-
-  const effectiveReadingMode: ReadingDisplayMode =
-    requestedReadingMode === "ILLUSTRATED" && !canShowIllustratedMode
+  const effectiveReadingMode: ReadingViewMode =
+    requestedReadingMode === "FOCUS" && (!page.words.length || props.readOnly)
       ? "TEXT"
-      : requestedReadingMode === "ORIGINAL" && !activeImageUrl
+      : requestedReadingMode === "ILLUSTRATED" && !canShowIllustratedMode
         ? "TEXT"
-        : requestedReadingMode;
+        : requestedReadingMode === "ORIGINAL" && !activeImageUrl
+          ? "TEXT"
+          : requestedReadingMode;
 
   const shouldLoadOriginalSource = effectiveReadingMode === "ORIGINAL";
 
@@ -518,7 +540,7 @@ function PageSurface(
   const renderMode =
     effectiveReadingMode === "ILLUSTRATED"
       ? "illustrated"
-      : effectiveReadingMode === "TEXT"
+      : effectiveReadingMode === "TEXT" || effectiveReadingMode === "FOCUS"
         ? "text"
         : legacyMode;
 
@@ -531,9 +553,10 @@ function PageSurface(
     }
   }, [renderMode]);
 
-  const activeId = previewSnapshot
-    ? previewSnapshot.currentWordId
-    : currentWordId;
+  const [focusGroup, setFocusGroup] = useState(0);
+  const isFocus = effectiveReadingMode === "FOCUS";
+  const activeId =
+    previewSnapshot && !isFocus ? previewSnapshot.currentWordId : currentWordId;
 
   const getActiveNode = useCallback(() => {
     // Tìm phần tử của từ đang đọc theo chế độ ảnh hoặc văn
@@ -549,13 +572,13 @@ function PageSurface(
     containerRef: rootRef,
     getActiveElement: getActiveNode,
     activeWordId: activeId,
-    pageKey: `${page.page_id}:${page.page_revision_id}`,
+    pageKey: `${page.page_id}:${page.page_revision_id}:${isFocus ? `focus-${focusGroup}-${props.focusSize}` : renderMode}`,
     centerMode: Boolean(props.retryMode),
     forceFocusKey:
       props.retryMode && props.retryFocusKey
         ? `${props.retryFocusKey}:rev=${layoutRevision}`
         : null,
-    isPreview: Boolean(previewSnapshot),
+    isPreview: !isFocus && Boolean(previewSnapshot),
   });
 
   const handleSelectWord = useCallback(
@@ -673,6 +696,26 @@ function PageSurface(
                   <BookOpen aria-hidden="true" className="size-3.5 shrink-0" />
                   {t("pageViewer.readingModeText")}
                 </button>
+                {page.words.length > 0 && !props.readOnly ? (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveReadingMode === "FOCUS"}
+                    onClick={() => handleSelectReadingMode("FOCUS")}
+                    className={cn(
+                      "inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold focus-visible:outline-3 focus-visible:outline-primary",
+                      effectiveReadingMode === "FOCUS"
+                        ? "border-primary bg-primary text-white shadow-xs"
+                        : "border-border bg-white text-ink hover:bg-canvas",
+                    )}
+                  >
+                    <TextSelect
+                      aria-hidden="true"
+                      className="size-4 shrink-0"
+                    />
+                    {t("pageViewer.readingModeFocus")}
+                  </button>
+                ) : null}
                 {activeImageUrl ? (
                   <button
                     aria-selected={effectiveReadingMode === "ORIGINAL"}
@@ -775,9 +818,12 @@ function PageSurface(
                 scrollContainerRef={rootRef}
               />
             </div>
-          ) : effectiveReadingMode === "TEXT" ? (
+          ) : effectiveReadingMode === "TEXT" ||
+            effectiveReadingMode === "FOCUS" ? (
             <BookPageContent
               {...props}
+              focusMode={isFocus}
+              onFocusGroupChange={setFocusGroup}
               onWordClick={handleSelectWord}
               registerWordNode={registerTextNode}
               scrollContainerRef={rootRef}

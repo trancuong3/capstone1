@@ -1392,13 +1392,17 @@ async def get_book_offline_reading_pack(
         rate_limit("reading_offline_pack", default_max=20, default_window=60.0)
     ),
     db: AsyncSession = Depends(get_db),
+    text_only: bool = False,
+    page_id: UUID | None = None,
+    page_revision_id: UUID | None = None,
 ):
-    """Build a self-contained offline reading pack for all verified pages of a readable book."""
+    """Return the offline pack, or one verified page without media for quiet reading."""
     response.headers["Cache-Control"] = "private, no-store, max-age=0"
     response.headers["Vary"] = "Authorization"
     base_url = str(getattr(request, "base_url", "") or "") or None
     return await OfflineReadingService(db).build_offline_pack(
-        actor_id, book_id, base_url=base_url
+        actor_id, book_id, base_url=base_url, text_only=text_only,
+        page_id=page_id, page_revision_id=page_revision_id,
     )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import NamedTuple
 from uuid import UUID, uuid4
 
 from sqlalchemy import Text, and_, case, exists, func, literal, not_, or_, select
@@ -22,6 +23,17 @@ from app.policies.book_access import (
     is_private_book_readable_by,
     is_private_page_readable,
 )
+
+
+class ReportSession(NamedTuple):
+    """Read-only projection of the already authorized historical session."""
+
+    Id: UUID
+    BookId: UUID
+    State: str
+    StartedAt: datetime
+    EndedAt: datetime | None
+    phonetic_profile: str | None
 
 
 def _reader_revision_metadata():
@@ -467,10 +479,17 @@ class ReadingContentRepository:
             )
         )
 
-    async def report_session(self, session_id: UUID, actor_id: UUID) -> ReadingSession | None:
+    async def report_session(self, session_id: UUID, actor_id: UUID) -> ReportSession | None:
         """Saved catalog results outlive publication. Private moderation still applies."""
-        return await self.db.scalar(
-            select(ReadingSession)
+        # The ownership join already contains the correct child. Project one
+        # preference, never the entire settings object or a second profile.
+        row = (await self.db.execute(
+            select(
+                ReadingSession.Id, ReadingSession.BookId, ReadingSession.State,
+                ReadingSession.StartedAt, ReadingSession.EndedAt,
+                ChildProfile.Settings["phonetic_profile"].as_string(),
+            )
+            .select_from(ReadingSession)
             .join(ChildProfile, ChildProfile.Id == ReadingSession.ChildId)
             .join(Book, Book.Id == ReadingSession.BookId)
             .where(
@@ -478,12 +497,13 @@ class ReadingContentRepository:
                 ChildProfile.ParentId == actor_id,
                 or_(is_catalog_book(), is_private_book_readable_by(actor_id)),
             )
-        )
+        )).first()
+        return ReportSession(*row) if row is not None else None
 
     # Đi từ báo cáo đã chấm về đúng nội dung lịch sử. Phép nối ngoài vẫn cho phép xem phiên
     # cũ chưa có bảng tiến độ từng trang.
     async def report_page(
-        self, session: ReadingSession, page_id: UUID, revision_id: UUID,
+        self, session: ReportSession, page_id: UUID, revision_id: UUID,
     ) -> tuple[BookPage, PageRevision, int | None] | None:
         """Only a page/revision actually assessed in the authorized session is reportable."""
         row = (await self.db.execute(
