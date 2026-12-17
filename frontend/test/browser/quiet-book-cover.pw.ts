@@ -203,6 +203,38 @@ test("one cover tap opens verified text, keeps position and never asks for media
   }
 });
 
+test("keyboard movement also works in the shelf dialog, leaving child controls alone", async ({
+  page,
+}) => {
+  const { cover } = await shelf(page);
+  await page.route("**/quiet-start", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ headers, json: { pack: pack(0), page_refs: refs } })
+      : route.fallback(),
+  );
+  await page.route("**/offline-pack?*", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ headers, json: pack(1) })
+      : route.fallback(),
+  );
+  await cover.click();
+  const reader = page.getByTestId("quiet-reading");
+  const first = reader.getByRole("button", { name: "Bé", exact: true });
+  const second = reader.getByRole("button", { name: "Chim", exact: true });
+  await expect(first).toBeVisible();
+  await reader.getByRole("button", { name: "Đọc dễ hơn", exact: true }).click();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Escape");
+  await expect(first).toBeVisible();
+  await reader.getByRole("heading").first().focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(second).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await expect(first).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(cover).toBeFocused();
+});
+
 test("a blocked book offers a way back, and leaving during a retry discards late text", async ({
   page,
 }) => {

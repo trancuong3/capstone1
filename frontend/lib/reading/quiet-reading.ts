@@ -216,7 +216,7 @@ export async function loadQuietReadingPages(
 type NetworkHints = { saveData?: boolean; effectiveType?: string };
 
 /** One short-lived text request, scoped to the open selection. Opening a book
- * never triggers it. The child must first move to, or listen to, its last phrase. */
+ * never triggers it. The reader must reach or listen to the last phrase, or request word help on a one-phrase page. */
 export function createQuietPageReader(selection: QuietReadingSelection) {
   let next: {
     index: number;

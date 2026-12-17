@@ -5,7 +5,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/common/button";
 import { ReadingComfort } from "@/components/reading/reading-comfort";
-import { QuietReadingPage } from "@/components/reading/quiet-reading-page";
+import {
+  QuietReadingPage,
+  type QuietStep,
+} from "@/components/reading/quiet-reading-page";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { getApiActorGeneration } from "@/lib/api/read-cache";
@@ -42,6 +45,7 @@ export function QuietReadingPreview({
   const [pages, setPages] = useState<ReadonlyMap<string, ReadingPageDTO>>(
     () => initialPages ?? new Map(),
   );
+  const step = useRef<QuietStep>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const paper = useRef<HTMLElement>(null);
   const comfortOutlet = useRef<HTMLDivElement>(null);
@@ -121,7 +125,28 @@ export function QuietReadingPreview({
       data-quiet-reader=""
       data-testid="quiet-reading"
       onKeyDown={(event) => {
-        if (event.key === "Escape") onExit();
+        if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (event.key === "Escape") return onExit();
+        if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+        if (
+          event.altKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.metaKey ||
+          event.repeat ||
+          !(event.target instanceof Element) ||
+          event.target.closest(
+            "select, input, textarea, button, a, [contenteditable=true]",
+          ) ||
+          window.getSelection()?.type === "Range"
+        )
+          return;
+        // A cover opens the entire reader inside a dialog. Ignore dialogs inside it only.
+        const dialog = event.target.closest("dialog,[role=dialog]");
+        if (dialog && event.currentTarget.contains(dialog)) return;
+        const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
+        const delta = event.key === (rtl ? "ArrowLeft" : "ArrowRight") ? 1 : -1;
+        if (step.current?.(delta)) event.preventDefault();
       }}
     >
       <header className="flex items-center justify-between gap-2">
@@ -202,6 +227,7 @@ export function QuietReadingPreview({
         </span>
         {page ? (
           <QuietReadingPage
+            stepRef={step}
             key={`${page.page_id}:${page.page_revision_id}`}
             page={page}
             size={size}

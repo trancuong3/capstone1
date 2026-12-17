@@ -1,0 +1,836 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; media-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>ViRead · Đọc theo cách của con</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        color-scheme: light;
+        --ink: #173f3c;
+        --deep: #075b50;
+        --muted: #4b645f;
+        --green: #087465;
+        --aqua: #e1f2ec;
+        --paper: #fffef9;
+        --line: #d3e1d9;
+        --sun: #ffdf8a;
+        --slate: #193f3b;
+      }
+      body {
+        margin: 0;
+        background: #f3f5ec;
+        color: var(--ink);
+        font:
+          17px/1.5 "Segoe UI",
+          Arial,
+          sans-serif;
+      }
+      main,
+      header > div {
+        max-width: 1140px;
+        margin: auto;
+        padding: 0 26px;
+      }
+      header {
+        background: var(--paper);
+        border-bottom: 1px solid var(--line);
+      }
+      header > div,
+      .bar,
+      .rows {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      header > div {
+        min-height: 76px;
+      }
+      .brand {
+        font-size: 27px;
+        font-weight: 850;
+        letter-spacing: -1.2px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .brand img {
+        height: 54px;
+        width: 54px;
+        object-fit: contain;
+      }
+      small,
+      .small {
+        font-size: 14px;
+        color: var(--muted);
+        font-weight: 600;
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      figure {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(30px, 4vw, 49px);
+        font-weight: 780;
+        letter-spacing: -1.7px;
+        line-height: 1.17;
+      }
+      .hero {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 20px;
+        padding: 33px 0 25px;
+      }
+      .eyebrow {
+        color: var(--green);
+        font-size: 13px;
+        letter-spacing: 1.75px;
+        text-transform: uppercase;
+        font-weight: 800;
+        margin-bottom: 9px;
+      }
+      .hero .sub {
+        max-width: 330px;
+        font-size: 16px;
+        color: var(--muted);
+      }
+      button {
+        appearance: none;
+        min-height: 48px;
+        font: inherit;
+        font-weight: 700;
+        line-height: 1.3;
+        color: var(--deep);
+        border-radius: 15px;
+        border: 1px solid #c6dacf;
+        background: white;
+        cursor: pointer;
+        padding: 12px 17px;
+        transition: background 0.14s ease;
+      }
+      button:hover {
+        background: #e4f3ee;
+      }
+      button:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid #89450e;
+        outline-offset: 3px;
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.45;
+      }
+      button.action,
+      button[aria-pressed="true"] {
+        background: var(--green);
+        color: #fff;
+        border-color: transparent;
+      }
+      button.action:hover {
+        background: var(--deep);
+      }
+      nav {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 6px;
+        border: 1px solid var(--line);
+        background: var(--paper);
+        padding: 6px;
+        border-radius: 21px;
+        margin-bottom: 21px;
+      }
+      nav button {
+        background: transparent;
+        border-color: transparent;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+      }
+      nav span {
+        font-size: 14px;
+        font-weight: 800;
+        letter-spacing: 0.5px;
+        opacity: 0.88;
+      }
+      .panel {
+        display: grid;
+        grid-template-columns: 1.55fr 1fr;
+        gap: 18px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .main,
+      .aside,
+      .proof {
+        border: 1px solid var(--line);
+        background: var(--paper);
+        border-radius: 26px;
+        padding: 25px;
+        min-width: 0;
+      }
+      .main,
+      .aside {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .aside {
+        background: #e5efe7;
+      }
+      h2 {
+        font-size: clamp(22px, 2.2vw, 27px);
+        line-height: 1.24;
+        letter-spacing: -0.55px;
+      }
+      h3 {
+        font-size: 19px;
+      }
+      .bar,
+      .rows {
+        flex-wrap: wrap;
+      }
+      .bar > div {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .bar small {
+        padding: 5px 10px;
+        background: #f8eabd;
+        border-radius: 10px;
+        color: #644514;
+      }
+      #paper {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        width: auto;
+        max-height: 300px;
+        border-radius: 8px;
+      }
+      #pageTarget {
+        display: block;
+        position: relative;
+        max-width: 100%;
+        margin: auto;
+        overflow: hidden;
+        border-radius: 12px;
+        box-shadow: 0 6px 28px #123a3120;
+        border: 0;
+        padding: 0;
+        line-height: 0;
+        min-height: 0;
+      }
+      #frame {
+        position: absolute;
+        left: 0;
+        width: 100%;
+        box-shadow: 0 0 0 800px #17362e59;
+        border-block: 2px solid #047066;
+        background: #ffdf6712;
+        pointer-events: none;
+      }
+      #viewer {
+        display: grid;
+        min-height: 208px;
+        place-items: center;
+        position: relative;
+        overflow: auto;
+        border: 2px solid #208270;
+        border-radius: 20px;
+        background: #fff9ea;
+        padding: 16px;
+        flex: 1;
+      }
+      #focus {
+        display: block;
+        max-width: 100%;
+        height: auto;
+      }
+      .prevNext {
+        display: grid;
+        align-items: center;
+        grid-template-columns: auto minmax(50px, 1fr) auto;
+        gap: 12px;
+      }
+      #position {
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+        font-weight: 750;
+      }
+      .hint {
+        font-size: 15px;
+        color: var(--muted);
+        line-height: 1.55;
+      }
+      .signal {
+        padding: 18px;
+        background: #103e3a;
+        color: white;
+        border-radius: 18px;
+      }
+      .signal .small {
+        color: #cdede0;
+      }
+      .signal canvas {
+        display: block;
+        width: 100%;
+        height: 96px;
+        max-width: 100%;
+      }
+      .signal .bar {
+        font-weight: 700;
+      }
+      .signal + .signal {
+        margin-top: -8px;
+      }
+      #soundPanel .main {
+        gap: 12px;
+      }
+      #soundPanel .choices button {
+        min-height: 44px;
+      }
+      @media (min-width: 950px) and (max-height: 810px) {
+        #soundPanel .main {
+          gap: 10px;
+        }
+        #soundPanel .signal canvas {
+          height: 64px;
+        }
+        #soundPanel .signal {
+          padding-block: 9px;
+        }
+      }
+      main .signal button {
+        min-height: 42px;
+        font-size: 15px;
+      }
+      .kpi {
+        font-size: clamp(32px, 4vw, 46px);
+        font-weight: 790;
+        letter-spacing: -1.3px;
+        line-height: 1.2;
+      }
+      .fact {
+        padding: 15px 17px;
+        background: #fffef8;
+        border: 1px solid #d5e3d9;
+        border-radius: 17px;
+      }
+      .stack {
+        display: grid;
+        gap: 9px;
+      }
+      .choices {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .choices button {
+        font-size: 15px;
+        padding: 10px 13px;
+      }
+      .episodes {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 10px;
+      }
+      .episode {
+        padding: 15px 6px;
+        text-align: center;
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background: #f4f6ee;
+        display: grid;
+        gap: 6px;
+      }
+      .episode.active {
+        background: #ffedbd;
+        border-color: #efcd8d;
+        color: #62470e;
+      }
+      .episode b {
+        font-weight: 750;
+      }
+      .episode small {
+        font-size: 14px;
+        color: inherit;
+      }
+      .privacy {
+        background: var(--deep);
+        color: #fff;
+        border-radius: 18px;
+        padding: 16px;
+        font-size: 16px;
+        line-height: 1.5;
+      }
+      .privacy p {
+        margin-top: 6px;
+      }
+      .proof {
+        display: flex;
+        align-items: flex-start;
+        gap: 16px;
+        margin: 18px 0 15px;
+        padding: 19px 24px;
+        border-radius: 19px;
+      }
+      .mark {
+        flex: 0 0 34px;
+        height: 34px;
+        display: grid;
+        place-items: center;
+        background: var(--sun);
+        color: #664f0a;
+        border-radius: 50%;
+        font-weight: 800;
+      }
+      .proof p {
+        margin-top: 4px;
+        font-size: 15px;
+        color: var(--muted);
+      }
+      footer {
+        display: flex;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 5px 2px 28px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 750;
+        color: var(--deep);
+      }
+      details {
+        font-size: 15px;
+      }
+      details p {
+        margin: 8px 0;
+      }
+      @media (max-width: 820px) {
+        .panel {
+          grid-template-columns: 1fr;
+        }
+        .hero {
+          align-items: flex-start;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .hero .sub {
+          max-width: 100%;
+        }
+        .aside {
+          gap: 12px;
+        }
+        #viewer {
+          min-height: 145px;
+        }
+      }
+      @media (max-width: 540px) {
+        main,
+        header > div {
+          padding-inline: 13px;
+        }
+        header > div {
+          min-height: 63px;
+        }
+        .brand {
+          font-size: 24px;
+          gap: 4px;
+        }
+        .brand img {
+          width: 42px;
+          height: 42px;
+        }
+        header small {
+          text-align: right;
+          font-size: 12px;
+          max-width: 155px;
+        }
+        .hero {
+          padding: 21px 1px 17px;
+        }
+        .hero .sub {
+          font-size: 15px;
+        }
+        nav button {
+          padding: 9px 3px;
+          font-size: 14px;
+        }
+        nav span {
+          display: none;
+        }
+        .panel {
+          gap: 11px;
+        }
+        .main,
+        .aside,
+        .proof {
+          padding: 16px;
+          gap: 13px;
+          border-radius: 20px;
+        }
+        .prevNext {
+          gap: 6px;
+        }
+        .prevNext button {
+          font-size: 15px;
+          padding: 8px 10px;
+        }
+        .episodes {
+          gap: 6px;
+        }
+        .episode {
+          padding: 12px 3px;
+          font-size: 14px;
+        }
+        .episode small {
+          font-size: 12px;
+        }
+        .bar button {
+          font-size: 14px;
+          padding: 10px 12px;
+        }
+        #viewer {
+          padding: 10px;
+        }
+        footer {
+          font-size: 12px;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+      }
+      @media (min-width: 821px) and (max-height: 910px) {
+        header > div {
+          min-height: 62px;
+        }
+        .brand img {
+          height: 45px;
+          width: 45px;
+        }
+        .hero {
+          padding: 20px 0 18px;
+        }
+        h1 {
+          font-size: 40px;
+        }
+        .eyebrow {
+          margin-bottom: 5px;
+        }
+        nav {
+          margin-bottom: 15px;
+        }
+        .main,
+        .aside {
+          gap: 13px;
+          padding: 21px;
+        }
+        #paper {
+          max-height: 246px;
+        }
+        #viewer {
+          min-height: 160px;
+        }
+        .proof {
+          margin: 14px 0 10px;
+          padding: 14px 19px;
+        }
+        footer {
+          padding-bottom: 12px;
+        }
+      }
+      @media (min-width: 821px) and (max-height: 780px) {
+        .hero {
+          padding: 14px 0;
+        }
+        .hero .sub {
+          font-size: 15px;
+        }
+        h1 {
+          font-size: 34px;
+        }
+        .main,
+        .aside {
+          gap: 11px;
+          padding: 17px;
+        }
+        .signal {
+          padding: 12px 18px;
+        }
+        .signal canvas {
+          height: 75px;
+        }
+        #paper {
+          max-height: 205px;
+        }
+        .proof {
+          margin: 12px 0 8px;
+          padding: 12px 19px;
+        }
+        .fact {
+          padding: 12px 14px;
+        }
+        footer {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <div class="brand">
+          <img src="data:image/webp;base64,__OWL__" alt="" />ViRead
+        </div>
+        <small>Trình diễn ngoại tuyến · Không mở camera hay micro</small>
+      </div>
+    </header>
+    <main>
+      <div class="hero">
+        <div>
+          <p class="eyebrow">Góc thử nghiệm đọc</p>
+          <h1>Đọc theo cách của con</h1>
+        </div>
+        <p class="sub">
+          Thử ba tình huống khi bé đọc sách tiếng Việt. Dùng trang mẫu và âm
+          thanh có sẵn, hoàn toàn tại máy.
+        </p>
+      </div>
+      <nav aria-label="Chọn tình huống">
+        <button aria-pressed="true" data-section="paper">
+          <span>01</span>Sách giấy
+        </button>
+        <button aria-pressed="false" data-section="sound">
+          <span>02</span>Tiếng ù
+        </button>
+        <button aria-pressed="false" data-section="rest">
+          <span>03</span>Tư thế đọc
+        </button>
+      </nav>
+      <section id="paperPanel" class="panel" aria-label="Thước đọc">
+        <article class="main">
+          <div class="bar">
+            <h2>Đọc ngay từ ảnh gốc</h2>
+            <small>Không cần đợi OCR</small>
+          </div>
+          <p class="hint">
+            Đây là nét chữ trong ảnh. Thước chỉ phóng to và xếp lại dòng ở
+            khoảng trắng.
+          </p>
+          <div id="viewer">
+            <canvas
+              id="focus"
+              role="img"
+              aria-label="Dòng chữ phóng to"
+            ></canvas>
+          </div>
+          <div class="prevNext">
+            <button id="back">← Trước</button>
+            <div id="position" role="status"></div>
+            <button class="action" id="next">Tiếp →</button>
+          </div>
+        </article>
+        <aside class="aside">
+          <div class="bar">
+            <h3>Trang chụp nghiêng</h3>
+            <button id="zoom" aria-pressed="false">Phóng to</button>
+          </div>
+          <button id="pageTarget" aria-label="Chọn dòng trên trang sách">
+            <canvas id="paper"></canvas><span id="frame"></span>
+          </button>
+          <p class="hint">
+            Chạm một dòng hoặc dùng phím ↑ ↓. Trang mẫu được dựng nghiêng 3,4°
+            trước khi tách dòng.
+          </p>
+          <details id="paperResults">
+            <summary>Thước đọc đã thử trên những trang nào?</summary>
+            <p>
+              Trong __LINE_PAGES__ trang một cột dựng để kiểm tra, __LINE_OK__
+              trang có đủ dòng và giữ trọn khung tiếng ở cả hai cỡ.
+              __LINE_SKIP__ trang còn lại cần chọn tay.
+            </p>
+            <p>
+              Với bộ đối chứng gồm trang nhiều cột, ảnh nghiêng mạnh và các mẫu
+              khó, __HARD_SKIP__/__HARD_PAGES__ trang chuyển sang chọn tay. Đây
+              là phép đo trên ảnh dựng, chưa đo khả năng đọc của trẻ.
+            </p>
+          </details>
+        </aside>
+      </section>
+      <section id="soundPanel" class="panel" hidden aria-label="Lọc âm">
+        <article class="main">
+          <div class="bar">
+            <h2>Nghe sự khác biệt</h2>
+            <small>Âm mô phỏng</small>
+          </div>
+          <p class="hint">
+            Đặt âm lượng nhỏ. Chọn một giọng giáo viên tổng hợp hoặc giai điệu
+            rồi nghe trước và sau lọc.
+          </p>
+          <div class="choices" id="voice" role="group" aria-label="Chọn âm mẫu">
+            <button data-voice="notes" aria-pressed="true">Nhạc</button
+            ><button data-voice="north" aria-pressed="false">Giọng Bắc</button
+            ><button data-voice="central" aria-pressed="false">
+              Giọng Trung</button
+            ><button data-voice="south" aria-pressed="false">Giọng Nam</button>
+          </div>
+          <div class="choices" id="freq" role="group" aria-label="Chọn tiếng ù">
+            <button data-hz="50" aria-pressed="true">Ù 50 Hz</button
+            ><button data-hz="60" aria-pressed="false">Ù 60 Hz</button
+            ><button data-hz="0" aria-pressed="false">Không thêm ù</button>
+          </div>
+          <div class="signal">
+            <div class="bar">
+              <span>Trước khi lọc</span
+              ><button data-play="0">▶ Nghe gốc</button>
+            </div>
+            <canvas
+              aria-label="Dạng sóng ban đầu"
+              role="img"
+              id="wave0"
+              width="900"
+              height="140"
+            ></canvas>
+          </div>
+          <div class="signal">
+            <div class="bar">
+              <span>Sau khi lọc</span
+              ><button data-play="1">▶ Nghe sau lọc</button>
+            </div>
+            <canvas
+              aria-label="Dạng sóng sau xử lý"
+              role="img"
+              id="wave1"
+              width="900"
+              height="140"
+            ></canvas>
+          </div>
+          <div role="status" class="hint" id="listenState"></div>
+        </article>
+        <aside class="aside">
+          <h2>Máy có bớt nghe nhầm?</h2>
+          <div class="fact">
+            <div class="small">Số lỗi chép trước và sau lọc</div>
+            <div class="kpi">__BEFORE__ → __AFTER__</div>
+            <div class="hint">
+              180 bản trộn · 5.400 lượt tiếng · chia đoạn và chép tạm
+            </div>
+          </div>
+          <p>
+            Trên cùng đầu vào, <strong>__BETTER__ bản tốt lên</strong> và
+            <strong>__WORSE__ bản kém đi</strong>. Riêng nhóm ù 50 Hz, số lỗi
+            tăng từ __LOW_ORIG__ lên __LOW_FILTER__. Mặc định tắt bộ lọc.
+          </p>
+          <p class="hint">
+            Đo bằng câu tiếng Việt FLEURS có thêm ù và nền căng tin ở một nhóm.
+            Chưa xác minh người đọc là trẻ. Giọng cô được dựng sẵn trong ViRead,
+            chỉ để thử bộ lọc. Chưa thể suy ra kết quả cho từng vùng hoặc tiếng
+            mẹ đẻ.
+          </p>
+          <details>
+            <summary>Xem cách đo</summary>
+            <p>
+              Khung âm 20 ms, chồng 320 ms. Dùng bộ chia đoạn của ViRead và chạy
+              nhận dạng trên CPU. Khoảng 95% của chênh lệch tỷ lệ lỗi là
+              __INTERVAL__ điểm phần trăm.
+            </p>
+          </details>
+        </aside>
+      </section>
+      <section
+        id="restPanel"
+        class="panel"
+        hidden
+        aria-label="Tư thế đọc mô phỏng"
+      >
+        <article class="main">
+          <h2>Khi nào nên nhắc bé?</h2>
+          <p class="hint">
+            Chọn một tình huống. Máy chạy lại 196 giây bằng số đo giả lập theo
+            quy tắc của ứng dụng.
+          </p>
+          <div class="choices" id="modes">
+            <button data-mode="near" aria-pressed="true">Ghé gần</button
+            ><button data-mode="narrow" aria-pressed="false">Nheo mắt</button
+            ><button data-mode="blink" aria-pressed="false">Chớp mắt</button
+            ><button data-mode="tilted" aria-pressed="false">Nghiêng đầu</button
+            ><button data-mode="multiple" aria-pressed="false">Hai người</button
+            ><button data-mode="lighting" aria-pressed="false">
+              Thiếu sáng
+            </button>
+          </div>
+          <div class="choices" id="repeat">
+            <button data-repeat="0" aria-pressed="true">Ba lần riêng</button
+            ><button data-repeat="1" aria-pressed="false">
+              Một lần liên tục
+            </button>
+          </div>
+          <div class="episodes" id="timeline"></div>
+          <div class="privacy" role="status">
+            <b id="noteTitle"></b>
+            <p id="noteBody"></p>
+          </div>
+        </article>
+        <aside class="aside">
+          <h2>Quyền chọn của gia đình</h2>
+          <div class="fact">
+            <h3>1. Hỏi trước khi bật</h3>
+            <p class="hint">
+              Trong ứng dụng, ba mẹ và bé cùng đồng ý. Có thể tắt ngay hoặc chỉ
+              dùng phóng chữ bằng tay.
+            </p>
+          </div>
+          <div class="fact">
+            <h3>2. Giữ hình trên máy</h3>
+            <p class="hint">
+              Không tải khung hình lên máy chủ. Thoát màn hình đọc hoặc đưa ứng
+              dụng xuống nền sẽ dừng camera.
+            </p>
+          </div>
+          <div class="fact">
+            <h3>3. Chỉ nhắn khi lặp lại</h3>
+            <p class="hint">
+              Sau ba lần cùng dấu hiệu hợp lệ trong mười phút. Lời nhắn có thể
+              xóa và tự hết hạn sau hai giờ trong thẻ hiện tại.
+            </p>
+          </div>
+        </aside>
+      </section>
+      <div class="proof">
+        <div class="mark" aria-hidden="true">i</div>
+        <div>
+          <strong id="takeaway"></strong>
+          <p id="why"></p>
+        </div>
+      </div>
+      <footer>
+        <span>ViRead · Mẫu minh họa cho nghiên cứu khoa học</span
+        ><span>Không đăng nhập · Không gửi dữ liệu</span>
+      </footer>
+    </main>
+    <script>
+      __SCRIPT__;
+    </script>
+  </body>
+</html>

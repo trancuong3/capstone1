@@ -3,6 +3,7 @@
 import {
   BookmarkPlus,
   BookOpen,
+  Bot,
   Camera,
   CheckCircle2,
   Clock3,
@@ -25,12 +26,14 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 
+import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { OcrServiceStatusBanner } from "@/components/common/ocr-service-status-banner";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { StatusMessage } from "@/components/common/status-message";
 import { CameraPreview } from "@/components/reading/camera-preview";
+import { PaperReaderTools } from "@/components/reading/paper-reader-tools";
 import {
   InstantScanReadAlongPanel,
   tokenizeScannedTextToWords,
@@ -275,6 +278,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
   const actorUserId =
     authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? null;
   const t = useTranslations("ocr");
+  const reading = useTranslations("reading");
   const tc = useTranslations("child");
   const tCommon = useTranslations("common");
   const router = useRouter();
@@ -1235,23 +1239,50 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
   return (
     <section
       className={cn(
-        "mx-auto flex w-full flex-col gap-5 sm:gap-6",
+        "mx-auto flex w-full flex-col gap-2 sm:gap-5",
         cameraStarted ? "max-w-[1120px]" : "max-w-[960px]",
       )}
     >
-      <header className="border-b border-border pb-3.5 sm:pb-5">
-        <div>
+      <header className="flex items-start justify-between gap-2 pb-0.5 sm:pb-1">
+        <div className="min-w-0 break-words">
           <p className="text-label font-semibold text-muted">
             {child.alias} · {tc("switcher.gradeLabel", { grade: child.grade })}
           </p>
           <h1 className="mt-1 text-2xl font-extrabold text-ink sm:text-heading">
-            {t("scanner.heading")}
+            {cameraStarted ? t("scanner.heading") : reading("paper.title")}
           </h1>
-          <p className="mt-1.5 max-w-[720px] text-sm leading-6 text-muted sm:mt-2 sm:text-body sm:leading-7">
-            {t("scanner.guide")}
-          </p>
+          {cameraStarted ? (
+            <p className="mt-1.5 max-w-[720px] text-sm leading-6 text-muted sm:mt-2 sm:text-body sm:leading-7">
+              {t("scanner.guide")}
+            </p>
+          ) : null}
         </div>
+        <button
+          type="button"
+          data-scanner-assistant=""
+          aria-label={tCommon("assistant.openAria")}
+          title={tCommon("assistant.openAria")}
+          className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-control border border-border bg-white px-2 text-sm font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-primary sm:px-3"
+          onClick={openViReadAssistant}
+        >
+          <Bot aria-hidden="true" className="size-5" />
+          <span className="hidden sm:inline">
+            {tCommon("assistant.launcherLabel")}
+          </span>
+        </button>
       </header>
+
+      {!cameraStarted &&
+      !(ocrState.status === "processing" && ocrState.stage === "optimizing") ? (
+        <PaperReaderTools
+          key={JSON.stringify([actorUserId, child.id])}
+          file={ocrState.status === "idle" ? null : ocrState.file}
+          waiting={
+            ocrState.status === "processing" || ocrState.status === "queued"
+          }
+          complete={ocrState.status === "succeeded"}
+        />
+      ) : null}
 
       <input
         ref={fileInputRef}
@@ -1874,22 +1905,32 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
           onPickDeviceImage={() => fileInputRef.current?.click()}
         />
       ) : (
-        <div className="flex flex-col items-center justify-center gap-3.5 rounded-card bg-desk p-4 text-center sm:min-h-[380px] sm:gap-4 sm:p-6">
-          <Camera
-            aria-hidden="true"
-            className="size-10 text-primary sm:size-14"
-          />
+        <section
+          aria-label={reading("paper.recognize")}
+          className="flex flex-col gap-2 rounded-card border border-border bg-white p-3 sm:gap-4 sm:p-4"
+        >
           <div>
-            <h2 className="text-xl font-extrabold text-ink sm:text-2xl">
-              {t("scanner.cameraOffTitle")}
-            </h2>
-            <p className="mt-2 max-w-[620px] text-sm text-muted sm:mt-4 sm:text-body">
-              {t("scanner.cameraOffBody")}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <FileImage
+                aria-hidden="true"
+                className="size-5 shrink-0 text-primary"
+              />
+              <h2 className="text-lg font-extrabold text-ink">
+                {reading("paper.recognize")}
+              </h2>
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky px-2 py-1 text-xs font-bold text-primary-hover">
+                <Camera aria-hidden="true" className="size-4" />
+                {t("scanner.cameraOffTitle")}
+              </span>
+            </div>
+            <p className="mt-1 text-sm leading-5 text-ink sm:leading-relaxed">
+              {reading("paper.upload")}
             </p>
           </div>
-          <div className="grid w-full max-w-[680px] grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-3">
             <Button
               className="min-h-14 w-full"
+              variant="outline"
               onClick={() => {
                 setCameraUnavailable(false);
                 setCameraStarted(true);
@@ -1929,10 +1970,10 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
                 : t("scanner.selectImageButton")}
             </Button>
           </div>
-        </div>
+        </section>
       )}
 
-      {!cameraUnavailable ? (
+      {cameraStarted && !cameraUnavailable ? (
         <div className="rounded-card bg-sky p-4">
           <h2 className="font-extrabold text-ink">
             {t("scanner.afterMatchTitle")}

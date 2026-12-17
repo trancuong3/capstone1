@@ -509,7 +509,7 @@ test("Visual QA: book, scanner and reading preparation at requested widths", asy
 
     await page.getByRole("button", { name: "Quét sách" }).click();
     await expect(
-      page.getByRole("heading", { name: "Camera đang tắt" }),
+      page.getByText("Camera đang tắt", { exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Bật camera để quét" }),

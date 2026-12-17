@@ -1,6 +1,13 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import {
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
+import { useReadingSwipe } from "@/hooks/use-reading-swipe";
 import { ListMusic, Square, Volume2, X } from "lucide-react";
 import { groupReadingFocus, spokenPhrase } from "@/lib/reading/reading-focus";
 import { useQuietVoice } from "@/hooks/use-quiet-voice";
@@ -16,18 +23,22 @@ import {
 } from "@/lib/reading/phonics-lesson";
 import type { ReadingPageDTO } from "@/types/reading";
 
+export type QuietStep = (delta: -1 | 1) => boolean;
+
 export function QuietReadingPage({
   page,
   size,
   onSize,
   onNearEnd,
   navigation,
+  stepRef,
 }: {
   page: ReadingPageDTO;
   size: number;
   onSize: (value: number) => void;
   onNearEnd?: () => void;
   navigation: QuietPageNavigation;
+  stepRef?: Ref<QuietStep>;
 }) {
   const t = useTranslations("reading");
   const [hint, setHint] = useState<{
@@ -55,6 +66,29 @@ export function QuietReadingPage({
     setGroup(index);
     if (index > group && index === groups.length - 1) onNearEnd?.();
   }
+  const mayMove = !playingPhrase && player.step == null && !hint;
+  function step(delta: -1 | 1) {
+    if (!mayMove || !groups.length) return false;
+    const next = group + delta;
+    if (next >= 0 && next < groups.length) {
+      // A keyboard user can start from a word that disappears on the next phrase.
+      if (root.current?.contains(document.activeElement)) {
+        root.current.closest("article")?.focus({ preventScroll: true });
+      }
+      browse(next);
+      return true;
+    }
+    const turn = delta < 0 ? navigation.previous : navigation.next;
+    if (!turn) return false;
+    turn();
+    return true;
+  }
+  useImperativeHandle(stepRef, () => step);
+  const swipe = useReadingSwipe((delta) => {
+    if (root.current && getComputedStyle(root.current).direction === "rtl") {
+      step(delta === 1 ? -1 : 1);
+    } else step(delta);
+  }, mayMove);
   function hearToEnd() {
     if (readingThrough) return stop();
     setThroughPage(true);
@@ -80,29 +114,38 @@ export function QuietReadingPage({
 
   return (
     <div ref={root}>
-      <BookPageContent
-        page={page}
-        focusMode
-        focusSize={size}
-        onFocusSize={onSize}
-        quietLayout={{ reflow, focus, group, onBrowse: browse }}
-        quietGuideWordId={playingPhrase ? highlighted : hint?.id}
-        quietNavigation={{
-          ...navigation,
-          restart:
-            navigation.restart ??
-            (groups.length > 1 ? () => browse(0) : undefined),
-        }}
-        wordActionLabel={(word) => t("preparation.quietWord", { word })}
-        onWordClick={(word) => {
-          stop();
-          setHint((previous) =>
-            previous?.id === word.word_id
-              ? null
-              : { id: word.word_id, lesson: buildPhonicsLesson(word.text) },
-          );
-        }}
-      />
+      <div
+        {...swipe}
+        data-quiet-gesture=""
+        className="touch-pan-y touch-pinch-zoom"
+      >
+        <BookPageContent
+          page={page}
+          focusMode
+          focusSize={size}
+          onFocusSize={onSize}
+          quietLayout={{ reflow, focus, group, onBrowse: browse }}
+          quietGuideWordId={playingPhrase ? highlighted : hint?.id}
+          quietNavigation={{
+            ...navigation,
+            restart:
+              navigation.restart ??
+              (groups.length > 1 ? () => browse(0) : undefined),
+          }}
+          wordActionLabel={(word) => t("preparation.quietWord", { word })}
+          onWordClick={(word) => {
+            stop();
+            // A one-phrase page has no last-phrase arrow. Prepare its successor
+            // only on deliberate word help, never just because a cover opened.
+            if (groups.length === 1 && !hint) onNearEnd?.();
+            setHint((previous) =>
+              previous?.id === word.word_id
+                ? null
+                : { id: word.word_id, lesson: buildPhonicsLesson(word.text) },
+            );
+          }}
+        />
+      </div>
       <div className="mx-auto mt-3 max-w-[44rem] rounded-2xl bg-sky px-3 py-3 text-primary-hover sm:mt-4 sm:px-4">
         <div className="flex flex-wrap items-center gap-2">
           {lesson ? null : typeof navigator !== "undefined" &&

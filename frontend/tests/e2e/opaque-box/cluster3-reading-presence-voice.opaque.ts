@@ -1547,7 +1547,7 @@ test.describe("F-09 Camera Page Match & Local Scan (Opaque-Box)", () => {
       await expect(
         parent.page.getByRole("heading", {
           level: 1,
-          name: "Đưa trang sách vào khung camera",
+          name: "Đọc sách giấy",
         }),
       ).toBeVisible();
 

@@ -1293,9 +1293,13 @@ html:lang(bn) {
   text-underline-offset: 0.16em;
 }
 
-/* Keep the launcher clear of reading controls and mobile bookmarks. The
-   mobile library offers the same action beside search. Preserve preferences. */
-body:has([data-quiet-reader], [data-library-assistant])
+/* Inline help in the library and scanner leaves the reading and camera
+   controls clear. Keep the user's saved launcher preference for other pages. */
+body:has(
+    [data-quiet-reader],
+    [data-library-assistant],
+    [data-scanner-assistant]
+  )
   :is(
     [data-testid="viread-assistant-launcher-wrap"],
     [data-testid="viread-assistant-hidden-tab"]

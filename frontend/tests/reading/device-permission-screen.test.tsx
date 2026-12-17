@@ -100,7 +100,7 @@ describe("Book scanner entry", () => {
     const view = renderScanner();
     expect(
       await screen.findByRole("heading", {
-        name: "Đưa trang sách vào khung camera",
+        name: "Đọc sách giấy",
       }),
     ).toBeInTheDocument();
     expect(

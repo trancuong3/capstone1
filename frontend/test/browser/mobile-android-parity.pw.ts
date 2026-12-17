@@ -357,7 +357,7 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
       name: /Chụp bằng Camera máy/i,
     });
     const pickOcrBtn = page.getByRole("button", {
-      name: /Chọn ảnh trang sách \(OCR\)/i,
+      name: /^Chọn ảnh trang sách$/i,
     });
     await expect(startCamBtn).toBeVisible();
     await assertMobileScreenHealth(page, projectName, "08_book_scanner_idle", [

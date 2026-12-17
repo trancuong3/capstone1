@@ -101,7 +101,7 @@ test.describe("ViRead real LAN HTTPS + Windows Local OCR end-to-end acceptance",
     await scanBookButton.click();
     await pageA.waitForURL(/\/book-scanner/, { timeout: 20_000 });
     await expect(
-      pageA.getByRole("heading", { name: /Đưa trang sách vào khung camera/i }),
+      pageA.getByRole("heading", { name: /Đọc sách giấy/i }),
     ).toBeVisible({ timeout: 20_000 });
 
     // 3. Upload Vietnamese page photo via system file input -> real Windows FastAPI Local OCR
