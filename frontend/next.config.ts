@@ -272,6 +272,19 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        // The opt-in vision worker may only load its local SDK, WASM and model.
+        source: "/reading-comfort/:path*",
+        headers: [
+          {
+            key: "Content-Security-Policy",
+            value:
+              "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'none'; base-uri 'none'",
+          },
+          { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
+          { key: "Cache-Control", value: "private, max-age=86400" },
+        ],
+      },
     ];
   },
 };

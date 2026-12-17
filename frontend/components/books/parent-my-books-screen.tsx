@@ -39,6 +39,7 @@ import { TextField } from "@/components/common/text-field";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
+import { useHydrated } from "@/hooks/use-hydrated";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useOcrWorkerStatus } from "@/hooks/use-ocr-worker-status";
 import { useParentPrivateBookService } from "@/hooks/use-parent-private-book-service";
@@ -166,6 +167,7 @@ function ParentMyBooksContent({
 }) {
   const t = useTranslations("books");
   const isMobile = useIsMobileViewport();
+  const readyForInput = useHydrated();
   const service = useParentPrivateBookService();
   const taskCenter = useOptionalAiTaskCenter();
   const { push, replace } = useRouter();
@@ -707,6 +709,7 @@ function ParentMyBooksContent({
           <Button
             className={isMobile ? "min-w-0 flex-1" : "w-auto"}
             data-testid="open-storyweaver-modal"
+            disabled={!readyForInput}
             fullWidth={false}
             onClick={() => setShowStoryweaverModal(true)}
             size={isMobile ? "touch" : "compact"}
@@ -718,6 +721,7 @@ function ParentMyBooksContent({
           <Button
             className={isMobile ? "min-w-0 flex-1" : "w-auto"}
             fullWidth={false}
+            disabled={!readyForInput}
             onClick={() => setShowCreateForm((open) => !open)}
             size={isMobile ? "touch" : "compact"}
           >
@@ -819,6 +823,7 @@ function ParentMyBooksContent({
           action={
             <Button
               className="max-w-72"
+              disabled={!readyForInput}
               onClick={() => setShowCreateForm(true)}
             >
               <Plus aria-hidden="true" className="size-4" />

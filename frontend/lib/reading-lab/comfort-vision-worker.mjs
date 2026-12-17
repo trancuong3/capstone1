@@ -10,32 +10,44 @@ let loading = true;
 let lightProbe;
 const nativeFetch = self.fetch.bind(self);
 
-// The pinned vision SDK includes a usage-log client. It must not reach the
-// network, even on startup. Permit only the two GETs needed for initialization.
-// No custom headers, referrer, credentials, query strings or redirects.
-self.fetch = async (input, options) => {
-  const request = new Request(input, options);
-  if (
-    !loading ||
-    request.method !== "GET" ||
-    ![model, wasm].includes(request.url)
-  )
-    throw new Error("Only local model assets can be fetched");
-  return nativeFetch(request.url, {
+// Fetch both pinned binaries at startup, before permission is requested.
+// No camera frame exists during these two same-origin requests.
+async function binary(url, integrity) {
+  const response = await nativeFetch(url, {
     mode: "same-origin",
     method: "GET",
     credentials: "omit",
     redirect: "error",
     referrerPolicy: "no-referrer",
+    integrity,
   });
+  if (!response.ok) throw new Error("Local vision resource unavailable");
+  return response;
+}
+
+// The pinned SDK has a usage-log client. It can only consume the already
+// requested WASM response once. No SDK fetch can initiate a new request.
+let runtime;
+self.fetch = async (input, options) => {
+  const request = new Request(input, options);
+  if (!loading || !runtime || request.method !== "GET" || request.url !== wasm)
+    throw new Error("Only the local runtime is available");
+  const response = runtime;
+  runtime = null;
+  return response;
 };
 // A failed WASM request must not activate the SDK's alternate XHR path.
 Object.defineProperty(self, "XMLHttpRequest", { value: undefined });
 
 async function start() {
-  const { FaceLandmarker } = await import(local("vision_bundle.mjs"));
-  const response = await self.fetch(model);
-  if (!response.ok) throw new Error("Model unavailable");
+  const [{ FaceLandmarker }, buffer, module] = await Promise.all([
+    import(local("vision_bundle.mjs")),
+    binary(model, "sha256-ZBhOIpsmMQe8K4BMZiXbE0H/K7cxh0sLzC/mVE4Lyf8=").then(
+      (res) => res.arrayBuffer(),
+    ),
+    binary(wasm, "sha256-FAZtieYznQpZV3VK2zP5Xi6LaKEnYYPXfccSXjYM9I8="),
+  ]);
+  runtime = module;
   detector = await FaceLandmarker.createFromOptions(
     {
       wasmLoaderPath: local("wasm/vision_wasm_module_internal.js"),
@@ -44,7 +56,7 @@ async function start() {
     },
     {
       baseOptions: {
-        modelAssetBuffer: new Uint8Array(await response.arrayBuffer()),
+        modelAssetBuffer: new Uint8Array(buffer),
         delegate: "CPU",
       },
       runningMode: "VIDEO",

@@ -1,8 +1,20 @@
 # Nhắc bé đọc thoải mái
 
-**Phạm vi thử nghiệm tại máy, 16/12/2026.** Trên [Góc thử nghiệm](http://127.0.0.1:3000/reading-lab), chọn **Tư thế đọc**. Mô phỏng hoạt động khi không có camera, mô hình, tài khoản hoặc dữ liệu của bé. Đường dẫn này chỉ có trong môi trường phát triển. Việc theo dõi tư thế chưa bật trong phòng đọc thật.
+**Bản thử ngày 17/12/2026.** Có hai cách dùng. Trong ứng dụng, chọn hồ sơ rồi chạm bìa hoặc mở buổi đọc, tìm biểu tượng kính **Đọc dễ hơn**. Trên [Góc thử nghiệm](http://localhost:3000/reading-lab), chọn **Tư thế đọc** để trình diễn không cần camera, mô hình, tài khoản hay dữ liệu của bé. Chỉ đường dẫn trình diễn được giới hạn ở môi trường phát triển.
 
 **Mục đích** là thử xem một lời nhắc nhẹ có hữu ích khi người đọc tiến gần, nghiêng đầu hoặc thu hẹp hai mí mắt trong một khoảng thời gian hay không. Không đo khoảng cách bằng cm, không đánh giá cột sống, không suy diễn mất tập trung và không chấm điểm sức khỏe. Nếu bé thường xuyên nheo mắt hoặc than nhìn mờ, ba mẹ nên đưa bé đi khám mắt. Nheo mắt có thể xuất hiện ở cả [cận thị](https://www.nei.nih.gov/eye-health-information/eye-conditions-and-diseases/nearsightedness-myopia) và [loạn thị](https://www.nei.nih.gov/eye-health-information/eye-conditions-and-diseases/astigmatism). Loạn thị có thể xuất hiện từ khi sinh hoặc phát triển sau đó. Hành vi trong một buổi đọc không cho biết nguyên nhân, số độ hoặc thời điểm khởi phát.
+
+## Trong buổi đọc
+
+1. Chọn **Phóng to từng cụm** nếu bé muốn chữ lớn. Tùy chọn này dùng được ngay cả khi máy thiếu camera hoặc không cài mô hình. Bé vẫn ở cụm hiện tại trong chế độ đọc thử.
+2. Nếu cùng muốn thử, ba mẹ và bé lần lượt xác nhận, rồi chọn **Bật cho lượt này**. Tự phóng to là lựa chọn riêng, mặc định tắt. Nếu chọn, chữ chỉ tự to lên một lần khi có nhắc nhìn gần hoặc mắt hẹp hơn. Sau đó gia đình vẫn tự chỉnh được cỡ chữ. Nút **Tắt camera** ở thanh đọc dừng ngay cả trong lúc chuẩn bị. Chuyển ứng dụng hoặc rời bài cũng dừng. Không tự bật lại sau đó.
+3. Chỉ sau ba lần nhắc cùng loại trong 10 phút, ViRead mới để lại **một lời nhắn** ở mục Tổng quan của hồ sơ đang đọc. Hai lần phải có ít nhất 2 giây trở lại mốc với mắt mở và cách nhau ít nhất 90 giây. Không cộng dồn nghiêng đầu, một thay đổi kéo dài, lần chớp mắt, hai loại thay đổi khác nhau hay hai lần hiệu chuẩn. Không thay đổi điểm hay dừng buổi vì một tín hiệu tư thế.
+4. [Lời nhắn](../../../frontend/lib/reading/comfort-note.ts) nằm trong bộ nhớ của thẻ hiện tại. Chỉ mở được theo đúng tài khoản và hồ sơ, xóa được ngay, tự hết hạn sau hai giờ và mất khi tải lại trang, đóng thẻ hoặc đổi tài khoản. Không có thư điện tử, thông báo đẩy, lịch sử sức khỏe hay đồng bộ sang điện thoại khác. Điều này cũng có nghĩa phụ huynh có thể bỏ lỡ lời nhắn.
+5. Thiết lập [nhắc vắng mặt](../../../frontend/hooks/use-reading-presence.ts) có sẵn là mục đích riêng. Trong buổi có chấm, khi đang kiểm tra cài đặt này hoặc đã dành camera cho nó, không mở thêm luồng nhắc tư thế. Đóng cửa sổ cài đặt hay tạm dừng không xóa lựa chọn lọc tiếng ù của buổi đọc.
+
+Các ô xác nhận thể hiện lựa chọn tại chỗ, chưa xác minh tư cách phụ huynh. Đây là mẫu thử có người lớn đồng hành. Trước thí điểm cần rà soát cơ chế xác nhận, quyền rút lại và cách bảo vệ thông tin trẻ theo [Luật Bảo vệ dữ liệu cá nhân 91/2025/QH15](https://datafiles.chinhphu.vn/cpp/files/vbpq/2025/7/91qh.signed.pdf#page=14). Không lấy việc chọn ô làm bằng chứng đủ điều kiện triển khai trong trường.
+
+Xem [bảng lựa chọn ở máy tính](camera-consent-desktop.png) và [lời nhắc ở khổ 320 px](camera-hint-mobile.png). Ảnh chụp khi thử dùng hồ sơ hư cấu và tín hiệu mô phỏng. Trong ảnh máy tính, người thử đã chọn cả ba ô. Các ô đều để trống khi vừa mở.
 
 ## Dùng thử không cần quay ai
 
@@ -16,7 +28,9 @@ Chọn một trong sáu tình huống, sau đó chọn mốc thời gian. Mỗi 
 | Chớp mắt ngắn | Không nhắc | Không nhắc | Không nhắc | Không nhắc |
 | Hai người hoặc thiếu sáng | Tạm ngừng nhận xét | Tạm ngừng nhận xét | Tạm ngừng nhận xét | Tạm ngừng nhận xét khi tín hiệu vẫn không rõ |
 
-## Bật camera thử nghiệm
+Trong mục **Khi nào ba mẹ thấy lời nhắn?**, chọn **Lại gần** hoặc **Nheo mắt**. So sánh ba lần riêng biệt với một lần duy nhất. Bảng chạy lại 196 giây mô phỏng qua cùng bộ quy tắc của ứng dụng. Ba mốc 4, 100 và 196 giây giúp người xem phân biệt ba sự kiện với một sự kiện kéo dài. Chuyển sang **Chớp mắt** rồi **Nghiêng đầu** để xem vì sao không có lời nhắn phụ huynh. Tính năng trình diễn không ghi lời nhắn vào trang thật.
+
+## Bật camera trong Góc thử nghiệm
 
 Chỉ thử ở nơi riêng tư với một người trong khung. Mở **Thử với camera trước (tùy chọn)**, đọc thông báo và chỉ đánh dấu khi cả ba mẹ lẫn bé đều muốn thử. Bấm **Bật camera trước**. Trong khi tải tài nguyên hoặc chờ quyền, có thể chọn **Hủy bật camera**. Từ chối không cản trở mô phỏng.
 
@@ -48,6 +62,23 @@ Mọi con số dưới đây là **tham số thử nghiệm giao diện**, chưa
 Cần cùng một thay đổi kéo dài ít nhất 4 giây mới nhắc. Lời nhắc xuất hiện tối đa khoảng 5 giây, rồi nghỉ ít nhất 90 giây kể từ lần nhắc trước. Tình huống kéo dài liên tục không tạo lời nhắc lặp. Khi mất dấu, hình quá tối hoặc quá sáng, thấy nhiều người, đổi tỷ lệ khung hình hoặc ngắt quãng quá 1,1 giây, bỏ mốc để lấy lại. Nếu hình đứng hoặc một lượt phân tích treo khoảng 4 giây, dừng và trả người dùng về mô phỏng. Không có lời nhắc không có nghĩa mắt hoặc tư thế đã được đánh giá là bình thường.
 
 ## Cài đặt và tái kiểm tra
+
+**Chuẩn bị riêng cho luồng đọc.** Chạy từ thư mục gốc trước khi khởi động hoặc đóng gói bản muốn thử. Lệnh đầu tái sử dụng tệp trong bộ nhớ đệm đã kiểm tra, hoặc tải tệp từ nguồn bên dưới. Không có chuỗi tải mô hình từ bên thứ ba trong trình duyệt gia đình. Các tệp sinh ra tại `frontend/public/reading-comfort/v1/` không lưu trong Git. Nếu thiếu hoặc hỏng, ViRead báo chưa dùng được camera, chữ và chức năng đọc vẫn hoạt động. Không có thay đổi tự động nào trên môi trường đã triển khai.
+
+~~~powershell
+npm.cmd --prefix frontend run comfort:prepare
+npm.cmd --prefix frontend run comfort:prepare -- --check
+# Cần máy chủ phát triển trên localhost cổng 3000 để kiểm tra tiếp
+node frontend/tests/reading-lab/reader-vision-browser.mjs
+~~~
+
+**Khi thiếu hoặc hỏng mô hình.** Bài thử trình duyệt ở trên còn mô phỏng ba lỗi ngay trên máy, gồm tệp mô hình trả 404, tệp mô hình trả sai nội dung và tệp WebAssembly trả sai nội dung. Trong cả ba trường hợp, tiến trình trả về trạng thái không khả dụng trước khi báo sẵn sàng và không nhận khung hình nào. Ứng dụng yêu cầu quyền camera sau tín hiệu sẵn sàng. Bé vẫn có thể dùng nút phóng chữ bằng tay.
+
+**Đo thời gian sẵn sàng.** Với Chromium trên máy tính và thêm 350 ms cho mỗi tệp, trung vị năm lượt trước thay đổi là 2.801 ms và sau là 2.096 ms, giảm khoảng 25%. Trước thay đổi, năm lần lần lượt mất 2.974, 2.893, 2.801, 2.729, 2.714 ms. Sau thay đổi là 2.200, 2.096, 2.077, 2.144, 2.089 ms. Mỗi lượt dùng một ngữ cảnh trình duyệt mới. Đặt `VIREAD_VISION_RUNS=5` và `VIREAD_VISION_DELAY_MS=350` cho kịch bản trên để lặp lại. Lượt đo cũ và mới chạy kế tiếp nhau trên cùng máy, có tác vụ khác chạy nền. Kết quả mô tả chi phí khởi tạo, chưa gồm xin quyền, hiệu chuẩn, băng thông mạng di động hay thời gian mở sách.
+
+Bộ phân tích tải đồng thời mã thư viện và hai tệp nhị phân có kiểm tra toàn vẹn. Mã thư viện chỉ được nhận lại tài nguyên WebAssembly đã tải một lần. [Phép thử trình duyệt](../../../frontend/tests/reading-lab/reader-vision-browser.mjs) yêu cầu đúng năm lượt đọc tệp nội bộ, kiểm tra chính sách mạng và xác nhận ba ảnh đen, xám, trắng cho kết quả thiếu điều kiện sáng, không có mặt, thiếu điều kiện sáng. Dòng hình nhân tạo trong [thử từ tủ sách](../../../frontend/test/browser/quiet-book-cover.pw.ts) kiểm tra thêm giữ vị trí và dừng khi xuống nền. Khi đặt `VIREAD_COMFORT_EPISODES=1`, phép thử chạy hơn ba phút theo đồng hồ thật với tỷ lệ khuôn mặt mô phỏng, chuyển về Tổng quan và xóa lời nhắn. Không có ảnh người thật trong các phép đo này.
+
+**Chuẩn bị riêng cho Góc thử nghiệm.**
 
 Từ thư mục gốc, dùng Node theo yêu cầu của dự án. Mô phỏng không cần lệnh tải tài nguyên. Khi chuẩn bị phần camera lần đầu, [mã cài đặt](../../../frontend/scripts/prepare-reading-lab-vision.mjs) tải [gói npm chính thức 1.4.0](https://registry.npmjs.org/@mediapipe/tasks-vision/-/tasks-vision-1.4.0.tgz) và [Face Landmarker float16 v1](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task), kiểm tra SHA-256 của gói và từng tệp được chọn. Giữ LICENSE và NOTICE tại máy. Không thay đổi phụ thuộc ứng dụng. Chạy lại lệnh đầu khi sửa mã tiến trình riêng. Chế độ kiểm tra chỉ đọc tệp hiện có.
 

@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const root = new URL(
-  "../../.cache/reading-research/lab-assets/",
+  process.argv.includes("--reader")
+    ? "../public/reading-comfort/v1/"
+    : "../../.cache/reading-research/lab-assets/",
   import.meta.url,
 );
 const worker = new URL(
@@ -97,6 +99,20 @@ const source = await readFile(worker);
 const missing = [];
 for (const [name, expected] of digests) {
   if (!(await isPrepared(name, expected))) missing.push(name);
+}
+// Reuse only explicitly allowlisted, byte-verified assets from the local lab.
+if (process.argv.includes("--reader") && !process.argv.includes("--check")) {
+  for (const name of [...missing]) {
+    const file = new URL(
+      "../../.cache/reading-research/lab-assets/" + name,
+      import.meta.url,
+    );
+    const data = await readFile(file).catch(() => null);
+    if (!data || hash(data) !== digests.get(name)) continue;
+    await mkdir(new URL("wasm/", root), { recursive: true });
+    await writeFile(new URL(name, root), data);
+    missing.splice(missing.indexOf(name), 1);
+  }
 }
 const staleWorker = !(await isPrepared(workerName, hash(source)));
 if (process.argv.includes("--check")) {

@@ -2,6 +2,7 @@ import {
   ComfortMonitor,
   type ComfortSample,
   type ComfortStatus,
+  type RepeatedComfortReason,
 } from "./comfort-monitor";
 
 export type CameraFailure =
@@ -15,6 +16,7 @@ type WorkerMessage =
 interface CameraCallbacks {
   update(step: CameraStep): void;
   ended(reason: CameraFailure): void;
+  repeated?(reason: RepeatedComfortReason): void;
 }
 
 const INTERVAL_MS = 400;
@@ -28,6 +30,7 @@ const MODEL_WORKER = "/reading-lab-assets/comfort-vision-worker.mjs";
 export function startComfortCamera(
   video: HTMLVideoElement,
   callbacks: CameraCallbacks,
+  context: "lab" | "reader" = "lab",
 ) {
   let stopped = false;
   let stream: MediaStream | null = null;
@@ -35,13 +38,17 @@ export function startComfortCamera(
   let timer: number | undefined;
   let frameAt = 0;
   let lastMediaTime = -1;
-  const monitor = new ComfortMonitor();
+  const monitor = new ComfortMonitor(callbacks.repeated);
+  let permissionRequested = false;
+  let pendingFrame = false;
 
   function stop() {
     if (stopped) return;
     stopped = true;
     window.clearTimeout(timer);
     document.removeEventListener("visibilitychange", onVisibility);
+    document.removeEventListener("viread:android-background", onHide);
+    document.removeEventListener("freeze", onHide);
     window.removeEventListener("pagehide", onHide);
     worker?.terminate();
     worker = null;
@@ -101,6 +108,7 @@ export function startComfortCamera(
       });
       if (stopped || !worker) return;
       if (document.hidden) return onHide();
+      pendingFrame = true;
       worker.postMessage({ type: "frame", frame, time: frameAt }, [frame]);
       frame = null; // Ownership transferred, closed in the dedicated worker.
     } catch {
@@ -170,14 +178,21 @@ export function startComfortCamera(
       return finish("slow");
 
     document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("viread:android-background", onHide);
+    document.addEventListener("freeze", onHide);
     window.addEventListener("pagehide", onHide);
     callbacks.update("loading");
     timeout(START_TIMEOUT_MS);
     try {
-      worker = new Worker(MODEL_WORKER, {
-        type: "module",
-        credentials: "omit",
-      });
+      worker = new Worker(
+        context === "reader"
+          ? "/reading-comfort/v1/comfort-vision-worker.mjs"
+          : MODEL_WORKER,
+        {
+          type: "module",
+          credentials: "omit",
+        },
+      );
       worker.onerror = (event) => {
         event.preventDefault();
         finish("unavailable");
@@ -186,10 +201,16 @@ export function startComfortCamera(
       worker.onmessage = ({ data }: MessageEvent<WorkerMessage>) => {
         if (stopped) return;
         if (document.hidden) return onHide();
-        if (data.type === "ready") return void askPermission();
-        if (data.type !== "sample") return finish("unavailable");
+        if (data.type === "ready" && !permissionRequested) {
+          permissionRequested = true;
+          return void askPermission();
+        }
+        if (data.type !== "sample" || !pendingFrame || !stream)
+          return finish("unavailable");
+        pendingFrame = false;
         window.clearTimeout(timer);
         callbacks.update(monitor.observe(data.sample, frameAt));
+        if (stopped) return;
         timer = window.setTimeout(
           capture,
           Math.max(0, INTERVAL_MS - (performance.now() - frameAt)),

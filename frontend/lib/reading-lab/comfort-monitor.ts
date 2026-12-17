@@ -3,6 +3,7 @@
  * These thresholds are UX hypotheses, not clinical limits or risk scores.
  */
 export type ComfortReason = "near" | "tilted" | "narrow";
+export type RepeatedComfortReason = Exclude<ComfortReason, "tilted">;
 export type NoObservation = "multiple" | "missing" | "lighting";
 export type ComfortStatus =
   "calibrating" | "ready" | "rest" | ComfortReason | NoObservation;
@@ -23,6 +24,8 @@ const MAX_GAP_MS = 1_100;
 const HOLD_MS = 4_000;
 const SHOW_MS = 5_000;
 const REST_MS = 90_000;
+const RETURN_MS = 2_000;
+const EPISODE_WINDOW_MS = 10 * 60_000;
 
 function valid(sample: FaceRatios) {
   return (
@@ -64,8 +67,45 @@ export class ComfortMonitor {
   private since = 0;
   private lastHint = -Infinity;
   private latched = false;
+  private recent: Record<RepeatedComfortReason, number[]> = {
+    near: [],
+    narrow: [],
+  };
+  private neutralSince: number | null = null;
+  private canCountEpisode = true;
+  private notified = false;
+  private readonly onRepeated?: (reason: RepeatedComfortReason) => void;
+
+  constructor(onRepeated?: (reason: RepeatedComfortReason) => void) {
+    this.onRepeated = onRepeated;
+  }
+
+  // Count distinct prompts, not video frames. One continuous change or a
+  // blink during it is not three events. Never link two calibration periods.
+  private record(reason: ComfortReason, now: number) {
+    if (
+      !this.onRepeated ||
+      this.notified ||
+      reason === "tilted" ||
+      !this.canCountEpisode
+    )
+      return;
+    this.canCountEpisode = false;
+    const events = this.recent[reason].filter(
+      (t) => now - t <= EPISODE_WINDOW_MS,
+    );
+    events.push(now);
+    this.recent[reason] = events;
+    if (events.length >= 3) {
+      this.notified = true;
+      this.onRepeated(reason);
+    }
+  }
 
   private forgetReference() {
+    this.recent = { near: [], narrow: [] };
+    this.neutralSince = null;
+    this.canCountEpisode = true;
     this.reference = null;
     this.warmup = [];
     this.candidate = null;
@@ -133,8 +173,17 @@ export class ComfortMonitor {
     }
     if (!reason) {
       this.latched = false;
+      const eyesOpen =
+        sample.left >= this.reference.left * 0.75 &&
+        sample.right >= this.reference.right * 0.75;
+      if (!eyesOpen) this.neutralSince = null;
+      else {
+        this.neutralSince ??= now;
+        if (now - this.neutralSince >= RETURN_MS) this.canCountEpisode = true;
+      }
       return "ready";
     }
+    this.neutralSince = null;
     if (
       this.latched &&
       now - this.lastHint < SHOW_MS &&
@@ -145,6 +194,7 @@ export class ComfortMonitor {
     if (now - this.since < HOLD_MS) return "ready";
     this.latched = true;
     this.lastHint = now;
+    this.record(reason, now);
     return reason;
   }
 }
@@ -161,6 +211,45 @@ const neutral: FaceRatios = {
   aspect: 4 / 3,
 };
 
+function demonstrationFrame(mode: Simulation, onset: boolean): ComfortSample {
+  switch (mode) {
+    case "near":
+      return { ...neutral, scale: 0.39 };
+    case "tilted":
+      return { ...neutral, tilt: -17 };
+    case "narrow":
+      return { ...neutral, left: 0.13, right: 0.12 };
+    case "blink":
+      return onset ? { ...neutral, left: 0.03, right: 0.03 } : neutral;
+    default:
+      return { kind: mode };
+  }
+}
+
+/** A 196 s counterexample, compressed only for the demonstration. This does
+ * not create a real parent note or consult any device's camera or clock. */
+export function compareComfortEpisodes(mode: Simulation, continuous: boolean) {
+  let note: RepeatedComfortReason | null = null;
+  const monitor = new ComfortMonitor((reason) => {
+    note = reason;
+  });
+  const checkpoints: { seconds: number; prompted: boolean }[] = [];
+  for (let t = -3200; t <= 196000; t += 400) {
+    const active = t >= 0 && (continuous || t % 96000 <= 4000);
+    const sample = active
+      ? demonstrationFrame(mode, t === 0 || (!continuous && t % 96000 === 0))
+      : neutral;
+    const status = monitor.observe(sample, t);
+    if (t % 96000 === 4000)
+      checkpoints.push({
+        seconds: t / 1000,
+        prompted:
+          status === "near" || status === "narrow" || status === "tilted",
+      });
+  }
+  return { checkpoints, note: note as RepeatedComfortReason | null };
+}
+
 /** Replay deterministic observations through the same monitor as the live view.
  * The four instants are independent. Waiting or switching a tab cannot advance a demo.
  */
@@ -172,18 +261,12 @@ export function simulateComfort(
   let result: ComfortStatus = "calibrating";
   const end = { start: 0, held: 4_000, repeat: 12_000, later: 100_000 }[moment];
   for (let t = -3_200; t <= end; t += 400) {
-    let sample: ComfortSample = neutral;
     const acting =
       (t >= 0 && t <= 4_000) || (t >= 8_000 && t <= 12_000) || t >= 96_000;
-    if (acting) {
-      if (mode === "near") sample = { ...neutral, scale: 0.39 };
-      if (mode === "tilted") sample = { ...neutral, tilt: -17 };
-      if (mode === "narrow") sample = { ...neutral, left: 0.13, right: 0.12 };
-      if (mode === "blink" && [0, 8_000, 96_000].includes(t))
-        sample = { ...neutral, left: 0.03, right: 0.03 };
-      if (mode === "multiple" || mode === "lighting") sample = { kind: mode };
-    }
-    result = monitor.observe(sample, t);
+    result = monitor.observe(
+      acting ? demonstrationFrame(mode, [0, 8000, 96000].includes(t)) : neutral,
+      t,
+    );
   }
   return result;
 }

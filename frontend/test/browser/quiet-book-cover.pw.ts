@@ -337,6 +337,193 @@ test("a pending shelf search cannot close the book or steal focus from the reade
   await expect(search).toBeFocused();
 });
 
+test("reading aids keep the same phrase, require consent and release camera on Android background", async ({
+  page,
+}, testInfo) => {
+  if (testInfo.project.name === "mobile")
+    await page.setViewportSize({ width: 320, height: 640 });
+  const { cover, calls } = await shelf(page);
+  await page.route("**/quiet-start", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ headers, json: { pack: pack(0), page_refs: refs } })
+      : route.fallback(),
+  );
+  await cover.click();
+  const reader = page.getByTestId("quiet-reading");
+  const opener = reader.getByRole("button", {
+    name: "Đọc dễ hơn",
+    exact: true,
+  });
+  await expect(opener).toBeVisible();
+  await expect(reader.locator("[data-focus-group]")).toHaveAttribute(
+    "data-focus-group",
+    "0",
+  );
+  await page
+    .getByRole("button", { name: "Cụm tiếp theo", exact: true })
+    .click();
+  await expect(reader.locator("[data-focus-group]")).toHaveAttribute(
+    "data-focus-group",
+    "1",
+  );
+  const size = () =>
+    reader
+      .locator("[data-focus-group] p.viread-learning-content")
+      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const small = await size();
+  await opener.click();
+  const options = page.getByRole("dialog", { name: "Đọc dễ hơn", exact: true });
+  await expect(options).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(options).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  await opener.click();
+  const start = options.getByRole("button", { name: "Bật cho lượt này" });
+  await expect(start).toBeDisabled();
+  await options.getByRole("checkbox", { name: "Ba mẹ đồng ý" }).check();
+  await expect(start).toBeDisabled();
+  await options.getByRole("checkbox", { name: "Con cũng muốn thử" }).check();
+  await options.getByRole("checkbox", { name: /Tự phóng chữ/ }).check();
+  await page.screenshot({ path: testInfo.outputPath("comfort-consent.png") });
+  expect(
+    await page.evaluate(() => sessionStorage.getItem("unexpected-mic")),
+  ).toBeNull();
+  // A local extended run exercises all three real-time hold and rest periods.
+  const extended = process.env.VIREAD_COMFORT_EPISODES === "1";
+  if (extended) test.setTimeout(300_000);
+  // This test injects only synthetic pixels and synthetic ratios. It never
+  // calls the platform's camera, including on a real laptop running the suite.
+  await page.evaluate((extended) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 240;
+    const ctx = canvas.getContext("2d")!;
+    const stream = canvas.captureStream(12);
+    const track = stream.getVideoTracks()[0];
+    let paints = 0;
+    const draw = () => {
+      if (track.readyState === "ended") {
+        document.body.dataset.comfortEnded = "yes";
+        return;
+      }
+      ctx.fillStyle = ++paints % 2 ? "#a0a0a0" : "#aaa";
+      ctx.fillRect(0, 0, 320, 240);
+      requestAnimationFrame(draw);
+    };
+    draw();
+    Object.defineProperty(navigator, "hardwareConcurrency", {
+      configurable: true,
+      value: 8,
+    });
+    Object.defineProperty(navigator, "deviceMemory", {
+      configurable: true,
+      value: 8,
+    });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        async getUserMedia(opts: MediaStreamConstraints) {
+          if (opts.audio !== false || !opts.video)
+            throw new Error("Unexpected microphone");
+          document.body.dataset.comfortStarts = String(
+            Number(document.body.dataset.comfortStarts ?? 0) + 1,
+          );
+          return stream;
+        },
+      },
+    });
+    const BrowserWorker = window.Worker;
+    const fake = class {
+      onmessage?: (event: unknown) => void;
+      samples = 0;
+      constructor() {
+        queueMicrotask(() => this.onmessage?.({ data: { type: "ready" } }));
+      }
+      postMessage({ frame }: { frame: ImageBitmap }) {
+        frame.close();
+        this.samples++;
+        const sample = {
+          kind: "face",
+          scale:
+            (extended ? this.samples % 240 : this.samples) > 8 &&
+            (!extended || this.samples % 240 <= 31)
+              ? 0.38
+              : 0.25,
+          tilt: 1,
+          left: 0.19,
+          right: 0.21,
+          aspect: 4 / 3,
+        };
+        queueMicrotask(() =>
+          this.onmessage?.({ data: { type: "sample", sample } }),
+        );
+      }
+      terminate() {
+        document.body.dataset.comfortWorkerStopped = "yes";
+      }
+    };
+    window.Worker = new Proxy(BrowserWorker, {
+      construct(target, args) {
+        if (
+          String(args[0]).endsWith(
+            "/reading-comfort/v1/comfort-vision-worker.mjs",
+          )
+        )
+          return new fake();
+        return Reflect.construct(target, args);
+      },
+    });
+  }, extended);
+  await start.click();
+  const status = page.getByTestId("comfort-status");
+  await expect(status).toContainText("Chữ đã to hơn.", { timeout: 20000 });
+  expect(await size()).toBeGreaterThan(small);
+  await expect(reader.locator("[data-focus-group]")).toHaveAttribute(
+    "data-focus-group",
+    "1",
+  );
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-comfort-starts",
+    "1",
+  );
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - innerWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: testInfo.outputPath("comfort-reading.png") });
+  if (extended) {
+    await expect(status).toContainText("Có lời nhắn cho ba mẹ.", {
+      timeout: 235_000,
+    });
+    await page.screenshot({ path: testInfo.outputPath("third-episode.png") });
+  }
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("viread:android-background")),
+  );
+  await expect(reader).toHaveCount(0);
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-comfort-ended",
+    "yes",
+  );
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-comfort-worker-stopped",
+    "yes",
+  );
+  await expect(cover).toBeFocused();
+  expect(calls).toHaveLength(1);
+  if (extended) {
+    await page.locator('a[href="/dashboard"]:visible').first().click();
+    const note = page.getByRole("complementary", {
+      name: "Ba mẹ cùng xem góc đọc nhé",
+    });
+    await expect(note).toContainText("tiến gần màn hình", { timeout: 25_000 });
+    await page.screenshot({ path: testInfo.outputPath("dashboard-note.png") });
+    await note.getByRole("button").click();
+    await expect(note).toHaveCount(0);
+  }
+});
+
 test("compares first text from the shelf and from book details with the same server delay", async ({
   page,
 }, testInfo) => {

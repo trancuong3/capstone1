@@ -118,6 +118,7 @@ export interface SegmentSpeechRecognitionLike {
 }
 
 export interface LocalSegmentContextSnapshot {
+  readonly reduceSteadyHum?: boolean;
   readonly sessionId?: string | null;
   readonly pageId?: string | null;
   readonly keyterms?: readonly string[];
@@ -740,6 +741,7 @@ function float32ToInt16LeBuffer(samples: Float32Array): ArrayBuffer {
 }
 
 interface PendingWsSegment {
+  readonly reduceSteadyHum?: boolean;
   readonly turnId: string;
   readonly capturedEpoch: number;
   readonly sessionId: string | null;
@@ -1803,6 +1805,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           initTimeoutMs: 8_000,
           timeoutMs: 12_000,
           voicedDurationMs: pending.voicedDurationMs,
+          ...(pending.reduceSteadyHum ? { reduceSteadyHum: true } : {}),
         },
       );
       rawText = (wasmRes.text ?? "").normalize("NFC").trim();
@@ -3231,6 +3234,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
             sessionId: ctx.sessionId ?? null,
             pageId: ctx.pageId ?? null,
             keyterms: ctx.keyterms,
+            reduceSteadyHum: ctx.reduceSteadyHum,
             capturedInterims,
             onsetAt,
             audioEndedAt,
@@ -3291,6 +3295,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
                 initTimeoutMs: 8_000,
                 timeoutMs: 12_000,
                 voicedDurationMs,
+                ...(ctx.reduceSteadyHum ? { reduceSteadyHum: true } : {}),
               },
             );
             const freshHealth = getVoiceEngineHealthForRouting();

@@ -22,6 +22,7 @@ import {
 } from "@/lib/reading-lab/comfort-camera";
 import {
   simulateComfort,
+  compareComfortEpisodes,
   type ComfortStatus,
   type SimMoment,
   type Simulation,
@@ -173,6 +174,79 @@ function description(
   return "Thay đổi kéo dài 4 giây so với mốc ban đầu. Đây là thời gian giả lập.";
 }
 
+function ParentNoteDemo({ mode }: { mode: Simulation }) {
+  const [continuous, setContinuous] = useState(false);
+  const name = examples.find((item) => item.id === mode)!.label;
+  const { checkpoints, note } = compareComfortEpisodes(mode, continuous);
+  const count = checkpoints.filter(({ prompted }) => prompted).length;
+  return (
+    <details className="mt-4 rounded-2xl border border-border bg-white px-3 sm:px-4">
+      <summary
+        className={cn(
+          focus,
+          "cursor-pointer py-3 font-bold text-primary-hover",
+        )}
+      >
+        Khi nào ba mẹ thấy lời nhắn?
+      </summary>
+      <p className="text-sm leading-relaxed text-muted">
+        Thử tình huống “{name}” trong 3 phút 16 giây giả lập. Chọn một tình
+        huống khác ở trên để so sánh. Không gửi lời nhắn thật.
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        {[false, true].map((one) => (
+          <button
+            type="button"
+            key={String(one)}
+            aria-pressed={one === continuous}
+            onClick={() => setContinuous(one)}
+            className={cn(
+              focus,
+              "min-h-11 rounded-control border px-2 py-2 text-sm font-bold",
+              continuous === one
+                ? "bg-primary text-white border-primary"
+                : "border-border bg-white text-primary-hover hover:bg-sky",
+            )}
+          >
+            {one ? "Một lần duy nhất" : "Ba lần riêng biệt"}
+          </button>
+        ))}
+      </div>
+      <div className="pb-4" role="status" aria-atomic="true">
+        <ol className="my-3 grid grid-cols-3 gap-2 text-center text-sm">
+          {checkpoints.map(({ seconds, prompted }) => (
+            <li
+              key={seconds}
+              className={cn(
+                "rounded-xl px-1 py-2",
+                prompted
+                  ? "bg-amber-50 text-amber-950"
+                  : "bg-surface-subtle text-ink",
+              )}
+            >
+              <span className="block text-xs">Giây {seconds}</span>
+              <strong>{prompted ? "Nhắc bé" : "Để bé đọc"}</strong>
+            </li>
+          ))}
+        </ol>
+        <p className="font-bold">
+          {count} lần nhắc bé ·{" "}
+          {note ? "Có lời nhắn cho ba mẹ" : "Không nhắn ba mẹ"}
+        </p>
+        <p className="mt-1 text-sm leading-relaxed text-muted">
+          {note
+            ? "Cùng một thay đổi lặp lại ba lần, có lúc trở về mốc ban đầu. ViRead gợi ý ba mẹ hỏi xem con có nhìn rõ không."
+            : mode === "near" || mode === "narrow"
+              ? "Một thay đổi kéo dài chỉ được tính một lần. ViRead chờ bé trở lại tư thế ban đầu trước khi tính lần mới."
+              : mode === "tilted"
+                ? "Nghiêng máy hoặc nghiêng đầu chỉ gợi ý chỉnh góc đọc. ViRead không nhắn ba mẹ vì điều này."
+                : "Chớp mắt thoáng qua, thiếu sáng hoặc có nhiều người đều không đủ căn cứ để nhắc."}
+        </p>
+      </div>
+    </details>
+  );
+}
+
 function SimulationPanel() {
   const [mode, setMode] = useState<Simulation>("near");
   const [moment, setMoment] = useState<SimMoment>("held");
@@ -255,6 +329,7 @@ function SimulationPanel() {
           ))}
         </div>
       </fieldset>
+      <ParentNoteDemo mode={mode} />
     </div>
   );
 }

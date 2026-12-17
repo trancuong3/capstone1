@@ -238,6 +238,7 @@ import { isServiceError } from "@/lib/api/service-error";
 import { isSttFallbackEligibleError } from "@/lib/api/speech-error";
 import { createSpeechService } from "@/lib/api/speech-service";
 import { useAutomationPreferences } from "@/hooks/use-automation-preferences";
+import { ReadingComfort } from "@/components/reading/reading-comfort";
 import { useReadingPresence } from "@/hooks/use-reading-presence";
 import type {
   SpeechPlayOptions,
@@ -1209,6 +1210,15 @@ function ReadingSessionScreen({
   const [isPlayingPageSample, setIsPlayingPageSample] = useState(false);
   const [isPlayingTutorAudio, setIsPlayingTutorAudio] = useState(false);
   const [readingMode, setReadingMode] = useState<ReadingViewMode | null>(null);
+  const [focusSize, setFocusSize] = useState(1);
+  const comfortOutlet = useRef<HTMLDivElement>(null);
+  // Keep the choice for this keyed reading session across the pause and help dialogs.
+  const hum = useRef(false);
+  const [humEnabled, setHumEnabled] = useState(false);
+  const changeHum = useCallback((enabled: boolean) => {
+    hum.current = enabled;
+    setHumEnabled(enabled);
+  }, []);
   const [previewSnapshot, setPreviewSnapshot] =
     useState<RealtimeAlignmentSnapshot | null>(null);
   const [spokenWords, setSpokenWords] = useState<Set<string>>(() => new Set());
@@ -1424,7 +1434,7 @@ function ReadingSessionScreen({
           : "paused-other";
   // Opt-in only: does nothing unless a parent turned the email reminder on and
   // the camera is already allowed. Never prompts, never stores or sends images.
-  useReadingPresence({
+  const presence = useReadingPresence({
     sessionId,
     sessionPhase: presenceSessionPhase,
     service: services.readingPresenceService,
@@ -4554,6 +4564,7 @@ function ReadingSessionScreen({
                 const windowEnd = Math.min(words.length, cursorIdx + 48);
                 return {
                   sessionId,
+                  reduceSteadyHum: hum.current,
                   pageId: activePage?.page_id ?? null,
                   keyterms: words
                     .slice(windowStart, windowEnd)
@@ -6685,6 +6696,7 @@ function ReadingSessionScreen({
               const windowEnd = Math.min(words.length, cursorIdx + 48);
               return {
                 sessionId,
+                reduceSteadyHum: hum.current,
                 pageId: activePage?.page_id ?? null,
                 keyterms: words
                   .slice(windowStart, windowEnd)
@@ -10444,6 +10456,31 @@ function ReadingSessionScreen({
     !confirmFinish;
 
   const singlePage = pageProgress?.total_pages === 1;
+  // A consent belongs to this reader, this session and this foreground view.
+  // Never start a second camera if the separate presence feature is active.
+  const comfortControl =
+    activeParentAccountId &&
+    child.parent_id === activeParentAccountId &&
+    !isExclusiveModalOpen &&
+    !retryMode ? (
+      <ReadingComfort
+        key={sessionId}
+        scope={{ ownerId: activeParentAccountId, childId: child.id }}
+        outlet={comfortOutlet}
+        cameraBusy={Boolean(presence?.optedIn)}
+        cameraChecking={presence?.checking}
+        humEnabled={humEnabled}
+        onHumChange={changeHum}
+        canEnlarge={
+          Boolean(page.words.length) &&
+          (readingMode !== "FOCUS" || focusSize < 2)
+        }
+        enlarge={() => {
+          setFocusSize(2);
+          setReadingMode("FOCUS");
+        }}
+      />
+    ) : null;
   const mobileTopBar = (
     <div className="flex w-full min-w-0 flex-wrap items-center gap-0.5">
       <Link
@@ -10531,6 +10568,7 @@ function ReadingSessionScreen({
         </div>
       )}
       <div className="ms-auto flex shrink-0 flex-wrap items-center gap-0.5">
+        {comfortControl}
         {currentWordText || page.words.length > 0 ? (
           <button
             type="button"
@@ -11096,6 +11134,10 @@ function ReadingSessionScreen({
       >
         <ReadingLayout
           topBar={readingTopBar}
+          comfortControl={comfortControl}
+          comfortOutlet={comfortOutlet}
+          focusSize={focusSize}
+          onFocusSize={setFocusSize}
           mobileTopBar={mobileTopBar}
           feedbackBanner={readingFeedbackBanner}
           audioLevel={speechRecorder.audioLevel}

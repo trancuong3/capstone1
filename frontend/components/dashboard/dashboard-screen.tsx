@@ -22,6 +22,7 @@ import { Button } from "@/components/common/button";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
+import { ReadingComfortNote } from "@/components/dashboard/reading-comfort-note";
 import { MobileDashboard } from "@/components/dashboard/mobile-dashboard";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { useAppStore } from "@/components/providers/app-store-provider";
@@ -408,9 +409,17 @@ export function DashboardScreen() {
       replace(selectedQrBookPath(searchParams) ?? "/dashboard");
   };
 
+  const comfortNote =
+    !isLoading &&
+    selectedChild &&
+    userId &&
+    selectedChild.parent_id === userId ? (
+      <ReadingComfortNote ownerId={userId} childId={selectedChild.id} />
+    ) : null;
   if (isMobile) {
     return (
       <MobileDashboard
+        comfortNote={comfortNote}
         profiles={children}
         selectedChild={selectedChild}
         latestSessionForSelected={latestSessionForSelected}
@@ -435,6 +444,7 @@ export function DashboardScreen() {
           {t("parent.dashboard.manageProfiles")}
         </Link>
       </header>
+      {comfortNote}
       <div className="family-spread">
         <FamilyReadingDesk
           key={selectedChild?.id ?? "family"}

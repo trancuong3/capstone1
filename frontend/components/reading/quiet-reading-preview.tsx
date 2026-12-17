@@ -4,6 +4,7 @@ import { ArrowLeft, RefreshCw, MicOff } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/common/button";
+import { ReadingComfort } from "@/components/reading/reading-comfort";
 import { QuietReadingPage } from "@/components/reading/quiet-reading-page";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
@@ -15,6 +16,7 @@ import {
 import type { ReadingPageDTO } from "@/types/reading";
 
 interface QuietReadingPreviewProps extends QuietReadingSelection {
+  childId?: string;
   onExit: () => void;
   micDialogPending?: boolean;
   initialPages?: ReadonlyMap<string, ReadingPageDTO>;
@@ -24,6 +26,7 @@ export function QuietReadingPreview({
   book,
   range,
   ownerId,
+  childId,
   actorGeneration,
   initialPages,
   micDialogPending = false,
@@ -41,6 +44,7 @@ export function QuietReadingPreview({
   );
   const heading = useRef<HTMLHeadingElement>(null);
   const paper = useRef<HTMLElement>(null);
+  const comfortOutlet = useRef<HTMLDivElement>(null);
   const target = range[index];
   const page = pages.get(target.page_id);
   const reader = useMemo(
@@ -165,10 +169,21 @@ export function QuietReadingPreview({
           </span>
         )}
       </header>
-      <p className="flex items-start gap-2 text-sm font-medium leading-relaxed text-primary-hover">
-        <MicOff aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-        {t("preparation.quietPrivacy")}
-      </p>
+      <div className="flex items-center justify-between gap-1.5">
+        <p className="flex min-w-0 items-start gap-2 text-sm font-medium leading-relaxed text-primary-hover">
+          <MicOff aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          {t("preparation.quietPrivacy")}
+        </p>
+        {ownerId && childId && !micDialogPending ? (
+          <ReadingComfort
+            scope={{ ownerId, childId }}
+            outlet={comfortOutlet}
+            canEnlarge={size < 2}
+            enlarge={() => setSize(2)}
+          />
+        ) : null}
+      </div>
+      <div ref={comfortOutlet} className="empty:hidden" />
       {micDialogPending ? (
         <p
           role="status"
