@@ -24,6 +24,7 @@ import type { ChildProfileDTO } from "@/types/child";
 import type { DashboardLatestSessionDTO } from "@/types/profile";
 
 interface MobileDashboardProps {
+  comfortNote?: React.ReactNode;
   profiles: ChildProfileDTO[];
   selectedChild?: ChildProfileDTO;
   latestSessionForSelected: DashboardLatestSessionDTO | null;
@@ -42,6 +43,7 @@ interface MobileDashboardProps {
 // Mang mã bé đã chọn sang lịch sử, tiến bộ và danh sách từ khó để các lối tắt trên điện
 // thoại cùng mở một hồ sơ.
 export function MobileDashboard({
+  comfortNote,
   profiles,
   selectedChild,
   latestSessionForSelected,
@@ -70,6 +72,7 @@ export function MobileDashboard({
           <span>{t("parent.dashboard.manageProfiles")}</span>
         </Link>
       </header>
+      {comfortNote}
 
       <section
         id="child-selection"

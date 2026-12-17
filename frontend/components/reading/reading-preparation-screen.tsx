@@ -634,6 +634,7 @@ export function ReadingPreparationScreen({
         book={data.book}
         range={data.verifiedPages}
         ownerId={userId}
+        childId={childState.child.id}
         micDialogPending={micDialogPending}
         actorGeneration={actorGeneration}
         onExit={() => {

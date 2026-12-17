@@ -22,9 +22,11 @@ type Ready = Awaited<ReturnType<typeof loadQuietBookStart>> & {
 /** Mounted by a cover press only. The shelf stays in place underneath. */
 export function QuietBookDialog({
   context,
+  childId,
   onExit,
 }: {
   context: Context;
+  childId: string;
   onExit: () => void;
 }) {
   const t = useTranslations("reading");
@@ -121,6 +123,7 @@ export function QuietBookDialog({
         <result.Reader
           book={context.book}
           ownerId={context.ownerId}
+          childId={childId}
           actorGeneration={context.actorGeneration}
           range={result.range}
           initialPages={result.initialPages}

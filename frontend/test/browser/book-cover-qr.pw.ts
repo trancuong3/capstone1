@@ -234,11 +234,28 @@ test("a parent's cover preview follows the draft title before saving", async ({
       });
     },
   );
-  await page.goto("/my-books");
-  await page
+  // Let the server markup paint before the page code, as on a slow phone.
+  // A visible, enabled button must already be able to open the form.
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.route("**/_next/static/**/*.js*", async (route) => {
+    await gate;
+    return route.fallback();
+  });
+  const open = page
     .getByRole("button", { name: "Tạo sách riêng", exact: true })
-    .first()
-    .click();
+    .first();
+  try {
+    await page.goto("/my-books", { waitUntil: "commit" });
+    await expect(open).toBeVisible();
+    await expect(open).toBeDisabled({ timeout: 3000 });
+  } finally {
+    resume();
+  }
+  await expect(open).toBeEnabled({ timeout: 30000 });
+  await open.click();
   const title = page.getByLabel(/Tên sách/).first();
   await title.fill("Thánh Gióng");
   const preview = page.getByTestId("new-private-cover-preview");

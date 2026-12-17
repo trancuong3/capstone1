@@ -26,7 +26,8 @@ const load = (name) => vite.ssrLoadModule("/lib/reading/" + name + ".ts");
 const { LocalSegmentSpeechRecognition } = await load(
   "local-segment-speech-recognition",
 );
-const { getBrowserWasmSttClient } = await load("browser-wasm-stt");
+const { getBrowserWasmSttClient, copyLocalSpeechSamples } =
+  await load("browser-wasm-stt");
 const {
   PreviewActivity,
   PREVIEW_MODEL,
@@ -112,7 +113,7 @@ async function simulate(input, reference, useModel, cache, trial) {
         throw new Error("Unexpected HTTP path");
       },
     },
-    () => ({ keyterms: reference }),
+    () => ({ keyterms: reference, reduceSteadyHum: trial?.hum }),
   );
   recognizer.active = true;
   recognizer.usingWasmStt = true;
@@ -155,6 +156,8 @@ async function simulate(input, reference, useModel, cache, trial) {
     final: [],
     decoded: [],
     output: [],
+    filtered: 0,
+    copyMs: [],
   };
   if (trial) tryBoundary(recognizer, trial.name, trial.interims, stats);
   let start = true;
@@ -178,6 +181,18 @@ async function simulate(input, reference, useModel, cache, trial) {
           stats.peak_window = Math.max(stats.peak_window, samples.length);
           stats.decode_samples += samples.length;
         }
+      }
+      if (trial?.hum) {
+        if (!!options.reduceSteadyHum === interim)
+          throw new Error("Invalid final-only filter option");
+        const begin = performance.now();
+        const transfer = copyLocalSpeechSamples(samples, options);
+        if (!interim) stats.copyMs.push(performance.now() - begin);
+        if (digest(transfer) !== digest(samples)) {
+          if (interim) throw new Error("Filtered a preview");
+          stats.filtered++;
+        }
+        samples = transfer;
       }
       prepared = null;
       await self.onmessage({
@@ -258,7 +273,8 @@ try {
       const result = {};
       for (const name of item.trials) {
         const s = await simulate(input, item.ref, false, cache, {
-          name,
+          name: name === "hum" ? "original" : name,
+          hum: name === "hum",
           interims: item.interims,
         });
         result[name] = {
@@ -273,6 +289,9 @@ try {
           peak_window: s.peak_window,
           transcript: s.output.join(" "),
           before_join: s.decoded.join(" "),
+          ...(name === "hum"
+            ? { filtered: s.filtered, copy_ms: s.copyMs }
+            : {}),
         };
       }
       await send({ kind: "segments", result });

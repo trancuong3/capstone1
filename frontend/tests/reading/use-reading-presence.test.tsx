@@ -28,7 +28,11 @@ function alertFor(episode: string): PresenceAlertDTO {
 }
 
 function harness(
-  options: { optedIn?: boolean; startResult?: "started" | "denied" } = {},
+  options: {
+    optedIn?: boolean;
+    startResult?: "started" | "denied";
+    settings?: Promise<{ emailEnabled: boolean }>;
+  } = {},
 ) {
   let emit: (sample: PresenceSample) => void = () => undefined;
   const source: PresenceSampleSource = {
@@ -39,7 +43,9 @@ function harness(
     stop: vi.fn(),
   };
   const service = {
-    getSettings: vi.fn(async () => ({ emailEnabled: options.optedIn ?? true })),
+    getSettings: vi.fn(
+      async () => options.settings ?? { emailEnabled: options.optedIn ?? true },
+    ),
     setEmailEnabled: vi.fn(),
     armAlert: vi.fn(async (_session: string, episode: string) =>
       alertFor(episode),
@@ -100,6 +106,42 @@ afterEach(() => {
 });
 
 describe("useReadingPresence (opt-in, on-device)", () => {
+  it("a late settings response must never undo a newer parent choice", async () => {
+    let resolve!: (s: { emailEnabled: boolean }) => void;
+    const settings = new Promise<{ emailEnabled: boolean }>((r) => {
+      resolve = r;
+    });
+    const h = harness({ settings });
+    expect(h.hook.result.current.checking).toBe(true);
+    act(() => announcePresenceOptIn(false));
+    expect(h.hook.result.current.checking).toBe(false);
+    resolve({ emailEnabled: true });
+    await settle();
+    expect(h.hook.result.current.optedIn).toBe(false);
+    expect(h.source.start).not.toHaveBeenCalled();
+  });
+  it("a failed settings lookup leaves automatic capture off and releases the manual controls", async () => {
+    const h = harness({ settings: Promise.reject(new Error("offline")) });
+    await settle();
+    expect(h.hook.result.current.checking).toBe(false);
+    expect(h.hook.result.current.optedIn).toBe(false);
+    expect(h.source.start).not.toHaveBeenCalled();
+  });
+  it("drops the physical stream when backgrounded, ignores old frames, and restarts only in the foreground", async () => {
+    const h = harness();
+    await waitFor(() => expect(h.source.start).toHaveBeenCalledTimes(1));
+    act(() => document.dispatchEvent(new Event("viread:android-background")));
+    expect(h.source.stop).toHaveBeenCalledTimes(1);
+    h.feed(PRESENT, 5);
+    h.feed(ABSENT, 60);
+    await settle();
+    expect(h.service.armAlert).not.toHaveBeenCalled();
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await settle();
+    expect(h.source.start).toHaveBeenCalledTimes(2);
+    act(() => window.dispatchEvent(new Event("pagehide")));
+    expect(h.source.stop).toHaveBeenCalledTimes(2);
+  });
   it("does nothing at all when the parent has not opted in", async () => {
     const h = harness({ optedIn: false });
     await settle();

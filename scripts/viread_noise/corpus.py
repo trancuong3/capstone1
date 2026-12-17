@@ -8,12 +8,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-from pathlib import Path
 import tarfile
 import tempfile
 import time
 import urllib.request as http
 import zipfile
+from pathlib import Path
 
 import numpy as np
 import soundfile as sf
@@ -115,7 +115,7 @@ def prepare_fleurs(cache: Path = CACHE):
             tmp.replace(dest)
 
 
-def read_fleurs(split: str, count: int, cache: Path = CACHE):
+def read_fleurs(split: str, count: int, cache: Path = CACHE, *, append_long: bool = False):
     """One rendition per unique prompt, never filter by engine performance."""
     if split not in {"dev", "test"}:
         raise ValueError("Expected dev/test")
@@ -125,9 +125,16 @@ def read_fleurs(split: str, count: int, cache: Path = CACHE):
         raise ValueError("FLEURS checksum mismatch, run --prepare")
     with manifest.open(encoding="utf-8") as f:
         rows = list(csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE))
-    rows = [r for r in rows if 2 <= int(r[5]) / 16000 <= 10.5 and not any(c.isnumeric() for c in r[3])]
+    # Preserve the original ordering and IDs. The extra evaluation extends the
+    # tail only, skipping every prompt already represented by a shorter reading.
+    maximum = 15 if append_long else 10.5
+    rows = [r for r in rows if 2 <= int(r[5]) / 16000 <= maximum and not any(c.isnumeric() for c in r[3])]
     chosen = {}
-    for row in sorted(rows, key=lambda row: hashlib.sha256(("viread1/" + row[1]).encode()).digest()):
+
+    def order(row):
+        return int(row[5]) > 168000, hashlib.sha256(("viread1/" + row[1]).encode()).digest()
+
+    for row in sorted(rows, key=order):
         chosen.setdefault(row[0], row)
         if len(chosen) == count:
             break

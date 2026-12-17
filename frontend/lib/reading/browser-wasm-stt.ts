@@ -13,6 +13,27 @@ import { readLocaleCookie } from "@/lib/i18n/persistence";
 import type { MessagesDictionary } from "@/lib/i18n/types";
 import { getCachedLocaleMessages } from "@/messages/loader";
 import { viMessages } from "@/messages/vi";
+import { reduceSteadyHum16k } from "@/lib/reading/steady-hum";
+
+/** Keep streaming previews, the shared recording and overlap buffers intact. */
+export function copyLocalSpeechSamples(
+  samples: Float32Array,
+  options: {
+    reduceSteadyHum?: boolean;
+    interim?: boolean;
+    sampleRate?: number;
+  },
+) {
+  const copy = new Float32Array(samples);
+  if (
+    options.reduceSteadyHum &&
+    !options.interim &&
+    (options.sampleRate ?? 16_000) === 16_000
+  ) {
+    reduceSteadyHum16k(copy);
+  }
+  return copy;
+}
 
 function resolveRuntimeLocale(): SupportedLocale {
   const cookieLocale = readLocaleCookie();
@@ -801,6 +822,7 @@ export class BrowserWasmSttClient {
       timeoutMs?: number;
       initTimeoutMs?: number;
       sampleRate?: number;
+      reduceSteadyHum?: boolean;
       voicedDurationMs?: number;
       interim?: boolean;
       onProgress?: (event: WasmSttProgressEvent) => void;
@@ -821,7 +843,7 @@ export class BrowserWasmSttClient {
     if (options.signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
     }
-    const copy = new Float32Array(samples16k);
+    const copy = copyLocalSpeechSamples(samples16k, options);
     return this.postRequest<BrowserWasmDecodeResult>(
       {
         type: "transcribe",

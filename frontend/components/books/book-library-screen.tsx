@@ -56,11 +56,13 @@ const BOOKS_PAGE_SIZE = 9;
 // Keep the expensive card grid as stable children while the dialog opens.
 // Keep the dialog mounted across search results, but key it to the current reader.
 function QuietBookShelf({
+  childId,
   ownerId,
   actorGeneration,
   searchField,
   children,
 }: {
+  childId: string;
   ownerId: string | null;
   actorGeneration: number;
   searchField: RefObject<HTMLInputElement | null>;
@@ -99,7 +101,13 @@ function QuietBookShelf({
   return (
     <QuietBookOpenContext.Provider value={ownerId ? open : null}>
       {children}
-      {quiet ? <QuietBookDialog context={quiet} onExit={closeQuiet} /> : null}
+      {quiet ? (
+        <QuietBookDialog
+          context={quiet}
+          childId={childId}
+          onExit={closeQuiet}
+        />
+      ) : null}
     </QuietBookOpenContext.Provider>
   );
 }
@@ -654,6 +662,7 @@ export function BookLibraryScreen() {
             ownsChild,
           ])}
           actorGeneration={actorGeneration}
+          childId={selectedChildId}
           ownerId={ownsChild ? currentUserId : null}
           searchField={searchField}
         >

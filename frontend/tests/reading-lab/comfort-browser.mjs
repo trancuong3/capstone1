@@ -104,7 +104,27 @@ async function scenario(mode, width) {
     const byName = (name) => panel.getByRole("button", { name, exact: true });
     await byName("Chớp mắt").click();
     await panel.getByText("Không nhắc", { exact: true }).waitFor();
+    const timeline = panel.getByText("Khi nào ba mẹ thấy lời nhắn?", {
+      exact: true,
+    });
+    await timeline.click();
+    await panel
+      .getByText("0 lần nhắc bé · Không nhắn ba mẹ", { exact: true })
+      .waitFor();
+    await byName("Nheo mắt").click();
+    await panel
+      .getByText("3 lần nhắc bé · Có lời nhắn cho ba mẹ", { exact: true })
+      .waitFor();
+    await byName("Một lần duy nhất").click();
+    await panel
+      .getByText("1 lần nhắc bé · Không nhắn ba mẹ", { exact: true })
+      .waitFor();
+    await byName("Ba lần riêng biệt").click();
     await byName("Nghiêng đầu").click();
+    await panel
+      .getByText("3 lần nhắc bé · Không nhắn ba mẹ", { exact: true })
+      .waitFor();
+    await timeline.click();
     await panel.getByText(/chỉnh lại màn hình/).waitFor();
     await byName("Lặp lại sớm").click();
     await panel.getByText(/Không nhắc dồn/).waitFor();

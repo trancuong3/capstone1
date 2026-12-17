@@ -55,6 +55,8 @@ interface BookPageViewerProps extends PageWordEvidence {
   onReadingModeChange?: (mode: ReadingViewMode) => void;
   focusFollowing?: boolean;
   focusSettings?: ReactNode;
+  controlledFocusSize?: number;
+  onControlledFocusSize?: (size: number) => void;
   omitHeaderOnMobile?: boolean;
   lucBatAnnotations?: ReadonlyMap<string, LucBatWordAnnotation> | null;
 }
@@ -197,8 +199,8 @@ export function BookPageViewer(props: BookPageViewerProps) {
     <PageSurface
       key={`${props.page.page_id}:${props.page.page_revision_id}:${props.page.image_url ?? "text"}`}
       claimExpiredImageRefresh={claimExpiredImageRefresh}
-      focusSize={focusSize}
-      onFocusSize={setFocusSize}
+      focusSize={props.controlledFocusSize ?? focusSize}
+      onFocusSize={props.onControlledFocusSize ?? setFocusSize}
       {...props}
     />
   );

@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
+import { getApiActorGeneration } from "@/lib/api/read-cache";
 
 import type {
   PresenceCancelReason,
@@ -43,8 +45,21 @@ export function useReadingPresence({
   onNotice,
   createSource,
   newEpisodeId,
-}: UseReadingPresenceOptions): { optedIn: boolean; watching: boolean } {
-  const [optedIn, setOptedIn] = useState(false);
+}: UseReadingPresenceOptions): {
+  optedIn: boolean;
+  watching: boolean;
+  checking: boolean;
+} {
+  const actor = useApiActorGeneration();
+  const [settings, setSettings] = useState<{
+    service: ReadingPresenceService;
+    actor: number;
+    enabled: boolean;
+  } | null>(null);
+  const checking = Boolean(
+    service && (settings?.service !== service || settings.actor !== actor),
+  );
+  const optedIn = Boolean(service && !checking && settings?.enabled);
   const [watching, setWatching] = useState(false);
   const optedInRef = useRef(false);
   const phaseRef = useRef<SessionPhase>(sessionPhase);
@@ -119,26 +134,32 @@ export function useReadingPresence({
   // Parent's server-side setting, plus instant updates from the settings dialog.
   useEffect(() => {
     if (!service) return;
-    let active = true;
-    void service
-      .getSettings()
-      .then((settings) => {
-        if (!active) return;
-        optedInRef.current = settings.emailEnabled;
-        setOptedIn(settings.emailEnabled);
-      })
-      .catch(() => undefined);
-    const unsubscribe = subscribePresenceOptIn((enabled) => {
+    const request = new AbortController();
+    function apply(enabled: boolean) {
+      if (!service || actor !== getApiActorGeneration()) return;
       optedInRef.current = enabled;
-      setOptedIn(enabled);
+      setSettings({ service, actor, enabled });
       if (!enabled) feed(null);
+    }
+    void service.getSettings(request.signal).then(
+      (result) => {
+        if (!request.signal.aborted) apply(result.emailEnabled);
+      },
+      () => {
+        if (!request.signal.aborted) apply(false);
+      },
+    );
+    const unsubscribe = subscribePresenceOptIn((enabled) => {
+      // A choice just saved by the parent supersedes even an in-flight GET.
+      request.abort();
+      apply(enabled);
     });
     return () => {
-      active = false;
+      request.abort();
       unsubscribe();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [service]);
+  }, [service, actor]);
 
   // The session phase changes the meaning of every sample.
   useEffect(() => {
@@ -156,47 +177,67 @@ export function useReadingPresence({
     );
     monitorRef.current = monitor;
     const source = (createSource ?? (() => createCameraPresenceSource()))();
-    let active = true;
-
+    let version = 0;
+    let running = false;
+    optedInRef.current = true;
     function onVisibility() {
-      visibleRef.current = document.visibilityState !== "hidden";
-      feed(null);
+      if (document.visibilityState === "hidden") return onBackground();
+      if (running || actor !== getApiActorGeneration()) return;
+      visibleRef.current = true;
+      running = true;
+      const ticket = ++version;
+      const current = () =>
+        ticket === version && actor === getApiActorGeneration();
+      void source
+        .start((sample) => {
+          if (current() && document.visibilityState !== "hidden") feed(sample);
+        })
+        .then((result) => {
+          if (!current()) return;
+          cameraGrantedRef.current = result === "started";
+          if (result !== "started") setWatching(false);
+        })
+        .catch(() => {
+          if (!current()) return;
+          source.stop();
+          cameraGrantedRef.current = false;
+          feed(null);
+        });
     }
     function onBackground() {
+      ++version;
       visibleRef.current = false;
+      if (running) source.stop();
+      running = false;
+      cameraGrantedRef.current = false;
       feed(null);
     }
-    visibleRef.current = document.visibilityState !== "hidden";
     document.addEventListener("visibilitychange", onVisibility);
     document.addEventListener("viread:android-background", onBackground);
-
-    void source
-      .start((sample) => {
-        if (active) feed(sample);
-      })
-      .then((result) => {
-        if (!active) return;
-        cameraGrantedRef.current = result === "started";
-        if (result !== "started") setWatching(false);
-      });
+    document.addEventListener("freeze", onBackground);
+    window.addEventListener("pagehide", onBackground);
+    window.addEventListener("pageshow", onVisibility);
+    onVisibility();
 
     return () => {
-      active = false;
+      ++version;
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("viread:android-background", onBackground);
+      document.removeEventListener("freeze", onBackground);
+      window.removeEventListener("pagehide", onBackground);
+      window.removeEventListener("pageshow", onVisibility);
       // Dừng nguồn camera khi rời phiên hoặc tắt theo
       // dõi để lần đọc sau không nhận mẫu từ phiên cũ.
       source.stop();
       // Leaving the screen / switching off cancels anything still waiting.
       optedInRef.current = false;
       feed(null);
-      optedInRef.current = optedIn;
       monitorRef.current = null;
       cameraGrantedRef.current = false;
       setWatching(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [optedIn, service, sessionId]);
+  }, [optedIn, service, sessionId, actor]);
 
-  return { optedIn, watching };
+  return { optedIn, watching, checking };
 }

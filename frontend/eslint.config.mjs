@@ -15,5 +15,6 @@ export default defineConfig([
     "test-results/**",
     "next-env.d.ts",
     "public/wasm/**",
+    "public/reading-comfort/**",
   ]),
 ]);

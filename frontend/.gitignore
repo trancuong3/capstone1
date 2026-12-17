@@ -33,3 +33,6 @@ Desktop.ini
 # Keep example environment files
 !.env.example
 !**/.env.example
+
+# Prepared locally after checksum and distribution review. Never commit model binaries.
+/public/reading-comfort/

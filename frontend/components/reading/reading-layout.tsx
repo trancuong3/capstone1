@@ -2,7 +2,7 @@
 
 import { ArrowLeft, BookOpen, CircleHelp, Volume2 } from "lucide-react";
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
 
 import type { BookDetailDTO } from "@/types/book";
 import type { ReadingViewMode } from "@/lib/reading/reading-focus";
@@ -112,6 +112,10 @@ interface ReadingLayoutProps {
   lucBatAnnotations?: ReadonlyMap<string, LucBatWordAnnotation> | null;
   /** Optional compact page-range / navigation strip rendered inside the top band. */
   topBar?: ReactNode;
+  comfortControl?: ReactNode;
+  comfortOutlet?: RefObject<HTMLDivElement | null>;
+  focusSize?: number;
+  onFocusSize?: (size: number) => void;
   /** Single-row mobile (< 768px) top bar replacing desktop header + topBar. */
   mobileTopBar?: ReactNode;
   /** Non-blocking feedback banner docked cleanly above reading controls. */
@@ -187,6 +191,10 @@ export function ReadingLayout({
   lucBatAnnotations = null,
   previewSnapshot,
   topBar,
+  comfortControl,
+  comfortOutlet,
+  focusSize,
+  onFocusSize,
   mobileTopBar,
   feedbackBanner,
 }: ReadingLayoutProps) {
@@ -386,6 +394,7 @@ export function ReadingLayout({
               />
               <span>{t("layout.tutorLabel")}</span>
             </button>
+            {comfortControl}
           </header>
 
           {topBar ? (
@@ -396,6 +405,7 @@ export function ReadingLayout({
         </>
       )}
 
+      <div className="shrink-0 empty:hidden" ref={comfortOutlet} />
       <section
         aria-label={t("layout.bookPageAria")}
         className="flex min-h-0 min-w-0 flex-1 flex-col"
@@ -407,6 +417,8 @@ export function ReadingLayout({
           initialReadingMode={resolvedInitialReadingMode}
           omitHeaderOnMobile={isMobile}
           readingMode={activeReadingMode}
+          controlledFocusSize={focusSize}
+          onControlledFocusSize={onFocusSize}
           focusFollowing={isMicRecording || isPlayingSample || retryMode}
           focusSettings={
             focused && (voiceSettings || (onChoosePage && !isMobile)) ? (

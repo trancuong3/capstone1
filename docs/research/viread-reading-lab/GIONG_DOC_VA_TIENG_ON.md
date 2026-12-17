@@ -6,6 +6,8 @@
 
 **Hướng đáng thử trước khi tải thêm mô hình.** Một tiếng ở chỗ nối có thể được máy nghe hai lần. Trong [phép thử thay độ dài âm dùng chung ở ranh giới](RANH_GIOI_GIONG_DOC.md), giữ lại 160 ms thay cho 320 ms khi buộc cắt đoạn giảm tổng lỗi từ 1.104 xuống 890 trên 8.394 lượt tiếng. Mốc chốt đầu tiên theo tín hiệu giữ nguyên ở cả 360 bản. Đổi lại, phép thử trên 189 đoạn phỏng vấn ViMD cho thấy máy bỏ nhiều tiếng hơn và giữ được ít cụm lặp hai tiếng hơn. Duy trì 320 ms khi học, tiếp tục nghiên cứu cách ghép những đoạn có thông tin mốc thời gian.
 
+**Lựa chọn riêng cho tiếng ù điện.** Trong buổi đọc có chấm, mở **Đọc dễ hơn** để thử [bộ lọc 50/60 Hz tại máy](LOC_TIENG_U.md). Mặc định tắt. Chỉ lọc bản sao đoạn chốt khi nhận giọng tại máy, không đụng đến bản chép tạm. Gia đình có thể tắt ngay nếu máy nghe kém hơn. Không dùng chế độ này để khử tiếng bạn cùng lớp.
+
 ## Thử ngay trên máy
 
 Ở [phòng thử](http://localhost:3000/reading-lab), chọn **Máy nghe gì?**. Chọn một trong ba giọng giáo viên tổng hợp. Đổi tần số tiếng ù, thêm âm bội hoặc tiếng xì. Nghe mẫu gốc, thử lọc rồi nghe lại phần âm gốc pha vào. Chọn **So sánh bản chép** để kiểm tra chữ và dấu. Ở hai biểu đồ dò giọng, vùng vàng tương ứng 0,8 giây đầu chỉ có tiếng nền tổng hợp. Mốc 90 ms là quy tắc đếm tín hiệu trong bản thu, không phải thời gian tải của máy.
