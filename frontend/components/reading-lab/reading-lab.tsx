@@ -8,8 +8,10 @@ import {
   BookOpen,
   ChartNoAxesColumn,
   ScanFace,
+  ScanLine,
   ShieldCheck,
 } from "lucide-react";
+import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils/cn";
 import { ReadingStory } from "./reading-story";
 
@@ -34,6 +36,15 @@ const ListeningLab = dynamic(
     ),
   },
 );
+const PaperLab = dynamic(() => import("./paper-lab").then((m) => m.PaperLab), {
+  ssr: false,
+  loading: () => (
+    <p role="status" className="p-6">
+      Đang mở thước đọc…
+    </p>
+  ),
+});
+
 const Results = dynamic(() =>
   import("./lab-results").then((m) => m.LabResults),
 );
@@ -42,10 +53,12 @@ const panels = [
   { id: "story", name: "Cùng đọc", icon: BookOpen },
   { id: "sound", name: "Máy nghe gì?", icon: AudioLines },
   { id: "comfort", name: "Tư thế đọc", icon: ScanFace },
+  { id: "paper", name: "Sách giấy", icon: ScanLine },
   { id: "results", name: "Kết quả thử", icon: ChartNoAxesColumn },
 ] as const;
 
 export function ReadingLab() {
+  const ready = useHydrated();
   const [panel, setPanel] = useState<(typeof panels)[number]["id"]>("story");
   // Keep the place, but unmount the player when leaving the story. No storage
   // or audio may follow a reader into the camera or listening experiments.
@@ -75,16 +88,19 @@ export function ReadingLab() {
       <div className="mx-auto max-w-[1120px] px-3 pb-14 pt-4 sm:px-8 sm:pt-7 [@media(max-height:720px)]:pt-3">
         <nav
           aria-label="Các phần thử nghiệm"
-          className="mb-4 grid grid-cols-2 gap-1 rounded-[20px] border border-[#d7e3d8] bg-[#fffef9] p-1.5 sm:mb-6 sm:grid-cols-4 [@media(max-height:720px)]:mb-3"
+          aria-busy={!ready}
+          className="mb-4 grid grid-cols-2 gap-1 rounded-[20px] border border-[#d7e3d8] bg-[#fffef9] p-1.5 sm:mb-6 sm:grid-cols-5 [@media(max-height:720px)]:mb-3"
         >
           {panels.map(({ id, name, icon: Icon }) => (
             <button
               type="button"
               key={id}
+              disabled={!ready}
               aria-pressed={panel === id}
               onClick={() => setPanel(id)}
               className={cn(
-                "inline-flex min-h-12 items-center justify-center gap-1.5 rounded-[14px] px-1.5 py-2 text-[14px] font-extrabold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:gap-2 sm:text-base",
+                "inline-flex min-h-12 items-center justify-center gap-1.5 rounded-[14px] disabled:cursor-wait disabled:opacity-60 px-1.5 py-2 text-[14px] font-extrabold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:gap-2 sm:text-base",
+                id === "results" && "max-sm:col-span-2",
                 panel === id
                   ? "bg-[#096e60] text-white shadow-sm"
                   : "text-[#44645f] hover:bg-sky",
@@ -101,6 +117,8 @@ export function ReadingLab() {
           <ListeningLab />
         ) : panel === "comfort" ? (
           <ComfortLab />
+        ) : panel === "paper" ? (
+          <PaperLab />
         ) : (
           <Results />
         )}

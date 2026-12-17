@@ -1,0 +1,1254 @@
+{
+  "environment": "Chromium on Windows with simulated API, no real accounts, no device sensors. See THUOC_DOC_SACH_GIAY.md.",
+  "units": "ms",
+  "photo": [
+    {
+      "project": "desktop",
+      "rate": 1,
+      "pickerMs": 0,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 55,
+          "visible": 493
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 303
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 309
+        },
+        {
+          "cold": true,
+          "feedback": 20,
+          "visible": 342
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 396
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 348
+        },
+        {
+          "cold": true,
+          "feedback": 21,
+          "visible": 361
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 326
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 336
+        },
+        {
+          "cold": true,
+          "feedback": 22,
+          "visible": 321
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 330
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 300
+        },
+        {
+          "cold": true,
+          "feedback": 21,
+          "visible": 343
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 351
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 311
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 21,
+          "visible": 343
+        },
+        "later": {
+          "feedback": 12.0,
+          "visible": 328.0
+        }
+      },
+      "drawing": "upright-full-page"
+    },
+    {
+      "project": "mobile",
+      "rate": 1,
+      "pickerMs": 0,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 23,
+          "visible": 342
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 297
+        },
+        {
+          "cold": false,
+          "feedback": 10,
+          "visible": 299
+        },
+        {
+          "cold": true,
+          "feedback": 21,
+          "visible": 358
+        },
+        {
+          "cold": false,
+          "feedback": 15,
+          "visible": 333
+        },
+        {
+          "cold": false,
+          "feedback": 11,
+          "visible": 302
+        },
+        {
+          "cold": true,
+          "feedback": 22,
+          "visible": 343
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 305
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 302
+        },
+        {
+          "cold": true,
+          "feedback": 22,
+          "visible": 380
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 321
+        },
+        {
+          "cold": false,
+          "feedback": 11,
+          "visible": 316
+        },
+        {
+          "cold": true,
+          "feedback": 23,
+          "visible": 340
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 298
+        },
+        {
+          "cold": false,
+          "feedback": 10,
+          "visible": 290
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 22,
+          "visible": 343
+        },
+        "later": {
+          "feedback": 12.0,
+          "visible": 302.0
+        }
+      },
+      "drawing": "upright-full-page"
+    },
+    {
+      "project": "desktop",
+      "rate": 1,
+      "pickerMs": 550,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 34,
+          "visible": 404
+        },
+        {
+          "cold": false,
+          "feedback": 15,
+          "visible": 307
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 296
+        },
+        {
+          "cold": true,
+          "feedback": 22,
+          "visible": 304
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 293
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 287
+        },
+        {
+          "cold": true,
+          "feedback": 21,
+          "visible": 306
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 296
+        },
+        {
+          "cold": false,
+          "feedback": 17,
+          "visible": 317
+        },
+        {
+          "cold": true,
+          "feedback": 27,
+          "visible": 364
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 306
+        },
+        {
+          "cold": false,
+          "feedback": 11,
+          "visible": 288
+        },
+        {
+          "cold": true,
+          "feedback": 21,
+          "visible": 298
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 287
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 292
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 22,
+          "visible": 306
+        },
+        "later": {
+          "feedback": 13.0,
+          "visible": 294.5
+        }
+      },
+      "drawing": "upright-full-page"
+    },
+    {
+      "project": "mobile",
+      "rate": 1,
+      "pickerMs": 550,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 23,
+          "visible": 307
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 288
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 276
+        },
+        {
+          "cold": true,
+          "feedback": 23,
+          "visible": 311
+        },
+        {
+          "cold": false,
+          "feedback": 19,
+          "visible": 320
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 314
+        },
+        {
+          "cold": true,
+          "feedback": 22,
+          "visible": 299
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 283
+        },
+        {
+          "cold": false,
+          "feedback": 17,
+          "visible": 283
+        },
+        {
+          "cold": true,
+          "feedback": 21,
+          "visible": 305
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 279
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 276
+        },
+        {
+          "cold": true,
+          "feedback": 23,
+          "visible": 299
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 280
+        },
+        {
+          "cold": false,
+          "feedback": 11,
+          "visible": 275
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 23,
+          "visible": 305
+        },
+        "later": {
+          "feedback": 12.5,
+          "visible": 281.5
+        }
+      },
+      "drawing": "upright-full-page"
+    },
+    {
+      "project": "desktop",
+      "rate": 4,
+      "pickerMs": 550,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 188,
+          "visible": 1229
+        },
+        {
+          "cold": false,
+          "feedback": 99,
+          "visible": 1098
+        },
+        {
+          "cold": false,
+          "feedback": 106,
+          "visible": 1156
+        },
+        {
+          "cold": true,
+          "feedback": 165,
+          "visible": 1166
+        },
+        {
+          "cold": false,
+          "feedback": 101,
+          "visible": 1044
+        },
+        {
+          "cold": false,
+          "feedback": 93,
+          "visible": 1053
+        },
+        {
+          "cold": true,
+          "feedback": 175,
+          "visible": 1191
+        },
+        {
+          "cold": false,
+          "feedback": 114,
+          "visible": 1093
+        },
+        {
+          "cold": false,
+          "feedback": 88,
+          "visible": 1052
+        },
+        {
+          "cold": true,
+          "feedback": 181,
+          "visible": 1211
+        },
+        {
+          "cold": false,
+          "feedback": 92,
+          "visible": 1047
+        },
+        {
+          "cold": false,
+          "feedback": 91,
+          "visible": 1141
+        },
+        {
+          "cold": true,
+          "feedback": 166,
+          "visible": 1168
+        },
+        {
+          "cold": false,
+          "feedback": 95,
+          "visible": 1057
+        },
+        {
+          "cold": false,
+          "feedback": 86,
+          "visible": 1085
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 175,
+          "visible": 1191
+        },
+        "later": {
+          "feedback": 94.0,
+          "visible": 1071.0
+        }
+      },
+      "drawing": "upright-full-page"
+    },
+    {
+      "project": "mobile",
+      "rate": 4,
+      "pickerMs": 550,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 164,
+          "visible": 1174
+        },
+        {
+          "cold": false,
+          "feedback": 90,
+          "visible": 1114
+        },
+        {
+          "cold": false,
+          "feedback": 85,
+          "visible": 1029
+        },
+        {
+          "cold": true,
+          "feedback": 167,
+          "visible": 1171
+        },
+        {
+          "cold": false,
+          "feedback": 93,
+          "visible": 1051
+        },
+        {
+          "cold": false,
+          "feedback": 95,
+          "visible": 1043
+        },
+        {
+          "cold": true,
+          "feedback": 158,
+          "visible": 1261
+        },
+        {
+          "cold": false,
+          "feedback": 118,
+          "visible": 1094
+        },
+        {
+          "cold": false,
+          "feedback": 102,
+          "visible": 1050
+        },
+        {
+          "cold": true,
+          "feedback": 220,
+          "visible": 1325
+        },
+        {
+          "cold": false,
+          "feedback": 90,
+          "visible": 1015
+        },
+        {
+          "cold": false,
+          "feedback": 96,
+          "visible": 1056
+        },
+        {
+          "cold": true,
+          "feedback": 162,
+          "visible": 1143
+        },
+        {
+          "cold": false,
+          "feedback": 92,
+          "visible": 1039
+        },
+        {
+          "cold": false,
+          "feedback": 86,
+          "visible": 993
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 164,
+          "visible": 1174
+        },
+        "later": {
+          "feedback": 92.5,
+          "visible": 1046.5
+        }
+      },
+      "drawing": "upright-full-page"
+    },
+    {
+      "project": "desktop",
+      "rate": 1,
+      "pickerMs": 0,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 23,
+          "visible": 343
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 278
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 277
+        },
+        {
+          "cold": true,
+          "feedback": 21,
+          "visible": 306
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 266
+        },
+        {
+          "cold": false,
+          "feedback": 11,
+          "visible": 306
+        },
+        {
+          "cold": true,
+          "feedback": 20,
+          "visible": 284
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 336
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 290
+        },
+        {
+          "cold": true,
+          "feedback": 20,
+          "visible": 309
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 281
+        },
+        {
+          "cold": false,
+          "feedback": 11,
+          "visible": 313
+        },
+        {
+          "cold": true,
+          "feedback": 24,
+          "visible": 330
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 355
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 284
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 21,
+          "visible": 309
+        },
+        "later": {
+          "feedback": 12.0,
+          "visible": 287.0
+        }
+      },
+      "drawing": "visible-strips"
+    },
+    {
+      "project": "mobile",
+      "rate": 1,
+      "pickerMs": 0,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 22,
+          "visible": 295
+        },
+        {
+          "cold": false,
+          "feedback": 11,
+          "visible": 257
+        },
+        {
+          "cold": false,
+          "feedback": 10,
+          "visible": 257
+        },
+        {
+          "cold": true,
+          "feedback": 24,
+          "visible": 404
+        },
+        {
+          "cold": false,
+          "feedback": 19,
+          "visible": 409
+        },
+        {
+          "cold": false,
+          "feedback": 16,
+          "visible": 323
+        },
+        {
+          "cold": true,
+          "feedback": 26,
+          "visible": 305
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 273
+        },
+        {
+          "cold": false,
+          "feedback": 10,
+          "visible": 268
+        },
+        {
+          "cold": true,
+          "feedback": 26,
+          "visible": 391
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 313
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 267
+        },
+        {
+          "cold": true,
+          "feedback": 21,
+          "visible": 291
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 273
+        },
+        {
+          "cold": false,
+          "feedback": 11,
+          "visible": 270
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 24,
+          "visible": 305
+        },
+        "later": {
+          "feedback": 12.5,
+          "visible": 271.5
+        }
+      },
+      "drawing": "visible-strips"
+    },
+    {
+      "project": "desktop",
+      "rate": 1,
+      "pickerMs": 550,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 24,
+          "visible": 290
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 283
+        },
+        {
+          "cold": false,
+          "feedback": 16,
+          "visible": 329
+        },
+        {
+          "cold": true,
+          "feedback": 76,
+          "visible": 555
+        },
+        {
+          "cold": false,
+          "feedback": 41,
+          "visible": 487
+        },
+        {
+          "cold": false,
+          "feedback": 24,
+          "visible": 464
+        },
+        {
+          "cold": true,
+          "feedback": 23,
+          "visible": 278
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 271
+        },
+        {
+          "cold": false,
+          "feedback": 16,
+          "visible": 337
+        },
+        {
+          "cold": true,
+          "feedback": 31,
+          "visible": 299
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 256
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 253
+        },
+        {
+          "cold": true,
+          "feedback": 22,
+          "visible": 291
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 250
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 252
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 24,
+          "visible": 291
+        },
+        "later": {
+          "feedback": 13.0,
+          "visible": 277.0
+        }
+      },
+      "drawing": "visible-strips"
+    },
+    {
+      "project": "mobile",
+      "rate": 1,
+      "pickerMs": 550,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 25,
+          "visible": 380
+        },
+        {
+          "cold": false,
+          "feedback": 18,
+          "visible": 331
+        },
+        {
+          "cold": false,
+          "feedback": 17,
+          "visible": 357
+        },
+        {
+          "cold": true,
+          "feedback": 21,
+          "visible": 258
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 252
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 299
+        },
+        {
+          "cold": true,
+          "feedback": 23,
+          "visible": 291
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 246
+        },
+        {
+          "cold": false,
+          "feedback": 13,
+          "visible": 277
+        },
+        {
+          "cold": true,
+          "feedback": 22,
+          "visible": 257
+        },
+        {
+          "cold": false,
+          "feedback": 14,
+          "visible": 237
+        },
+        {
+          "cold": false,
+          "feedback": 11,
+          "visible": 233
+        },
+        {
+          "cold": true,
+          "feedback": 35,
+          "visible": 292
+        },
+        {
+          "cold": false,
+          "feedback": 12,
+          "visible": 246
+        },
+        {
+          "cold": false,
+          "feedback": 14,
+          "visible": 252
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 23,
+          "visible": 291
+        },
+        "later": {
+          "feedback": 13.0,
+          "visible": 252.0
+        }
+      },
+      "drawing": "visible-strips"
+    },
+    {
+      "project": "desktop",
+      "rate": 4,
+      "pickerMs": 550,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 175,
+          "visible": 1020
+        },
+        {
+          "cold": false,
+          "feedback": 97,
+          "visible": 871
+        },
+        {
+          "cold": false,
+          "feedback": 88,
+          "visible": 894
+        },
+        {
+          "cold": true,
+          "feedback": 160,
+          "visible": 1038
+        },
+        {
+          "cold": false,
+          "feedback": 101,
+          "visible": 895
+        },
+        {
+          "cold": false,
+          "feedback": 98,
+          "visible": 861
+        },
+        {
+          "cold": true,
+          "feedback": 155,
+          "visible": 984
+        },
+        {
+          "cold": false,
+          "feedback": 88,
+          "visible": 835
+        },
+        {
+          "cold": false,
+          "feedback": 118,
+          "visible": 1011
+        },
+        {
+          "cold": true,
+          "feedback": 165,
+          "visible": 971
+        },
+        {
+          "cold": false,
+          "feedback": 98,
+          "visible": 888
+        },
+        {
+          "cold": false,
+          "feedback": 86,
+          "visible": 867
+        },
+        {
+          "cold": true,
+          "feedback": 161,
+          "visible": 994
+        },
+        {
+          "cold": false,
+          "feedback": 97,
+          "visible": 847
+        },
+        {
+          "cold": false,
+          "feedback": 88,
+          "visible": 845
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 161,
+          "visible": 994
+        },
+        "later": {
+          "feedback": 97.0,
+          "visible": 869.0
+        }
+      },
+      "drawing": "visible-strips"
+    },
+    {
+      "project": "mobile",
+      "rate": 4,
+      "pickerMs": 550,
+      "bytes": 316645,
+      "width": 2520,
+      "height": 2700,
+      "timings": [
+        {
+          "cold": true,
+          "feedback": 175,
+          "visible": 1016
+        },
+        {
+          "cold": false,
+          "feedback": 100,
+          "visible": 870
+        },
+        {
+          "cold": false,
+          "feedback": 86,
+          "visible": 856
+        },
+        {
+          "cold": true,
+          "feedback": 165,
+          "visible": 948
+        },
+        {
+          "cold": false,
+          "feedback": 118,
+          "visible": 1140
+        },
+        {
+          "cold": false,
+          "feedback": 102,
+          "visible": 907
+        },
+        {
+          "cold": true,
+          "feedback": 157,
+          "visible": 955
+        },
+        {
+          "cold": false,
+          "feedback": 89,
+          "visible": 847
+        },
+        {
+          "cold": false,
+          "feedback": 86,
+          "visible": 820
+        },
+        {
+          "cold": true,
+          "feedback": 166,
+          "visible": 972
+        },
+        {
+          "cold": false,
+          "feedback": 94,
+          "visible": 849
+        },
+        {
+          "cold": false,
+          "feedback": 82,
+          "visible": 817
+        },
+        {
+          "cold": true,
+          "feedback": 169,
+          "visible": 959
+        },
+        {
+          "cold": false,
+          "feedback": 91,
+          "visible": 846
+        },
+        {
+          "cold": false,
+          "feedback": 90,
+          "visible": 839
+        }
+      ],
+      "medians": {
+        "first": {
+          "feedback": 166,
+          "visible": 959
+        },
+        "later": {
+          "feedback": 90.5,
+          "visible": 848.0
+        }
+      },
+      "drawing": "visible-strips"
+    }
+  ],
+  "short_page": [
+    {
+      "project": "desktop",
+      "delayMs": 450,
+      "readingMs": 750,
+      "requests": [
+        8,
+        8
+      ],
+      "results": [
+        {
+          "ahead": false,
+          "ms": 489
+        },
+        {
+          "ahead": true,
+          "ms": 20
+        },
+        {
+          "ahead": true,
+          "ms": 18
+        },
+        {
+          "ahead": false,
+          "ms": 485
+        },
+        {
+          "ahead": false,
+          "ms": 481
+        },
+        {
+          "ahead": true,
+          "ms": 17
+        },
+        {
+          "ahead": true,
+          "ms": 16
+        },
+        {
+          "ahead": false,
+          "ms": 479
+        }
+      ],
+      "medians": {
+        "on_demand": 483.0,
+        "prepared": 17.5
+      }
+    },
+    {
+      "project": "mobile",
+      "delayMs": 450,
+      "readingMs": 750,
+      "requests": [
+        8,
+        8
+      ],
+      "results": [
+        {
+          "ahead": false,
+          "ms": 490
+        },
+        {
+          "ahead": true,
+          "ms": 19
+        },
+        {
+          "ahead": true,
+          "ms": 18
+        },
+        {
+          "ahead": false,
+          "ms": 483
+        },
+        {
+          "ahead": false,
+          "ms": 485
+        },
+        {
+          "ahead": true,
+          "ms": 16
+        },
+        {
+          "ahead": true,
+          "ms": 17
+        },
+        {
+          "ahead": false,
+          "ms": 480
+        }
+      ],
+      "medians": {
+        "on_demand": 484.0,
+        "prepared": 17.5
+      }
+    }
+  ]
+}

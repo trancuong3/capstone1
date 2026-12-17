@@ -448,13 +448,13 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     // /book-scanner
     await page.goto("/book-scanner");
     await expect(
-      page.getByRole("heading", { name: "Đưa trang sách vào khung camera" }),
+      page.getByRole("heading", { name: "Đọc sách giấy" }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Bật camera để quét" }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Chọn ảnh trang sách (OCR)" }),
+      page.getByRole("button", { name: "Chọn ảnh trang sách", exact: true }),
     ).toBeVisible();
 
     // /studio/tasks
