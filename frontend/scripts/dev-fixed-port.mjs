@@ -15,6 +15,23 @@ const hasExplicitPort = forwardedArgs.some(
 );
 if (!hasExplicitPort) forwardedArgs.push("--port", "3000");
 
+// A fresh checkout has no ignored vision binaries. Prepare both local views
+// alongside the dev server, without delaying the book or opening a sensor.
+const vision = spawn(
+  process.execPath,
+  ["scripts/prepare-reading-lab-vision.mjs", "--reader", "--also-lab"],
+  { cwd: frontendDirectory, stdio: "inherit", windowsHide: true },
+);
+vision.once("error", () => {
+  console.warn("Chưa chuẩn bị được camera. ViRead vẫn mở được bài đọc.");
+});
+vision.once("exit", (code) => {
+  if (code)
+    console.warn(
+      "Camera chưa sẵn sàng. Có thể thử lại bằng npm run comfort:prepare.",
+    );
+});
+
 const child = spawn(process.execPath, [nextCli, "dev", ...forwardedArgs], {
   cwd: frontendDirectory,
   stdio: "inherit",
@@ -38,5 +55,6 @@ child.once("error", (error) => {
   process.exitCode = 1;
 });
 child.once("exit", (code, signal) => {
+  if (vision.exitCode === null && !vision.killed) vision.kill();
   process.exitCode = signal === "SIGINT" ? 130 : signal ? 1 : (code ?? 1);
 });

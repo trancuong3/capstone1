@@ -55,7 +55,7 @@ import { useParentPrivateBookService } from "@/hooks/use-parent-private-book-ser
 import { clearPrivateMediaMemoryCache } from "@/lib/api/api-client";
 import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
 import { isServiceError } from "@/lib/api/service-error";
-import { preprocessScanImage } from "@/lib/reading/scan-image-preprocess";
+import { prepareScanForUpload } from "@/lib/reading/scan-image-upload";
 import { CHILD_GRADES } from "@/types/child";
 import type { BookPresentationAssetDTO } from "@/types/book-assets";
 import type { GlobalTaskStatus } from "@/types/global-tasks";
@@ -913,7 +913,7 @@ function ParentPrivateBookManagerContent({
 
     setUploading(true);
     try {
-      const prepared = await preprocessScanImage(selectedFile);
+      const prepared = await prepareScanForUpload(selectedFile);
       const response = await service.submitPages(bookId, {
         file: prepared.file,
         idempotency_key: uploadIdempotencyKey,
@@ -1443,7 +1443,7 @@ function ParentPrivateBookManagerContent({
     setActionError(null);
     setActionNotice(null);
     try {
-      const prepared = await preprocessScanImage(file);
+      const prepared = await prepareScanForUpload(file);
       await service.replaceSubmissionFile(
         bookId,
         sub.id,

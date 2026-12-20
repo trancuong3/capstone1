@@ -867,8 +867,22 @@ html {
 }
 
 /* Reading controls reflow below 320 CSS pixels when the page is magnified. */
-html:has([data-reading-controls]) {
+html:has([data-reading-controls]),
+html:has([data-reading-lab]) {
   min-width: 0;
+}
+
+/* Reserve three lines in the four-phrase demo so its controls stay within
+   reach as the sentence changes. Let longer text and zoom grow naturally. */
+@media (width < 40rem) {
+  [data-lab-phrase] [data-reading-panel] {
+    padding-block: 0;
+  }
+  [data-lab-phrase] .viread-learning-content {
+    padding-top: 0.25rem;
+    line-height: 1.65;
+    min-height: calc(3lh + 1.75rem);
+  }
 }
 
 body {

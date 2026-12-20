@@ -66,6 +66,7 @@ function setup(count = 1, overrides: Partial<AdminAiWorkflowDTO> = {}) {
       image_safety_status: "UNASSESSED_NO_VISION_MODEL",
       source_image_sha256: imageSha,
       all_chunks_completed: true,
+      page_review_complete: true,
       safety_metadata: {
         chunks_completed: 1,
         chunks_total: 1,

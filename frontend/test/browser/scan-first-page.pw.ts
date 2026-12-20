@@ -1,5 +1,18 @@
 import { expect, test, type Page } from "@playwright/test";
 import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
+import { scanWords } from "../fixtures/scan-words";
+
+const matchedText = "Bé đọc sách.";
+const matchedPage = {
+  page_id: ids.page,
+  page_revision_id: ids.revision,
+  page_number: 1,
+  width: 600,
+  height: 800,
+  confidence: 0.98,
+  text: matchedText,
+  words: scanWords(matchedText),
+};
 
 interface ScannerProbe {
   stream?: MediaStream;
@@ -9,7 +22,11 @@ interface ScannerProbe {
   paint: "text" | "blank";
 }
 
-async function prepare(page: Page, paint: ScannerProbe["paint"]) {
+async function prepare(
+  page: Page,
+  paint: ScannerProbe["paint"],
+  match = false,
+) {
   const api = await installApiFixture(page);
   api.previewStatus = 200;
   await page.addInitScript(
@@ -92,14 +109,25 @@ async function prepare(page: Page, paint: ScannerProbe["paint"]) {
     }
     await route.fulfill({
       headers,
-      json: {
-        framing_valid: true,
-        matched: false,
-        status_code: "LOW_CONFIDENCE",
-        message: "Giữ yên trang sách nhé.",
-        confidence: 0.4,
-        matched_page: null,
-      },
+      json: match
+        ? {
+            framing_valid: true,
+            matched: true,
+            status_code: "MATCHED",
+            review_status: "VERIFIED_LIBRARY_PAGE",
+            book_id: ids.book,
+            confidence: matchedPage.confidence,
+            matched_page: matchedPage,
+            message: "Đã tìm thấy trang 1.",
+          }
+        : {
+            framing_valid: true,
+            matched: false,
+            status_code: "LOW_CONFIDENCE",
+            message: "Giữ yên trang sách nhé.",
+            confidence: 0.4,
+            matched_page: null,
+          },
     });
   });
   await page.goto(`/book-scanner?childId=${ids.child}`);
@@ -132,6 +160,71 @@ function cameraState(page: Page) {
     };
   });
 }
+
+test("one camera tap releases the stream and opens only the newly verified page", async ({
+  page,
+}, info) => {
+  if (info.project.name === "mobile")
+    await page.setViewportSize({ width: 320, height: 640 });
+  const scan = await prepare(page, "text", true);
+  const lookups: URL[] = [];
+  const ended = { opens: 1, audioRequests: 0, state: "ended" };
+  try {
+    await page.route(
+      `**/reading/books/${ids.book}/offline-pack?*`,
+      async (route) => {
+        const headers = {
+          "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+          "access-control-allow-headers": "authorization,content-type,accept",
+          "access-control-allow-methods": "GET,OPTIONS",
+        };
+        if (route.request().method() === "OPTIONS")
+          return route.fulfill({ status: 204, headers });
+        expect(route.request().method()).toBe("GET");
+        lookups.push(new URL(route.request().url()));
+        expect(await cameraState(page)).toEqual(ended);
+        return route.fulfill({
+          headers,
+          json: {
+            pack_version: 2,
+            generated_at: "2026-12-20",
+            book: {
+              book_id: ids.book,
+              title: "Trang sách của bé",
+              min_grade: 1,
+              max_grade: 3,
+              visibility_scope: "CATALOG",
+              page_count: 1,
+            },
+            pages: [matchedPage],
+          },
+        });
+      },
+    );
+    await expect.poll(() => scan.times.length).toBe(1);
+    expect(lookups).toHaveLength(0);
+  } finally {
+    scan.release();
+  }
+  const reader = page.getByTestId("quiet-reading");
+  await expect(
+    reader.getByRole("button", { name: "đọc", exact: true }),
+  ).toBeVisible();
+  expect(lookups).toHaveLength(1);
+  expect(Object.fromEntries(lookups[0].searchParams)).toEqual({
+    text_only: "true",
+    page_id: ids.page,
+    page_revision_id: ids.revision,
+  });
+  await expect(page).toHaveURL(/\/book-scanner/);
+  await page.keyboard.press("Escape");
+  await expect(reader).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Bật camera để quét" }),
+  ).toBeVisible();
+  expect(scan.times).toHaveLength(1);
+  expect(await cameraState(page)).toEqual(ended);
+});
 
 test("stable book text starts the first scan early, then respects backpressure and the normal cooldown", async ({
   page,

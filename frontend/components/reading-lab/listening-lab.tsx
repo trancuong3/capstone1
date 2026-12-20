@@ -11,6 +11,11 @@ import {
   Waves,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import {
+  classifyRetryTranscript,
+  needsSpokenContext,
+  shortWordContext,
+} from "@/lib/reading/retry-word-recognition";
 import { ActivityPlayground } from "./activity-playground";
 
 const examples = [
@@ -33,13 +38,13 @@ const examples = [
     why: "Một đoạn âm thanh bị che lấp không cho biết bé có bỏ tiếng đó hay không. Có thể nghe lại sau, không bắt bé lặp cả câu.",
   },
   {
-    title: "Hỏi hay ngã?",
+    title: "Dấu hoặc âm gần nhau",
     icon: Ear,
     ocr: "nghỉ",
     heard: "nghĩ",
     outcome: "Cần nghe trong câu",
-    child: "Mình cùng nghe lại câu Mây nghỉ chân nhé.",
-    why: "“Nghỉ” và “nghĩ” khác nghĩa. Máy có thể nhầm thanh. Giữ nguyên chữ và gợi ý người lớn nghe lại trong ngữ cảnh, không tự đoán quê quán.",
+    child: "Con thử đọc cả cụm “Mây nghỉ chân” nhé.",
+    why: "Máy có thể nhầm dấu hoặc âm đầu. Bé luyện một cụm ngắn rồi đi tiếp. ViRead không tính lượt có gợi ý này là tự sửa đúng hay thêm một lỗi.",
   },
   {
     title: "Nghe rõ",
@@ -52,9 +57,119 @@ const examples = [
   },
 ] as const;
 
+const excerpts = [
+  ["Mây nghỉ chân.", "nghỉ", "nghĩ"],
+  ["Làn sương mỏng.", "sương", "xương"],
+  ["Chú trâu nhỏ.", "trâu", "châu"],
+  ["Trời nắng đẹp.", "nắng", "lắng"],
+] as const;
+
+function CompareTakes({
+  story,
+  onStory,
+}: {
+  story: number;
+  onStory: (index: number) => void;
+}) {
+  const [choice, setChoice] = useState<number | null>(null);
+  const [context, word, heard] = excerpts[story];
+  const phrase = shortWordContext(word, context);
+  if (!phrase || !needsSpokenContext(word, heard, context)) return null;
+  const takes = [
+    context,
+    context.replace(word, "…"),
+    context.replace(word, heard),
+  ];
+  const result =
+    choice === null
+      ? null
+      : classifyRetryTranscript(word, takes[choice], {
+          contextPhrase: context,
+          promptedPhrase: phrase,
+        });
+
+  return (
+    <div className="mt-4 border-t border-border pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-lg font-black text-primary-hover">
+          Thử một lượt đọc lại
+        </h3>
+        <select
+          className="min-h-11 max-w-full rounded-xl border border-border bg-white px-3 font-bold"
+          aria-label="Câu thử đọc lại"
+          value={story}
+          onChange={(event) => {
+            onStory(Number(event.target.value));
+            setChoice(null);
+          }}
+        >
+          {excerpts.map(([line], i) => (
+            <option key={line} value={i}>
+              {line}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p className="mt-2 leading-relaxed">
+        Sách in <b>“{word}”</b>. Lần đầu máy nghe <b>“{heard}”</b>. ViRead chưa
+        tính lỗi.
+      </p>
+      <fieldset className="mt-3 min-w-0">
+        <legend className="text-sm font-bold text-muted">
+          Khi đọc cả cụm, máy nghe được gì?
+        </legend>
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          {takes.map((take, i) => (
+            <button
+              type="button"
+              key={take}
+              aria-pressed={choice === i}
+              className={cn(
+                "min-h-12 rounded-2xl border px-3 py-2 font-extrabold",
+                choice === i
+                  ? "border-primary bg-primary text-white"
+                  : "border-border bg-white text-primary-hover hover:bg-sky",
+              )}
+              onClick={() => setChoice(i)}
+            >
+              {take}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <p
+        role="status"
+        className="mt-3 rounded-2xl bg-[#f5f6f0] p-3 font-semibold leading-relaxed"
+      >
+        {result === null
+          ? "Chọn một bản chép để thử quy tắc đang dùng trong buổi đọc."
+          : result === "CORRECT"
+            ? "Bản chép trùng với sách. Bé đã luyện theo cụm và có thể đi tiếp. Máy chưa biết bé có tự sửa được khi đọc riêng hay không."
+            : result === "INCORRECT"
+              ? "Máy vẫn nghe khác dấu hoặc âm. Bé đi tiếp, không bị tính thêm lỗi."
+              : "Thiếu tiếng cần đọc. Chưa chấm và không tự điền theo sách. Bé vẫn được đi tiếp."}
+      </p>
+      <p className="mt-2 text-sm leading-relaxed text-muted">
+        Bản chép giả lập, giả sử âm thanh đủ rõ. Thí nghiệm chỉ kiểm tra cách xử
+        lý chữ, chưa đo độ chính xác với giọng trẻ.
+      </p>
+    </div>
+  );
+}
+
 export function ListeningLab() {
   const [index, setIndex] = useState(0);
-  const item = examples[index];
+  const [story, setStory] = useState(0);
+  const [line, word, heard] = excerpts[index === 2 ? story : 0];
+  const item =
+    index === 2
+      ? {
+          ...examples[2],
+          ocr: word,
+          heard,
+          child: `Con thử đọc cả cụm “${line.slice(0, -1)}” nhé.`,
+        }
+      : examples[index];
   return (
     <section aria-labelledby="listen-heading" className="space-y-5">
       <div className="rounded-[26px] border border-[#d4e2d6] bg-white p-5 sm:p-8">
@@ -77,9 +192,8 @@ export function ListeningLab() {
           Nếu máy nghe khác chữ trong sách?
         </h2>
         <p className="mt-2 max-w-3xl leading-relaxed text-muted">
-          Thay đổi một điều kiện trong câu “Mây nghỉ chân.” để xem ViRead nên
-          phản hồi thế nào. Các kết quả dưới đây được soạn sẵn để thử cách hướng
-          dẫn.
+          Thay đổi một điều kiện trong câu “{line}” để xem ViRead nên phản hồi
+          thế nào. Các kết quả dưới đây được soạn sẵn để thử cách hướng dẫn.
         </p>
         <div className="my-5 grid grid-cols-2 gap-2 md:grid-cols-4">
           {examples.map(({ title, icon: Icon }, i) => (
@@ -103,7 +217,7 @@ export function ListeningLab() {
         <div aria-live="polite" aria-atomic="true">
           <div className="grid gap-2.5 sm:grid-cols-3">
             {[
-              { label: "Chữ đã đối chiếu", text: "nghỉ", icon: BookOpen },
+              { label: "Chữ đã đối chiếu", text: word, icon: BookOpen },
               { label: "Chữ máy quét", text: item.ocr, icon: ScanText },
               { label: "Lời máy nghe", text: item.heard, icon: Ear },
             ].map(({ label, text, icon: Icon }) => (
@@ -118,7 +232,7 @@ export function ListeningLab() {
                 <p
                   className={cn(
                     "text-3xl font-black sm:mt-2 sm:text-4xl",
-                    text === "nghỉ" ? "text-primary-hover" : "text-[#97610f]",
+                    text === word ? "text-primary-hover" : "text-[#97610f]",
                   )}
                 >
                   {text}
@@ -141,6 +255,7 @@ export function ListeningLab() {
             </div>
           </div>
         </div>
+        {index === 2 ? <CompareTakes story={story} onStory={setStory} /> : null}
         {index !== 3 ? (
           <button
             type="button"

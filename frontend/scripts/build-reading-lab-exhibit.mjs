@@ -30,7 +30,7 @@ function compile(path, digest) {
   return "(()=>{const exports={};" + js + "\nreturn exports;})()";
 }
 
-function exhibit(print, hum, comfort, voices) {
+function exhibit(print, hum, comfort, voices, evidence) {
   "use strict";
   const byId = (id) => document.getElementById(id);
   const buttonGroup = (selector, attribute, select) => {
@@ -51,11 +51,37 @@ function exhibit(print, hum, comfort, voices) {
       "Giảm tiếng ù có thể giúp một số câu.",
       "Chỉ xử lý tiếng ù điện có tần số ổn định. Bộ lọc không tách được giọng người ngồi cạnh và không tự thay đổi cách chấm giọng địa phương.",
     ],
+    evidence: [
+      "Tập đọc trong cụm có thể giúp máy nghe ra chữ, nhưng cũng khiến máy đoán theo câu.",
+      "Sau một lần gợi ý, ViRead cho bé đọc tiếp. Lượt có trợ giúp không được dùng để cộng lỗi hoặc xác nhận bé tự sửa.",
+    ],
     rest: [
       "Một dấu hiệu riêng lẻ chưa đủ để kết luận.",
       "Bản mẫu không tạo lời nhắn thật. Hình ảnh từ camera không xác định được cận thị, loạn thị hay nguyên nhân bẩm sinh.",
     ],
   };
+  const format = (n) => n.toLocaleString("vi-VN");
+  let condition = "all";
+  let position = "middle";
+  function showTrials() {
+    const row = evidence[position][condition];
+    for (const key of ["single", "phrase", "other", "otherPhrase"]) {
+      const { matched, n } = row[key];
+      byId(key + "Count").textContent = format(matched) + " / " + format(n);
+      byId(key + "Bar").style.width = (matched * 100) / n + "%";
+    }
+    byId("missingSyllable").textContent =
+      format(row.omitted.matched) + " / " + format(row.omitted.n);
+  }
+  buttonGroup("#positionOptions button", "place", (value) => {
+    position = value;
+    showTrials();
+  });
+  byId("sceneNoise").onchange = (event) => {
+    condition = event.target.value;
+    showTrials();
+  };
+  showTrials();
   let current = "paper";
   const selectSection = (key) => {
     stopAudio();
@@ -224,7 +250,9 @@ function exhibit(print, hum, comfort, voices) {
         ? "Một lần kéo dài chỉ được tính một lần."
         : mode === "tilted"
           ? "Chỉ nhắc tư thế. Nghiêng đầu không được cộng vào lời nhắn."
-          : "Chớp mắt hoặc hình ảnh chưa đủ rõ đều không được tính.";
+          : mode === "down"
+            ? "Khi cúi đọc, góc đầu làm thay đổi độ mở của mí. ViRead tạm bỏ nhận xét về mí mắt."
+            : "Chớp mắt hoặc hình ảnh chưa đủ rõ đều không được tính.";
   }
   buttonGroup("#modes button", "mode", (v) => {
     mode = v;
@@ -418,6 +446,65 @@ if (
     "Revisit the explanation of automatic lines before shipping this exhibit",
   );
 }
+const study = (name) =>
+  JSON.parse(read("../../docs/research/viread-reading-lab/" + name + ".json"));
+const photos = study("ocr-book-photos");
+const validationPhotos = photos.lighting.even.photos;
+const dense = study("ocr-shadows").confirmation.all;
+const video = study("camera-video");
+const cameraA = video.first.adaptive.combined;
+const cameraB = video.second.adaptive.combined;
+const speech = Object.fromEntries(
+  ["middle", "edges"].map((position) => {
+    const result = study("speech-context-" + position);
+    const conditions = Object.entries({
+      all: result.all,
+      ...result.byNoise,
+    }).map(([key, group]) => {
+      const metrics = {};
+      for (const role of [
+        "single",
+        "phrase",
+        "other",
+        "otherPhrase",
+        "omitted",
+      ]) {
+        const { matched, n } = group.roles[role];
+        if (
+          !Number.isInteger(n) ||
+          n <= 0 ||
+          !Number.isInteger(matched) ||
+          matched < 0 ||
+          matched > n
+        )
+          throw Error("Invalid speech result");
+        metrics[role] = { matched, n };
+      }
+      return [key, metrics];
+    });
+    return [position, Object.fromEntries(conditions)];
+  }),
+);
+const exhibitNumbers = {
+  PHOTO_TOTAL: validationPhotos.total,
+  PHOTO_BEFORE: validationPhotos.before_matched,
+  PHOTO_AFTER: validationPhotos.after_matched,
+  PHOTOS: validationPhotos.views,
+  OLD_GAP: photos.responsiveness.photos[0].gap.p50,
+  NEW_GAP: photos.responsiveness.photos[1].gap.p50,
+  PREP_OLD: photos.responsiveness.photos[0].ms.p50,
+  PREP_NEW: photos.responsiveness.photos[1].ms.p50,
+  DENSE_BEFORE: dense.before.char_errors,
+  DENSE_AFTER: dense.after.char_errors,
+  DENSE_WORSE: dense.worse,
+  BLINK_FRAMES: cameraA.blink + cameraB.blink,
+  BLINK_ALERTS: cameraA.narrowDuringBlink + cameraB.narrowDuringBlink,
+  EYE_ALERTS: cameraA.prompts.narrow + cameraB.prompts.narrow,
+  OCCLUDED: cameraA.hidden + cameraB.hidden,
+  OCCLUDED_ACCEPTED: cameraA.hiddenAccepted + cameraB.hiddenAccepted,
+  USABLE: cameraA.usable + cameraB.usable,
+  VISIBLE: cameraA.visible + cameraB.visible,
+};
 const script =
   "(" +
   exhibit.toString() +
@@ -448,9 +535,16 @@ const script =
       ]),
     ),
   ) +
+  "," +
+  JSON.stringify(speech) +
   ");";
 if (/<\/script/iu.test(script)) throw Error("Unexpected script terminator");
 const html = read("./reading-lab-exhibit.html")
+  .replace(/__([A-Z_]+)__/gu, (whole, key) =>
+    Object.hasOwn(exhibitNumbers, key)
+      ? exhibitNumbers[key].toLocaleString("vi-VN")
+      : whole,
+  )
   .replace("__LINE_PAGES__", linePages)
   .replace("__LINE_OK__", lineComplete)
   .replace("__LINE_SKIP__", lineManual)
@@ -476,5 +570,6 @@ const html = read("./reading-lab-exhibit.html")
     readFileSync(file("../public/images/reading-owl.webp")).toString("base64"),
   )
   .replace("__SCRIPT__", () => script);
+if (/__[A-Z_]+__/u.test(html)) throw Error("Unresolved offline study value");
 writeFileSync(resolve(destination), html, { flag: "wx" });
 console.log("Created offline exhibit, bytes:", Buffer.byteLength(html));

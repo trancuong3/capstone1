@@ -31,8 +31,16 @@ vi.mock("@/lib/offline/offline-reading-pack", () => ({
   subscribeOfflinePackChanges: () => () => {},
   listPendingOfflineSessions: async () => [],
   getStoredOfflineReadingPack: async () => ({
+    userId: "parent",
+    bookId: "book",
     pack: {
-      book: { title: "Sách thử" },
+      pack_version: 2,
+      book: {
+        book_id: "book",
+        title: "Sách thử",
+        visibility_scope: "CATALOG",
+        page_count: 3,
+      },
       pages: [
         ["Mùa", "xuân"],
         ["Bé", "đọc"],
@@ -41,22 +49,37 @@ vi.mock("@/lib/offline/offline-reading-pack", () => ({
         page_number: i + 1,
         page_id: "p" + i,
         page_revision_id: "r" + i,
-        words: text.map((word, j) => ({ word_id: "w" + i + j, text: word })),
+        text: text.join(" "),
+        words: text.map((word, j) => ({
+          word_id: "w" + i + j,
+          word_index: j,
+          text: word,
+        })),
       })),
     },
   }),
 }));
 
+const approvedPages = [0, 1, 2].map((index) => ({
+  page_id: "p" + index,
+  current_verified_revision_id: "r" + index,
+  lifecycle_status: "ACTIVE" as const,
+}));
+const panelProps = {
+  userId: "parent",
+  book: {
+    id: "book",
+    title: "Sách thử",
+    lifecycle_status: "ACTIVE",
+  } as BookDetailDTO,
+  child: { id: "child", parent_id: "parent" } as ChildProfileDTO,
+  startPageId: null,
+  pages: approvedPages,
+};
+
 async function openReader() {
   const user = userEvent.setup();
-  render(
-    <OfflinePackAndQrPanel
-      userId="parent"
-      book={{ id: "book" } as BookDetailDTO}
-      child={{ id: "child" } as ChildProfileDTO}
-      startPageId={null}
-    />,
-  );
+  render(<OfflinePackAndQrPanel {...panelProps} />);
   await user.click(await screen.findByTestId("open-offline-reader-btn"));
   const reader = within(screen.getByRole("dialog"));
   return {
@@ -72,6 +95,35 @@ describe("Manual offline reading progress", () => {
     enqueue.mockResolvedValue({});
     sync.mockResolvedValue({ syncedCount: 1, failedCount: 0 });
   });
+
+  it.each([
+    { userId: "another-parent" },
+    { pages: approvedPages.slice(1) },
+    {
+      pages: approvedPages.map((page) => ({
+        ...page,
+        current_verified_revision_id: "new",
+      })),
+    },
+    { book: { ...panelProps.book, title: "Đã đổi tên" } },
+    {
+      book: { ...panelProps.book, visibility_scope: "PARENT_PRIVATE" as const },
+    },
+  ])(
+    "withdraws the text and stops audio when the active copy is no longer authorized",
+    async (change) => {
+      const view = render(<OfflinePackAndQrPanel {...panelProps} />);
+      await userEvent.click(
+        await screen.findByTestId("open-offline-reader-btn"),
+      );
+      expect(screen.getByText("Mùa")).toBeVisible();
+      stop.mockClear();
+      view.rerender(<OfflinePackAndQrPanel {...panelProps} {...change} />);
+      expect(screen.queryByText("Mùa")).toBeNull();
+      expect(screen.queryByTestId("open-offline-reader-btn")).toBeNull();
+      expect(stop).toHaveBeenCalled();
+    },
+  );
 
   it("ignores untouched pages and never turns manual marks into speech or retry events", async () => {
     const { user, reader, save } = await openReader();

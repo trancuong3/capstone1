@@ -2096,6 +2096,7 @@ export async function installE2eSuiteFixture(
       if (method === "POST") {
         const job = {
           job_id: ids.ocrJob1,
+          child_id: ids.child1,
           status: "QUEUED",
           worker_online: true,
           created_at: NOW,
@@ -2241,6 +2242,7 @@ export async function installE2eSuiteFixture(
         matched: true,
         book_id: ids.book1,
         status_code: "MATCHED",
+        review_status: "VERIFIED_LIBRARY_PAGE",
         message: "Đã nhận diện trang sách.",
         confidence: 0.96,
         matched_page: {

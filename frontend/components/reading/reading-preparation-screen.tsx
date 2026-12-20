@@ -30,6 +30,11 @@ import { useReadingServices } from "@/hooks/use-reading-services";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
+import { invalidatesOfflineCopy } from "@/lib/offline/review-proof";
+import {
+  watchCatalogAccess,
+  withholdEdition,
+} from "@/lib/offline/reviewed-edition";
 import {
   beginReadingStart,
   cancelReadingStart,
@@ -142,7 +147,7 @@ export function ReadingPreparationScreen({
   > | null>(null);
   const contextKeyRef = useRef("");
   const permissionStateRef = useRef<MicrophonePermissionUiState>("checking");
-  const startInFlightRef = useRef(false);
+  const startInFlightRef = useRef<symbol | null>(null);
   const permissionCleanupRef = useRef<(() => void) | null>(null);
   const contextKey = `${actorGeneration}|${userId ?? ""}|${selectedChildId ?? ""}|${bookId ?? ""}|${pageId ?? ""}|${endPageId ?? ""}`;
   const [requestKey, setRequestKey] = useState(0);
@@ -187,6 +192,8 @@ export function ReadingPreparationScreen({
     if (contextKeyRef.current === contextKey) return;
     contextKeyRef.current = contextKey;
     setQuietKey(null);
+    startInFlightRef.current = null;
+    setIsCreating(false);
     setRequestedVoice(false);
     verificationRequestIdRef.current += 1;
     permissionRequest.current = null;
@@ -243,6 +250,22 @@ export function ReadingPreparationScreen({
   useEffect(() => {
     if (!selectedChildKey) return;
     let active = true;
+    const stopWatching = bookId
+      ? watchCatalogAccess(userId, bookId, () => {
+          if (!active) return;
+          active = false;
+          cancelReadingStart();
+          startInFlightRef.current = null;
+          verificationRequestIdRef.current += 1;
+          verificationInFlightRef.current = false;
+          setIsVerifying(false);
+          setIsCreating(false);
+          setQuietKey(null);
+          setRequestedVoice(false);
+          setMicrophoneVerified(false);
+          setStoredState({ status: "unavailable", contextKey: loadContextKey });
+        })
+      : undefined;
 
     async function loadPreparation() {
       if (!bookId) {
@@ -289,6 +312,12 @@ export function ReadingPreparationScreen({
         });
       } catch (error) {
         if (!active) return;
+        if (userId && invalidatesOfflineCopy(error)) {
+          withholdEdition(userId, bookId);
+          if (isServiceError(error) && error.code === "RESOURCE_NOT_FOUND")
+            setStoredState({ status: "not-found", contextKey: loadContextKey });
+          return;
+        }
         if (isServiceError(error) && error.code === "RESOURCE_NOT_FOUND") {
           setStoredState({ status: "not-found", contextKey: loadContextKey });
         } else if (isServiceError(error) && error.code === "CONTENT_INACTIVE") {
@@ -302,10 +331,12 @@ export function ReadingPreparationScreen({
     void loadPreparation();
     return () => {
       active = false;
+      stopWatching?.();
     };
   }, [
     bookId,
     bookService,
+    userId,
     selectedChildKey,
     confidence,
     endPageId,
@@ -313,8 +344,10 @@ export function ReadingPreparationScreen({
     pageId,
   ]);
 
+  const accessLost =
+    state.status === "unavailable" || state.status === "not-found";
   useEffect(() => {
-    if (childState.status !== "ready" || quiet) return;
+    if (childState.status !== "ready" || quiet || accessLost) return;
     let active = true;
     permissionCleanupRef.current?.();
     permissionCleanupRef.current = null;
@@ -359,6 +392,7 @@ export function ReadingPreparationScreen({
     childState.status,
     selectedChildKey,
     devicePermissionService,
+    accessLost,
     quiet,
     contextKey,
     t,
@@ -453,7 +487,12 @@ export function ReadingPreparationScreen({
     }
     // Khóa thao tác bắt đầu trong lúc xác minh lại bé đang chọn. Nếu hồ sơ vừa đổi thì dừng
     // trước khi tạo phiên.
-    startInFlightRef.current = true;
+    const start = Symbol();
+    startInFlightRef.current = start;
+    const stillCurrent = () =>
+      mountedRef.current &&
+      startInFlightRef.current === start &&
+      contextKeyRef.current === contextKey;
     const intent =
       userId && state.data.startPage.current_verified_revision_id
         ? beginReadingStart({
@@ -465,12 +504,13 @@ export function ReadingPreparationScreen({
           })
         : undefined;
     let navigatingToSession = false;
+    let creatingSession = false;
     setRequestedVoice(true);
     setIsCreating(true);
     setStartError(null);
     try {
       const currentChild = await childService.get(childState.child.id);
-      if (!mountedRef.current || contextKeyRef.current !== contextKey) return;
+      if (!stillCurrent()) return;
       if (currentChild.id !== childState.child.id) {
         clearSelectedChild();
         router.replace("/dashboard?focus=child-selection&reason=invalid");
@@ -483,6 +523,7 @@ export function ReadingPreparationScreen({
       hydrateTeacherVoiceFromChildProfile(currentChild);
       // Gắn mã bé đã xác minh, sách và bản nội dung trang đầu với phạm vi đọc. Trang đọc
       // tiếp nhận mã phiên mới từ phản hồi này.
+      creatingSession = true;
       const session = await readingService.create({
         book_id: state.data.book.id,
         child_id: currentChild.id,
@@ -492,21 +533,27 @@ export function ReadingPreparationScreen({
           state.data.startPage.current_verified_revision_id,
         end_page_id: state.data.endPage.page_id,
       });
-      if (!mountedRef.current || contextKeyRef.current !== contextKey) return;
+      if (!stillCurrent()) return;
       const href = `/reading/${encodeURIComponent(session.session_id)}?state=ready&pageId=${encodeURIComponent(state.data.startPage.page_id)}`;
       intent?.bind(session);
       // The session exists already. Keep the button busy until the new
       // route commits, even when the connection is slow.
       startNavigation(() => router.push(href));
       navigatingToSession = true;
-    } catch {
-      if (mountedRef.current && contextKeyRef.current === contextKey) {
+    } catch (error) {
+      if (stillCurrent()) {
+        if (creatingSession && userId && invalidatesOfflineCopy(error)) {
+          withholdEdition(userId, state.data.book.id);
+          return;
+        }
         setStartError(t("preparation.createSessionFailed"));
       }
     } finally {
       if (!navigatingToSession) intent?.clear();
-      startInFlightRef.current = false;
-      if (mountedRef.current) setIsCreating(false);
+      if (startInFlightRef.current === start) {
+        startInFlightRef.current = null;
+        if (mountedRef.current) setIsCreating(false);
+      }
     }
   }, [
     childService,

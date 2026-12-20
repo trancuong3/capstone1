@@ -1,5 +1,52 @@
 import { expect, test } from "@playwright/test";
 import { installReadingExperience } from "./reading-experience-fixture";
+import { ids } from "./real-data-fixture";
+
+test("a late online page cannot reopen a session withdrawn while loading", async ({
+  page,
+}) => {
+  await installReadingExperience(page, {
+    silentMicrophone: true,
+    image: "missing",
+  });
+  const path = `/reading/sessions/${ids.session}/page`;
+  const resume = Promise.withResolvers<void>();
+  let paused = false;
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() === "GET") {
+      paused = true;
+      await resume.promise;
+    }
+    return route.fallback();
+  });
+  const notice = page
+    .getByRole("alert")
+    .filter({ hasText: "Chưa mở được trang này" });
+  const article = page.locator("article[data-page-id]");
+  try {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect.poll(() => paused).toBe(true);
+    await page.evaluate(({ parent, book }) => {
+      const key = `viread:offline-edition:${parent}:${book}`;
+      const newValue = "held:" + crypto.randomUUID();
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+    }, ids);
+    await expect(notice).toBeVisible();
+    await expect(article).toHaveCount(0);
+    const finished = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === path,
+    );
+    resume.resolve();
+    expect((await finished).status()).toBe(200);
+    await expect(notice).toBeVisible();
+    await expect(article).toHaveCount(0);
+  } finally {
+    resume.resolve();
+  }
+});
 
 test("reading aids in a live session keep the book in place and work without a camera", async ({
   page,

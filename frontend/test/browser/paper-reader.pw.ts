@@ -1,5 +1,85 @@
+import { createHash, randomUUID } from "node:crypto";
 import { expect, test, type Page, type Locator } from "@playwright/test";
 import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
+import { scanWords } from "../fixtures/scan-words";
+
+const lines = [
+  "Mùa hè, cả nhà về quê ngoại.",
+  "Ngoài sân, cây bưởi trĩu quả.",
+  "Những chiếc lá đung đưa trong gió.",
+  "Mẹ rủ bé ra thăm vườn.",
+  "Mùi hoa bưởi thơm dịu.",
+  "Đàn ong bay về tổ.",
+  "Bé lắng nghe chim hót.",
+  "Nắng đã lên cao rồi.",
+];
+const reviewPath = "/reading/scan-page-ocr/jobs";
+const headers = {
+  "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+  "access-control-allow-headers":
+    "authorization,content-type,accept,idempotency-key,x-idempotency-key",
+  "access-control-allow-methods": "GET,POST,OPTIONS",
+};
+
+// Only the isolated mock server can return a synthetic library match. No
+// browser flag, filename or client-side assertion can enable the reader.
+function reviewedJob(text: string, held = false) {
+  const id = randomUUID();
+  const date = "2026-12-01T01:12:30Z";
+  const words = held ? [] : scanWords(text);
+  return {
+    job_id: id,
+    child_id: ids.child,
+    worker_online: true,
+    status: "SUCCEEDED",
+    created_at: date,
+    updated_at: date,
+    file_name: "trang-thu.jpg",
+    result: {
+      scan_job_id: id,
+      request_id: "paper-replay",
+      status: "SUCCEEDED",
+      review_status: held ? "REVIEW_REQUIRED" : "VERIFIED_IMAGE",
+      ocr_text: held ? "" : text,
+      word_count: words.length,
+      words,
+      matched: !held,
+      matched_book_id: held ? null : ids.book,
+      match_confidence: held ? 0 : 1,
+      matched_page: held
+        ? null
+        : {
+            page_id: ids.page,
+            page_revision_id: ids.revision,
+            page_number: 1,
+            width: 840,
+            height: 900,
+            confidence: 1,
+            words,
+          },
+      message: "Kết quả kiểm tra trang mẫu.",
+      provenance: {
+        engine: "mock",
+        device: "cpu",
+        engine_statuses: {},
+        cloud_ocr_used: false,
+        elapsed_ms: 45,
+      },
+    },
+  };
+}
+
+async function mockReviewedPage(page: Page, text = lines.join("\n")) {
+  await page.route("**" + reviewPath, async (route) => {
+    const request = route.request();
+    if (request.method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    if (request.method() !== "POST") return route.fallback();
+    const body = request.postDataBuffer();
+    const bad = !body?.includes(Buffer.from([255, 216, 255]));
+    await route.fulfill({ status: 202, headers, json: reviewedJob(text, bad) });
+  });
+}
 
 // Draw the inputs in the test browser. No device permission or family images.
 async function pageFile(
@@ -8,9 +88,10 @@ async function pageFile(
   angle = 3.5,
   scale = 1,
   colorRows = false,
+  mimeType = "image/jpeg",
 ) {
   const encoded = await page.evaluate(
-    ({ columns, angle, scale, colorRows }) => {
+    ({ columns, angle, scale, colorRows, lines, mimeType }) => {
       const paper = document.createElement("canvas");
       paper.width = 840 * scale;
       paper.height = 900 * scale;
@@ -23,16 +104,6 @@ async function pageFile(
       c.translate(-420, -450);
       c.font = "38px Arial, sans-serif";
       c.fillStyle = "#163932";
-      const lines = [
-        "Mùa hè, cả nhà về quê ngoại.",
-        "Ngoài sân, cây bưởi trĩu quả.",
-        "Những chiếc lá đung đưa trong gió.",
-        "Mẹ rủ bé ra thăm vườn.",
-        "Mùi hoa bưởi thơm dịu.",
-        "Đàn ong bay về tổ.",
-        "Bé lắng nghe chim hót.",
-        "Nắng đã lên cao rồi.",
-      ];
       lines.forEach((line, i) => {
         if (colorRows) c.fillStyle = ["#b00912", "#02721b", "#0917b8"][i % 3];
         if (columns) {
@@ -42,20 +113,39 @@ async function pageFile(
           c.fillText("Mây bay xa.", 499, 120 + i * 94, 271);
         } else c.fillText(line, 64, 120 + i * 94, 710);
       });
-      return paper.toDataURL("image/jpeg", 0.91).split(",")[1];
+      const url = paper.toDataURL(mimeType, 0.91);
+      if (!url.startsWith("data:" + mimeType + ";"))
+        throw new Error("Requested image encoder unavailable");
+      return url.split(",")[1];
     },
-    { columns, angle, scale, colorRows },
+    { columns, angle, scale, colorRows, lines, mimeType },
   );
   return {
-    name: "trang-thu.jpg",
-    mimeType: "image/jpeg",
+    name:
+      "trang-thu." + (mimeType === "image/jpeg" ? "jpg" : mimeType.slice(6)),
+    mimeType,
     buffer: Buffer.from(encoded, "base64"),
   };
 }
 
-async function prepare(page: Page) {
+async function prepare(
+  page: Page,
+  restoredJob?: ReturnType<typeof reviewedJob>,
+) {
   const api = await installApiFixture(page);
   api.previewStatus = 200;
+  if (restoredJob) {
+    await page.addInitScript(({ key, id }) => sessionStorage.setItem(key, id), {
+      key: `viread:book-scanner:last-job-id:${ids.parent}:${ids.child}:`,
+      id: restoredJob.job_id,
+    });
+    await page.route(`**${reviewPath}/${restoredJob.job_id}`, (route) => {
+      if (route.request().method() === "OPTIONS")
+        return route.fulfill({ status: 204, headers });
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({ headers, json: restoredJob });
+    });
+  }
   await page.addInitScript(
     ({ parent, child }) => {
       sessionStorage.setItem(`viread:selected-child:${parent}`, child);
@@ -83,7 +173,9 @@ async function prepare(page: Page) {
       uploads.push(new URL(r.url()).pathname);
   });
   await page.goto(`/book-scanner?childId=${ids.child}`);
-  await expect(page.getByTestId("paper-local-photo")).toBeAttached();
+  await expect(page.getByTestId("local-ocr-file-input")).toBeAttached();
+  await expect(page.getByTestId("paper-local-photo")).toHaveCount(0);
+  await expect(page.getByTestId("paper-scan-open")).toHaveCount(0);
   return { api, uploads };
 }
 
@@ -119,7 +211,163 @@ async function chooseArea(page: Page, x: number, y: number) {
   await button.click({ position: { x: rect.width * x, y: rect.height * y } });
 }
 
-test("paper guide reads the original without sending it, keeps the line and releases pixels", async ({
+for (const change of ["same", "accent", "revision", "withdrawn"] as const) {
+  test(`one tap rechecks only the scanned page before opening the book · ${change}`, async ({
+    page,
+  }, info) => {
+    if (info.project.name === "mobile")
+      await page.setViewportSize({ width: 320, height: 640 });
+    const { uploads } = await prepare(page);
+    const original = ["Bé đọc sách.", ...lines].join("\n");
+    await mockReviewedPage(page, original);
+    let lookups = 0;
+    await page.route(
+      `**/reading/books/${ids.book}/offline-pack?*`,
+      async (route) => {
+        if (route.request().method() === "OPTIONS")
+          return route.fulfill({ status: 204, headers });
+        expect(route.request().method()).toBe("GET");
+        expect(
+          Object.fromEntries(new URL(route.request().url()).searchParams),
+        ).toEqual({
+          page_id: ids.page,
+          page_revision_id: ids.revision,
+          text_only: "true",
+        });
+        lookups++;
+        if (change === "withdrawn")
+          return route.fulfill({
+            status: 409,
+            headers,
+            json: { detail: "No longer available" },
+          });
+        const text =
+          change === "accent" ? original.replace("đọc", "dọc") : original;
+        return route.fulfill({
+          headers,
+          json: {
+            pack_version: 2,
+            generated_at: "2026-12-20",
+            book: {
+              book_id: ids.book,
+              title: "Trang của bé",
+              min_grade: 1,
+              max_grade: 3,
+              visibility_scope: "PARENT_PRIVATE",
+              page_count: 1,
+            },
+            pages: [
+              {
+                page_id: ids.page,
+                page_number: 1,
+                page_revision_id:
+                  change === "revision" ? randomUUID() : ids.revision,
+                text,
+                words: scanWords(text),
+                width: 600,
+                height: 800,
+                confidence: null,
+              },
+            ],
+          },
+        });
+      },
+    );
+    await page
+      .getByTestId("local-ocr-file-input")
+      .setInputFiles(await pageFile(page));
+    const open = page.getByRole("button", {
+      name: "Đọc trang 1",
+      exact: true,
+    });
+    await expect(open).toBeVisible();
+    await expect(open).toBeInViewport({ ratio: 1 });
+    expect((await open.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    expect((await open.boundingBox())!.y).toBeLessThan(
+      (await page.getByTestId("local-ocr-text").boundingBox())!.y,
+    );
+    if (change === "same")
+      await page.screenshot({ path: info.outputPath("matched-page.png") });
+    expect(lookups).toBe(0);
+    await open.click();
+    const reader = page.getByTestId("quiet-reading");
+    if (change === "same") {
+      await expect(
+        reader.getByRole("button", { name: "đọc", exact: true }),
+      ).toBeVisible();
+      await expect(reader.getByText("Trang của bé")).toBeVisible();
+      await expect(reader.getByText("Trang 1", { exact: true })).toBeVisible();
+      await expect(
+        reader.getByRole("button", { name: "Đọc dễ hơn" }),
+      ).toBeVisible();
+      await page.screenshot({ path: info.outputPath("matched-reader.png") });
+      await page.keyboard.press("Escape");
+      await expect(open).toBeFocused();
+    } else {
+      await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+      await expect(reader).toHaveCount(0);
+      await expect(
+        page.getByText("Bé dọc sách.", { exact: false }),
+      ).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("scan-held")).toBeVisible();
+      await expect(page.getByTestId("local-ocr-text")).toHaveCount(0);
+    }
+    expect(lookups).toBe(1);
+    expect(uploads).toEqual([reviewPath]);
+    expect(
+      await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
+    ).toBe(0);
+    await expect(page).toHaveURL(/\/book-scanner/);
+  });
+}
+
+for (const trigger of ["reconnect", "Android focus"] as const) {
+  test(`a withdrawn scan match removes the paper guide and transcript on ${trigger}`, async ({
+    page,
+  }) => {
+    const { api, uploads } = await prepare(page);
+    await mockReviewedPage(page);
+    await page
+      .getByTestId("local-ocr-file-input")
+      .setInputFiles(await pageFile(page));
+    await page.getByTestId("paper-scan-open").click();
+    await expect(page.getByTestId("paper-view")).toHaveAttribute(
+      "data-lines",
+      "8",
+    );
+    api.previewStatus = 404;
+    const checked = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === `/books/catalog/${ids.book}/preview` &&
+        r.request().method() === "GET" &&
+        r.status() === 404,
+    );
+    await page.evaluate((source) => {
+      if (source === "reconnect") {
+        window.dispatchEvent(new Event("online"));
+      } else {
+        // Installed WebViews may only send background, then regain focus.
+        document.dispatchEvent(new Event("viread:android-background"));
+        window.dispatchEvent(new Event("focus"));
+      }
+    }, trigger);
+    await checked;
+    await expect(page.getByTestId("scan-held")).toBeVisible();
+    for (const id of [
+      "paper-strip",
+      "paper-dialog",
+      "paper-scan-open",
+      "local-ocr-text",
+    ])
+      await expect(page.getByTestId(id)).toHaveCount(0);
+    await expect(page.getByText(lines[0], { exact: false })).toHaveCount(0);
+    await expect(page.getByTestId("continue-reviewed-reading")).toBeVisible();
+    expect(uploads).toEqual([reviewPath]);
+  });
+}
+
+test("paper guide opens only an exact reviewed match, keeps the line and releases pixels", async ({
   page,
 }, info) => {
   const { uploads } = await prepare(page);
@@ -147,13 +395,19 @@ test("paper guide reads the original without sending it, keeps the line and rele
     )
     .toBe(true);
   await page.screenshot({ path: info.outputPath("paper-entry.png") });
-  const select = page.getByRole("button", { name: "Chọn ảnh", exact: true });
+  await mockReviewedPage(page);
+  const select = page.getByRole("button", {
+    name: "Chọn ảnh trang sách",
+    exact: true,
+  });
   const view = page.getByTestId("paper-view");
   const strip = page.getByTestId("paper-strip");
   const source = await pageFile(page);
   const picker = page.waitForEvent("filechooser");
   await select.click();
   await (await picker).setFiles(source);
+  const open = page.getByTestId("paper-scan-open");
+  await open.click();
   await expect(view).toHaveAttribute("data-lines", "8");
   await expect(view).toHaveAttribute("data-mode", "lines");
   await expect(view).toHaveAttribute("data-index", "0");
@@ -190,12 +444,12 @@ test("paper guide reads the original without sending it, keeps the line and rele
   const oldSurface = await strip.elementHandle();
   await page.keyboard.press("Escape");
   await expect(view).toHaveCount(0);
-  await expect(select).toBeFocused();
+  await expect(open).toBeFocused();
   expect(
     await oldSurface?.evaluate((el) => (el as HTMLCanvasElement).width),
   ).toBe(0);
   await oldSurface?.dispose();
-  expect(uploads).toEqual([]);
+  expect(uploads).toEqual([reviewPath]);
   expect(
     await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
   ).toBe(0);
@@ -205,11 +459,18 @@ test("a two-column page follows the chosen column and closes on background", asy
   page,
 }, info) => {
   const { uploads } = await prepare(page);
+  await mockReviewedPage(
+    page,
+    Array(8).fill("Gió qua đồi. Mây bay xa.").join("\n"),
+  );
   const picker = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Chụp trang", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Chụp bằng Camera máy", exact: true })
+    .click();
   const chooser = await picker;
   expect(await chooser.element().getAttribute("capture")).toBe("environment");
   await chooser.setFiles(await pageFile(page, true, 0));
+  await page.getByTestId("paper-scan-open").click();
   const view = page.getByTestId("paper-view");
   await expect(view).toHaveAttribute("data-mode", "manual");
   const strip = page.getByTestId("paper-window");
@@ -247,24 +508,163 @@ test("a two-column page follows the chosen column and closes on background", asy
     document.dispatchEvent(new Event("viread:android-background")),
   );
   await expect(view).toHaveCount(0);
-  await expect(page.getByTestId("paper-local-camera")).toHaveValue("");
-  expect(uploads).toEqual([]);
+  await expect(page.getByTestId("native-camera-ocr-input")).toHaveValue("");
+  expect(uploads).toEqual([reviewPath]);
+});
+
+for (const [hint, message] of [
+  ["RETAKE_WITH_MARGIN", "Chữ sát mép ảnh"],
+  ["RETAKE_CLEAR_PRINT", "chạm vào chữ để lấy nét"],
+] as const) {
+  test(`a held page stays hidden and a single retake sends a new page for review (${hint})`, async ({
+    page,
+  }) => {
+    const { uploads } = await prepare(page);
+    let attempt = 0;
+    await page.route("**" + reviewPath, async (route) => {
+      if (route.request().method() === "OPTIONS")
+        return route.fulfill({ status: 204, headers });
+      if (route.request().method() !== "POST") return route.fallback();
+      const held = ++attempt === 1;
+      const job = reviewedJob(lines.join("\n"), held);
+      return route.fulfill({
+        status: 202,
+        headers,
+        json: held
+          ? {
+              ...job,
+              result: { ...job.result, review_hint: hint },
+            }
+          : job,
+      });
+    });
+
+    await page
+      .getByTestId("local-ocr-file-input")
+      .setInputFiles(await pageFile(page));
+    const hold = page.getByTestId("scan-held");
+    await expect(hold).toContainText(message);
+    await expect(page.getByTestId("paper-scan-open")).toHaveCount(0);
+    await expect(page.getByText(lines[0], { exact: false })).toHaveCount(0);
+    await expect(page.getByTestId("scanner-inline-ocr-textarea")).toHaveCount(
+      0,
+    );
+    await expect(page.getByTestId("continue-reviewed-reading")).toBeVisible();
+    const chooser = page.waitForEvent("filechooser");
+    await page
+      .getByRole("button", { name: "Chụp lại cả trang", exact: true })
+      .click();
+    const picker = await chooser;
+    expect(await picker.element().getAttribute("capture")).toBe("environment");
+    await expect(hold).toBeVisible();
+    await picker.setFiles(await pageFile(page, false, 0));
+    await expect(page.getByTestId("paper-scan-open")).toBeVisible();
+    await expect(hold).toHaveCount(0);
+    expect(uploads).toEqual([reviewPath, reviewPath]);
+    expect(
+      await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
+    ).toBe(0);
+  });
+}
+
+test("stopping a parent edit keeps both versions hidden even when the AI finishes late", async ({
+  page,
+}) => {
+  const { uploads } = await prepare(page);
+  const job = reviewedJob(lines.join("\n"));
+  const editPath = `${reviewPath}/${job.job_id}/review`;
+  const changed = "Bé ngắm hoa trong vườn.";
+  const stop = page.getByRole("button", { name: "Dừng chờ" });
+  Object.assign(job.result, {
+    review_status: "APPROVED",
+    matched: false,
+    matched_book_id: null,
+    match_confidence: 0,
+    matched_page: null,
+  });
+  const late = Promise.withResolvers<void>();
+  const submitted = Promise.withResolvers<void>();
+  await page.route("**" + reviewPath, async (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fulfill({ status: 202, headers, json: job });
+  });
+  await page.route("**" + editPath, async (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    if (route.request().method() !== "POST") return route.fallback();
+    submitted.resolve();
+    await late.promise;
+    await route.fulfill({
+      headers,
+      json: {
+        ...job.result,
+        ocr_text: changed,
+        words: scanWords(changed),
+        word_count: scanWords(changed).length,
+      },
+    });
+  });
+  await page
+    .getByTestId("local-ocr-file-input")
+    .setInputFiles(await pageFile(page));
+  const read = page.getByTestId("instant-scan-readalong-cta");
+  await expect(read).toBeVisible();
+  const reader = await page.context().newPage();
+  const sibling = await prepare(reader, job);
+  const resume = reader.getByTestId("instant-scan-readalong-cta");
+  await expect(resume).toBeVisible();
+  await resume.click();
+  await expect(reader.getByTestId("reviewed-reading-dialog")).toBeVisible();
+  await page.getByTestId("scanner-quick-edit-ocr-btn").click();
+  await page.getByTestId("scanner-inline-ocr-textarea").fill(changed);
+  try {
+    await page.getByTestId("scanner-recheck").click();
+    await submitted.promise;
+    await expect(read).toHaveCount(0);
+    await expect(stop).toBeVisible();
+    await expect(reader.getByTestId("reviewed-reading-dialog")).toHaveCount(0);
+    await expect(reader.getByTestId("scan-held")).toBeVisible();
+    await expect(reader.getByTestId("local-ocr-text")).toHaveCount(0);
+    expect(sibling.uploads).toEqual([]);
+    await stop.click();
+    await expect(page.getByTestId("scan-held")).toBeVisible();
+  } finally {
+    late.resolve();
+    await reader.close();
+  }
+  await expect(page.getByTestId("continue-reviewed-reading")).toBeVisible();
+  for (const name of [
+    "instant-scan-readalong-cta",
+    "scanner-inline-ocr-textarea",
+    "save-scan-to-my-books-cta",
+    "paper-scan-open",
+  ])
+    await expect(page.getByTestId(name)).toHaveCount(0);
+  await expect(page.getByText(lines[0], { exact: false })).toHaveCount(0);
+  await expect(page.getByText(changed, { exact: false })).toHaveCount(0);
+  expect(uploads).toEqual([reviewPath, editPath]);
 });
 
 test("unreadable files can be replaced and absence of a worker still permits reading", async ({
   page,
 }) => {
   const { uploads } = await prepare(page);
-  const input = page.getByTestId("paper-local-photo");
+  await mockReviewedPage(page);
+  const input = page.getByTestId("local-ocr-file-input");
   await input.setInputFiles({
     name: "bad.jpg",
     mimeType: "image/jpeg",
     buffer: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"),
   });
   await expect(
-    page.getByTestId("paper-dialog").getByRole("alert"),
-  ).toContainText("Chưa mở được ảnh");
-  await page.keyboard.press("Escape");
+    page.getByRole("alert").filter({ hasText: "Chưa quét được trang sách" }),
+  ).toBeVisible();
+  // A mislabeled SVG is rejected before a scan job or decoder can use it.
+  expect(uploads).toEqual([]);
+  await expect(page.getByTestId("paper-dialog")).toHaveCount(0);
+  await expect(page.getByTestId("paper-scan-open")).toHaveCount(0);
   await page.evaluate(() =>
     Object.defineProperty(window, "Worker", {
       configurable: true,
@@ -272,95 +672,605 @@ test("unreadable files can be replaced and absence of a worker still permits rea
     }),
   );
   await input.setInputFiles(await pageFile(page, false, 0, 3));
+  await page.getByTestId("paper-scan-open").click();
   await expect(page.getByTestId("paper-view")).toHaveAttribute(
     "data-mode",
     "manual",
   );
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
   await expect(page.getByTestId("paper-view")).toHaveCount(0);
-  expect(uploads).toEqual([]);
+  expect(uploads).toEqual([reviewPath]);
 });
 
-test("a late OCR response neither reopens the image nor loses the selected line", async ({
+test("a large compressed page is rotated in a local worker and sent once without private metadata", async ({
   page,
-}, info) => {
-  const { uploads } = await prepare(page);
-  const headers = {
-    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
-    "access-control-allow-headers":
-      "authorization,content-type,accept,idempotency-key,x-idempotency-key",
-    "access-control-allow-methods": "GET,POST,OPTIONS",
-  };
-  let resume!: () => void;
-  const response = new Promise<void>((resolve) => {
-    resume = resolve;
+}) => {
+  await checkLargeScanUpload(page, "image/jpeg");
+});
+
+for (const mime of ["image/png", "image/webp"]) {
+  test(`a large compressed ${mime} screenshot is prepared in a local worker and submitted once`, async ({
+    page,
+  }) => {
+    await checkLargeScanUpload(page, mime);
   });
-  const id = "a321891a-8806-4083-9a99-949be294aad1";
-  const date = "2026-12-01T01:12:30Z";
+}
+
+async function checkLargeScanUpload(page: Page, mime: string) {
+  const { uploads } = await prepare(page);
+  await page.evaluate(() => {
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url: URL | string, options?: WorkerOptions) {
+        super(url, options);
+        if (options?.name !== "prepare-book-photo") return;
+        this.addEventListener("message", async ({ data }) => {
+          if (!(data?.file instanceof File)) return;
+          const hash = await crypto.subtle.digest(
+            "SHA-256",
+            await data.file.arrayBuffer(),
+          );
+          Object.assign(window, {
+            __scanResult: {
+              sameOrigin:
+                new URL(String(url), location.href).origin === location.origin,
+              orientation: data.exifOrientation,
+              width: data.width,
+              height: data.height,
+              sha: Array.from(new Uint8Array(hash), (n) =>
+                n.toString(16).padStart(2, "0"),
+              ).join(""),
+            },
+          });
+        });
+      }
+    };
+  });
+  const file = await pageFile(page, false, 0, 3, false, mime);
+  const exif = Buffer.from([
+    255, 225, 0, 34, 69, 120, 105, 102, 0, 0, 73, 73, 42, 0, 8, 0, 0, 0, 1, 0,
+    18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+  ]);
+  const note = Buffer.from("ViRead simulated private comment");
+  if (mime === "image/jpeg")
+    file.buffer = Buffer.concat([
+      file.buffer.subarray(0, 2),
+      exif,
+      Buffer.from([255, 254, 0, note.length + 2]),
+      note,
+      file.buffer.subarray(2),
+    ]);
+  // A lightly compressed synthetic document can be under 1 MB.
+  expect(file.buffer.byteLength).toBeLessThan(1024 * 1024);
+  const received = page.waitForRequest(
+    (r) =>
+      r.method() === "POST" && r.url().includes("/reading/scan-page-ocr/jobs"),
+  );
   await page.route("**/reading/scan-page-ocr/jobs", async (route) => {
-    if (route.request().method() === "OPTIONS")
-      return route.fulfill({ status: 204, headers });
-    if (route.request().method() !== "POST") return route.fallback();
-    await response;
+    const method = route.request().method();
+    if (method !== "OPTIONS" && method !== "POST") return route.fallback();
     await route.fulfill({
-      headers,
-      json: {
-        job_id: id,
-        worker_online: true,
-        status: "SUCCEEDED",
-        created_at: date,
-        updated_at: date,
-        file_name: "trang-thu.jpg",
-        queue_position: null,
-        result: {
-          scan_job_id: id,
-          request_id: "paper-replay",
-          status: "SUCCEEDED",
-          ocr_text: "Nắng đã lên cao rồi.",
-          word_count: 5,
-          words: [],
-          matched: false,
-          match_confidence: 0,
-          matched_page: null,
-          message: "Đã nhận diện văn bản tiếng Việt.",
-          provenance: {
-            engine: "mock",
-            device: "cpu",
-            engine_statuses: {},
-            cloud_ocr_used: false,
-            elapsed_ms: 45,
-          },
-        },
+      status: method === "OPTIONS" ? 204 : 422,
+      headers: {
+        "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+        "access-control-allow-headers":
+          "authorization,content-type,accept,idempotency-key,x-idempotency-key",
+        "access-control-allow-methods": "GET,POST,OPTIONS",
       },
     });
   });
-  const upload = page.getByTestId("local-ocr-file-input");
-  try {
-    await upload.setInputFiles(await pageFile(page));
-    const open = page.getByTestId("paper-scan-open");
-    await expect(open).toBeVisible();
-    await open.click();
-    const view = page.getByTestId("paper-view");
-    await expect(view).toHaveAttribute("data-mode", "lines");
-    await view.getByRole("button", { name: "Dòng tiếp" }).click();
-    await expect(view).toHaveAttribute("data-index", "1");
-    await expect(page.getByTestId("paper-dialog")).not.toContainText(
-      "Ảnh không gửi đi",
-    );
-    resume();
-    const ready = page
-      .getByTestId("paper-dialog")
-      .getByRole("button", { name: "Xem kết quả", exact: true });
-    await expect(ready).toBeVisible();
-    await expect(view).toHaveAttribute("data-index", "1");
-    await page.screenshot({ path: info.outputPath("paper-complete.png") });
-    await ready.click();
-    await expect(view).toHaveCount(0);
-    await expect(open).toBeFocused();
-    expect(uploads).toEqual(["/reading/scan-page-ocr/jobs"]);
-  } finally {
-    resume();
+  await page.getByTestId("local-ocr-file-input").setInputFiles(file);
+  const body = (await received).postDataBuffer()!;
+  expect(body.includes(note)).toBe(false);
+  const first = body.indexOf(Buffer.from([255, 216]));
+  const end = body.lastIndexOf(Buffer.from([255, 217]));
+  expect(first).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(first);
+  const sha = createHash("sha256")
+    .update(body.subarray(first, end + 2))
+    .digest("hex");
+  await expect
+    .poll(() => page.evaluate(() => Reflect.get(window, "__scanResult")))
+    .toEqual({
+      sameOrigin: true,
+      orientation: mime === "image/jpeg" ? 6 : 1,
+      width: mime === "image/jpeg" ? 2048 : 1911,
+      height: mime === "image/jpeg" ? 1911 : 2048,
+      sha,
+    });
+  expect(uploads).toEqual(["/reading/scan-page-ocr/jobs"]);
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
+  ).toBe(0);
+}
+
+test("dark book preview waits locally, then takes one clear shot without another tap", async ({
+  page,
+}) => {
+  const { uploads } = await prepare(page);
+  await page.route("**/reading/match-page", (route) =>
+    route.fulfill({
+      status: route.request().method() === "OPTIONS" ? 204 : 409,
+      headers,
+    }),
+  );
+  await page.evaluate(() => {
+    const sheet = document.createElement("canvas");
+    sheet.width = 640;
+    sheet.height = 480;
+    const ctx = sheet.getContext("2d")!;
+    let bright = false;
+    Reflect.set(window, "__switchOnLamp", () => {
+      bright = true;
+    });
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      configurable: true,
+      value: async () => {
+        const stream = sheet.captureStream(10);
+        const track = stream.getVideoTracks()[0];
+        Reflect.set(window, "__bookTrack", track);
+        const draw = () => {
+          if (track.readyState !== "live") return;
+          ctx.fillStyle = bright ? "#fffdf7" : "#1e1e1e";
+          ctx.fillRect(0, 0, 640, 480);
+          if (bright) {
+            ctx.fillStyle = "#172522";
+            ctx.font = "bold 22px Arial";
+            for (let n = 0; n < 6; n++)
+              ctx.fillText(
+                "Bé nghe bà kể chuyện bên hiên nhà.",
+                84,
+                100 + n * 54,
+              );
+          }
+          requestAnimationFrame(draw);
+        };
+        draw();
+        return stream;
+      },
+    });
+  });
+  await page
+    .getByRole("button", { name: "Bật camera để quét", exact: true })
+    .click();
+  const guide = page.getByTestId("camera-page-guidance");
+  await expect(guide).toContainText("chỗ sáng");
+  await expect(
+    page.getByRole("button", { name: "Chụp & Quét ngay" }),
+  ).toBeEnabled();
+  // Keep the book dark beyond the normal 3.5 s automatic shutter deadline.
+  await expect
+    .poll(() =>
+      page
+        .getByTestId("scanner-camera-viewport")
+        .locator("video")
+        .evaluate((element) => (element as HTMLVideoElement).currentTime),
+    )
+    .toBeGreaterThan(4);
+  expect(uploads).toEqual([]);
+  await page.evaluate(() => Reflect.get(window, "__switchOnLamp")());
+  await expect.poll(() => uploads.length).toBe(1);
+  await expect
+    .poll(() =>
+      page.evaluate(() => Reflect.get(window, "__bookTrack").readyState),
+    )
+    .toBe("ended");
+  await expect(guide).toHaveCount(0);
+  expect(uploads).toEqual(["/reading/match-page"]);
+});
+
+test("camera line guide shows only the verified library text and clears captured pixels", async ({
+  page,
+}, info) => {
+  const { uploads } = await prepare(page);
+  if (info.project.name === "mobile")
+    await page.setViewportSize({ width: 320, height: 660 });
+  const text = "Cánh đồng lúa chín vàng rực dưới nắng thu.";
+  await page.route("**/reading/match-page", async (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    await route.fulfill({
+      headers,
+      json: {
+        framing_valid: true,
+        matched: true,
+        status_code: "MATCHED",
+        review_status: "VERIFIED_LIBRARY_PAGE",
+        book_id: ids.book,
+        confidence: 0.96,
+        message: "ViRead đã tìm thấy trang 3 trong thư viện.",
+        matched_page: {
+          page_id: ids.page,
+          page_revision_id: ids.revision,
+          page_number: 3,
+          width: 600,
+          height: 800,
+          confidence: 0.96,
+          text,
+          words: scanWords(text),
+        },
+        spotlight_lines: [0, 1].map((line_index) => {
+          const y = 0.15 + 0.18 * line_index;
+          return {
+            line_index,
+            word_count: 1,
+            text: "Dòng chưa duyệt",
+            points: [
+              [0.12, y],
+              [0.88, y],
+              [0.88, y + 0.08],
+              [0.12, y + 0.08],
+            ],
+          };
+        }),
+      },
+    });
+  });
+  await page.evaluate(() => {
+    const sample = document.createElement("canvas");
+    sample.width = 640;
+    sample.height = 480;
+    const ctx = sample.getContext("2d")!;
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      configurable: true,
+      value: async () => {
+        const stream = sample.captureStream(6);
+        const track = stream.getVideoTracks()[0];
+        Reflect.set(window, "__fakeBookTrack", track);
+        const draw = () => {
+          if (track.readyState !== "live") return;
+          ctx.fillStyle = "#cb197b";
+          ctx.fillRect(0, 0, 640, 480);
+          requestAnimationFrame(draw);
+        };
+        draw();
+        return stream;
+      },
+    });
+  });
+  await page
+    .getByRole("button", { name: "Bật camera để quét", exact: true })
+    .click();
+  await page.getByTestId("toggle-spotlight-hold-btn").click();
+  const viewport = page.getByTestId("scanner-camera-viewport");
+  await expect
+    .poll(() =>
+      viewport
+        .locator("video")
+        .evaluate((v) => (v as HTMLVideoElement).readyState),
+    )
+    .toBeGreaterThanOrEqual(2);
+  await page.getByRole("button", { name: "Chụp & Quét ngay" }).click();
+  const lines = page.getByTestId("camera-line-spotlight-overlay");
+  await expect(lines.getByText("Cánh đồng lúa chín vàng rực")).toBeVisible();
+  await expect(lines.getByText("Dòng chưa duyệt")).toHaveCount(0);
+  await expect(viewport.locator("img, video")).toHaveCount(0);
+  expect(
+    await viewport
+      .locator("canvas")
+      .evaluate(
+        (c) => (c as HTMLCanvasElement).width * (c as HTMLCanvasElement).height,
+      ),
+  ).toBe(0);
+  expect(
+    await page.evaluate(
+      () => Reflect.get(window, "__fakeBookTrack").readyState,
+    ),
+  ).toBe("ended");
+  await expect(lines).toBeInViewport();
+  expect(await lines.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await lines.screenshot({ path: info.outputPath("verified-line.png") });
+  const prev = lines.getByRole("button", { name: "Dòng trước" });
+  expect(
+    await prev.evaluate((el) => {
+      const label = Array.from(el.childNodes).find(
+        (n) => n.nodeType === Node.TEXT_NODE,
+      );
+      if (!label) return 0;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return range.getClientRects().length;
+    }),
+  ).toBe(1);
+  if (info.project.name === "mobile") {
+    await drag(page, lines, true);
+    await expect(lines.getByText("Cánh đồng lúa chín vàng rực")).toBeVisible();
+    await lines.scrollIntoViewIfNeeded();
+    await drag(page, lines);
+  } else {
+    await lines.focus();
+    await page.keyboard.press("ArrowRight");
   }
+  await expect(lines.getByText("dưới nắng thu.")).toBeVisible();
+  await lines.press("ArrowRight");
+  await expect(lines.getByText("dưới nắng thu.")).toBeVisible();
+  await lines.press("ArrowLeft");
+  await expect(lines.getByText("Cánh đồng lúa chín vàng rực")).toBeVisible();
+  await lines.getByRole("button", { name: "Dòng tiếp" }).click();
+  await expect(lines.getByText("dưới nắng thu.")).toBeVisible();
+  expect(uploads).toEqual(["/reading/match-page"]);
+});
+
+for (const moved of [false, true]) {
+  test(
+    moved
+      ? "a superseded scan position resolves one other approved page without a second tap"
+      : "pending and unreviewed scans stay closed, with a direct return to the last reviewed page",
+    async ({ page }) => {
+      const { uploads } = await prepare(page);
+      let resume!: () => void;
+      const wait = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const blocked = "Một dòng chưa được duyệt";
+      const oldText = "Bé mở sách.";
+      const pageRequests: string[] = [];
+      const retiredPage = "55000000-0000-4000-8000-000000001234";
+      const retiredRevision = "66000000-0000-4000-8000-000000001234";
+      await page.route(
+        `**/reading/books/${ids.book}/offline-pack?*`,
+        async (route) => {
+          const request = route.request();
+          if (request.method() === "OPTIONS")
+            return route.fulfill({ status: 204, headers });
+          const params = new URL(request.url()).searchParams;
+          expect(params.get("text_only")).toBe("true");
+          if (moved && !pageRequests.length) {
+            expect(params.get("page_id")).toBe(retiredPage);
+            expect(params.get("page_revision_id")).toBe(retiredRevision);
+            pageRequests.push(request.url());
+            return route.fulfill({
+              status: 409,
+              headers,
+              json: { detail: "No longer reviewed" },
+            });
+          }
+          expect(params.get("page_id")).toBe(ids.page);
+          expect(params.get("page_revision_id")).toBe(ids.revision);
+          pageRequests.push(request.url());
+          await route.fulfill({
+            headers,
+            json: {
+              pack_version: 2,
+              generated_at: "2026-12-01T00:00:00Z",
+              book: {
+                book_id: ids.book,
+                title: "Khu vườn nhỏ",
+                min_grade: 1,
+                max_grade: 3,
+                visibility_scope: "PARENT_PRIVATE",
+                page_count: 1,
+              },
+              pages: [
+                {
+                  page_id: ids.page,
+                  page_revision_id: ids.revision,
+                  page_number: 4,
+                  confidence: null,
+                  width: 600,
+                  height: 800,
+                  text: oldText,
+                  words: scanWords(oldText),
+                },
+              ],
+            },
+          });
+        },
+      );
+      await page.route(
+        "**/reading/scan-page-ocr/last-reviewed?*",
+        async (route) => {
+          if (route.request().method() === "OPTIONS")
+            return route.fulfill({ status: 204, headers });
+          await route.fulfill({
+            headers,
+            json: {
+              child_id: ids.child,
+              book_id: ids.book,
+              page_id: moved && !pageRequests.length ? retiredPage : ids.page,
+              page_revision_id:
+                moved && !pageRequests.length ? retiredRevision : ids.revision,
+              page_number: 4,
+              visibility_scope: "PARENT_PRIVATE",
+            },
+          });
+        },
+      );
+      await page.route("**" + reviewPath, async (route) => {
+        if (route.request().method() === "OPTIONS")
+          return route.fulfill({ status: 204, headers });
+        if (route.request().method() !== "POST") return route.fallback();
+        await wait;
+        const report = reviewedJob(blocked, true);
+        // Simulate a stale server that returns draft text alongside a hold.
+        report.result.ocr_text = blocked;
+        await route.fulfill({ headers, json: report });
+      });
+      const withheld = async () => {
+        for (const id of [
+          "paper-scan-open",
+          "paper-view",
+          "paper-dialog",
+          "local-ocr-text",
+          "instant-scan-readalong-cta",
+          "save-scan-to-my-books-cta",
+        ])
+          await expect(page.getByTestId(id)).toHaveCount(0);
+        await expect(page.getByText(blocked)).toHaveCount(0);
+        await expect(
+          page.getByTestId("continue-reviewed-reading"),
+        ).toHaveAttribute("aria-haspopup", "dialog");
+      };
+      try {
+        await page
+          .getByTestId("local-ocr-file-input")
+          .setInputFiles(await pageFile(page));
+        await expect(
+          page.getByTestId("scanner-processing-progress"),
+        ).toBeVisible();
+        await withheld();
+        expect(pageRequests).toHaveLength(0);
+        await page.getByTestId("continue-reviewed-reading").click();
+        const reader = page.getByTestId("quiet-reading");
+        const word = reader.getByRole("button", { name: "Bé", exact: true });
+        await expect(word).toBeVisible();
+        await expect(reader.getByText("Khu vườn nhỏ")).toBeVisible();
+        expect(pageRequests).toHaveLength(moved ? 2 : 1);
+        await word.focus();
+        resume();
+        await expect(page.getByTestId("scan-held")).toBeVisible();
+        await withheld();
+        expect(uploads).toEqual([reviewPath]);
+        await expect(word).toBeFocused();
+        await expect(page).toHaveURL(/\/book-scanner/);
+        await page.keyboard.press("Escape");
+        await expect(reader).toHaveCount(0);
+        await expect(page.getByTestId("scan-held")).toBeVisible();
+        expect(pageRequests).toHaveLength(moved ? 2 : 1);
+        expect(
+          await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
+        ).toBe(0);
+      } finally {
+        resume();
+      }
+    },
+  );
+}
+test("review in child mode offers a single approved route and never displays filenames or worker controls", async ({
+  page,
+}) => {
+  await prepare(page);
+  await page.evaluate((parent) => {
+    sessionStorage.setItem("viread:child-mode-lock:" + parent, "1");
+  }, ids.parent);
+  await page.reload();
+  const waiting = {
+    ...reviewedJob("Secret", true),
+    file_name: "private-filename.jpg",
+    worker_online: false,
+    status: "RUNNING",
+    worker_phase: "PAGE_REVIEW",
+    result: null,
+  };
+  await page.route("**" + reviewPath + "/" + waiting.job_id, (route) =>
+    route.request().method() === "OPTIONS"
+      ? route.fulfill({ status: 204, headers })
+      : route.fulfill({ headers, json: waiting }),
+  );
+  await page.route("**" + reviewPath, (route) =>
+    route.request().method() === "OPTIONS"
+      ? route.fulfill({ status: 204, headers })
+      : route.request().method() === "POST"
+        ? route.fulfill({ status: 202, headers, json: waiting })
+        : route.fallback(),
+  );
+  await page
+    .getByTestId("local-ocr-file-input")
+    .setInputFiles(await pageFile(page));
+  await expect(page.getByTestId("scan-review-wait")).toContainText(
+    "chính tả, nội dung và hình ảnh",
+  );
+  await expect(page.getByTestId("continue-reviewed-reading")).toHaveAttribute(
+    "href",
+    "/books",
+  );
+  await expect(page.getByText("private-filename.jpg")).toHaveCount(0);
+  await expect(page.locator("[data-scanner-assistant]")).toHaveCount(0);
+  for (const id of [
+    "check-queued-ocr-now",
+    "cancel-queued-ocr-job",
+    "scanner-queued-progress",
+    "ocr-worker-online-badge",
+    "local-ocr-text",
+    "instant-scan-readalong-cta",
+  ]) {
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  }
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
+  ).toBe(0);
+});
+
+test("the approved read-along keeps the same line when print grows, with no automatic camera or mic", async ({
+  page,
+}, info) => {
+  const { uploads } = await prepare(page);
+  const text = ["— Bé đọc nhé!", ...lines, ...lines, ...lines].join("\n");
+  await page.route("**" + reviewPath, async (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    if (route.request().method() !== "POST") return route.fallback();
+    const job = reviewedJob(text);
+    Object.assign(job.result, {
+      review_status: "APPROVED",
+      matched: false,
+      matched_book_id: null,
+      match_confidence: 0,
+      matched_page: null,
+    });
+    await route.fulfill({ status: 202, headers, json: job });
+  });
+  await page
+    .getByTestId("local-ocr-file-input")
+    .setInputFiles(await pageFile(page));
+  const open = page.getByTestId("instant-scan-readalong-cta");
+  await expect(open).toBeVisible();
+  await open.click();
+  const dialog = page.getByTestId("reviewed-reading-dialog");
+  const words = dialog.getByTestId("instant-scan-words-surface");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId("instant-scan-word-0")).toHaveText("Bé");
+  await expect(words).toContainText("—");
+  await expect(dialog.getByRole("textbox")).toHaveCount(0);
+  await expect(
+    dialog.getByTestId("instant-scan-mic-start-btn"),
+  ).toBeInViewport();
+  await expect(dialog.getByTestId("instant-scan-word-0")).toBeInViewport();
+  expect(
+    await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  await page.screenshot({ path: info.outputPath("approved-reader.png") });
+  const firstVisible = await words.evaluate((el) => {
+    el.scrollTop = el.scrollHeight * 0.44;
+    const top = el.getBoundingClientRect().top;
+    return [...el.querySelectorAll<HTMLElement>("[data-scan-index]")].find(
+      (node) => node.getBoundingClientRect().top >= top,
+    )?.dataset.scanIndex;
+  });
+  expect(firstVisible).toBeTruthy();
+  const anchor = dialog.getByTestId("instant-scan-word-" + firstVisible);
+  const before = await anchor.evaluate((node) =>
+    parseFloat(getComputedStyle(node).fontSize),
+  );
+  await dialog.getByRole("button", { name: "Đọc dễ hơn" }).click();
+  await expect(
+    page.getByRole("button", { name: "Bật cho lượt này" }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: "Phóng to từng cụm" }).click();
+  await expect(anchor).toBeInViewport();
+  expect(
+    await anchor.evaluate((node) =>
+      parseFloat(getComputedStyle(node).fontSize),
+    ),
+  ).toBeGreaterThan(before);
+  await dialog.getByRole("button", { name: "Cỡ cũ" }).click();
+  await expect(anchor).toBeInViewport();
+  await anchor.click();
+  await expect(dialog.getByTestId("phonics-lesson-card")).toBeInViewport();
+  const listen = dialog.getByRole("button", { name: "Nghe đánh vần" });
+  await expect(listen).toBeInViewport();
+  await expect(listen).toHaveCSS("color", "rgb(255, 255, 255)");
+  expect((await listen.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await page.screenshot({ path: info.outputPath("approved-word.png") });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(open).toBeFocused();
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
+  ).toBe(0);
+  expect(uploads).toEqual([reviewPath]);
 });
 
 test("the public lab can demonstrate an inclined page and a two-column page without a camera", async ({
@@ -399,27 +1309,27 @@ test("the public lab can demonstrate an inclined page and a two-column page with
   expect(attempts).toEqual([]);
 });
 
-// Opt-in measurements use only the fixture above. Local routing disables
-// the HTTP cache. The picker interval happens before the change event and
-// is excluded from both measurements. Two frames approximate presentation.
+// Measure only opening an already approved photo. The review time and
+// image selection are deliberately excluded from the layout measurement.
 if (process.env.VIREAD_PAPER_TIME === "1") {
-  test("time the first magnified line from a local photo", async ({
+  test("time the first magnified line after an exact review", async ({
     page,
   }, info) => {
     test.setTimeout(180000);
     const { uploads } = await prepare(page);
     const file = await pageFile(page, false, 3.5, 3);
-    const pickerMs = process.env.VIREAD_PAPER_PICKER === "1" ? 550 : 0;
+    await mockReviewedPage(page);
     const timings: { cold: boolean; feedback: number; visible: number }[] = [];
     const cdp = await page.context().newCDPSession(page);
     const rate = Number(process.env.VIREAD_PAPER_CPU === "4" ? 4 : 1);
-    const input = page.getByTestId("paper-local-photo");
+    const input = page.getByTestId("paper-scan-open");
     try {
       for (let visit = 0; visit < 5; visit++) {
         if (visit) {
           await page.reload({ waitUntil: "domcontentloaded" });
-          await expect(input).toBeAttached();
         }
+        await page.getByTestId("local-ocr-file-input").setInputFiles(file);
+        await expect(input).toBeVisible();
         await page.evaluate(() => document.fonts.ready);
         if (rate !== 1)
           await cdp.send("Emulation.setCPUThrottlingRate", { rate });
@@ -428,7 +1338,7 @@ if (process.env.VIREAD_PAPER_TIME === "1") {
             const settle = new Promise<{ feedback: number; visible: number }>(
               (done, reject) => {
                 node.addEventListener(
-                  "change",
+                  "click",
                   () => {
                     const start = performance.now();
                     let feedback = 0;
@@ -466,16 +1376,7 @@ if (process.env.VIREAD_PAPER_TIME === "1") {
             );
             Reflect.set(node, "timing", settle);
           });
-          if (pickerMs) {
-            const picking = page.waitForEvent("filechooser");
-            await page
-              .getByRole("button", { name: "Chọn ảnh", exact: true })
-              .click();
-            const choice = await picking;
-            // Simulated time spent in the native picker, only for this measurement.
-            await new Promise((resolve) => setTimeout(resolve, pickerMs));
-            await choice.setFiles(file);
-          } else await input.setInputFiles(file);
+          await input.click();
           const time = await input.evaluate(
             (node) =>
               Reflect.get(node, "timing") as Promise<{
@@ -494,13 +1395,12 @@ if (process.env.VIREAD_PAPER_TIME === "1") {
         if (rate !== 1)
           await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
       }
-      expect(uploads).toEqual([]);
+      expect(uploads).toEqual(Array(5).fill(reviewPath));
       console.log(
         "ViRead paper timings",
         JSON.stringify({
           project: info.project.name,
           rate,
-          pickerMs,
           bytes: file.buffer.length,
           width: 2520,
           height: 2700,
@@ -517,7 +1417,8 @@ test("the local reader preserves the four corners across all eight JPEG orientat
   page,
 }) => {
   const { uploads } = await prepare(page);
-  const input = page.getByTestId("paper-local-photo");
+  await mockReviewedPage(page);
+  const input = page.getByTestId("local-ocr-file-input");
   const expected = [
     "1234",
     "2143",
@@ -589,6 +1490,7 @@ test("the local reader preserves the four corners across all eight JPEG orientat
       (node as HTMLInputElement).files = pick.files;
       node.dispatchEvent(new Event("change", { bubbles: true }));
     }, orientation);
+    await page.getByTestId("paper-scan-open").click();
     const overview = page
       .getByTestId("paper-view")
       .locator('canvas[aria-hidden="true"]');
@@ -623,14 +1525,15 @@ test("the local reader preserves the four corners across all eight JPEG orientat
     await page.keyboard.press("Escape");
     await expect(overview).toHaveCount(0);
   }
-  expect(uploads).toEqual([]);
+  expect(uploads).toEqual(Array(8).fill(reviewPath));
 });
 
 test("a stalled worker yields a manual view, and a closed reader releases pending work", async ({
   page,
 }) => {
   const { uploads } = await prepare(page);
-  const input = page.getByTestId("paper-local-photo");
+  await mockReviewedPage(page);
+  const input = page.getByTestId("local-ocr-file-input");
   const source = await pageFile(page);
   await page.evaluate(() => {
     const jobs = { started: 0, stopped: 0 };
@@ -654,26 +1557,31 @@ test("a stalled worker yields a manual view, and a closed reader releases pendin
   });
   const totals = () => page.evaluate(() => Reflect.get(window, "paperJobs"));
   await input.setInputFiles(source);
+  await page.getByTestId("paper-scan-open").click();
   await expect.poll(totals).toEqual({ started: 1, stopped: 0 });
   await page.keyboard.press("Escape");
   await expect.poll(totals).toEqual({ started: 1, stopped: 1 });
   await expect(page.getByTestId("paper-dialog")).toHaveCount(0);
-  await input.setInputFiles(source);
+  await page.getByTestId("paper-scan-open").click();
   await expect(page.getByTestId("paper-view")).toHaveAttribute(
     "data-mode",
     "manual",
   );
   await expect.poll(totals).toEqual({ started: 2, stopped: 2 });
-  expect(uploads).toEqual([]);
+  expect(uploads).toEqual([reviewPath]);
 });
 
-test("a cancelled picker releases the unused worker and losing the connection keeps the free guide", async ({
+test("cancelled photos never start a line worker and only checked images retain an offline guide", async ({
   page,
 }) => {
   const { uploads } = await prepare(page);
   const file = await pageFile(page);
-  const choose = page.getByRole("button", { name: "Chọn ảnh", exact: true });
-  const input = page.getByTestId("paper-local-photo");
+  await mockReviewedPage(page);
+  const choose = page.getByRole("button", {
+    name: "Chọn ảnh trang sách",
+    exact: true,
+  });
+  const input = page.getByTestId("local-ocr-file-input");
   await page.evaluate(() => {
     const jobs = { created: 0, stopped: 0, posted: 0 };
     Reflect.set(window, "paperChooserJobs", jobs);
@@ -703,15 +1611,19 @@ test("a cancelled picker releases the unused worker and losing the connection ke
     return picked;
   };
   const before = await open();
-  expect(await count()).toEqual({ created: 1, stopped: 0, posted: 0 });
+  expect(await count()).toEqual({ created: 0, stopped: 0, posted: 0 });
   await input.dispatchEvent("cancel");
   await before.setFiles([]);
-  expect(await count()).toEqual({ created: 1, stopped: 1, posted: 0 });
+  expect(await count()).toEqual({ created: 0, stopped: 0, posted: 0 });
   await expect(page.getByTestId("paper-dialog")).toHaveCount(0);
+  expect(uploads).toEqual([]);
+  await (await open()).setFiles(file);
+  const approved = page.getByTestId("paper-scan-open");
+  await expect(approved).toBeVisible();
   await page.context().setOffline(true);
   try {
     await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
-    await (await open()).setFiles(file);
+    await approved.click();
     await expect(page.getByTestId("paper-view")).toHaveAttribute(
       "data-mode",
       "manual",
@@ -719,9 +1631,9 @@ test("a cancelled picker releases the unused worker and losing the connection ke
     await chooseArea(page, 0.5, 0.73);
     await expect(page.getByTestId("paper-strip")).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(choose).toBeFocused();
-    expect(await count()).toEqual({ created: 1, stopped: 1, posted: 0 });
-    expect(uploads).toEqual([]);
+    await expect(approved).toBeFocused();
+    expect(await count()).toEqual({ created: 0, stopped: 0, posted: 0 });
+    expect(uploads).toEqual([reviewPath]);
   } finally {
     await page.context().setOffline(false);
   }
@@ -786,6 +1698,7 @@ test("every magnified strip uses only the requested row and releases a decoder t
   page,
 }) => {
   const { uploads } = await prepare(page);
+  await mockReviewedPage(page);
   await page.evaluate(() => {
     const decode = window.createImageBitmap.bind(window);
     Object.defineProperty(window, "createImageBitmap", {
@@ -793,7 +1706,7 @@ test("every magnified strip uses only the requested row and releases a decoder t
       value: async (file: Blob, options: ImageBitmapOptions) => {
         const source = await decode(
           file,
-          Reflect.get(window, "skipResize") ? {} : options,
+          Reflect.get(window, "skipResize") ? { resizeWidth: 2520 } : options,
         );
         Reflect.set(window, "decodedPhoto", source);
         return source;
@@ -811,10 +1724,11 @@ test("every magnified strip uses only the requested row and releases a decoder t
       Reflect.set(window, "skipResize", skip);
     }, skipResize);
     await page
-      .getByTestId("paper-local-photo")
+      .getByTestId("local-ocr-file-input")
       .setInputFiles(
         await pageFile(page, false, skipResize ? -4.5 : 3.5, 3, true),
       );
+    await page.getByTestId("paper-scan-open").click();
     await expect(view).toHaveAttribute("data-lines", "8");
     if (skipResize) expect(await sourceWidth()).toBe(0);
     else expect(await sourceWidth()).toBeGreaterThan(1000);
@@ -857,5 +1771,5 @@ test("every magnified strip uses only the requested row and releases a decoder t
     await expect(view).toHaveCount(0);
     await expect.poll(sourceWidth).toBe(0);
   }
-  expect(uploads).toEqual([]);
+  expect(uploads).toEqual([reviewPath, reviewPath]);
 });

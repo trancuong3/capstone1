@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
 import { lockBodyScroll, unlockBodyScroll } from "@/components/common/modal";
@@ -9,23 +9,23 @@ import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { useTranslations } from "@/hooks/use-i18n";
 import { getApiActorGeneration } from "@/lib/api/read-cache";
 import { isServiceError } from "@/lib/api/service-error";
+import { watchCatalogAccess } from "@/lib/offline/reviewed-edition";
 import {
   loadQuietBookStart,
-  type QuietReadingSelection,
+  type QuietBookStart,
 } from "@/lib/reading/quiet-reading";
 
-type Context = Omit<QuietReadingSelection, "range">;
 type Ready = Awaited<ReturnType<typeof loadQuietBookStart>> & {
   Reader: typeof import("@/components/reading/quiet-reading-preview").QuietReadingPreview;
 };
 
-/** Mounted by a cover press only. The shelf stays in place underneath. */
+/** Keep the shelf or scanner in place while the child reads. */
 export function QuietBookDialog({
   context,
   childId,
   onExit,
 }: {
-  context: Context;
+  context: QuietBookStart;
   childId: string;
   onExit: () => void;
 }) {
@@ -33,17 +33,30 @@ export function QuietBookDialog({
   const books = useTranslations("books");
   const dialog = useRef<HTMLDialogElement>(null);
   const [attempt, setAttempt] = useState(0);
+  const [retired, setRetired] = useState(false);
   const [result, setResult] = useState<Ready | "failed" | "offline" | null>(
     null,
   );
+  // The scanner opens a position, not a named shelf item. It may resolve to
+  // a different approved book. Only the mounted reader may speak that title.
+  const title = retired || context.singlePage ? null : context.book.title;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current!;
+    const opener = document.activeElement;
     element.showModal();
     lockBodyScroll();
     return () => {
+      // Close before React detaches the modal. The scanner or book shelf
+      // can stay open, but a withdrawn page may have lost its opener.
       element.close();
       unlockBodyScroll();
+      if (
+        !document.hidden &&
+        opener instanceof HTMLElement &&
+        opener.isConnected
+      )
+        opener.focus({ preventScroll: true });
     };
   }, []);
 
@@ -52,6 +65,17 @@ export function QuietBookDialog({
     const { signal } = controller;
     const active = () =>
       !signal.aborted && getApiActorGeneration() === context.actorGeneration;
+    // The scanner already checks the edition at both fetch and reader mount.
+    // A 409 there can legitimately lead to one new child-specific lookup.
+    const stopWatching = context.singlePage
+      ? undefined
+      : watchCatalogAccess(context.ownerId, context.book.id, () => {
+          // Keep the way back available without the old cover, spoken label
+          // or title. A retry must obtain its title from a fresh response.
+          controller.abort();
+          setRetired(true);
+          setResult("failed");
+        });
     function dismiss() {
       controller.abort();
       onExit();
@@ -102,6 +126,7 @@ export function QuietBookDialog({
       }
     });
     return () => {
+      stopWatching?.();
       controller.abort();
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("viread:android-background", dismiss);
@@ -112,7 +137,11 @@ export function QuietBookDialog({
   return (
     <dialog
       ref={dialog}
-      aria-label={`${t("preparation.quietOpen")} · ${context.book.title}`}
+      aria-label={
+        title
+          ? `${t("preparation.quietOpen")} · ${title}`
+          : t("preparation.quietOpen")
+      }
       className="m-auto max-h-dvh w-full max-w-[850px] overflow-y-auto overscroll-contain bg-canvas p-3 text-ink backdrop:bg-ink/40 max-sm:h-dvh sm:max-h-[94dvh] sm:rounded-card sm:p-6"
       onCancel={(event) => {
         event.preventDefault();
@@ -121,12 +150,13 @@ export function QuietBookDialog({
     >
       {result && typeof result !== "string" ? (
         <result.Reader
-          book={context.book}
+          book={result.book}
           ownerId={context.ownerId}
           childId={childId}
           actorGeneration={context.actorGeneration}
           range={result.range}
           initialPages={result.initialPages}
+          openedEdition={result.openedEdition}
           onExit={onExit}
         />
       ) : (
@@ -149,7 +179,9 @@ export function QuietBookDialog({
               lang="vi"
               dir="ltr"
             >
-              {context.book.title}
+              {retired
+                ? t("preparation.bookUnavailableTitle")
+                : context.book.title}
             </h1>
           </header>
           {result === "failed" || result === "offline" ? (

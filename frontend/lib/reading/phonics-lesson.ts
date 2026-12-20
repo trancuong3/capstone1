@@ -1053,88 +1053,38 @@ export interface RawAiPhonicsPayload {
 }
 
 /**
- * Convert a validated `/voice/phonics/analyze` AI payload into a `SupportedPhonicsLessonPlan`.
- * Returns `null` if the payload is unsupported or fails structural safety checks.
+ * An AI suggestion can select an existing syllable, never supply the words
+ * a child sees or hears. Reconstruct every step from the original text.
+ * If the spelling cannot be verified locally, use whole-word playback.
  */
 export function normalizeAiPhonicsResponse(
   payload: RawAiPhonicsPayload | null | undefined,
   fallbackRawText: string,
 ): SupportedPhonicsLessonPlan | null {
-  if (!payload || !payload.supported || !payload.steps?.length) return null;
-  const rawText = (payload.raw_text || fallbackRawText).normalize("NFC").trim();
-  const cleanPhrase = (payload.clean_phrase || rawText).normalize("NFC").trim();
-  const focusSyllable = (payload.focus_syllable || cleanPhrase)
-    .normalize("NFC")
-    .trim()
-    .toLowerCase();
-  if (!cleanPhrase || !focusSyllable || !payload.rhyme || !payload.tone) {
+  if (
+    payload?.supported !== true ||
+    !payload.steps ||
+    payload.steps.length < 2 ||
+    !payload.tone ||
+    !payload.rhyme ||
+    !payload.focus_syllable
+  )
     return null;
-  }
-  const steps: PhonicsLessonStep[] = payload.steps
-    .map((step, idx) => ({
-      id: step.id || `${step.kind}_${idx}`,
-      index: idx,
-      kind: step.kind,
-      displayText: step.display_text.normalize("NFC").trim(),
-      spokenText: step.spoken_text
-        .normalize("NFC")
-        .replace(/[→+\-/*=<>{}\[\]|\\~^_`#@$%&]+/g, ", ")
-        .replace(/\s+/g, " ")
-        .trim(),
-      highlightPart: step.highlight_part,
-      highlightRange: {
-        start: Math.max(0, step.highlight_start),
-        end: Math.max(Math.max(0, step.highlight_start), step.highlight_end),
-      },
-      pauseAfterMs: Math.max(150, Math.min(1500, step.pause_after_ms || 420)),
-    }))
-    .filter((s) => s.displayText.length > 0 && s.spokenText.length > 0);
-
-  if (steps.length < 2) return null;
-
-  const syllables =
-    payload.syllables && payload.syllables.length > 0
-      ? payload.syllables.map((s) => s.normalize("NFC").trim()).filter(Boolean)
-      : [focusSyllable];
-  const focusSyllableIndex = Math.max(
-    0,
-    Math.min(syllables.length - 1, payload.focus_syllable_index ?? 0),
-  );
-  const start = Math.max(0, payload.focus_range_start ?? 0);
-  const end = Math.max(
-    start,
-    Math.min(cleanPhrase.length, payload.focus_range_end ?? cleanPhrase.length),
-  );
-
-  return {
-    supported: true,
-    source: payload.source === "rules" ? "rules" : "ai",
-    rawText,
-    cleanPhrase,
-    syllables,
-    focusSyllableIndex,
-    focusSyllable,
-    focusRangeInPhrase: { start, end },
-    onset: payload.onset
-      ? {
-          written: payload.onset.written.normalize("NFC").trim(),
-          spoken: payload.onset.spoken.normalize("NFC").trim(),
-        }
-      : null,
-    rhyme: {
-      written: payload.rhyme.written.normalize("NFC").trim(),
-      untoned: payload.rhyme.untoned.normalize("NFC").trim(),
-      nucleus: payload.rhyme.nucleus.normalize("NFC").trim(),
-      coda: payload.rhyme.coda.normalize("NFC").trim(),
-      spoken: payload.rhyme.spoken.normalize("NFC").trim(),
-    },
-    tone: {
-      code: payload.tone.key,
-      label: payload.tone.label.normalize("NFC").trim(),
-      spoken: payload.tone.spoken
-        ? payload.tone.spoken.normalize("NFC").trim()
-        : null,
-    },
-    steps,
-  };
+  const focus = payload.focus_syllable_index ?? 0;
+  if (!Number.isSafeInteger(focus) || focus < 0) return null;
+  const original = fallbackRawText.normalize("NFC").trim();
+  const local = buildPhonicsLesson(original, { focusSyllableIndex: focus });
+  if (
+    !local.supported ||
+    local.focusSyllableIndex !== focus ||
+    payload.focus_syllable.normalize("NFC").trim().toLowerCase() !==
+      local.focusSyllable ||
+    payload.tone.key !== local.tone.code ||
+    (payload.raw_text != null &&
+      payload.raw_text.normalize("NFC").trim() !== original) ||
+    (payload.clean_phrase != null &&
+      payload.clean_phrase.normalize("NFC").trim() !== local.cleanPhrase)
+  )
+    return null;
+  return { ...local, source: payload.source === "rules" ? "rules" : "ai" };
 }

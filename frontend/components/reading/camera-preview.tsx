@@ -20,9 +20,11 @@ import {
 } from "react";
 
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
-import { Button } from "@/components/common/button";
+import { Button, ButtonLink } from "@/components/common/button";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import { useReadingSwipe } from "@/hooks/use-reading-swipe";
+import { watchMatchedPage } from "@/lib/reading/recheck-open-book";
 import {
   scanCameraFrameForBook,
   scanCameraFrameGlobal,
@@ -30,7 +32,11 @@ import {
   type CameraSpotlightLineDTO,
 } from "@/lib/api/page-match-service";
 import { isServiceError } from "@/lib/api/service-error";
-import { schedulePageScan } from "@/lib/reading/scan-page-stability";
+import {
+  schedulePageScan,
+  type PageCaptureHint,
+} from "@/lib/reading/scan-page-stability";
+import { reviewedCameraMatch } from "@/lib/reading/scan-verdict";
 import { cn } from "@/lib/utils/cn";
 import type { ReadingPageDTO } from "@/types/reading";
 
@@ -53,118 +59,148 @@ export function CameraSpotlightOverlay({
 }: CameraSpotlightOverlayProps) {
   const t = useTranslations("ocr");
   const { formatNumber } = useI18n();
-  if (spotlightLines.length === 0) return null;
-
+  const guide = useRef<HTMLDivElement>(null);
   const safeIndex = Math.min(
     Math.max(0, activeIndex),
     spotlightLines.length - 1,
   );
+  const canMove = spotlightLines.length > 1;
+  function move(delta: -1 | 1) {
+    const rtl =
+      guide.current && getComputedStyle(guide.current).direction === "rtl";
+    const next = safeIndex + (rtl ? -delta : delta);
+    if (next < 0 || next >= spotlightLines.length) return;
+    onActiveIndexChange(next);
+  }
+  const swipe = useReadingSwipe(move, canMove);
+  if (spotlightLines.length === 0) return null;
+
   const activeLine = spotlightLines[safeIndex];
   const toSvgPoints = (pts: readonly (readonly [number, number])[]) =>
     pts.map(([x, y]) => `${x},${y}`).join(" ");
 
+  const hasMap = spotlightLines.some((line) => line.points.length === 4);
   return (
     <div
-      className="absolute inset-0 z-20 flex flex-col justify-between p-3 sm:p-5"
+      ref={guide}
+      className="flex h-full min-h-0 touch-pan-y touch-pinch-zoom flex-col gap-3 bg-cream p-3 text-ink outline-offset-[-4px] focus-visible:outline-3 focus-visible:outline-primary sm:gap-5 sm:p-5"
       data-testid="camera-line-spotlight-overlay"
+      role="group"
+      aria-label={t("camera.spotlightModeOn")}
+      tabIndex={canMove ? 0 : undefined}
+      onKeyDown={(event) => {
+        if (
+          !canMove ||
+          event.defaultPrevented ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+        )
+          return;
+        event.preventDefault();
+        // A button may become disabled when the first or last line is reached.
+        event.currentTarget.focus({ preventScroll: true });
+        move(event.key === "ArrowRight" ? 1 : -1);
+      }}
     >
-      <svg
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 h-full w-full"
-        data-testid="camera-line-spotlight-svg"
-        preserveAspectRatio="none"
-        viewBox="0 0 1 1"
-      >
-        {pageQuad && pageQuad.length === 4 ? (
-          <polygon
-            fill="rgba(8, 116, 103, 0.08)"
-            points={toSvgPoints(pageQuad)}
-            stroke="rgba(255, 255, 255, 0.75)"
-            strokeDasharray="0.015 0.01"
-            strokeWidth="0.004"
-          />
-        ) : null}
-        {spotlightLines.map((line, idx) => {
-          const isCurrent = idx === safeIndex;
-          return (
-            <polygon
-              data-line-index={line.line_index}
-              data-spotlight-active={isCurrent ? "true" : "false"}
-              fill={
-                isCurrent
-                  ? "rgba(250, 204, 21, 0.34)"
-                  : "rgba(255, 255, 255, 0.08)"
-              }
-              key={`${line.line_index}-${idx}`}
-              points={toSvgPoints(line.points)}
-              stroke={isCurrent ? "#F59E0B" : "rgba(255,255,255,0.35)"}
-              strokeWidth={isCurrent ? "0.006" : "0.0025"}
-            />
-          );
-        })}
-      </svg>
-
-      <div className="relative z-10 flex items-center justify-between gap-2">
-        <span className="rounded-full bg-amber-400 px-3 py-1 text-xs font-extrabold text-ink shadow">
+      <div className="flex shrink-0 items-center justify-between gap-2">
+        <span className="rounded-full bg-teal-100 px-3 py-1.5 text-sm font-extrabold text-teal-950">
           {t("camera.spotlightLineBadge", {
             current: formatNumber(safeIndex + 1),
             total: formatNumber(spotlightLines.length),
           })}
         </span>
+        {hasMap ? (
+          <svg
+            aria-hidden="true"
+            className="h-12 w-10 shrink-0 rounded border border-teal-800/20 bg-white p-0.5 sm:h-16 sm:w-12"
+            data-testid="camera-line-spotlight-svg"
+            preserveAspectRatio="none"
+            viewBox="0 0 1 1"
+          >
+            {pageQuad?.length === 4 ? (
+              <polygon
+                fill="#f0fdfa"
+                points={toSvgPoints(pageQuad)}
+                stroke="#669c97"
+                strokeWidth="0.018"
+              />
+            ) : null}
+            {spotlightLines.map((line, idx) =>
+              line.points.length === 4 ? (
+                <polygon
+                  data-line-index={line.line_index}
+                  data-spotlight-active={idx === safeIndex}
+                  fill={idx === safeIndex ? "#0f766e" : "#bdd4cf"}
+                  key={idx}
+                  points={toSvgPoints(line.points)}
+                  stroke={idx === safeIndex ? "#0f766e" : "none"}
+                  strokeWidth="0.028"
+                />
+              ) : null,
+            )}
+          </svg>
+        ) : null}
       </div>
-
-      <div className="relative z-10 rounded-card border border-white/25 bg-ink/90 p-3 text-white shadow-lg backdrop-blur-xs">
+      <div
+        {...swipe}
+        className="flex min-h-0 flex-1 flex-col"
+        aria-live="polite"
+        aria-atomic="true"
+      >
         <p
-          className="viread-learning-content text-base font-extrabold leading-snug text-amber-200 sm:text-lg"
+          key={safeIndex}
+          className="viread-learning-content my-auto overflow-y-auto rounded-xl border-s-4 border-teal-600 bg-white p-3 text-[1.5rem] leading-relaxed font-semibold text-ink [overflow-wrap:anywhere] sm:p-5 sm:text-3xl sm:leading-relaxed"
           dir="ltr"
           lang="vi"
         >
           {activeLine.text}
         </p>
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {spotlightLines.length > 1 ? (
+          <div className="grid w-full grid-cols-2 gap-2 sm:w-auto sm:flex-1">
             <Button
-              className="min-h-10 w-auto px-2.5 text-xs"
+              className="min-h-12 w-full gap-1 px-1 text-sm"
               disabled={safeIndex <= 0}
               onClick={() => onActiveIndexChange(safeIndex - 1)}
-              size="compact"
               type="button"
               variant="secondary"
             >
               <ChevronLeft
                 aria-hidden="true"
-                className="viread-rtl-flip size-4"
+                className="viread-rtl-flip hidden size-5 min-[360px]:block"
               />
               {t("camera.spotlightPrevLine")}
             </Button>
             <Button
-              className="min-h-10 w-auto px-2.5 text-xs"
+              className="min-h-12 w-full gap-1 px-1 text-sm"
               disabled={safeIndex >= spotlightLines.length - 1}
               onClick={() => onActiveIndexChange(safeIndex + 1)}
-              size="compact"
               type="button"
               variant="secondary"
             >
               {t("camera.spotlightNextLine")}
               <ChevronRight
                 aria-hidden="true"
-                className="viread-rtl-flip size-4"
+                className="viread-rtl-flip hidden size-5 min-[360px]:block"
               />
             </Button>
           </div>
-          {onProceedToReading ? (
-            <Button
-              className="min-h-10 w-auto px-3 text-xs"
-              onClick={onProceedToReading}
-              size="compact"
-              type="button"
-            >
-              {t("scanner.openMatchedPage", {
-                page: formatNumber(matchedPageNumber ?? 1),
-              })}
-            </Button>
-          ) : null}
-        </div>
+        ) : null}
+        {onProceedToReading ? (
+          <Button
+            className="min-h-12 w-full px-3 sm:w-auto"
+            onClick={onProceedToReading}
+            type="button"
+          >
+            {t("scanner.openMatchedPage", {
+              page: formatNumber(matchedPageNumber ?? 1),
+            })}
+          </Button>
+        ) : null}
       </div>
     </div>
   );
@@ -172,6 +208,8 @@ export function CameraSpotlightOverlay({
 
 interface CameraPreviewProps {
   children?: ReactNode;
+  actorId?: string | null;
+  childId?: string;
   bookId?: string;
   enableScanner?: boolean;
   onPageDetected?: (page: ReadingPageDTO) => void;
@@ -186,6 +224,8 @@ interface CameraPreviewProps {
 
 export function CameraPreview({
   children,
+  actorId,
+  childId,
   bookId,
   enableScanner = false,
   onPageDetected,
@@ -212,17 +252,15 @@ export function CameraPreview({
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraDenied, setCameraDenied] = useState(false);
   const [cameraSuspended, setCameraSuspended] = useState(false);
+  const [pageUnavailable, setPageUnavailable] = useState(false);
   const [cameraSessionNonce, setCameraSessionNonce] = useState(0);
   const [isScanning, setIsScanning] = useState(false);
   const [autoScan, setAutoScan] = useState(true);
+  const [captureHint, setCaptureHint] = useState<PageCaptureHint>(null);
   const [spotlightHoldMode, setSpotlightHoldMode] = useState(false);
   const [spotlightLineIndex, setSpotlightLineIndex] = useState(0);
-  const [capturedFrameUrl, setCapturedFrameUrl] = useState<string | null>(null);
-  const [pendingMatchRedirect, setPendingMatchRedirect] = useState<{
-    readonly bookId: string;
-    readonly page: ReadingPageDTO;
-    readonly confidence: number;
-  } | null>(null);
+  const [pendingMatchRedirect, setPendingMatchRedirect] =
+    useState<ReturnType<typeof reviewedCameraMatch>>(null);
   const [scanResult, setScanResult] = useState<CameraPageMatchDTO | null>(null);
   const [ocrUnavailableBanner, setOcrUnavailableBanner] = useState<
     string | null
@@ -254,7 +292,10 @@ export function CameraPreview({
       canvasRef.current.width = 0;
       canvasRef.current.height = 0;
     }
-    if (mountedRef.current) setCameraReady(false);
+    if (mountedRef.current) {
+      setCameraReady(false);
+      setCaptureHint(null);
+    }
   }, []);
 
   const suspendCamera = useCallback(() => {
@@ -268,18 +309,31 @@ export function CameraPreview({
     setIsScanning(false);
     setAutoScan(false);
     setCameraSuspended(true);
-    setCapturedFrameUrl(null);
     setPendingMatchRedirect(null);
     setScanResult(null);
     stopCamera();
   }, [stopCamera]);
 
+  useEffect(() => {
+    if (!actorId || !pendingMatchRedirect) return;
+    return watchMatchedPage(
+      actorId,
+      pendingMatchRedirect.bookId,
+      pendingMatchRedirect.page,
+      () => {
+        suspendCamera();
+        setPageUnavailable(true);
+      },
+      childId,
+    );
+  }, [actorId, childId, pendingMatchRedirect, suspendCamera]);
+
   const resumeCamera = useCallback(() => {
     if (document.visibilityState === "hidden") return;
     cameraSuspendedRef.current = false;
     setCameraSuspended(false);
+    setPageUnavailable(false);
     setCameraDenied(false);
-    setCapturedFrameUrl(null);
     setPendingMatchRedirect(null);
     setScanResult(null);
     setAutoScan(autoScanPreferenceRef.current);
@@ -456,6 +510,7 @@ export function CameraPreview({
     if (video.readyState < 2) return;
 
     scanInFlightRef.current = true;
+    setCaptureHint(null);
     setIsScanning(true);
     const canvas = canvasRef.current;
     const rawW = video.videoWidth || 1200;
@@ -490,8 +545,12 @@ export function CameraPreview({
       const blob = await new Promise<Blob | null>((resolve) => {
         canvas.toBlob(resolve, "image/jpeg", 0.88);
       });
-      if (!blob || !mountedRef.current || controller.signal.aborted) return;
+      if (!mountedRef.current || controller.signal.aborted) return;
 
+      // The uploaded frame locates a page. Never retain its pixels as a
+      // reading surface, even if most of the picture resembles a known page.
+      canvas.width = canvas.height = 0;
+      if (!blob) return;
       const response = bookId
         ? await scanCameraFrameForBook(bookId, blob, controller.signal)
         : await scanCameraFrameGlobal(blob, controller.signal);
@@ -503,53 +562,38 @@ export function CameraPreview({
       consecutiveErrorCountRef.current = 0;
       setOcrUnavailableBanner(null);
 
-      const resolvedBookId = response.book_id || bookId;
       if (response.matched) {
-        if (response.matched_page && resolvedBookId) {
-          setScanResult(response);
-          setSpotlightLineIndex(0);
-          setAutoScan(false);
-          setIsScanning(false);
-          if (
-            spotlightHoldMode &&
-            response.spotlight_lines &&
-            response.spotlight_lines.length > 0
-          ) {
-            try {
-              setCapturedFrameUrl(canvas.toDataURL("image/jpeg", 0.85));
-            } catch {
-              setCapturedFrameUrl(null);
-            }
-            setPendingMatchRedirect({
-              bookId: resolvedBookId,
-              page: response.matched_page,
-              confidence: response.confidence,
-            });
-            stopCamera();
-          } else {
-            stopCamera();
-            onPageDetected?.(response.matched_page);
-            onBookPageDetected?.(
-              resolvedBookId,
-              response.matched_page,
-              response.confidence,
-            );
-          }
+        const match = reviewedCameraMatch(response, bookId);
+        if (!match || !actorId) {
+          suspendCamera();
+          setPageUnavailable(true);
+          return;
+        }
+        setScanResult(response);
+        setSpotlightLineIndex(0);
+        setAutoScan(false);
+        stopCamera();
+        if (spotlightHoldMode) {
+          setPendingMatchRedirect(match);
         } else {
-          setScanResult({
-            ...response,
-            matched: false,
-            status_code: "LOW_CONFIDENCE",
-            message: response.matched_page
-              ? t("camera.missingBookInfo")
-              : t("camera.invalidPageInfo"),
-          });
+          onPageDetected?.(match.page);
+          onBookPageDetected?.(match.bookId, match.page, match.confidence);
         }
       } else {
         setScanResult(response);
       }
     } catch (error) {
       if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
+      if (
+        isServiceError(error) &&
+        [401, 403, 404, 409].includes(error.status)
+      ) {
+        // A retired, held or unauthorized page cannot be repaired by
+        // automatically uploading more camera frames.
+        suspendCamera();
+        setPageUnavailable(true);
         return;
       }
       consecutiveErrorCountRef.current += 1;
@@ -594,6 +638,7 @@ export function CameraPreview({
       }
     }
   }, [
+    actorId,
     bookId,
     cameraReady,
     enableScanner,
@@ -602,6 +647,7 @@ export function CameraPreview({
     onPageDetected,
     spotlightHoldMode,
     stopCamera,
+    suspendCamera,
     t,
   ]);
 
@@ -620,7 +666,12 @@ export function CameraPreview({
     }
     const video = videoRef.current;
     if (!video) return;
-    return schedulePageScan(video, !hasCapturedRef.current, captureAndScan);
+    return schedulePageScan(
+      video,
+      !hasCapturedRef.current,
+      captureAndScan,
+      setCaptureHint,
+    );
   }, [
     autoScan,
     cameraReady,
@@ -674,9 +725,11 @@ export function CameraPreview({
       {/* Thanh trạng thái hướng dẫn bé đặt sách */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-cream px-3.5 py-2.5 sm:px-4 sm:py-3">
         <p className="text-sm font-semibold text-ink sm:text-body">
-          {cameraSuspended
-            ? t("camera.pausedStatus")
-            : (scanResult?.message ?? t("camera.alignGuideStatus"))}
+          {pageUnavailable
+            ? t("camera.invalidPageInfo")
+            : cameraSuspended
+              ? t("camera.pausedStatus")
+              : (scanResult?.message ?? t("camera.alignGuideStatus"))}
         </p>
 
         {scanResult && !cameraSuspended ? (
@@ -743,17 +796,30 @@ export function CameraPreview({
       {/* Portrait-first trên điện thoại (aspect-[3/4]), ngang trên màn hình rộng (sm:aspect-[16/10]) */}
       <div
         data-testid="scanner-camera-viewport"
-        className="relative aspect-[3/4] w-full overflow-hidden rounded-card bg-ink sm:aspect-[16/10]"
+        className={cn(
+          "relative w-full overflow-hidden rounded-card bg-ink",
+          pendingMatchRedirect
+            ? "h-[clamp(24rem,56dvh,28rem)] sm:h-[clamp(21rem,44dvh,25rem)]"
+            : "aspect-[3/4] sm:aspect-[16/10]",
+        )}
       >
         {cameraSuspended ? (
           <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center text-white">
             <Camera aria-hidden="true" className="size-11 text-sky" />
             <p className="text-lg font-extrabold sm:text-[20px]">
-              {t("camera.pausedTitle")}
+              {pageUnavailable
+                ? t("scanner.cameraOffTitle")
+                : t("camera.pausedTitle")}
             </p>
-            <p className="max-w-md text-sm text-white/85 sm:text-body">
-              {t("camera.pausedBody")}
-            </p>
+            {pageUnavailable ? (
+              <ButtonLink href="/books" className="min-h-12">
+                {t("scanner.chooseBookFromLibrary")}
+              </ButtonLink>
+            ) : (
+              <p className="max-w-md text-sm text-white/85 sm:text-body">
+                {t("camera.pausedBody")}
+              </p>
+            )}
             <Button
               className="min-h-12 w-full max-w-[260px]"
               onClick={resumeCamera}
@@ -779,48 +845,35 @@ export function CameraPreview({
               {t("camera.retryCamera")}
             </Button>
           </div>
+        ) : pendingMatchRedirect ? (
+          <CameraSpotlightOverlay
+            activeIndex={spotlightLineIndex}
+            matchedPageNumber={pendingMatchRedirect.page.page_number}
+            onActiveIndexChange={setSpotlightLineIndex}
+            onProceedToReading={
+              onPageDetected || onBookPageDetected
+                ? () => {
+                    onPageDetected?.(pendingMatchRedirect.page);
+                    onBookPageDetected?.(
+                      pendingMatchRedirect.bookId,
+                      pendingMatchRedirect.page,
+                      pendingMatchRedirect.confidence,
+                    );
+                  }
+                : undefined
+            }
+            pageQuad={scanResult?.page_quad}
+            spotlightLines={pendingMatchRedirect.lines}
+          />
         ) : (
           <>
-            {capturedFrameUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                alt=""
-                className="h-full w-full object-cover"
-                src={capturedFrameUrl}
-              />
-            ) : (
-              <video
-                ref={videoRef}
-                autoPlay
-                muted
-                playsInline
-                className="h-full w-full object-cover"
-              />
-            )}
-
-            {isMatched &&
-            scanResult?.spotlight_lines &&
-            scanResult.spotlight_lines.length > 0 ? (
-              <CameraSpotlightOverlay
-                activeIndex={spotlightLineIndex}
-                matchedPageNumber={scanResult.matched_page?.page_number ?? null}
-                onActiveIndexChange={setSpotlightLineIndex}
-                onProceedToReading={
-                  pendingMatchRedirect
-                    ? () => {
-                        onPageDetected?.(pendingMatchRedirect.page);
-                        onBookPageDetected?.(
-                          pendingMatchRedirect.bookId,
-                          pendingMatchRedirect.page,
-                          pendingMatchRedirect.confidence,
-                        );
-                      }
-                    : undefined
-                }
-                pageQuad={scanResult.page_quad}
-                spotlightLines={scanResult.spotlight_lines}
-              />
-            ) : null}
+            <video
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              className="h-full w-full object-cover"
+            />
 
             {/* Khung căn chỉnh sách 4 góc (Portrait-friendly Framing Guide Overlay) */}
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4 sm:p-8">
@@ -855,16 +908,27 @@ export function CameraPreview({
                   ) : null}
                 </div>
 
-                <div className="mx-auto rounded-control bg-black/65 px-3 py-1.5 text-center text-xs font-semibold text-white sm:text-[14px]">
-                  {isMatched
-                    ? t("camera.matchedOverlay", {
-                        page: formatNumber(
-                          scanResult?.matched_page?.page_number ?? 0,
-                        ),
-                      })
-                    : isFrameValid
-                      ? t("camera.holdSteadyOverlay")
-                      : t("camera.alignCornersOverlay")}
+                <div
+                  className="mx-auto rounded-control bg-black/75 px-3 py-1.5 text-center text-sm font-semibold text-white sm:text-base"
+                  role="status"
+                  aria-atomic="true"
+                  data-testid="camera-page-guidance"
+                >
+                  {autoScan && captureHint
+                    ? t(
+                        captureHint === "light"
+                          ? "camera.moreLight"
+                          : "camera.keepStill",
+                      )
+                    : isMatched
+                      ? t("camera.matchedOverlay", {
+                          page: formatNumber(
+                            scanResult?.matched_page?.page_number ?? 0,
+                          ),
+                        })
+                      : isFrameValid
+                        ? t("camera.holdSteadyOverlay")
+                        : t("camera.alignCornersOverlay")}
                 </div>
               </div>
             </div>
@@ -875,44 +939,51 @@ export function CameraPreview({
 
       {/* Thanh nút điều khiển Camera chuẩn thao tác ngón cái trên điện thoại */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Button
-          className="min-h-14 w-full"
-          disabled={!cameraReady || cameraSuspended || isScanning}
-          isLoading={isScanning}
-          onClick={() => void captureAndScan()}
-        >
-          <Camera aria-hidden="true" className="size-5" />
-          {t("camera.captureAndScan")}
-        </Button>
+        {!pendingMatchRedirect ? (
+          <>
+            <Button
+              className="min-h-14 w-full"
+              disabled={!cameraReady || cameraSuspended || isScanning}
+              isLoading={isScanning}
+              onClick={() => void captureAndScan()}
+            >
+              <Camera aria-hidden="true" className="size-5" />
+              {t("camera.captureAndScan")}
+            </Button>
 
+            <Button
+              className="min-h-14 w-full"
+              disabled={!cameraReady || cameraSuspended}
+              aria-pressed={autoScan}
+              onClick={() => {
+                autoScanPreferenceRef.current = !autoScan;
+                setCaptureHint(null);
+                setAutoScan(autoScanPreferenceRef.current);
+              }}
+              variant="secondary"
+            >
+              {autoScan ? t("camera.autoScanOn") : t("camera.autoScanOff")}
+            </Button>
+          </>
+        ) : null}
         <Button
-          className="min-h-14 w-full"
-          disabled={!cameraReady || cameraSuspended}
-          aria-pressed={autoScan}
-          onClick={() => {
-            autoScanPreferenceRef.current = !autoScan;
-            setAutoScan(autoScanPreferenceRef.current);
-          }}
-          variant="secondary"
-        >
-          {autoScan ? t("camera.autoScanOn") : t("camera.autoScanOff")}
-        </Button>
-
-        <Button
-          aria-pressed={spotlightHoldMode}
+          aria-pressed={pendingMatchRedirect ? undefined : spotlightHoldMode}
+          disabled={isScanning}
           className="min-h-12 w-full sm:col-span-2"
           data-testid="toggle-spotlight-hold-btn"
           onClick={() => {
-            setSpotlightHoldMode((prev) => !prev);
             if (pendingMatchRedirect) resumeCamera();
+            else setSpotlightHoldMode((prev) => !prev);
           }}
           type="button"
           variant="quiet"
         >
           <Sparkles aria-hidden="true" className="size-4 text-primary" />
-          {spotlightHoldMode
-            ? t("camera.spotlightModeOn")
-            : t("camera.spotlightModeOff")}
+          {pendingMatchRedirect
+            ? t("camera.resumeCamera")
+            : spotlightHoldMode
+              ? t("camera.spotlightModeOn")
+              : t("camera.spotlightModeOff")}
         </Button>
 
         {onPickDeviceImage ? (

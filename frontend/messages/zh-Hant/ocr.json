@@ -99,6 +99,8 @@
     "matchedOverlay": "已匹配 — 第 {page} 頁",
     "holdSteadyOverlay": "框線有效 · 請保持穩定以匹配頁面",
     "alignCornersOverlay": "將書頁的四個邊緣對齊框線內",
+    "moreLight": "讓書頁再亮一點吧。",
+    "keepStill": "穩住一下，ViRead 會自動拍照。",
     "captureAndScan": "立即拍攝與掃描",
     "autoScanOn": "自動掃描：已開啟",
     "autoScanOff": "自動掃描：已關閉",

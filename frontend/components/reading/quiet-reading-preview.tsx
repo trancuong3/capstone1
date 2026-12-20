@@ -13,9 +13,14 @@ import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { getApiActorGeneration } from "@/lib/api/read-cache";
 import {
+  currentEdition,
+  watchOpenedEdition,
+} from "@/lib/offline/reviewed-edition";
+import {
   createQuietPageReader,
   type QuietReadingSelection,
 } from "@/lib/reading/quiet-reading";
+import { watchReadingReturn } from "@/lib/reading/recheck-open-book";
 import type { ReadingPageDTO } from "@/types/reading";
 
 interface QuietReadingPreviewProps extends QuietReadingSelection {
@@ -23,9 +28,60 @@ interface QuietReadingPreviewProps extends QuietReadingSelection {
   onExit: () => void;
   micDialogPending?: boolean;
   initialPages?: ReadonlyMap<string, ReadingPageDTO>;
+  openedEdition?: string | null;
 }
 
-export function QuietReadingPreview({
+export function QuietReadingPreview(props: QuietReadingPreviewProps) {
+  return (
+    <QuietEdition
+      key={JSON.stringify([
+        props.ownerId,
+        props.book.id,
+        props.actorGeneration,
+      ])}
+      {...props}
+    />
+  );
+}
+
+function QuietEdition(props: QuietReadingPreviewProps) {
+  const t = useTranslations("reading");
+  const { ownerId, book, range, childId } = props;
+  const [opened] = useState(() => {
+    if (props.openedEdition !== undefined) return props.openedEdition;
+    return ownerId ? currentEdition(ownerId, book.id) : null;
+  });
+  // The code chunk and the first approved page may arrive in either order.
+  const [withdrawn, setWithdrawn] = useState(() =>
+    Boolean(ownerId && currentEdition(ownerId, book.id) !== opened),
+  );
+  useEffect(() => {
+    if (!ownerId || withdrawn) return;
+    return watchOpenedEdition(
+      ownerId,
+      book.id,
+      () => setWithdrawn(true),
+      opened,
+    );
+  }, [ownerId, book.id, opened, withdrawn]);
+  useEffect(() => {
+    if (!ownerId || withdrawn) return;
+    return watchReadingReturn(ownerId, book.id, () => range, childId);
+  }, [ownerId, book.id, range, childId, withdrawn]);
+  // Unmount the whole page, including its voice, camera and prepared text.
+  if (withdrawn)
+    return (
+      <div className="flex flex-col gap-4 p-4">
+        <p role="alert">{t("preparation.quietUnavailable")}</p>
+        <Button size="touch" onClick={props.onExit}>
+          {t("layout.back")}
+        </Button>
+      </div>
+    );
+  return <QuietReadingBody {...props} />;
+}
+
+function QuietReadingBody({
   book,
   range,
   ownerId,
@@ -204,7 +260,10 @@ export function QuietReadingPreview({
             scope={{ ownerId, childId }}
             outlet={comfortOutlet}
             canEnlarge={size < 2}
-            enlarge={() => setSize(2)}
+            enlarge={() => {
+              setSize(2);
+              return () => setSize(size);
+            }}
           />
         ) : null}
       </div>

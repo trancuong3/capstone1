@@ -74,6 +74,21 @@ test("Narrow phone allows large text and group navigation without window scrolli
     image: "missing",
     displayText: source,
   });
+  const dock = page.locator("[data-reading-controls]");
+  const actions = dock.getByRole("button");
+  await expect(actions).toHaveCount(5);
+  await expect(dock.getByRole("button", { name: "Giọng đọc" })).toBeEnabled();
+  const positions = await actions.evaluateAll((buttons) =>
+    buttons.map((b) => {
+      const { y, width, height } = b.getBoundingClientRect();
+      return { y, width, height };
+    }),
+  );
+  expect(new Set(positions.map((p) => p.y)).size).toBe(1);
+  expect(positions.every((p) => p.width >= 44 && p.height >= 44)).toBeTruthy();
+  await page.screenshot({
+    path: testInfo.outputPath("reading-narrow-dock.png"),
+  });
   await choose(page, "Đọc từng cụm");
   const panel = page.locator("[data-reading-scroll-container]").first();
   await page.getByRole("button", { name: "Tăng cỡ chữ" }).click();

@@ -43,7 +43,7 @@
     "textSafetyIncompleteChunks": "Le contrôle de sécurité n'a pas couvert toute la page. Veuillez relancer.",
     "textSafetyNotReady": "Le contrôle de sécurité est incomplet ou obsolète. Veuillez revérifier.",
     "textSafetyHighRiskBlocked": "Le contenu présente des alertes de sécurité enfant et ne peut pas être confirmé.",
-    "imageSafetyUnassessed": "Les illustrations doivent être vérifiées avant confirmation.",
+    "imageSafetyUnassessed": "La page reste bloquée tant que le texte et l’image ne sont pas entièrement vérifiés.",
     "imageSafetyFlaggedUnsafe": "L'image a été signalée comme inadaptée aux enfants et ne peut être confirmée.",
     "imageSafetyStale": "La vérification précédente concerne une ancienne image ; vérifiez l'image actuelle.",
     "imageSafetyReasonRequired": "Veuillez préciser le motif lorsque vous signalez une image comme inadaptée.",

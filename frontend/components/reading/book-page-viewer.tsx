@@ -26,6 +26,15 @@ import {
 } from "@/lib/api/api-client";
 import { isStudioAuthenticatedMediaUrl } from "@/lib/api/book-assets-service";
 import { invalidateBrowserTokenCache } from "@/lib/api/browser-auth";
+import {
+  reviewedArtworkPath,
+  reviewedPageImage,
+  reviewedPagePath,
+} from "@/lib/api/reviewed-page-image";
+import { isServiceError } from "@/lib/api/service-error";
+import { invalidatesOfflineCopy } from "@/lib/offline/review-proof";
+import { withholdEdition } from "@/lib/offline/reviewed-edition";
+import { isCurrentOfflineOriginal } from "@/lib/offline/reviewed-page-blob";
 import { canOverlayPage, containImage } from "@/lib/reading/page-presentation";
 import { useReadingAutoScroll } from "@/lib/reading/use-reading-auto-scroll";
 import {
@@ -40,6 +49,9 @@ import type { ReadingViewMode } from "@/lib/reading/reading-focus";
 import type { ReadingPageWordDTO } from "@/types/reading";
 
 interface BookPageViewerProps extends PageWordEvidence {
+  bookId?: string;
+  ownerId?: string;
+  childId?: string;
   title?: string;
   illustration?: ReactNode;
   isTransitioning?: boolean;
@@ -74,7 +86,7 @@ const OVERLAY_COLORS: Record<WordPresentationState, string> = {
     "bg-purple-300/25 ring-1 ring-purple-600 border-b-2 border-dotted border-purple-700",
   omission: "bg-red-300/25 ring-1 ring-red-600",
   "self-corrected": "bg-green-300/25 ring-2 ring-green-700 ring-offset-1",
-  unresolved: "bg-red-300/25 ring-2 ring-red-700",
+  unresolved: "bg-sky-200/25 ring-2 ring-sky-700",
   assisted:
     "bg-sky-300/25 ring-2 ring-sky-600 border-b-2 border-dotted border-sky-700",
   uncertain: "bg-slate-300/20 ring-1 ring-slate-500",
@@ -197,7 +209,7 @@ export function BookPageViewer(props: BookPageViewerProps) {
   }, []);
   return (
     <PageSurface
-      key={`${props.page.page_id}:${props.page.page_revision_id}:${props.page.image_url ?? "text"}`}
+      key={`${props.ownerId}:${props.childId}:${props.bookId}:${props.page.page_id}:${props.page.page_revision_id}:${props.page.image_url ?? "text"}`}
       claimExpiredImageRefresh={claimExpiredImageRefresh}
       focusSize={props.controlledFocusSize ?? focusSize}
       onFocusSize={props.onControlledFocusSize ?? setFocusSize}
@@ -263,7 +275,28 @@ function PageSurface(
   const [privateRetryNonce, setPrivateRetryNonce] = useState(0);
   const privateRetriedRef = useRef(false);
   const [privateBlobUrl, setPrivateBlobUrl] = useState<string | null>(null);
-  const activeImageUrl = refreshedImageUrl ?? page.image_url;
+  const { ownerId, childId, bookId } = props;
+  const candidate = refreshedImageUrl ?? page.image_url;
+  const localOriginal = isCurrentOfflineOriginal(
+    page,
+    ownerId,
+    childId,
+    bookId,
+  );
+  const originalBook =
+    bookId ?? (candidate && reviewedPageImage(candidate)?.book);
+  const activeImageUrl = localOriginal
+    ? page.image_url
+    : candidate && originalBook
+      ? reviewedPagePath(
+          originalBook,
+          page.page_id,
+          page.page_revision_id,
+          candidate,
+        )
+      : candidate?.includes("/books/catalog/") || candidate?.startsWith("blob:")
+        ? null
+        : candidate;
   const isPrivateSource = isPrivateApiMediaUrl(activeImageUrl);
 
   // Keep the local focus preference separate from the book asset contract.
@@ -273,7 +306,11 @@ function PageSurface(
     illustrationTextFree !== undefined
       ? illustrationTextFree
       : Boolean(page.illustration_text_free);
-  const safeIllustrationUrl = isSafeIllustrationUrl(resolvedIllustrationProp);
+  const safeIllustrationUrl = bookId
+    ? reviewedArtworkPath(bookId, resolvedIllustrationProp, page)
+    : ownerId || childId
+      ? null
+      : isSafeIllustrationUrl(resolvedIllustrationProp);
   const hasVerifiedIllustration =
     Boolean(safeIllustrationUrl) && resolvedIllustrationTextFree === true;
   const hasUnverifiedIllustration =
@@ -420,9 +457,21 @@ function PageSurface(
         createdUrl = blobUrl;
         setPrivateBlobUrl(blobUrl);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!cancelled) {
-          if (!privateRetriedRef.current) {
+          if (
+            ownerId &&
+            bookId &&
+            reviewedPageImage(activeImageUrl) &&
+            invalidatesOfflineCopy(error)
+          ) {
+            withholdEdition(ownerId, bookId);
+          }
+          if (
+            isServiceError(error) &&
+            error.status === 401 &&
+            !privateRetriedRef.current
+          ) {
             privateRetriedRef.current = true;
             invalidateBrowserTokenCache();
             setPrivateRetryNonce((value) => value + 1);
@@ -441,6 +490,8 @@ function PageSurface(
     };
   }, [
     activeImageUrl,
+    bookId,
+    ownerId,
     isPrivateSource,
     privateRetryNonce,
     shouldLoadOriginalSource,
@@ -483,7 +534,9 @@ function PageSurface(
   ]);
 
   let source: string | null = null;
-  if (isPrivateSource) {
+  if (localOriginal) {
+    source = page.image_url ?? null;
+  } else if (isPrivateSource) {
     source = privateBlobUrl;
   } else if (activeImageUrl) {
     try {

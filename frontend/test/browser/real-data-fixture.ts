@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, type Page, type Route } from "@playwright/test";
 import { createPlaywrightAuthFixtureHeaders } from "../../lib/auth/playwright-auth-fixture";
 import type { VoiceEngineHealthSnapshot } from "../../lib/reading/voice-engine-status";
@@ -5,6 +6,34 @@ import type { ProcessingCapabilities } from "../../types/karaoke-processing";
 import { fulfillPhonicsFixture } from "./phonics-fixture";
 
 export const PLAYWRIGHT_ORIGIN = `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT ?? "3106"}`;
+
+// A one-pixel PNG keeps browser fixtures independent of real books and Storage.
+const pixel = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+export function fulfillReviewedImage(
+  route: Route,
+  revision: string | null,
+  wrongBytes = false,
+) {
+  expect(route.request().headers().authorization).toMatch(/^Bearer /u);
+  return route.fulfill({
+    contentType: "image/png",
+    headers: {
+      "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+      "access-control-expose-headers":
+        "X-ViRead-Page-Revision, X-ViRead-Image-SHA256",
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+      ...(revision ? { "x-viread-page-revision": revision } : {}),
+      "x-viread-image-sha256": createHash("sha256")
+        .update(wrongBytes ? "different" : pixel)
+        .digest("hex"),
+    },
+    body: pixel,
+  });
+}
 
 export function readyVoiceStatus(
   defaultVoiceId: string,
@@ -937,9 +966,27 @@ export async function installApiFixture(
           page_number: 1,
           lifecycle_status: "ACTIVE",
           current_verified_revision_id: ids.revision,
-          preview_url: "http://127.0.0.1:8000/test-page.svg",
+          preview_url: `http://127.0.0.1:8000/books/catalog/${ids.book}/pages/${ids.page}/image?revision_id=${ids.revision}`,
         },
       ]);
+    }
+    if (
+      path.startsWith(`/books/catalog/${ids.book}/pages/`) &&
+      path.endsWith("/image")
+    ) {
+      const approved = [
+        [ids.page, ids.revision],
+        [
+          "55555555-5555-4555-8555-555555555556",
+          "66666666-6666-4666-8666-666666666667",
+        ],
+        ["56565656-5656-4565-8565-565656565656", ids.revision],
+      ].find(
+        ([id, revision]) =>
+          path === `/books/catalog/${ids.book}/pages/${id}/image` &&
+          url.search === "?revision_id=" + revision,
+      );
+      if (approved) return fulfillReviewedImage(route, approved[1]);
     }
     if (path === "/books/reports/mine")
       return respond(route, {

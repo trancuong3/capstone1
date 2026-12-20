@@ -74,8 +74,8 @@ export function PaperLab() {
     >
       <h2 className="text-2xl font-extrabold">Đọc ngay trên trang giấy</h2>
       <p className="mt-2 max-w-2xl leading-relaxed text-muted">
-        Bé xem nét chữ gốc trước khi máy nhận chữ. Thử hai trang dưới đây mà
-        không cần camera, tài khoản hay mạng nhận dạng.
+        Thử thước đọc với hai trang mẫu dưới đây. Ảnh sách mới phải qua kiểm tra
+        chính tả, nội dung và hình ảnh trước khi bé đọc.
       </p>
       <div className="my-4 grid gap-3 sm:grid-cols-2">
         {(["tilt", "columns"] as const).map((kind) => (

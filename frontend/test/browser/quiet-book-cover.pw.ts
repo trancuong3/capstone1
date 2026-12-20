@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { installComfortFeed } from "./real-comfort-feed";
 import {
   book as fixtureBook,
   ids,
@@ -41,6 +42,7 @@ const refs = [ids.page, "55555555-5555-4555-8555-555555555556"].map(
 function pack(index: number) {
   const text = index ? "Nắng lên." : "Bé mở sách. Chim hót.";
   return {
+    pack_version: 2,
     generated_at: "2026-12-01T00:00:00Z",
     book: {
       ...book,
@@ -235,6 +237,54 @@ test("keyboard movement also works in the shelf dialog, leaving child controls a
   await expect(cover).toBeFocused();
 });
 
+test("reconnecting retires an open book if even its next page was replaced", async ({
+  page,
+}) => {
+  const { cover, calls } = await shelf(page);
+  await page.route("**/quiet-start", (route) =>
+    route.request().method() !== "GET"
+      ? route.fallback()
+      : route.fulfill({ headers, json: { pack: pack(0), page_refs: refs } }),
+  );
+  let checks = 0;
+  await page.route(`**/books/catalog/${ids.book}/preview`, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    checks++;
+    return route.fulfill({
+      headers,
+      json: refs.map((ref, index) => ({
+        ...ref,
+        lifecycle_status: "ACTIVE",
+        current_verified_revision_id:
+          index === 1 && checks > 1
+            ? "66666666-6666-4666-8666-666666666668"
+            : ref.current_verified_revision_id,
+        preview_url: PLAYWRIGHT_ORIGIN + "/unused-preview",
+      })),
+    });
+  });
+  await cover.click();
+  const reader = page.getByTestId("quiet-reading");
+  await expect(reader).toBeVisible();
+  expect(calls).toHaveLength(1);
+  async function reconnect() {
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+    });
+  }
+  await reconnect();
+  await expect.poll(() => checks).toBe(1);
+  await expect(reader).toBeVisible();
+  await reconnect();
+  await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+  await expect(reader).toHaveCount(0);
+  await expect(cover).toHaveCount(0);
+  await expect(page.getByText(book.title, { exact: true })).toHaveCount(0);
+  expect(checks).toBe(2);
+  expect(calls.filter((path) => !path.endsWith("/preview"))).toHaveLength(1);
+});
+
 test("a blocked book offers a way back, and leaving during a retry discards late text", async ({
   page,
 }) => {
@@ -262,6 +312,9 @@ test("a blocked book offers a way back, and leaving during a retry discards late
   await expect(dialog.getByRole("alert")).toContainText(
     "Chưa mở được trang này",
   );
+  await expect(page.getByText(book.title, { exact: true })).toHaveCount(0);
+  await expect(dialog).not.toHaveAccessibleName(new RegExp(book.title));
+  await expect(cover).toHaveCount(0);
   await expect(dialog.getByRole("link", { name: "Xem sách" })).toHaveAttribute(
     "href",
     `/books/${ids.book}`,
@@ -271,12 +324,15 @@ test("a blocked book offers a way back, and leaving during a retry discards late
   expect(sent).toBe(1);
   await dialog.getByRole("button", { name: /Thử lại/i }).click();
   await expect.poll(() => sent).toBe(2);
+  await expect(page.getByText(book.title, { exact: true })).toHaveCount(0);
   await page.evaluate(() =>
     document.dispatchEvent(new Event("viread:android-background")),
   );
   await expect(dialog).toHaveCount(0);
   release();
-  await expect(cover).toBeFocused();
+  await expect(
+    page.getByRole("searchbox", { name: "Tìm theo tên sách hoặc tác giả" }),
+  ).toBeFocused();
   await expect(page.getByTestId("quiet-reading")).toHaveCount(0);
   expect(calls).toHaveLength(2);
 });
@@ -422,93 +478,114 @@ test("reading aids keep the same phrase, require consent and release camera on A
   ).toBeNull();
   // A local extended run exercises all three real-time hold and rest periods.
   const extended = process.env.VIREAD_COMFORT_EPISODES === "1";
-  if (extended) test.setTimeout(300_000);
-  // This test injects only synthetic pixels and synthetic ratios. It never
-  // calls the platform's camera, including on a real laptop running the suite.
-  await page.evaluate((extended) => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 320;
-    canvas.height = 240;
-    const ctx = canvas.getContext("2d")!;
-    const stream = canvas.captureStream(12);
-    const track = stream.getVideoTracks()[0];
-    let paints = 0;
-    const draw = () => {
-      if (track.readyState === "ended") {
-        document.body.dataset.comfortEnded = "yes";
-        return;
-      }
-      ctx.fillStyle = ++paints % 2 ? "#a0a0a0" : "#aaa";
-      ctx.fillRect(0, 0, 320, 240);
-      requestAnimationFrame(draw);
-    };
-    draw();
-    Object.defineProperty(navigator, "hardwareConcurrency", {
-      configurable: true,
-      value: 8,
-    });
-    Object.defineProperty(navigator, "deviceMemory", {
-      configurable: true,
-      value: 8,
-    });
-    Object.defineProperty(navigator, "mediaDevices", {
-      configurable: true,
-      value: {
-        async getUserMedia(opts: MediaStreamConstraints) {
-          if (opts.audio !== false || !opts.video)
-            throw new Error("Unexpected microphone");
-          document.body.dataset.comfortStarts = String(
-            Number(document.body.dataset.comfortStarts ?? 0) + 1,
-          );
-          return stream;
+  test.setTimeout(extended ? 300_000 : 75_000);
+  // For an opt-in end-to-end check, use the actual detector with a pinned
+  // public fixture. Neither mode calls the laptop's or phone's own camera.
+  const portrait = process.env.VIREAD_COMFORT_PORTRAIT;
+  const feed =
+    portrait && !extended ? await installComfortFeed(page, portrait) : null;
+  await page.evaluate(
+    ({ extended, real }) => {
+      if (real) return;
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 240;
+      const ctx = canvas.getContext("2d")!;
+      const stream = canvas.captureStream(12);
+      const track = stream.getVideoTracks()[0];
+      let paints = 0;
+      const draw = () => {
+        if (track.readyState === "ended") {
+          document.body.dataset.comfortEnded = "yes";
+          return;
+        }
+        ctx.fillStyle = ++paints % 2 ? "#a0a0a0" : "#aaa";
+        ctx.fillRect(0, 0, 320, 240);
+        requestAnimationFrame(draw);
+      };
+      draw();
+      Object.defineProperty(navigator, "hardwareConcurrency", {
+        configurable: true,
+        value: 8,
+      });
+      Object.defineProperty(navigator, "deviceMemory", {
+        configurable: true,
+        value: 8,
+      });
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: {
+          async getUserMedia(opts: MediaStreamConstraints) {
+            if (opts.audio !== false || !opts.video)
+              throw new Error("Unexpected microphone");
+            document.body.dataset.comfortStarts = String(
+              Number(document.body.dataset.comfortStarts ?? 0) + 1,
+            );
+            return stream;
+          },
         },
-      },
-    });
-    const BrowserWorker = window.Worker;
-    const fake = class {
-      onmessage?: (event: unknown) => void;
-      samples = 0;
-      constructor() {
-        queueMicrotask(() => this.onmessage?.({ data: { type: "ready" } }));
-      }
-      postMessage({ frame }: { frame: ImageBitmap }) {
-        frame.close();
-        this.samples++;
-        const sample = {
-          kind: "face",
-          scale:
-            (extended ? this.samples % 240 : this.samples) > 8 &&
-            (!extended || this.samples % 240 <= 31)
-              ? 0.38
-              : 0.25,
-          tilt: 1,
-          left: 0.19,
-          right: 0.21,
-          aspect: 4 / 3,
-        };
-        queueMicrotask(() =>
-          this.onmessage?.({ data: { type: "sample", sample } }),
-        );
-      }
-      terminate() {
-        document.body.dataset.comfortWorkerStopped = "yes";
-      }
-    };
-    window.Worker = new Proxy(BrowserWorker, {
-      construct(target, args) {
-        if (
-          String(args[0]).endsWith(
-            "/reading-comfort/v1/comfort-vision-worker.mjs",
+      });
+      const BrowserWorker = window.Worker;
+      const fake = class {
+        onmessage?: (event: unknown) => void;
+        firstAt: number | undefined;
+        constructor() {
+          queueMicrotask(() => this.onmessage?.({ data: { type: "ready" } }));
+        }
+        postMessage({ frame, time }: { frame: ImageBitmap; time: number }) {
+          frame.close();
+          this.firstAt ??= time;
+          const elapsed = time - this.firstAt;
+          const cycle = elapsed % 100_000;
+          const near = cycle >= 3_200 && (!extended || cycle <= 22_000);
+          if (elapsed >= 6_400) document.body.dataset.comfortBrief = "yes";
+          const sample = {
+            kind: "face",
+            pitch: 0.46,
+            scale: near ? 0.38 : 0.25,
+            tilt: 1,
+            left: 0.19,
+            right: 0.21,
+            aspect: 4 / 3,
+          };
+          queueMicrotask(() =>
+            this.onmessage?.({ data: { type: "sample", sample } }),
+          );
+        }
+        terminate() {
+          document.body.dataset.comfortWorkerStopped = "yes";
+        }
+      };
+      window.Worker = new Proxy(BrowserWorker, {
+        construct(target, args) {
+          if (
+            String(args[0]).endsWith(
+              "/reading-comfort/v1/comfort-vision-worker.mjs?v=17",
+            )
           )
-        )
-          return new fake();
-        return Reflect.construct(target, args);
-      },
-    });
-  }, extended);
+            return new fake();
+          return Reflect.construct(target, args);
+        },
+      });
+    },
+    { extended, real: !!feed },
+  );
   await start.click();
   const status = page.getByTestId("comfort-status");
-  await expect(status).toContainText("Chữ đã to hơn.", { timeout: 20000 });
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-comfort-brief",
+    "yes",
+    {
+      timeout: 15_000,
+    },
+  );
+  await expect(status).toHaveCount(0);
+  await expect(
+    reader.getByRole("button", { name: "Tắt camera" }),
+  ).toBeVisible();
+  expect(await size()).toBe(small);
+  await expect(status).toContainText("Chữ đã to hơn.", { timeout: 20_000 });
+  await feed?.checkHint();
   expect(await size()).toBeGreaterThan(small);
   await expect(reader.locator("[data-focus-group]")).toHaveAttribute(
     "data-focus-group",
@@ -524,6 +601,32 @@ test("reading aids keep the same phrase, require consent and release camera on A
     ),
   ).toBeLessThanOrEqual(1);
   await page.screenshot({ path: testInfo.outputPath("comfort-reading.png") });
+  if (!extended) {
+    await reader.getByRole("button", { name: "Cỡ cũ" }).click();
+    await expect.poll(size).toBe(small);
+    await expect(reader.locator("[data-focus-group]")).toHaveAttribute(
+      "data-focus-group",
+      "1",
+    );
+    await expect(
+      reader.getByRole("button", { name: "Tắt camera" }),
+    ).toBeFocused();
+    await expect(reader.getByRole("button", { name: "Cỡ cũ" })).toHaveCount(0);
+    await status.getByRole("button", { name: "Chữ to" }).click();
+    await expect.poll(size).toBeGreaterThan(small);
+    await expect(status).toHaveCount(0, { timeout: 8_000 });
+    await expect(reader.getByRole("button", { name: "Cỡ cũ" })).toBeVisible();
+    await reader.getByRole("button", { name: "Cỡ cũ" }).click();
+    await expect.poll(size).toBe(small);
+    await expect(reader.locator("[data-focus-group]")).toHaveAttribute(
+      "data-focus-group",
+      "1",
+    );
+    await expect(page.locator("body")).toHaveAttribute(
+      "data-comfort-starts",
+      "1",
+    );
+  }
   if (extended) {
     await expect(status).toContainText("Có lời nhắn cho ba mẹ.", {
       timeout: 235_000,
@@ -538,10 +641,12 @@ test("reading aids keep the same phrase, require consent and release camera on A
     "data-comfort-ended",
     "yes",
   );
-  await expect(page.locator("body")).toHaveAttribute(
-    "data-comfort-worker-stopped",
-    "yes",
-  );
+  if (feed) await feed.checkClosed();
+  else
+    await expect(page.locator("body")).toHaveAttribute(
+      "data-comfort-worker-stopped",
+      "yes",
+    );
   await expect(cover).toBeFocused();
   expect(calls).toHaveLength(1);
   if (extended) {

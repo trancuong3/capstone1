@@ -241,6 +241,38 @@ describe("useSpeechRecorder", () => {
     act(() => result.current.cancel());
   });
 
+  it("shares one permission deadline between countdown preparation and the first capture", async () => {
+    vi.useFakeTimers();
+    let grant!: (stream: MediaStream) => void;
+    getUserMedia.mockReturnValueOnce(
+      new Promise<MediaStream>((resolve) => {
+        grant = resolve;
+      }),
+    );
+    const { result } = renderHook(() => useSpeechRecorder());
+    const prepareFailed = vi.fn();
+    const captureFailed = vi.fn();
+    await act(async () => {
+      void result.current.prepare("child-passage").catch(prepareFailed);
+      await vi.advanceTimersByTimeAsync(3_000);
+      void result.current.start({ mode: "child-passage" }).catch(captureFailed);
+      await vi.advanceTimersByTimeAsync(11_999);
+    });
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(prepareFailed).not.toHaveBeenCalled();
+    expect(captureFailed).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    for (const report of [prepareFailed, captureFailed]) {
+      expect(report).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "TimeoutError" }),
+      );
+    }
+    await act(async () => grant(microphoneStream));
+    expect(stopTrack).toHaveBeenCalledOnce();
+    expect(FakeMediaRecorder.instances).toHaveLength(0);
+    expect(result.current.getStream()).toBeNull();
+  });
+
   it("releases tracks even if cancelling the recorder throws", async () => {
     const { result } = renderHook(() => useSpeechRecorder());
     await act(async () => result.current.start());

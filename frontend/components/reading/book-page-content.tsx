@@ -210,7 +210,7 @@ const MemoWordToken = memo(function WordToken({
         {presentationState === "unresolved" ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute -top-2 -right-1 rounded-full bg-white/95 px-1 text-[10px] leading-tight text-red-900 shadow-2xs"
+            className="pointer-events-none absolute -top-2 -right-1 rounded-full bg-white/95 px-1 text-[10px] leading-tight text-sky-900 shadow-2xs"
           >
             ◇
           </span>

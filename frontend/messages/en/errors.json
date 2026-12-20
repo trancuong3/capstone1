@@ -43,7 +43,7 @@
     "textSafetyIncompleteChunks": "Content safety check did not finish checking the full page. Please run the check again.",
     "textSafetyNotReady": "Safety check results are incomplete or outdated. Please check again.",
     "textSafetyHighRiskBlocked": "This content has child safety concerns and cannot be confirmed.",
-    "imageSafetyUnassessed": "Page illustrations must be reviewed for child safety before confirmation.",
+    "imageSafetyUnassessed": "The image and text still need a complete review before a child can read this page.",
     "imageSafetyFlaggedUnsafe": "This page image was flagged as unsuitable for children and cannot be confirmed.",
     "imageSafetyStale": "Previous image check belongs to an older image; please verify the current image.",
     "imageSafetyReasonRequired": "Please provide a clear reason when flagging an image as unsuitable for children.",

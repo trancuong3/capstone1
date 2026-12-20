@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
@@ -111,10 +112,12 @@ for (const fromBook of [false, true]) {
         return route.fulfill({
           headers: { "access-control-allow-origin": PLAYWRIGHT_ORIGIN },
           json: {
+            pack_version: 2,
             generated_at: "2026-12-01T00:00:00Z",
             book: {
               book_id: ids.book,
               title: "Vườn nhà",
+              visibility_scope: "CATALOG",
               min_grade: 1,
               max_grade: 3,
               page_count: 1,
@@ -447,8 +450,13 @@ test("a downloaded page opens on the first quiet tap after connectivity drops", 
   await expect(entry).toBeVisible();
   // Seed only this isolated browser context, using the application pack format.
   await page.evaluate(
-    ({ parent, book, page, revision }) =>
+    ({ parent, book, page, revision, contextHash, textHash }) =>
       new Promise<void>((resolve, reject) => {
+        const edition = "checked:" + crypto.randomUUID() + ":" + contextHash;
+        localStorage.setItem(
+          `viread:offline-edition:${parent}:${book}`,
+          edition,
+        );
         const open = indexedDB.open("viread-offline-packs-v1", 1);
         open.onupgradeneeded = () => {
           open.result.createObjectStore("packs", { keyPath: "key" });
@@ -462,12 +470,16 @@ test("a downloaded page opens on the first quiet tap after connectivity drops", 
           const tx = db.transaction("packs", "readwrite");
           tx.objectStore("packs").put({
             key: `${parent}:${book}`,
+            edition,
             userId: parent,
             bookId: book,
             savedAt: "2026-12-01",
             cachedAudioByPageId: {},
             pack: {
-              pack_version: 1,
+              pack_version: 2,
+              parent_account_id: parent,
+              context_sha256: contextHash,
+              reviewed_text_sha256: { [revision]: textHash },
               generated_at: "2026-12-01",
               book: {
                 book_id: book,
@@ -509,7 +521,11 @@ test("a downloaded page opens on the first quiet tap after connectivity drops", 
           };
         };
       }),
-    ids,
+    {
+      ...ids,
+      contextHash: createHash("sha256").update("Sách đã tải").digest("hex"),
+      textHash: createHash("sha256").update("Nắng.").digest("hex"),
+    },
   );
   const requests: string[] = [];
   page.on("request", (req) => {
@@ -532,6 +548,31 @@ test("a downloaded page opens on the first quiet tap after connectivity drops", 
     ).toBeVisible();
     expect(requests).toEqual([]);
     expect(api.unexpected).toEqual([]);
+    // The device can receive an edition change from a connected tab while
+    // quiet reading still holds the page and its spelling card in memory.
+    await page.evaluate(({ parent, book }) => {
+      const key = `viread:offline-edition:${parent}:${book}`;
+      const oldValue = localStorage.getItem(key);
+      const newValue = "held:" + crypto.randomUUID();
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, oldValue, newValue }),
+      );
+    }, ids);
+    await expect(word).toHaveCount(0);
+    await expect(
+      page.getByRole("list", { name: "Các bước đánh vần" }),
+    ).toHaveCount(0);
+    // Retire the entire preparation screen, not only its nested page.
+    await expect(page.getByRole("main").getByRole("alert")).toContainText(
+      "Sách hiện chưa sẵn sàng",
+    );
+    await expect(entry).toHaveCount(0);
+    await expect(
+      page.getByRole("link", { name: "Về thư viện sách" }),
+    ).toHaveAttribute("href", "/books");
+    await expect(page.getByText("Sách đã tải", { exact: true })).toHaveCount(0);
+    expect(requests).toEqual([]);
   } finally {
     await context.setOffline(false);
   }

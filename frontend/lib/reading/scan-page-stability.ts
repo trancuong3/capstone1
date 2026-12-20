@@ -5,11 +5,21 @@ const HEIGHT = 144;
 const PIXELS = WIDTH * HEIGHT;
 const PROBE_MS = 220;
 
+export type PageCaptureHint = "light" | "steady" | null;
+
 export class PageStability {
   private readonly previous = new Uint8Array(PIXELS);
   private last = -1;
   private start = -1;
   private consecutive = 0;
+  private issue: PageCaptureHint = null;
+  private issueSince = 0;
+  private issueFrames = 0;
+  get hint(): PageCaptureHint {
+    return this.issueFrames >= 4 && this.last - this.issueSince >= 0.6
+      ? this.issue
+      : null;
+  }
 
   observe(pixels: Uint8ClampedArray, time: number): boolean {
     if (!Number.isFinite(time) || pixels.length !== PIXELS * 4 || time < 0) {
@@ -21,6 +31,8 @@ export class PageStability {
     this.last = time;
     let light = 0,
       dark = 0,
+      unlit = 0,
+      brighter = 0,
       changed = 0,
       lines = 0,
       detailedRows = 0,
@@ -34,6 +46,8 @@ export class PageStability {
         const value = (pixels[p] + 2 * pixels[p + 1] + pixels[p + 2]) >> 2;
         if (value >= 166) light++;
         if (value < 125) dark++;
+        if (value < 72) unlit++;
+        if (value - this.previous[i] > 24) brighter++;
         if (col && Math.abs(value - left) >= 32) edges++;
         if (Math.abs(value - this.previous[i]) > 24) changed++;
         this.previous[i] = value;
@@ -52,6 +66,26 @@ export class PageStability {
       dark >= PIXELS * 0.004 &&
       lines >= 2 &&
       detailedRows >= 5;
+    // A patterned desk or an illustrated page is not evidence of motion.
+    // Only give advice after several distinct observations. An isolated
+    // exposure change while the camera focuses should stay quiet.
+    const issue =
+      unlit > PIXELS * 0.97 && light < PIXELS * 0.004
+        ? "light"
+        : light >= PIXELS * 0.2 &&
+            dark >= PIXELS * 0.004 &&
+            detailedRows >= 5 &&
+            lines >= 2 &&
+            changed > PIXELS * 0.055 &&
+            Math.min(brighter, changed - brighter) > PIXELS * 0.018
+          ? "steady"
+          : null;
+    if (issue !== this.issue) {
+      this.issue = issue;
+      this.issueSince = time;
+      this.issueFrames = 0;
+    }
+    this.issueFrames++;
     if (!plausible || changed > PIXELS * 0.014) {
       this.consecutive = 0;
       this.start = -1;
@@ -63,6 +97,9 @@ export class PageStability {
   }
 
   clear() {
+    this.issue = null;
+    this.issueFrames = 0;
+    this.issueSince = 0;
     this.previous.fill(0);
     this.last = -1;
     this.start = -1;
@@ -70,11 +107,12 @@ export class PageStability {
   }
 }
 
-/** Only accelerates an existing automatic scan. The caller owns the ordinary
- * retry timer, the manual shutter and the camera lifetime. */
+/** Suggest an earlier first shot for settled text, or a temporary pause for
+ * poor light or motion. The caller owns the shutter and the camera lifetime. */
 export function watchFirstStablePage(
   video: HTMLVideoElement,
   onStable: () => void,
+  onHint?: (hint: PageCaptureHint) => void,
 ) {
   if (
     typeof video.requestVideoFrameCallback !== "function" ||
@@ -85,6 +123,12 @@ export function watchFirstStablePage(
   canvas.width = WIDTH;
   canvas.height = HEIGHT;
   const meter = new PageStability();
+  let previousHint: PageCaptureHint = null;
+  function report(hint: PageCaptureHint) {
+    if (hint === previousHint) return;
+    previousHint = hint;
+    onHint?.(hint);
+  }
   let timer: number | undefined;
   let frame: number | undefined;
   let stopped = false;
@@ -106,7 +150,10 @@ export function watchFirstStablePage(
         video.videoHeight > 0
       ) {
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx || typeof ctx.getImageData !== "function") return stop();
+        if (!ctx || typeof ctx.getImageData !== "function") {
+          report(null);
+          return stop();
+        }
         // Ignore the outer edge of the camera preview, often the desk.
         const w = video.videoWidth,
           h = video.videoHeight;
@@ -121,12 +168,12 @@ export function watchFirstStablePage(
           WIDTH,
           HEIGHT,
         );
-        if (
-          meter.observe(
-            ctx.getImageData(0, 0, WIDTH, HEIGHT).data,
-            snapshot.mediaTime,
-          )
-        ) {
+        const stable = meter.observe(
+          ctx.getImageData(0, 0, WIDTH, HEIGHT).data,
+          snapshot.mediaTime,
+        );
+        report(meter.hint);
+        if (stable) {
           stop();
           onStable();
           return;
@@ -134,6 +181,7 @@ export function watchFirstStablePage(
       }
     } catch {
       // The regular scan is independent of readback and still available.
+      report(null);
       return stop();
     }
     schedule();
@@ -144,6 +192,7 @@ export function watchFirstStablePage(
       try {
         frame = video.requestVideoFrameCallback(sample);
       } catch {
+        report(null);
         stop();
       }
     }, PROBE_MS);
@@ -160,6 +209,7 @@ export function schedulePageScan(
   video: HTMLVideoElement,
   first: boolean,
   capture: () => Promise<void>,
+  onHint?: (hint: PageCaptureHint) => void,
 ) {
   let stopped = false;
   let pending = false;
@@ -190,7 +240,16 @@ export function schedulePageScan(
     });
   }
   timer = window.setTimeout(attempt, AUTO_SCAN_COOLDOWN_MS);
-  if (first) stopWatching = watchFirstStablePage(video, attempt);
+  if (first)
+    stopWatching = watchFirstStablePage(video, attempt, (hint) => {
+      if (stopped || pending) return;
+      window.clearTimeout(timer);
+      // Only hold the automatic shutter during an observed problem. A manual
+      // shot still works. Resume without a tap even for an illustrated page
+      // where the stable-text shortcut is not available.
+      if (!hint) timer = window.setTimeout(attempt, 1_600);
+      onHint?.(hint);
+    });
   return () => {
     stopped = true;
     clear();

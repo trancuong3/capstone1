@@ -39,6 +39,13 @@ import {
 import { readLocaleCookie } from "@/lib/i18n/persistence";
 import type { MessagesDictionary, TranslationParams } from "@/lib/i18n/types";
 import { getApiBaseUrl } from "@/lib/supabase/config";
+import {
+  isReviewedImageType,
+  reviewedArtwork,
+  reviewedPageImage,
+  reviewedPagePath,
+} from "@/lib/api/reviewed-page-image";
+import { matchesReviewedBytes } from "@/lib/offline/review-proof";
 import { getCachedLocaleMessages } from "@/messages/loader";
 import { viMessages } from "@/messages/vi";
 
@@ -67,6 +74,7 @@ function tApiError(key: string, params?: TranslationParams): string {
 const safeBackendMessageKeys: Record<string, string> = {
   STORYWEAVER_UNAVAILABLE: "books.myBooks.storyweaver.unavailableError",
   STORYWEAVER_REVIEW_UNAVAILABLE: "books.myBooks.storyweaver.reviewError",
+  STORYWEAVER_REVIEW_REQUIRED: "books.myBooks.storyweaver.reviewError",
   STORYWEAVER_QUALITY_REJECTED: "books.myBooks.storyweaver.qualityError",
   STORYWEAVER_DRAFT_INVALID: "books.myBooks.storyweaver.draftError",
   "Copyright scanner is not configured. Admin must confirm rights before approving this book.":
@@ -1065,7 +1073,9 @@ export function isPrivateApiMediaUrl(url: string | null | undefined): boolean {
   if (!url) return false;
   return (
     url.includes("/books/my-books/") ||
-    url.includes("/books/admin/quality/user-books/")
+    url.includes("/books/admin/quality/user-books/") ||
+    reviewedPageImage(url) !== null ||
+    reviewedArtwork(url) !== null
   );
 }
 
@@ -1099,20 +1109,29 @@ export function revokePrivateBlobUrl(blobUrl: string | null | undefined): void {
 
 export function resolvePrivateApiMediaUrl(url: string): string {
   const apiBase = getApiBaseUrl();
-  if (url.startsWith("/")) {
-    return `${apiBase}${url}`;
+  const page = reviewedPageImage(url);
+  if (page) {
+    return `${apiBase.replace(/\/+$/, "")}${page.path}?revision_id=${page.revision}`;
   }
   try {
-    const parsed = new URL(url);
-    const baseParsed = new URL(apiBase);
+    const baseParsed = new URL(apiBase, window.location.href);
+    const parsed = new URL(url, baseParsed.origin);
+    if (
+      !["http:", "https:"].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password
+    ) {
+      throw new Error("Invalid media source");
+    }
     const basePrefix = baseParsed.pathname.replace(/\/+$/, "");
     const pathAndQuery = `${parsed.pathname}${parsed.search}`;
     if (basePrefix && pathAndQuery.startsWith(`${basePrefix}/`)) {
       return `${baseParsed.origin}${pathAndQuery}`;
     }
-    return `${apiBase}${pathAndQuery}`;
+    return `${baseParsed.origin}${basePrefix}${pathAndQuery}`;
   } catch {
-    return url;
+    // Do not send credentials to an unparsed or caller-supplied origin.
+    throw failure(409, "");
   }
 }
 
@@ -1125,6 +1144,46 @@ export async function fetchAuthenticatedBlobUrl(
   signal?: AbortSignal,
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
 ): Promise<string> {
+  const actor = getApiActorGeneration();
+  const blob = await fetchAuthenticatedBlob(url, signal, timeoutMs);
+  if (signal?.aborted) throw getAbortReason(signal);
+  if (actor !== getApiActorGeneration())
+    throw new DOMException("Account changed", "AbortError");
+  const objectUrl = URL.createObjectURL(blob);
+  activePrivateBlobUrls.add(objectUrl);
+  return objectUrl;
+}
+
+/** Never follow an old Storage link from a manifest. Re-open the exact
+ * approved original on the configured API and bind it to the manifest. */
+export function fetchReviewedPageBlob(
+  book: string,
+  page: string,
+  revision: string,
+  digest: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const path = reviewedPagePath(book, page, revision);
+  if (!path || !/^[0-9a-f]{64}$/.test(digest)) throw failure(409, "");
+  return fetchAuthenticatedBlob(
+    path,
+    signal,
+    DEFAULT_REQUEST_TIMEOUT_MS,
+    digest,
+  );
+}
+
+async function fetchAuthenticatedBlob(
+  url: string,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  expectedDigest?: string,
+): Promise<Blob> {
+  const actor = getApiActorGeneration();
+  function requireSameAccount() {
+    if (actor !== getApiActorGeneration())
+      throw new DOMException("Account changed", "AbortError");
+  }
   if (signal?.aborted) {
     throw getAbortReason(signal);
   }
@@ -1158,12 +1217,14 @@ export async function fetchAuthenticatedBlobUrl(
 
   const explicitLocale = resolveExplicitLocale();
   const resolvedUrl = resolvePrivateApiMediaUrl(url);
+  const checkedImage = reviewedPageImage(url) ?? reviewedArtwork(url);
 
   let response!: Response;
   let activeAttemptHandle: LinkedAttemptHandle | null = null;
 
   try {
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      requireSameAccount();
       if (signal?.aborted) {
         throw getAbortReason(signal);
       }
@@ -1187,6 +1248,7 @@ export async function fetchAuthenticatedBlobUrl(
             cache: "no-store",
             credentials: "omit",
             redirect: "error",
+            referrerPolicy: "no-referrer",
             signal: attemptHandle.signal,
           }),
           attemptHandle.signal,
@@ -1246,6 +1308,7 @@ export async function fetchAuthenticatedBlobUrl(
       break;
     }
 
+    requireSameAccount();
     const requestId = response.headers.get("x-request-id") ?? "";
     if (!response.ok) {
       if (response.status === 401) {
@@ -1292,10 +1355,45 @@ export async function fetchAuthenticatedBlobUrl(
 
     let blob: Blob;
     try {
-      blob = activeAttemptHandle
-        ? await raceWithSignal(response.blob(), activeAttemptHandle.signal)
-        : await response.blob();
+      if (checkedImage) {
+        const type = response.headers
+          .get("Content-Type")
+          ?.split(";")[0]
+          .trim()
+          .toLowerCase();
+        const digest = response.headers.get("X-ViRead-Image-SHA256");
+        if (
+          response.status !== 200 ||
+          !type ||
+          !isReviewedImageType(type) ||
+          response.headers.get("X-ViRead-Page-Revision") !==
+            checkedImage.revision ||
+          !digest ||
+          (expectedDigest !== undefined && digest !== expectedDigest) ||
+          !/^[0-9a-f]{64}$/.test(digest)
+        ) {
+          await cancelResponseBodyQuietly(
+            response,
+            activeAttemptHandle?.signal,
+          );
+          throw failure(409, requestId);
+        }
+        const buffer = activeAttemptHandle
+          ? await raceWithSignal(
+              response.arrayBuffer(),
+              activeAttemptHandle.signal,
+            )
+          : await response.arrayBuffer();
+        if (!(await matchesReviewedBytes(new Uint8Array(buffer), digest)))
+          throw failure(409, requestId);
+        blob = new Blob([buffer], { type });
+      } else {
+        blob = activeAttemptHandle
+          ? await raceWithSignal(response.blob(), activeAttemptHandle.signal)
+          : await response.blob();
+      }
     } catch (error) {
+      if (error instanceof ServiceError) throw error;
       const timedOut = activeAttemptHandle?.didTimeout() ?? false;
       if (signal?.aborted && !timedOut) throw error;
       throw failure(0, requestId, true);
@@ -1308,9 +1406,8 @@ export async function fetchAuthenticatedBlobUrl(
       throw failure(0, requestId, true);
     }
 
-    const objectUrl = URL.createObjectURL(blob);
-    activePrivateBlobUrls.add(objectUrl);
-    return objectUrl;
+    requireSameAccount();
+    return blob;
   } finally {
     activeAttemptHandle?.cleanup();
   }

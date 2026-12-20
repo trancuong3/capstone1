@@ -249,17 +249,24 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     await requestApi("/learning/children/c1/recommendations", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(7);
 
-    // Mutate /reading/sessions/1 -> invalidates progress, difficult-words, dashboard-summary, learning; preserves books/catalog, voice/voices, profiles/me
+    // Even without a mutation a withdrawn catalog grant must never replay.
+    await requestApi("/books/catalog", anyObj);
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+
+    // A completed session invalidates progress and recommendations only.
     await requestApi("/reading/sessions/1/complete", anyObj, undefined, {
       method: "POST",
       body: {},
     });
     fetchMock.mockClear();
 
-    await requestApi("/books/catalog", anyObj);
     await requestApi("/voice/voices", anyObj);
     await requestApi("/profiles/me", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(0);
+    await requestApi("/books/catalog", anyObj);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/books\/catalog$/);
+    fetchMock.mockClear();
 
     await requestApi("/profiles/dashboard-summary", anyObj);
     await requestApi("/system/progress/c1", anyObj);
@@ -267,14 +274,18 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     await requestApi("/learning/children/c1/recommendations", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(4);
 
-    // Mutate /profiles/children/c1 -> invalidates /profiles/* without wiping /books/catalog
+    // Updating a child invalidates profiles, while voices stay reusable.
     fetchMock.mockClear();
     await requestApi("/profiles/children/c1", anyObj, undefined, {
       method: "PUT",
       body: { alias: "An" },
     });
+    fetchMock.mockClear();
+    await requestApi("/voice/voices", anyObj);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
     await requestApi("/books/catalog", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/books\/catalog$/);
     await requestApi("/profiles/me", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

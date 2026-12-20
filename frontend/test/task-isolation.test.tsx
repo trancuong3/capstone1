@@ -516,6 +516,20 @@ describe("AI Task Center strict Admin/Parent & per-Parent isolation", () => {
     expect(getCachedGlobalTasksSnapshot("parent-a", "parent")).toBeNull();
   });
 
+  it("keeps pending scan pointers separate across siblings and books on one device", () => {
+    writeStoredScanJobId("parent-a", "job-a", "child-a");
+    writeStoredScanJobId("parent-a", "job-b", "child-b");
+    writeStoredScanJobId("parent-a", "job-c", "child-b", "book-c");
+    clearStoredScanJobIds("parent-a");
+    expect(readStoredScanJobId("parent-a", "child-a")).toBe("job-a");
+    expect(readStoredScanJobId("parent-a", "child-b")).toBe("job-b");
+    expect(readStoredScanJobId("parent-a", "child-b", "book-c")).toBe("job-c");
+    expect(readStoredScanJobId("parent-a", "child-a", "book-c")).toBeNull();
+    expect(readStoredScanJobId("parent-a")).toBeNull();
+    clearStoredScanJobIds("parent-b");
+    expect(readStoredScanJobId("parent-a", "child-a")).toBeNull();
+  });
+
   it("isolates book scanner sessionStorage job IDs per user and clears legacy unscoped keys", () => {
     window.sessionStorage.setItem(
       "viread:book-scanner:last-job-id",

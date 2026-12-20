@@ -10,8 +10,9 @@
   "scripts": {
     "dev": "node scripts/dev-fixed-port.mjs",
     "comfort:prepare": "node scripts/prepare-reading-lab-vision.mjs --reader",
+    "prebuild": "npm run comfort:prepare",
     "build": "next build",
-    "build:hosting": "node scripts/verify-hosting-env.mjs && next build --webpack",
+    "build:hosting": "node scripts/verify-hosting-env.mjs && npm run build -- --webpack",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

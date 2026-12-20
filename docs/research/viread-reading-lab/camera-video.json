@@ -1,0 +1,1792 @@
+{
+  "source": "https://www.blinkingmatters.com/research",
+  "sample_ms": 400,
+  "archive_sha256": "856cb82f3437f3c0d94633027cb74cf74186920ca5926aeebb630d715eba9295",
+  "conditions": [
+    "baseline320",
+    "candidate320",
+    "candidate384",
+    "adaptive"
+  ],
+  "first": {
+    "baseline320": {
+      "archive": "856cb82f3437f3c0d94633027cb74cf74186920ca5926aeebb630d715eba9295",
+      "split": "first",
+      "edge": 320,
+      "revision": "92abc50fe359f1232eff725b9b7822d62dc551d7",
+      "browser": "153.0.8010.12",
+      "detector": "8ea1e5e76f94d9aa35f46ddc5b3d64544d41aa724a0096224ae3933dadff6fd7",
+      "controller": "30dd0cdfcecb53249c10ff97d1da71543c595208356d925e5d36d1d09b4daf9f",
+      "unexpectedRequests": 0,
+      "combined": {
+        "frames": 3462,
+        "visible": 3456,
+        "compared": 2254,
+        "usable": 2064,
+        "calibrating": 194,
+        "hidden": 6,
+        "hiddenAccepted": 5,
+        "blink": 180,
+        "bothClosed": 87,
+        "narrowDuringBlink": 0,
+        "narrowDuringClosed": 0,
+        "criticalScaleError": 0,
+        "criticalRollError": 0,
+        "recalibrations": 37,
+        "notes": 0,
+        "kinds": {
+          "face": 2259,
+          "missing": 1203
+        },
+        "prompts": {
+          "near": 0,
+          "narrow": 0,
+          "tilted": 0
+        },
+        "spanAbsolutePct": {
+          "p50": 1.08,
+          "p95": 3.18
+        },
+        "rollAbsoluteDegrees": {
+          "p50": 0.29,
+          "p95": 0.85
+        },
+        "detectMs": {
+          "p50": 50,
+          "p95": 73.5
+        }
+      },
+      "videos": [
+        {
+          "clip": 1,
+          "frames": 1313,
+          "visible": 1312,
+          "compared": 1266,
+          "usable": 1135,
+          "calibrating": 131,
+          "hidden": 1,
+          "hiddenAccepted": 1,
+          "blink": 26,
+          "bothClosed": 7,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2416.64,
+          "recalibrations": 28,
+          "notes": 0,
+          "kinds": {
+            "face": 1267,
+            "missing": 46
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.15,
+            "p95": 3.06
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.3,
+            "p95": 0.85
+          },
+          "detectMs": {
+            "p50": 47.3,
+            "p95": 64.8
+          }
+        },
+        {
+          "clip": 2,
+          "frames": 935,
+          "visible": 930,
+          "compared": 930,
+          "usable": 887,
+          "calibrating": 47,
+          "hidden": 5,
+          "hiddenAccepted": 4,
+          "blink": 91,
+          "bothClosed": 54,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 5629.97,
+          "recalibrations": 4,
+          "notes": 0,
+          "kinds": {
+            "face": 934,
+            "missing": 1
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 0.96,
+            "p95": 3.43
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.26,
+            "p95": 0.77
+          },
+          "detectMs": {
+            "p50": 55.8,
+            "p95": 80.3
+          }
+        },
+        {
+          "clip": 3,
+          "frames": 770,
+          "visible": 770,
+          "compared": 57,
+          "usable": 42,
+          "calibrating": 15,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 37,
+          "bothClosed": 16,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 295231.95,
+          "recalibrations": 4,
+          "notes": 0,
+          "kinds": {
+            "face": 57,
+            "missing": 713
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.89,
+            "p95": 5.4
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.6,
+            "p95": 2.33
+          },
+          "detectMs": {
+            "p50": 45.6,
+            "p95": 70
+          }
+        },
+        {
+          "clip": 4,
+          "frames": 444,
+          "visible": 444,
+          "compared": 1,
+          "usable": 0,
+          "calibrating": 1,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 26,
+          "bothClosed": 10,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": null,
+          "recalibrations": 1,
+          "notes": 0,
+          "kinds": {
+            "missing": 443,
+            "face": 1
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 9.59,
+            "p95": 9.59
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.03,
+            "p95": 0.03
+          },
+          "detectMs": {
+            "p50": 51.6,
+            "p95": 97
+          }
+        }
+      ]
+    },
+    "candidate320": {
+      "archive": "856cb82f3437f3c0d94633027cb74cf74186920ca5926aeebb630d715eba9295",
+      "split": "first",
+      "edge": 320,
+      "revision": "candidate",
+      "browser": "153.0.8010.12",
+      "detector": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+      "controller": "13cc6e0a79779f0bac92c3babf0740b979ac112a1e491e489cbf02e317392eb0",
+      "unexpectedRequests": 0,
+      "combined": {
+        "frames": 3462,
+        "visible": 3456,
+        "compared": 2253,
+        "usable": 2063,
+        "calibrating": 193,
+        "hidden": 6,
+        "hiddenAccepted": 4,
+        "blink": 180,
+        "bothClosed": 87,
+        "narrowDuringBlink": 0,
+        "narrowDuringClosed": 0,
+        "criticalScaleError": 0,
+        "criticalRollError": 0,
+        "recalibrations": 38,
+        "notes": 0,
+        "kinds": {
+          "face": 2257,
+          "missing": 1203,
+          "lighting": 2
+        },
+        "prompts": {
+          "near": 0,
+          "narrow": 0,
+          "tilted": 0
+        },
+        "spanAbsolutePct": {
+          "p50": 1.08,
+          "p95": 3.18
+        },
+        "rollAbsoluteDegrees": {
+          "p50": 0.29,
+          "p95": 0.85
+        },
+        "detectMs": {
+          "p50": 42.2,
+          "p95": 80.4
+        }
+      },
+      "videos": [
+        {
+          "clip": 1,
+          "frames": 1313,
+          "visible": 1312,
+          "compared": 1266,
+          "usable": 1134,
+          "calibrating": 132,
+          "hidden": 1,
+          "hiddenAccepted": 1,
+          "blink": 26,
+          "bothClosed": 7,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2416.64,
+          "recalibrations": 28,
+          "notes": 0,
+          "kinds": {
+            "face": 1267,
+            "missing": 46
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.15,
+            "p95": 3.06
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.3,
+            "p95": 0.85
+          },
+          "detectMs": {
+            "p50": 45.4,
+            "p95": 119.5
+          }
+        },
+        {
+          "clip": 2,
+          "frames": 935,
+          "visible": 930,
+          "compared": 930,
+          "usable": 887,
+          "calibrating": 46,
+          "hidden": 5,
+          "hiddenAccepted": 3,
+          "blink": 91,
+          "bothClosed": 54,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 5629.97,
+          "recalibrations": 4,
+          "notes": 0,
+          "kinds": {
+            "face": 933,
+            "missing": 1,
+            "lighting": 1
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 0.96,
+            "p95": 3.43
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.26,
+            "p95": 0.77
+          },
+          "detectMs": {
+            "p50": 40.3,
+            "p95": 49
+          }
+        },
+        {
+          "clip": 3,
+          "frames": 770,
+          "visible": 770,
+          "compared": 56,
+          "usable": 42,
+          "calibrating": 14,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 37,
+          "bothClosed": 16,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 295231.95,
+          "recalibrations": 5,
+          "notes": 0,
+          "kinds": {
+            "face": 56,
+            "missing": 713,
+            "lighting": 1
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.87,
+            "p95": 5.4
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.6,
+            "p95": 2.33
+          },
+          "detectMs": {
+            "p50": 41.6,
+            "p95": 57.1
+          }
+        },
+        {
+          "clip": 4,
+          "frames": 444,
+          "visible": 444,
+          "compared": 1,
+          "usable": 0,
+          "calibrating": 1,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 26,
+          "bothClosed": 10,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": null,
+          "recalibrations": 1,
+          "notes": 0,
+          "kinds": {
+            "missing": 443,
+            "face": 1
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 9.59,
+            "p95": 9.59
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.03,
+            "p95": 0.03
+          },
+          "detectMs": {
+            "p50": 44.1,
+            "p95": 82.8
+          }
+        }
+      ]
+    },
+    "candidate384": {
+      "archive": "856cb82f3437f3c0d94633027cb74cf74186920ca5926aeebb630d715eba9295",
+      "split": "first",
+      "edge": 384,
+      "revision": "candidate",
+      "browser": "153.0.8010.12",
+      "detector": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+      "controller": "13cc6e0a79779f0bac92c3babf0740b979ac112a1e491e489cbf02e317392eb0",
+      "unexpectedRequests": 0,
+      "combined": {
+        "frames": 3462,
+        "visible": 3456,
+        "compared": 3430,
+        "usable": 3266,
+        "calibrating": 167,
+        "hidden": 6,
+        "hiddenAccepted": 4,
+        "blink": 180,
+        "bothClosed": 87,
+        "narrowDuringBlink": 0,
+        "narrowDuringClosed": 0,
+        "criticalScaleError": 0,
+        "criticalRollError": 0,
+        "recalibrations": 15,
+        "notes": 0,
+        "kinds": {
+          "face": 3434,
+          "missing": 26,
+          "lighting": 2
+        },
+        "prompts": {
+          "near": 0,
+          "narrow": 0,
+          "tilted": 0
+        },
+        "spanAbsolutePct": {
+          "p50": 1.03,
+          "p95": 3.31
+        },
+        "rollAbsoluteDegrees": {
+          "p50": 0.37,
+          "p95": 1.4
+        },
+        "detectMs": {
+          "p50": 42.1,
+          "p95": 56.8
+        }
+      },
+      "videos": [
+        {
+          "clip": 1,
+          "frames": 1313,
+          "visible": 1312,
+          "compared": 1310,
+          "usable": 1267,
+          "calibrating": 43,
+          "hidden": 1,
+          "hiddenAccepted": 1,
+          "blink": 26,
+          "bothClosed": 7,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2416.64,
+          "recalibrations": 3,
+          "notes": 0,
+          "kinds": {
+            "face": 1311,
+            "missing": 2
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.23,
+            "p95": 3.11
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.29,
+            "p95": 0.85
+          },
+          "detectMs": {
+            "p50": 43.8,
+            "p95": 57.3
+          }
+        },
+        {
+          "clip": 2,
+          "frames": 935,
+          "visible": 930,
+          "compared": 930,
+          "usable": 887,
+          "calibrating": 46,
+          "hidden": 5,
+          "hiddenAccepted": 3,
+          "blink": 91,
+          "bothClosed": 54,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 5629.97,
+          "recalibrations": 4,
+          "notes": 0,
+          "kinds": {
+            "face": 933,
+            "missing": 1,
+            "lighting": 1
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.01,
+            "p95": 3.37
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.26,
+            "p95": 0.77
+          },
+          "detectMs": {
+            "p50": 41.6,
+            "p95": 57.7
+          }
+        },
+        {
+          "clip": 3,
+          "frames": 770,
+          "visible": 770,
+          "compared": 756,
+          "usable": 698,
+          "calibrating": 58,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 37,
+          "bothClosed": 16,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2921.04,
+          "recalibrations": 5,
+          "notes": 0,
+          "kinds": {
+            "face": 756,
+            "missing": 13,
+            "lighting": 1
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 0.85,
+            "p95": 3.36
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.6,
+            "p95": 1.59
+          },
+          "detectMs": {
+            "p50": 41.5,
+            "p95": 55.7
+          }
+        },
+        {
+          "clip": 4,
+          "frames": 444,
+          "visible": 444,
+          "compared": 434,
+          "usable": 414,
+          "calibrating": 20,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 26,
+          "bothClosed": 10,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 6000.16,
+          "recalibrations": 3,
+          "notes": 0,
+          "kinds": {
+            "face": 434,
+            "missing": 10
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 0.86,
+            "p95": 4.22
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.95,
+            "p95": 1.91
+          },
+          "detectMs": {
+            "p50": 40.4,
+            "p95": 52.9
+          }
+        }
+      ]
+    },
+    "adaptive": {
+      "archive": "856cb82f3437f3c0d94633027cb74cf74186920ca5926aeebb630d715eba9295",
+      "split": "first",
+      "edge": 640,
+      "adaptive": true,
+      "reduced": 981,
+      "sizePolicy": "d79d7b9b81a6a5d23aef38995abe9f7154024dd9dd9f3fda7928fa5a1ac9c17c",
+      "revision": "candidate",
+      "browser": "153.0.8010.12",
+      "detector": "5b7e66cd4d3f817b4b87d36a9ab2b025c6ed26f2895e131f60efa9a6ddcd5697",
+      "controller": "b868341fb6fad43a537626252623527e3314cb67255bb2a9ded51495853b8d78",
+      "unexpectedRequests": 0,
+      "combined": {
+        "frames": 3462,
+        "visible": 3456,
+        "compared": 3431,
+        "usable": 3299,
+        "limited": 0,
+        "eyeComparisons": 2856,
+        "calibrating": 135,
+        "hidden": 6,
+        "hiddenAccepted": 4,
+        "blink": 180,
+        "bothClosed": 87,
+        "narrowDuringBlink": 0,
+        "narrowDuringClosed": 0,
+        "criticalScaleError": 0,
+        "criticalRollError": 0,
+        "recalibrations": 15,
+        "notes": 0,
+        "kinds": {
+          "face": 3435,
+          "missing": 25,
+          "lighting": 2
+        },
+        "prompts": {
+          "near": 0,
+          "narrow": 0,
+          "tilted": 0,
+          "lowered": 0
+        },
+        "spanAbsolutePct": {
+          "p50": 1.06,
+          "p95": 3.29
+        },
+        "rollAbsoluteDegrees": {
+          "p50": 0.37,
+          "p95": 1.39
+        },
+        "detectMs": {
+          "p50": 38.4,
+          "p95": 64.6
+        }
+      },
+      "videos": [
+        {
+          "clip": 1,
+          "frames": 1313,
+          "visible": 1312,
+          "compared": 1310,
+          "usable": 1274,
+          "limited": 0,
+          "eyeComparisons": 1141,
+          "calibrating": 36,
+          "hidden": 1,
+          "hiddenAccepted": 1,
+          "blink": 26,
+          "bothClosed": 7,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2416.64,
+          "recalibrations": 4,
+          "notes": 0,
+          "kinds": {
+            "face": 1311,
+            "missing": 2
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0,
+            "lowered": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.29,
+            "p95": 3.19
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.3,
+            "p95": 0.86
+          },
+          "detectMs": {
+            "p50": 40,
+            "p95": 62.4
+          }
+        },
+        {
+          "clip": 2,
+          "frames": 935,
+          "visible": 930,
+          "compared": 930,
+          "usable": 891,
+          "limited": 0,
+          "eyeComparisons": 875,
+          "calibrating": 42,
+          "hidden": 5,
+          "hiddenAccepted": 3,
+          "blink": 91,
+          "bothClosed": 54,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 5230.45,
+          "recalibrations": 4,
+          "notes": 0,
+          "kinds": {
+            "face": 933,
+            "missing": 1,
+            "lighting": 1
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0,
+            "lowered": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.03,
+            "p95": 3.34
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.26,
+            "p95": 0.76
+          },
+          "detectMs": {
+            "p50": 36.6,
+            "p95": 73.4
+          }
+        },
+        {
+          "clip": 3,
+          "frames": 770,
+          "visible": 770,
+          "compared": 756,
+          "usable": 716,
+          "limited": 0,
+          "eyeComparisons": 513,
+          "calibrating": 40,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 37,
+          "bothClosed": 16,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2921.04,
+          "recalibrations": 5,
+          "notes": 0,
+          "kinds": {
+            "face": 756,
+            "missing": 13,
+            "lighting": 1
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0,
+            "lowered": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 0.86,
+            "p95": 3.28
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.58,
+            "p95": 1.63
+          },
+          "detectMs": {
+            "p50": 40,
+            "p95": 70.2
+          }
+        },
+        {
+          "clip": 4,
+          "frames": 444,
+          "visible": 444,
+          "compared": 435,
+          "usable": 418,
+          "limited": 0,
+          "eyeComparisons": 327,
+          "calibrating": 17,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 26,
+          "bothClosed": 10,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 5600.17,
+          "recalibrations": 2,
+          "notes": 0,
+          "kinds": {
+            "face": 435,
+            "missing": 9
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0,
+            "lowered": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 0.89,
+            "p95": 3.88
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 1,
+            "p95": 1.84
+          },
+          "detectMs": {
+            "p50": 36,
+            "p95": 42.1
+          }
+        }
+      ]
+    }
+  },
+  "second": {
+    "baseline320": {
+      "archive": "856cb82f3437f3c0d94633027cb74cf74186920ca5926aeebb630d715eba9295",
+      "split": "second",
+      "edge": 320,
+      "revision": "92abc50fe359f1232eff725b9b7822d62dc551d7",
+      "browser": "153.0.8010.12",
+      "detector": "8ea1e5e76f94d9aa35f46ddc5b3d64544d41aa724a0096224ae3933dadff6fd7",
+      "controller": "30dd0cdfcecb53249c10ff97d1da71543c595208356d925e5d36d1d09b4daf9f",
+      "unexpectedRequests": 0,
+      "combined": {
+        "frames": 2474,
+        "visible": 2474,
+        "compared": 2461,
+        "usable": 2409,
+        "calibrating": 52,
+        "hidden": 0,
+        "hiddenAccepted": 0,
+        "blink": 134,
+        "bothClosed": 64,
+        "narrowDuringBlink": 0,
+        "narrowDuringClosed": 0,
+        "criticalScaleError": 0,
+        "criticalRollError": 0,
+        "recalibrations": 4,
+        "notes": 0,
+        "kinds": {
+          "face": 2461,
+          "missing": 13
+        },
+        "prompts": {
+          "near": 0,
+          "narrow": 1,
+          "tilted": 0
+        },
+        "spanAbsolutePct": {
+          "p50": 2.55,
+          "p95": 6.26
+        },
+        "rollAbsoluteDegrees": {
+          "p50": 0.34,
+          "p95": 1
+        },
+        "detectMs": {
+          "p50": 42,
+          "p95": 59.5
+        }
+      },
+      "videos": [
+        {
+          "clip": 8,
+          "frames": 891,
+          "visible": 891,
+          "compared": 891,
+          "usable": 885,
+          "calibrating": 6,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 24,
+          "bothClosed": 12,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2409.56,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 891
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 1,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.39,
+            "p95": 3.04
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.29,
+            "p95": 0.77
+          },
+          "detectMs": {
+            "p50": 47.9,
+            "p95": 63.5
+          }
+        },
+        {
+          "clip": 9,
+          "frames": 422,
+          "visible": 422,
+          "compared": 409,
+          "usable": 377,
+          "calibrating": 32,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 37,
+          "bothClosed": 23,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 5202.44,
+          "recalibrations": 4,
+          "notes": 0,
+          "kinds": {
+            "face": 409,
+            "missing": 13
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.74,
+            "p95": 3.66
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.27,
+            "p95": 0.69
+          },
+          "detectMs": {
+            "p50": 43.4,
+            "p95": 57.2
+          }
+        },
+        {
+          "clip": 10,
+          "frames": 753,
+          "visible": 753,
+          "compared": 753,
+          "usable": 746,
+          "calibrating": 7,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 46,
+          "bothClosed": 16,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 4422.83,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 753
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 4.38,
+            "p95": 6.22
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.4,
+            "p95": 0.97
+          },
+          "detectMs": {
+            "p50": 39,
+            "p95": 50.2
+          }
+        },
+        {
+          "clip": 11,
+          "frames": 408,
+          "visible": 408,
+          "compared": 408,
+          "usable": 401,
+          "calibrating": 7,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 27,
+          "bothClosed": 13,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2831.51,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 408
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 4.73,
+            "p95": 7.79
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.53,
+            "p95": 1.48
+          },
+          "detectMs": {
+            "p50": 40,
+            "p95": 51.3
+          }
+        }
+      ]
+    },
+    "candidate320": {
+      "archive": "856cb82f3437f3c0d94633027cb74cf74186920ca5926aeebb630d715eba9295",
+      "split": "second",
+      "edge": 320,
+      "revision": "candidate",
+      "browser": "153.0.8010.12",
+      "detector": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+      "controller": "13cc6e0a79779f0bac92c3babf0740b979ac112a1e491e489cbf02e317392eb0",
+      "unexpectedRequests": 0,
+      "combined": {
+        "frames": 2474,
+        "visible": 2474,
+        "compared": 2461,
+        "usable": 2406,
+        "calibrating": 55,
+        "hidden": 0,
+        "hiddenAccepted": 0,
+        "blink": 134,
+        "bothClosed": 64,
+        "narrowDuringBlink": 0,
+        "narrowDuringClosed": 0,
+        "criticalScaleError": 0,
+        "criticalRollError": 0,
+        "recalibrations": 4,
+        "notes": 0,
+        "kinds": {
+          "face": 2461,
+          "missing": 13
+        },
+        "prompts": {
+          "near": 0,
+          "narrow": 0,
+          "tilted": 0
+        },
+        "spanAbsolutePct": {
+          "p50": 2.55,
+          "p95": 6.26
+        },
+        "rollAbsoluteDegrees": {
+          "p50": 0.34,
+          "p95": 1
+        },
+        "detectMs": {
+          "p50": 40.2,
+          "p95": 52.8
+        }
+      },
+      "videos": [
+        {
+          "clip": 8,
+          "frames": 891,
+          "visible": 891,
+          "compared": 891,
+          "usable": 885,
+          "calibrating": 6,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 24,
+          "bothClosed": 12,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2409.56,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 891
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.39,
+            "p95": 3.04
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.29,
+            "p95": 0.77
+          },
+          "detectMs": {
+            "p50": 42.4,
+            "p95": 58.1
+          }
+        },
+        {
+          "clip": 9,
+          "frames": 422,
+          "visible": 422,
+          "compared": 409,
+          "usable": 374,
+          "calibrating": 35,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 37,
+          "bothClosed": 23,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 5202.44,
+          "recalibrations": 4,
+          "notes": 0,
+          "kinds": {
+            "face": 409,
+            "missing": 13
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.74,
+            "p95": 3.66
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.27,
+            "p95": 0.69
+          },
+          "detectMs": {
+            "p50": 39.4,
+            "p95": 47.5
+          }
+        },
+        {
+          "clip": 10,
+          "frames": 753,
+          "visible": 753,
+          "compared": 753,
+          "usable": 746,
+          "calibrating": 7,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 46,
+          "bothClosed": 16,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 4422.83,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 753
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 4.38,
+            "p95": 6.22
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.4,
+            "p95": 0.97
+          },
+          "detectMs": {
+            "p50": 39.8,
+            "p95": 50.2
+          }
+        },
+        {
+          "clip": 11,
+          "frames": 408,
+          "visible": 408,
+          "compared": 408,
+          "usable": 401,
+          "calibrating": 7,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 27,
+          "bothClosed": 13,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2831.51,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 408
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 4.73,
+            "p95": 7.79
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.53,
+            "p95": 1.48
+          },
+          "detectMs": {
+            "p50": 39.4,
+            "p95": 47.1
+          }
+        }
+      ]
+    },
+    "candidate384": {
+      "archive": "856cb82f3437f3c0d94633027cb74cf74186920ca5926aeebb630d715eba9295",
+      "split": "second",
+      "edge": 384,
+      "revision": "candidate",
+      "browser": "153.0.8010.12",
+      "detector": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+      "controller": "13cc6e0a79779f0bac92c3babf0740b979ac112a1e491e489cbf02e317392eb0",
+      "unexpectedRequests": 0,
+      "combined": {
+        "frames": 2474,
+        "visible": 2474,
+        "compared": 2474,
+        "usable": 2447,
+        "calibrating": 27,
+        "hidden": 0,
+        "hiddenAccepted": 0,
+        "blink": 134,
+        "bothClosed": 64,
+        "narrowDuringBlink": 0,
+        "narrowDuringClosed": 0,
+        "criticalScaleError": 0,
+        "criticalRollError": 0,
+        "recalibrations": 0,
+        "notes": 0,
+        "kinds": {
+          "face": 2474
+        },
+        "prompts": {
+          "near": 0,
+          "narrow": 1,
+          "tilted": 0
+        },
+        "spanAbsolutePct": {
+          "p50": 2.64,
+          "p95": 6.48
+        },
+        "rollAbsoluteDegrees": {
+          "p50": 0.33,
+          "p95": 1.01
+        },
+        "detectMs": {
+          "p50": 51.9,
+          "p95": 76.5
+        }
+      },
+      "videos": [
+        {
+          "clip": 8,
+          "frames": 891,
+          "visible": 891,
+          "compared": 891,
+          "usable": 885,
+          "calibrating": 6,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 24,
+          "bothClosed": 12,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2409.56,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 891
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 1,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.54,
+            "p95": 3.31
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.29,
+            "p95": 0.78
+          },
+          "detectMs": {
+            "p50": 55,
+            "p95": 72.5
+          }
+        },
+        {
+          "clip": 9,
+          "frames": 422,
+          "visible": 422,
+          "compared": 422,
+          "usable": 415,
+          "calibrating": 7,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 37,
+          "bothClosed": 23,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 5202.44,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 422
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.7,
+            "p95": 3.83
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.26,
+            "p95": 0.76
+          },
+          "detectMs": {
+            "p50": 54.5,
+            "p95": 79.1
+          }
+        },
+        {
+          "clip": 10,
+          "frames": 753,
+          "visible": 753,
+          "compared": 753,
+          "usable": 746,
+          "calibrating": 7,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 46,
+          "bothClosed": 16,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 4422.83,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 753
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 4.62,
+            "p95": 6.53
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.39,
+            "p95": 1.01
+          },
+          "detectMs": {
+            "p50": 46,
+            "p95": 69.7
+          }
+        },
+        {
+          "clip": 11,
+          "frames": 408,
+          "visible": 408,
+          "compared": 408,
+          "usable": 401,
+          "calibrating": 7,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 27,
+          "bothClosed": 13,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2831.51,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 408
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 4.86,
+            "p95": 7.98
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.51,
+            "p95": 1.39
+          },
+          "detectMs": {
+            "p50": 50.8,
+            "p95": 92.8
+          }
+        }
+      ]
+    },
+    "adaptive": {
+      "archive": "856cb82f3437f3c0d94633027cb74cf74186920ca5926aeebb630d715eba9295",
+      "split": "second",
+      "edge": 640,
+      "adaptive": true,
+      "reduced": 1159,
+      "sizePolicy": "d79d7b9b81a6a5d23aef38995abe9f7154024dd9dd9f3fda7928fa5a1ac9c17c",
+      "revision": "candidate",
+      "browser": "153.0.8010.12",
+      "detector": "5b7e66cd4d3f817b4b87d36a9ab2b025c6ed26f2895e131f60efa9a6ddcd5697",
+      "controller": "b868341fb6fad43a537626252623527e3314cb67255bb2a9ded51495853b8d78",
+      "unexpectedRequests": 0,
+      "combined": {
+        "frames": 2474,
+        "visible": 2474,
+        "compared": 2474,
+        "usable": 2450,
+        "limited": 0,
+        "eyeComparisons": 2357,
+        "calibrating": 24,
+        "hidden": 0,
+        "hiddenAccepted": 0,
+        "blink": 134,
+        "bothClosed": 64,
+        "narrowDuringBlink": 0,
+        "narrowDuringClosed": 0,
+        "criticalScaleError": 0,
+        "criticalRollError": 0,
+        "recalibrations": 0,
+        "notes": 0,
+        "kinds": {
+          "face": 2474
+        },
+        "prompts": {
+          "near": 0,
+          "narrow": 0,
+          "tilted": 0,
+          "lowered": 0
+        },
+        "spanAbsolutePct": {
+          "p50": 2.68,
+          "p95": 6.48
+        },
+        "rollAbsoluteDegrees": {
+          "p50": 0.33,
+          "p95": 1
+        },
+        "detectMs": {
+          "p50": 37.7,
+          "p95": 62.2
+        }
+      },
+      "videos": [
+        {
+          "clip": 8,
+          "frames": 891,
+          "visible": 891,
+          "compared": 891,
+          "usable": 885,
+          "limited": 0,
+          "eyeComparisons": 883,
+          "calibrating": 6,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 24,
+          "bothClosed": 12,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2409.56,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 891
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0,
+            "lowered": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.64,
+            "p95": 3.42
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.29,
+            "p95": 0.72
+          },
+          "detectMs": {
+            "p50": 38.2,
+            "p95": 65.2
+          }
+        },
+        {
+          "clip": 9,
+          "frames": 422,
+          "visible": 422,
+          "compared": 422,
+          "usable": 416,
+          "limited": 0,
+          "eyeComparisons": 401,
+          "calibrating": 6,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 37,
+          "bothClosed": 23,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 4802.56,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 422
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0,
+            "lowered": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 1.74,
+            "p95": 3.72
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.27,
+            "p95": 0.71
+          },
+          "detectMs": {
+            "p50": 36.7,
+            "p95": 59.2
+          }
+        },
+        {
+          "clip": 10,
+          "frames": 753,
+          "visible": 753,
+          "compared": 753,
+          "usable": 747,
+          "limited": 0,
+          "eyeComparisons": 741,
+          "calibrating": 6,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 46,
+          "bothClosed": 16,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 4022.83,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 753
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0,
+            "lowered": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 4.61,
+            "p95": 6.52
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.4,
+            "p95": 1.02
+          },
+          "detectMs": {
+            "p50": 36,
+            "p95": 56.7
+          }
+        },
+        {
+          "clip": 11,
+          "frames": 408,
+          "visible": 408,
+          "compared": 408,
+          "usable": 402,
+          "limited": 0,
+          "eyeComparisons": 332,
+          "calibrating": 6,
+          "hidden": 0,
+          "hiddenAccepted": 0,
+          "blink": 27,
+          "bothClosed": 13,
+          "narrowDuringBlink": 0,
+          "narrowDuringClosed": 0,
+          "criticalScaleError": 0,
+          "criticalRollError": 0,
+          "firstMs": 2431.51,
+          "recalibrations": 0,
+          "notes": 0,
+          "kinds": {
+            "face": 408
+          },
+          "prompts": {
+            "near": 0,
+            "narrow": 0,
+            "tilted": 0,
+            "lowered": 0
+          },
+          "spanAbsolutePct": {
+            "p50": 4.84,
+            "p95": 7.96
+          },
+          "rollAbsoluteDegrees": {
+            "p50": 0.51,
+            "p95": 1.36
+          },
+          "detectMs": {
+            "p50": 41.4,
+            "p95": 67.8
+          }
+        }
+      ]
+    }
+  },
+  "small_face": {
+    "detector": "5b7e66cd4d3f817b4b87d36a9ab2b025c6ed26f2895e131f60efa9a6ddcd5697",
+    "controller": "b868341fb6fad43a537626252623527e3314cb67255bb2a9ded51495853b8d78",
+    "sizePolicy": "d79d7b9b81a6a5d23aef38995abe9f7154024dd9dd9f3fda7928fa5a1ac9c17c",
+    "initialEyeSpanPx": 26,
+    "frameWidthPx": 640,
+    "approachMs": 5200,
+    "briefDurationMs": 2400,
+    "source": "EyeBlink8",
+    "segments": [
+      {
+        "startMs": 0,
+        "sustained": 4,
+        "correct": 4,
+        "early": 0,
+        "controls": 16,
+        "controlsWithPrompt": 0,
+        "split": "first",
+        "frames": 1140,
+        "occludedOrPairedFrames": 382,
+        "occludedOrPairedWithLandmarks": 0,
+        "familyNotes": 0,
+        "externalRequests": 0
+      },
+      {
+        "startMs": 0,
+        "sustained": 4,
+        "correct": 4,
+        "early": 0,
+        "controls": 16,
+        "controlsWithPrompt": 0,
+        "split": "second",
+        "frames": 1140,
+        "occludedOrPairedFrames": 372,
+        "occludedOrPairedWithLandmarks": 0,
+        "familyNotes": 0,
+        "externalRequests": 0
+      },
+      {
+        "startMs": 60000,
+        "sustained": 4,
+        "correct": 3,
+        "early": 0,
+        "controls": 16,
+        "controlsWithPrompt": 0,
+        "split": "first",
+        "frames": 1140,
+        "occludedOrPairedFrames": 352,
+        "occludedOrPairedWithLandmarks": 0,
+        "familyNotes": 0,
+        "externalRequests": 0
+      },
+      {
+        "startMs": 60000,
+        "sustained": 4,
+        "correct": 3,
+        "early": 0,
+        "controls": 16,
+        "controlsWithPrompt": 0,
+        "split": "second",
+        "frames": 1140,
+        "occludedOrPairedFrames": 352,
+        "occludedOrPairedWithLandmarks": 0,
+        "familyNotes": 0,
+        "externalRequests": 0
+      }
+    ]
+  }
+}

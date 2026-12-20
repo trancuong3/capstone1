@@ -38,6 +38,7 @@ import { useBookService } from "@/hooks/use-book-service";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { useReadingManagementService } from "@/hooks/use-reading-management-service";
+import { watchCatalogAccess } from "@/lib/offline/reviewed-edition";
 import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
 import type {
@@ -301,6 +302,21 @@ export function BookLibraryScreen() {
       knownNonEmptyCatalogRef.current = { scopeKey, nonEmpty: false };
     }
     let isActive = true;
+    const withdrawn = new Set<string>();
+    const unsubscribe = watchCatalogAccess(currentUserId, null, (id) => {
+      withdrawn.add(id);
+      setCatalogState((current) => {
+        if (current.status !== "ready") return current;
+        const books = current.books.filter((book) => book.id !== id);
+        return books.length === current.books.length
+          ? current
+          : {
+              ...current,
+              books,
+              hasCatalog: books.length > 0 || Boolean(effectiveSearch),
+            };
+      });
+    });
 
     // Tải lại thư viện khi từ khóa hoặc tài khoản đổi và bỏ phản hồi đến sau khi ngữ cảnh đã thay
     // đổi.
@@ -310,13 +326,13 @@ export function BookLibraryScreen() {
       );
 
       try {
-        const books = await bookService.list({
+        const result = await bookService.list({
           search: effectiveSearch,
           include_private: true,
         });
         if (!isActive) return;
         const hasFilters = effectiveSearch.length > 0;
-        let hasCatalog = books.length > 0;
+        let hasCatalog = result.length > 0;
         // Kiểm tra thư viện chưa có sách hay từ khóa hiện tại không khớp cuốn nào để hiển thị đúng
         // trạng thái rỗng.
         if (!hasCatalog && hasFilters) {
@@ -326,6 +342,8 @@ export function BookLibraryScreen() {
         }
 
         if (isActive) {
+          const books = result.filter((book) => !withdrawn.has(book.id));
+          if (!hasFilters) hasCatalog = books.length > 0;
           knownNonEmptyCatalogRef.current = { scopeKey, nonEmpty: hasCatalog };
           setPage(1);
           setCatalogState({
@@ -344,8 +362,10 @@ export function BookLibraryScreen() {
     void loadCatalog();
     return () => {
       isActive = false;
+      unsubscribe();
     };
   }, [
+    actorGeneration,
     appSelectedChildId,
     bookService,
     currentUserId,

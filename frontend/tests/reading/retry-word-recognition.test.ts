@@ -6,12 +6,51 @@ import {
   classifyRetryTranscript,
   hasConfusableNasalEnding,
   hasConfusableShortCoda,
+  needsSpokenContext,
   normalizeVietnameseRetryToken,
   shortWordContext,
+  retrySentenceContext,
 } from "@/lib/reading/retry-word-recognition";
 import { shouldAutoStopShortWordCapture } from "@/lib/reading/word-practice-engine";
 
 describe("Vietnamese retry recognition", () => {
+  it("offers one practice phrase for a tone, onset or coda contrast without accepting the alternative", () => {
+    for (const [target, heard, context] of [
+      ["có", "co\u0300", "Bé có một bông hoa."],
+      ["nghỉ", "nghĩ", "Mình nghỉ một chút."],
+      ["sương", "xương", "Làn sương mỏng."],
+      ["trâu", "châu", "Đàn trâu về."],
+      ["nắng", "lắng", "Nắng trên đồi."],
+      ["bàn", "bàng", "Chiếc bàn nhỏ."],
+      ["bàng", "bàn", "Lá bàng rơi."],
+      ["mát", "mác", "Gió mát lành."],
+      ["một", "mộc [tiếng ồn]", "Bé có một bông hoa."],
+      ["hôm", "hôn", "Hôm nay nắng."],
+    ]) {
+      expect(needsSpokenContext(target, heard, context)).toBe(true);
+      expect(classifyRetryTranscript(target, heard)).toBe("INCORRECT");
+    }
+    for (const heard of [
+      "",
+      "có",
+      "cò ơi",
+      "bò",
+      "cờ",
+      "9",
+      "một hai",
+      "có cò",
+    ]) {
+      expect(needsSpokenContext("có", heard, "Bé có hoa.")).toBe(false);
+    }
+    expect(needsSpokenContext("một", "mộc", "Một. Bông hoa.")).toBe(false);
+    expect(needsSpokenContext("bàn", "băng", "Chiếc bàn nhỏ.")).toBe(false);
+    expect(needsSpokenContext("mát", "mắc", "Gió mát lành.")).toBe(false);
+    expect(needsSpokenContext("một", "mộc mạc", "Bé có một bông hoa.")).toBe(
+      false,
+    );
+    expect(needsSpokenContext("có", "cò", "Có.")).toBe(false);
+    expect(needsSpokenContext("có", "cò", "Bé đi học.")).toBe(false);
+  });
   it("requests another take for a clipped phrase without awarding or penalizing a single matching part", () => {
     for (const fragment of ["lung", "linh", "lung [tiếng nhạc]"]) {
       expect(classifyPracticePhraseTranscript("lung linh", fragment)).toBe(
@@ -30,6 +69,57 @@ describe("Vietnamese retry recognition", () => {
     expect(classifyRetryTranscript("một", "2.")).toBe("INCORRECT");
     expect(classifyRetryTranscript("một", "01")).toBe("INCORRECT");
     expect(classifyRetryTranscript("một", "mốt")).toBe("INCORRECT");
+  });
+
+  it("chooses the printed occurrence when a word repeats and never prompts across a sentence", () => {
+    const page = ["Bà", "bế", "bé,", "bà", "ru", "bé.", "Bà", "đã", "về!"].map(
+      (text) => ({ text }),
+    );
+    expect(shortWordContext("bà", retrySentenceContext(page, 3))).toBe(
+      "bà ru bé",
+    );
+    expect(shortWordContext("bà", retrySentenceContext(page, 0))).toBe(
+      "bà bế bé",
+    );
+    expect(shortWordContext("bé", retrySentenceContext(page, 5))).toBe(
+      "bà ru bé",
+    );
+    expect(retrySentenceContext(page, 5)).not.toContain("đã");
+    expect(retrySentenceContext(page, 6)).toBe("Bà đã về!");
+    expect(retrySentenceContext(page, -1)).toBeNull();
+    expect(retrySentenceContext(page, page.length)).toBeNull();
+  });
+
+  it("keeps a clipped context unscored without excusing a conflicting syllable in its place", () => {
+    const options = { promptedPhrase: "Mây nghỉ chân" };
+    for (const fragment of ["Mây", "chân", "Mây chân", "[tiếng ồn] Mây chân"]) {
+      expect(classifyRetryTranscript("nghỉ", fragment, options)).toBe(
+        "UNCERTAIN",
+      );
+    }
+    expect(classifyRetryTranscript("nghỉ", "Mây nghĩ chân", options)).toBe(
+      "INCORRECT",
+    );
+    expect(classifyRetryTranscript("nghỉ", "Mây nghỉ chân", options)).toBe(
+      "CORRECT",
+    );
+    expect(classifyRetryTranscript("nghỉ", "chân")).toBe("INCORRECT");
+    expect(classifyRetryTranscript("nghỉ", "bạn", options)).toBe("INCORRECT");
+    expect(
+      classifyRetryTranscript("nghỉ", "Mây", { promptedPhrase: "Mây đi học" }),
+    ).toBe("INCORRECT");
+  });
+
+  it("keeps the last syllable with its neighbours when OCR drops a full stop", () => {
+    expect(shortWordContext("cành", "Chim hót trên cành Bé An thức dậy")).toBe(
+      "hót trên cành",
+    );
+    expect(shortWordContext("nghỉ", "Mây nghỉ Trời lại sáng")).toBe("mây nghỉ");
+    expect(shortWordContext("sân trường", "Đến sân trường Cô đón em")).toBe(
+      "đến sân trường",
+    );
+    expect(shortWordContext("bé", "Bé An thức dậy")).toBe("bé an thức");
+    expect(shortWordContext("em", "EM YÊU TRƯỜNG EM")).toBe("em yêu trường");
   });
 
   it("offers a short book phrase and never scores the coaching sentence", () => {

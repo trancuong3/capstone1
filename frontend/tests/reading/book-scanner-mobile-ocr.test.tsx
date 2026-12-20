@@ -1,3 +1,4 @@
+import { scanWords } from "@/test/fixtures/scan-words";
 import {
   act,
   fireEvent,
@@ -12,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { BookScannerScreen } from "@/components/reading/book-scanner-screen";
 import { CameraPreview } from "@/components/reading/camera-preview";
+import { withholdEdition } from "@/lib/offline/reviewed-edition";
 import {
   computeOcrOptimalDimensions,
   preprocessScanImage,
@@ -30,6 +32,9 @@ import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider"
 const { pushMock, replaceMock } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   replaceMock: vi.fn(),
+}));
+vi.mock("@/hooks/use-auth-runtime", () => ({
+  useAuthRuntime: () => ({ initialUserId: "parent-a", session: null }),
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: pushMock, replace: replaceMock }),
@@ -129,23 +134,16 @@ function buildJpegWithExifOrientation(orientation: number): ArrayBuffer {
   return buf;
 }
 
+const scanText = "Cánh đồng lúa chín vàng rực dưới nắng thu.";
+const scanTokens = scanWords(scanText);
 const ocrSuccessPayload = {
   scan_job_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   request_id: "req-mobile-ocr-01",
   idempotency_key: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
   status: "SUCCEEDED",
-  ocr_text: "Cánh đồng lúa chín vàng rực dưới nắng thu.",
-  word_count: 9,
-  words: [
-    {
-      word_index: 0,
-      line_index: 0,
-      text: "Cánh",
-      normalized_text: "cánh",
-      bbox: [0.1, 0.12, 0.12, 0.04],
-      ocr_confidence: 0.99,
-    },
-  ],
+  ocr_text: scanText,
+  word_count: scanTokens.length,
+  words: scanTokens,
   provenance: {
     engine: "paddleocr_vietocr_dual",
     device: "cpu",
@@ -160,25 +158,19 @@ const ocrSuccessPayload = {
     cloud_ocr_used: false,
     elapsed_ms: 1450,
   },
+  review_status: "VERIFIED_IMAGE" as const,
   matched: true,
   matched_book_id: BOOK_ID,
   matched_book_title: "Tiếng Việt Lớp 2",
-  match_confidence: 0.95,
+  match_confidence: 1,
   matched_page: {
     page_id: PAGE_ID,
     page_revision_id: REV_ID,
     page_number: 3,
-    confidence: 0.95,
+    confidence: 1,
     width: 1536,
     height: 2048,
-    words: [
-      {
-        word_id: "99999999-9999-4999-8999-999999999999",
-        word_index: 0,
-        text: "Cánh",
-        bbox: [0.1, 0.12, 0.12, 0.04],
-      },
-    ],
+    words: scanTokens,
   },
   message: "Đã khớp Trang 3.",
 };
@@ -415,54 +407,146 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
     },
   );
 
-  it("resumes a new live preview after holding a matched frame and going into the background", async () => {
-    const { getUserMedia, track } = cameraFixture();
-    stubCanvas();
-    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(
-      "data:image/jpeg;base64,AA==",
-    );
-    apiFetchFixture.mockImplementation(async () =>
-      Response.json({
-        framing_valid: true,
-        matched: true,
-        status_code: "MATCHED",
-        message: "Khớp trang",
-        book_id: BOOK_ID,
-        confidence: 0.95,
-        matched_page: ocrSuccessPayload.matched_page,
-        spotlight_lines: [
-          {
-            line_index: 0,
-            word_count: 1,
-            text: "Cánh",
-            points: [
-              [0, 0],
-              [1, 0],
-              [1, 1],
-              [0, 1],
-            ],
+  it.each(["background", "withdrawal"])(
+    "reads only verified words without retaining the frame, then clears on %s",
+    async (event) => {
+      const { getUserMedia, track } = cameraFixture();
+      stubCanvas();
+      const snapshot = vi
+        .spyOn(HTMLCanvasElement.prototype, "toDataURL")
+        .mockReturnValue("data:image/jpeg;base64,AA==");
+      apiFetchFixture.mockImplementation(async () =>
+        Response.json({
+          framing_valid: true,
+          matched: true,
+          status_code: "MATCHED",
+          review_status: "VERIFIED_LIBRARY_PAGE",
+          message: "Khớp trang",
+          book_id: BOOK_ID,
+          confidence: 0.95,
+          matched_page: {
+            ...ocrSuccessPayload.matched_page,
+            text: scanText,
+            confidence: 0.95,
           },
-        ],
-      }),
-    );
-    const { container } = render(<CameraPreview enableScanner />);
-    const shutter = screen.getByRole("button", { name: /Chụp & Quét ngay/i });
-    await waitFor(() => expect(shutter).toBeEnabled());
-    fireEvent.click(screen.getByTestId("toggle-spotlight-hold-btn"));
-    fireEvent.click(shutter);
-    await screen.findByTestId("camera-line-spotlight-overlay");
-    expect(container.querySelector("img")).not.toBeNull();
-    expect(track.stop).toHaveBeenCalledTimes(1);
-    act(() => {
-      document.dispatchEvent(new Event("viread:android-background"));
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Bật lại camera/i }));
-    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(shutter).toBeEnabled());
-    expect(container.querySelector("video")?.srcObject).toBeTruthy();
-    expect(container.querySelector("img")).toBeNull();
-    expect(screen.queryByTestId("camera-line-spotlight-overlay")).toBeNull();
-  });
+          spotlight_lines: [
+            {
+              line_index: 0,
+              word_count: 1,
+              text: "Unverified projected text",
+              points: [
+                [0, 0],
+                [1, 0],
+                [1, 1],
+                [0, 1],
+              ],
+            },
+          ],
+        }),
+      );
+      const { container } = render(
+        <CameraPreview actorId="parent-a" enableScanner />,
+      );
+      const shutter = screen.getByRole("button", { name: /Chụp & Quét ngay/i });
+      await waitFor(() => expect(shutter).toBeEnabled());
+      fireEvent.click(screen.getByTestId("toggle-spotlight-hold-btn"));
+      fireEvent.click(shutter);
+      await screen.findByTestId("camera-line-spotlight-overlay");
+      expect(container.querySelector("img, video")).toBeNull();
+      expect(container.querySelector("canvas")?.width).toBe(0);
+      expect(snapshot).not.toHaveBeenCalled();
+      expect(
+        screen.getByText("Cánh đồng lúa chín vàng rực"),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Unverified projected text")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Dòng tiếp" }));
+      expect(screen.getByText("dưới nắng thu.")).toBeInTheDocument();
+      expect(track.stop).toHaveBeenCalledTimes(1);
+      if (event === "withdrawal") {
+        act(() => withholdEdition("parent-b", BOOK_ID));
+        expect(
+          screen.getByTestId("camera-line-spotlight-overlay"),
+        ).toBeVisible();
+        act(() => withholdEdition("parent-a", BOOK_ID));
+        expect(screen.queryByText("dưới nắng thu.")).toBeNull();
+        expect(
+          screen.queryByTestId("camera-line-spotlight-overlay"),
+        ).toBeNull();
+        expect(getUserMedia).toHaveBeenCalledTimes(1);
+        expect(
+          screen.getByRole("link", { name: /Chọn sách từ thư viện/ }),
+        ).toBeVisible();
+        return;
+      }
+      act(() => {
+        document.dispatchEvent(new Event("viread:android-background"));
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Bật lại camera/i }));
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: /Chụp & Quét ngay/i }),
+        ).toBeEnabled(),
+      );
+      expect(container.querySelector("video")?.srcObject).toBeTruthy();
+      expect(container.querySelector("img")).toBeNull();
+      expect(screen.queryByTestId("camera-line-spotlight-overlay")).toBeNull();
+    },
+  );
+
+  it.each([
+    "old-server",
+    "wrong-book",
+    "missing-word",
+    "changed-accent",
+    "retired",
+  ] as const)(
+    "stops the camera and offers the library without showing a %s match",
+    async (reason) => {
+      const { track } = cameraFixture();
+      stubCanvas();
+      const open = vi.fn();
+      apiFetchFixture.mockImplementation(async () => {
+        if (reason === "retired")
+          return Response.json({ detail: "held" }, { status: 409 });
+        return Response.json({
+          framing_valid: true,
+          matched: true,
+          status_code: "MATCHED",
+          review_status:
+            reason === "old-server" ? undefined : "VERIFIED_LIBRARY_PAGE",
+          message: "Unverified match",
+          book_id: reason === "wrong-book" ? PAGE_ID : BOOK_ID,
+          confidence: 0.95,
+          matched_page: {
+            ...ocrSuccessPayload.matched_page,
+            confidence: 0.95,
+            text:
+              reason === "changed-accent"
+                ? scanText.replace("Cánh", "Canh")
+                : scanText,
+            words: reason === "missing-word" ? scanTokens.slice(1) : scanTokens,
+          },
+        });
+      });
+      const { container } = render(
+        <CameraPreview
+          enableScanner
+          actorId="parent-a"
+          bookId={BOOK_ID}
+          onBookPageDetected={open}
+        />,
+      );
+      const shutter = screen.getByRole("button", { name: /Chụp & Quét ngay/i });
+      await waitFor(() => expect(shutter).toBeEnabled());
+      fireEvent.click(shutter);
+      await screen.findByRole("link", { name: /Chọn sách từ thư viện/ });
+      expect(track.stop).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+      expect(container.querySelector("img, video")).toBeNull();
+      expect(screen.queryByText(/Unverified match|Cánh đồng/)).toBeNull();
+    },
+  );
 
   it("keeps the compressed image and color profile while dropping pre-scan private metadata", async () => {
     const decode = vi.fn();
@@ -773,6 +857,7 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
         return Response.json(
           {
             job_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            child_id: TEST_CHILD_ID,
             status: "SUCCEEDED",
             worker_online: true,
             created_at: "2026-11-25T10:00:00Z",

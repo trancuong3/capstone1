@@ -14,6 +14,7 @@
 const DEFAULT_MAX_LONG_EDGE = 2048;
 const DEFAULT_JPEG_QUALITY = 0.9;
 const DEFAULT_MAX_PASSTHROUGH_BYTES = 2_200_000;
+const BACKGROUND_PIXELS = 2_000_000;
 
 const RASTER_PHOTO_MIMES = new Set([
   "image/jpeg",
@@ -95,6 +96,45 @@ function orientationInExif(
     return value >= 1 && value <= 8 ? value : null;
   }
   return 1;
+}
+
+// A screenshot can be tiny on disk but require a large canvas. This hint
+// only schedules work. The decoder still determines the real dimensions,
+// orientation and output, and the server checks every submitted page.
+function isLargeScreenshot(buffer: ArrayBuffer): boolean {
+  const view = new DataView(buffer);
+  if (view.byteLength < 24) return false;
+  const tag = (at: number) =>
+    String.fromCharCode(...new Uint8Array(buffer, at, 4));
+  if (
+    view.getUint32(0) === 0x89504e47 &&
+    view.getUint32(4) === 0x0d0a1a0a &&
+    view.getUint32(8) === 13 &&
+    tag(12) === "IHDR"
+  )
+    return view.getUint32(16) * view.getUint32(20) >= BACKGROUND_PIXELS;
+  if (tag(0) !== "RIFF" || tag(8) !== "WEBP") return false;
+  const kind = tag(12);
+  if (kind === "VP8L" && view.byteLength >= 25 && view.getUint8(20) === 0x2f) {
+    const bits = view.getUint32(21, true);
+    return (
+      ((bits & 0x3fff) + 1) * (((bits >>> 14) & 0x3fff) + 1) >=
+      BACKGROUND_PIXELS
+    );
+  }
+  if (view.byteLength < 30) return false;
+  if (kind === "VP8X") {
+    const dimension = (at: number) =>
+      1 + view.getUint16(at, true) + (view.getUint8(at + 2) << 16);
+    return dimension(24) * dimension(27) >= BACKGROUND_PIXELS;
+  }
+  if (kind === "VP8 " && (view.getUint32(22) & 0xffffff) === 0x9d012a)
+    return (
+      (view.getUint16(26, true) & 0x3fff) *
+        (view.getUint16(28, true) & 0x3fff) >=
+      BACKGROUND_PIXELS
+    );
+  return false;
 }
 
 /** Inspect only bounded JPEG metadata. Trust dimensions for the no-decode path
@@ -217,7 +257,7 @@ export function computeOcrOptimalDimensions(
 }
 
 function applyExifCanvasTransform(
-  ctx: CanvasRenderingContext2D,
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   orientation: number,
   outWidth: number,
   outHeight: number,
@@ -296,6 +336,7 @@ async function loadLocalImage(file: File, signal?: AbortSignal) {
 export async function preprocessScanImage(
   file: File,
   options: PreprocessScanImageOptions = {},
+  renderLargePhoto?: () => Promise<PreprocessScanImageResult | null>,
 ): Promise<PreprocessScanImageResult> {
   checkCancelled(options.signal);
 
@@ -316,8 +357,12 @@ export async function preprocessScanImage(
 
   let header: JpegHeader | null = null;
   let headerReadFailed = false;
+  let largeScreenshot = false;
   try {
-    header = inspectJpeg(await file.slice(0, 65_536).arrayBuffer());
+    const prefix = await file.slice(0, 65_536).arrayBuffer();
+    header = inspectJpeg(prefix);
+    if (!header && renderLargePhoto)
+      largeScreenshot = isLargeScreenshot(prefix);
   } catch {
     // Some older WebViews cannot read a Blob header. Use the native decoder.
     headerReadFailed = true;
@@ -355,6 +400,19 @@ export async function preprocessScanImage(
       height: header.height,
     };
   }
+  // Compressed book scans can be under 1 MB yet decode to millions of pixels.
+  // Strip-only JPEGs have already returned. A cancelled worker must not fall
+  // through to another decode, even when it delivered a result at the same time.
+  if (
+    renderLargePhoto &&
+    (file.size >= 1024 * 1024 ||
+      largeScreenshot ||
+      (header?.complete && header.width * header.height >= BACKGROUND_PIXELS))
+  ) {
+    const rendered = await renderLargePhoto();
+    checkCancelled(options.signal);
+    if (rendered) return rendered;
+  }
   let bitmap: ImageBitmap | HTMLImageElement | undefined;
   try {
     bitmap =
@@ -386,11 +444,14 @@ export async function preprocessScanImage(
       };
     }
 
-    const canvas = document.createElement("canvas");
-    canvas.width = target.width;
-    canvas.height = target.height;
+    const canvas =
+      typeof document === "undefined"
+        ? new OffscreenCanvas(target.width, target.height)
+        : document.createElement("canvas");
+    if (canvas.width !== target.width) canvas.width = target.width;
+    if (canvas.height !== target.height) canvas.height = target.height;
     const ctx = canvas.getContext("2d");
-    if (!ctx || typeof canvas.toBlob !== "function") {
+    if (!ctx || !("drawImage" in ctx)) {
       throw new ScanImagePreparationError();
     }
 
@@ -411,9 +472,15 @@ export async function preprocessScanImage(
     ctx.drawImage(bitmap, 0, 0, drawWidth, drawHeight);
     ctx.restore();
 
-    const blob = await new Promise<Blob | null>((resolve) => {
-      canvas.toBlob((out) => resolve(out), "image/jpeg", jpegQuality);
-    });
+    const blob =
+      "convertToBlob" in canvas
+        ? await canvas.convertToBlob({
+            type: "image/jpeg",
+            quality: jpegQuality,
+          })
+        : await new Promise<Blob | null>((resolve) => {
+            canvas.toBlob(resolve, "image/jpeg", jpegQuality);
+          });
     checkCancelled(options.signal);
 
     if (!blob || blob.size <= 0) {
@@ -433,7 +500,8 @@ export async function preprocessScanImage(
     };
   } catch {
     checkCancelled(options.signal);
-    if (mustRedraw) throw new ScanImagePreparationError();
+    if (mustRedraw || typeof document === "undefined")
+      throw new ScanImagePreparationError();
     return {
       file: source,
       wasTransformed: source !== file,

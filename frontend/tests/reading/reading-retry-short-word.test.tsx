@@ -949,6 +949,170 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
     expect(coBtnConfirmed).toHaveAccessibleDescription("Bé đã tự sửa đúng");
   });
 
+  it.each(["có một bông", "cò một bông", "có"])(
+    "lets the child continue after one guided take of %s without claiming self-correction or a new failure",
+    async (secondTake) => {
+      const user = userEvent.setup();
+      renderReading();
+      await acceptRetry();
+      await waitFor(() =>
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce(),
+      );
+      speechServiceMock.transcribe.mockResolvedValueOnce({
+        text: "cò",
+        language_code: "vi",
+        language_probability: 0.99,
+        words: [{ text: "cò", start: 0, end: 0.25, logprob: -0.05 }],
+      });
+      await user.click(await screen.findByRole("button", stopMic));
+      await waitFor(() =>
+        expect(speechRecorderMock.start).toHaveBeenCalledTimes(2),
+      );
+      expect(speechPlayerMock.play).toHaveBeenCalledWith(
+        expect.stringContaining("có một bông"),
+        expect.objectContaining({ coaching: true }),
+      );
+      expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+      expect(speechServiceMock.transcribe).toHaveBeenCalledOnce();
+      speechServiceMock.transcribe.mockResolvedValueOnce({
+        text: secondTake,
+        language_code: "vi",
+        language_probability: 0.99,
+        words: secondTake.split(" ").map((text, i) => ({
+          text,
+          start: i * 0.3,
+          end: i * 0.3 + 0.25,
+          logprob: -0.05,
+        })),
+      });
+      await user.click(await screen.findByRole("button", stopMic));
+      await waitFor(() =>
+        expect(
+          services.readingService.createRetryEvent,
+        ).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            status: "UNCERTAIN",
+            wordId: coWord.word_id,
+            metadata: expect.objectContaining({
+              incorrect_retry_count: 0,
+              retry_attempt: 1,
+              resolution_status: "UNRESOLVED",
+              recognized_text: secondTake,
+            }),
+          }),
+        ),
+      );
+    },
+  );
+
+  it.each([
+    ["mộc", "một bông hoa", -0.04],
+    ["mộc", "bông hoa", -0.04],
+    ["mộc [tiếng ồn]", "mộc bông hoa", -0.04],
+    ["mộc", "một bông hoa", -3],
+  ] as const)(
+    "does not coach a final consonant into a score (%s then %s at %s)",
+    async (heard, reply, logprob) => {
+      const target = flowerPage.words[2];
+      const practice = vi.mocked(services.readingService.getPracticeState!);
+      const state = await practice(TEST_SESSION_ID);
+      practice.mockClear().mockResolvedValue({
+        ...state,
+        pages: state.pages.map((page) => ({
+          ...page,
+          transcript: "Bé có bông hoa",
+          initial_assessment: page.initial_assessment.map((word) => ({
+            ...word,
+            status: word.word_id === target.word_id ? "OMISSION" : "CORRECT",
+          })),
+        })),
+      });
+      const user = userEvent.setup();
+      renderReading();
+      await acceptRetry();
+      const take = (text: string, confidence: number) => ({
+        text,
+        language_code: "vi",
+        words: [{ text, start: 0, end: 0.35, logprob: confidence }],
+      });
+      speechServiceMock.transcribe
+        .mockResolvedValueOnce(take(heard, logprob))
+        .mockResolvedValueOnce(take(reply, -0.03));
+      await user.click(await screen.findByRole("button", stopMic));
+      await waitFor(() =>
+        expect(speechRecorderMock.start).toHaveBeenCalledTimes(2),
+      );
+      expect(speechServiceMock.transcribe).toHaveBeenCalledTimes(1);
+      expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+      expect(speechPlayerMock.play).toHaveBeenCalledWith(
+        expect.stringContaining("một bông hoa"),
+        expect.objectContaining({ coaching: true }),
+      );
+      await user.click(await screen.findByRole("button", stopMic));
+      await waitFor(() =>
+        expect(
+          services.readingService.createRetryEvent,
+        ).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            wordId: target.word_id,
+            status: "UNCERTAIN",
+            metadata: expect.objectContaining({
+              incorrect_retry_count: 0,
+              resolution_status: "UNRESOLVED",
+              recognized_text: reply,
+            }),
+          }),
+        ),
+      );
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+      expect(speechServiceMock.transcribe).toHaveBeenCalledTimes(2);
+      for (const call of speechServiceMock.transcribe.mock.calls)
+        expect(call[1]?.keyterms).toBeUndefined();
+    },
+  );
+
+  it("never fills a missing target from its neighbours or asks the same recording a leading question", async () => {
+    const user = userEvent.setup();
+    renderReading();
+    await acceptRetry();
+    const read = async (text: string, attempt: number) => {
+      await waitFor(() =>
+        expect(speechRecorderMock.start).toHaveBeenCalledTimes(attempt),
+      );
+      speechServiceMock.transcribe.mockResolvedValueOnce({
+        text,
+        language_code: "vi",
+        language_probability: 0.99,
+        words: text.split(" ").map((word, i) => ({
+          text: word,
+          start: i * 0.3,
+          end: i * 0.3 + 0.25,
+          logprob: -0.05,
+        })),
+      });
+      await user.click(await screen.findByRole("button", stopMic));
+    };
+    await read("cò", 1);
+    await read("một bông", 2);
+    await waitFor(() =>
+      expect(
+        services.readingService.createRetryEvent,
+      ).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          status: "UNCERTAIN",
+          wordId: coWord.word_id,
+          metadata: expect.objectContaining({
+            incorrect_retry_count: 0,
+            retry_attempt: 1,
+            recognized_text: "một bông",
+          }),
+        }),
+      ),
+    );
+    expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+    expect(speechServiceMock.transcribe).toHaveBeenCalledTimes(2);
+  });
+
   it("shows crisp ready cue, triggers context phrase after 1 failure, and keeps phrase open after 1 UNCERTAIN", async () => {
     const user = userEvent.setup();
 

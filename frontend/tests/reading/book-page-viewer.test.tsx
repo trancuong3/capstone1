@@ -1,6 +1,16 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BookPageViewer } from "@/components/reading/book-page-viewer";
+import { BookPageThumbnail } from "@/components/books/book-page-thumbnail";
+import * as apiClient from "@/lib/api/api-client";
+import { ServiceError } from "@/lib/api/service-error";
+import { currentEdition } from "@/lib/offline/reviewed-edition";
 import { RealtimeAlignmentEngine } from "@/lib/reading/realtime-alignment";
 import type { ComparisonResult } from "@/lib/api/comparison-service";
 import type { ReadingPageDTO } from "@/types/reading";
@@ -20,6 +30,233 @@ const page: ReadingPageDTO = {
 describe("BookPageViewer", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const bookId = "11111111-1111-4111-8111-111111111111";
+  const ownerId = "22222222-2222-4222-8222-222222222222";
+  const original = `/books/catalog/${bookId}/pages/${page.page_id}/image?revision_id=${page.page_revision_id}`;
+
+  it("shows a real reader only artwork bound to its book, page and reviewed revision", async () => {
+    const asset = "55555555-5555-4555-8555-555555555555";
+    const fetchImage = vi
+      .spyOn(apiClient, "fetchAuthenticatedBlobUrl")
+      .mockResolvedValue("blob:art");
+    const view = (url: string) => (
+      <BookPageViewer
+        bookId={bookId}
+        ownerId={ownerId}
+        currentWordId={null}
+        readingMode="ILLUSTRATED"
+        illustrationTextFree
+        illustrationUrl={url}
+        page={page}
+      />
+    );
+    const { container, rerender } = render(
+      view("https://storage.example.test/stale.webp"),
+    );
+    expect(screen.getByRole("article")).toHaveAttribute(
+      "data-reading-mode",
+      "TEXT",
+    );
+    expect(container.querySelector("img")).toBeNull();
+    for (const other of [
+      "blob:stale",
+      `/studio/assets/${asset}/media?download=1`,
+      `https://example.test/studio/assets/${asset}/media`,
+    ]) {
+      rerender(view(other));
+      expect(container.querySelector("img")).toBeNull();
+    }
+    expect(fetchImage).not.toHaveBeenCalled();
+    rerender(view(`/studio/assets/${asset}/media`));
+    await waitFor(() =>
+      expect(
+        container.querySelector('img[src="blob:art"]'),
+      ).toBeInTheDocument(),
+    );
+    expect(fetchImage).toHaveBeenCalledExactlyOnceWith(
+      `/books/catalog/${bookId}/artwork/${asset}?page_id=${page.page_id}&revision_id=${page.page_revision_id}`,
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("uses the checked page route instead of rendering a legacy Storage link in a family session", async () => {
+    const load = vi
+      .spyOn(apiClient, "fetchAuthenticatedBlobUrl")
+      .mockResolvedValue("blob:approved-1");
+    const oldLink = "https://storage.example.test/books/p1.png?token=old";
+    const { container } = render(
+      <BookPageViewer
+        bookId={bookId}
+        ownerId={ownerId}
+        currentWordId={null}
+        readingMode="ORIGINAL"
+        page={{ ...page, image_url: oldLink }}
+      />,
+    );
+    await waitFor(() =>
+      expect(load).toHaveBeenCalledWith(original, expect.any(AbortSignal)),
+    );
+    await waitFor(() =>
+      expect(
+        container.querySelector("[data-page-image-probe]"),
+      ).toHaveAttribute("src", "blob:approved-1"),
+    );
+    expect(container.innerHTML).not.toContain(oldLink);
+  });
+
+  it("keeps offscreen thumbnails selectable without downloading them and releases the image when scrolled away", async () => {
+    let move!: (visible: boolean) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(
+          callback: (entries: { isIntersecting: boolean }[]) => void,
+        ) {
+          move = (visible) => callback([{ isIntersecting: visible }]);
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    const fetchImage = vi
+      .spyOn(apiClient, "fetchAuthenticatedBlobUrl")
+      .mockResolvedValue("blob:in-view");
+    const release = vi
+      .spyOn(apiClient, "revokePrivateBlobUrl")
+      .mockImplementation(() => {});
+    const select = vi.fn();
+    const { container, unmount } = render(
+      <BookPageThumbnail
+        bookId={bookId}
+        ownerId={ownerId}
+        isSelected={false}
+        onSelect={select}
+        page={{
+          page_id: page.page_id,
+          page_number: 2,
+          lifecycle_status: "ACTIVE",
+          current_verified_revision_id: page.page_revision_id,
+          preview_url: original,
+        }}
+      />,
+    );
+    expect(fetchImage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Chọn trang 2" }));
+    expect(select).toHaveBeenCalledOnce();
+    act(() => move(true));
+    await waitFor(() =>
+      expect(container.querySelector("img")).toHaveAttribute(
+        "src",
+        "blob:in-view",
+      ),
+    );
+    expect(fetchImage).toHaveBeenCalledExactlyOnceWith(
+      original,
+      expect.any(AbortSignal),
+    );
+    fireEvent.load(container.querySelector("img")!);
+    act(() => move(false));
+    expect(container.querySelector("img")).toBeNull();
+    expect(release).toHaveBeenCalledWith("blob:in-view");
+    expect(fetchImage.mock.calls[0]?.[1]?.aborted).toBe(true);
+    unmount();
+    expect(disconnect).toHaveBeenCalled();
+  });
+
+  it("withdraws a denied thumbnail without refreshing the session or rendering a signed fallback", async () => {
+    const before = currentEdition(ownerId, bookId);
+    const load = vi
+      .spyOn(apiClient, "fetchAuthenticatedBlobUrl")
+      .mockRejectedValue(
+        new ServiceError({
+          code: "RESOURCE_NOT_FOUND",
+          message: "withdrawn",
+          status: 404,
+          request_id: "",
+          retryable: false,
+        }),
+      );
+    const { container } = render(
+      <BookPageThumbnail
+        bookId={bookId}
+        ownerId={ownerId}
+        isSelected={false}
+        onSelect={vi.fn()}
+        page={{
+          page_id: page.page_id,
+          page_number: 2,
+          lifecycle_status: "ACTIVE",
+          current_verified_revision_id: page.page_revision_id,
+          preview_url: "https://storage.example.test/page-2.jpg",
+        }}
+      />,
+    );
+    await waitFor(() =>
+      expect(currentEdition(ownerId, bookId)).not.toBe(before),
+    );
+    expect(load).toHaveBeenCalledExactlyOnceWith(
+      original,
+      expect.any(AbortSignal),
+    );
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it.each([403, 404, 409, 410])(
+    "retires a denied original (%i) without a token retry or a fallback to an old image",
+    async (status) => {
+      const before = currentEdition(ownerId, bookId);
+      const load = vi
+        .spyOn(apiClient, "fetchAuthenticatedBlobUrl")
+        .mockRejectedValue(
+          new ServiceError({
+            code: "CONTENT_INACTIVE",
+            message: "Unavailable",
+            status,
+            request_id: "",
+            retryable: false,
+          }),
+        );
+      const { container } = render(
+        <BookPageViewer
+          readingMode="ORIGINAL"
+          ownerId={ownerId}
+          bookId={bookId}
+          currentWordId={null}
+          page={{ ...page, image_url: original }}
+        />,
+      );
+      await waitFor(() =>
+        expect(currentEdition(ownerId, bookId)).not.toBe(before),
+      );
+      expect(currentEdition(ownerId, bookId)).toMatch(/^held:/);
+      expect(load).toHaveBeenCalledOnce();
+      expect(container.querySelector("img")).toBeNull();
+    },
+  );
+
+  it("does not request an original pointing to a different page or revision", () => {
+    const load = vi
+      .spyOn(apiClient, "fetchAuthenticatedBlobUrl")
+      .mockResolvedValue("blob:wrong");
+    const other = "77777777-7777-4777-8777-777777777777";
+    for (const id of [bookId, page.page_id, page.page_revision_id]) {
+      const { unmount, container } = render(
+        <BookPageViewer
+          ownerId={ownerId}
+          bookId={bookId}
+          currentWordId={null}
+          readingMode="ORIGINAL"
+          page={{ ...page, image_url: original.replace(id, other) }}
+        />,
+      );
+      expect(container.querySelector("img")).toBeNull();
+      unmount();
+    }
+    expect(load).not.toHaveBeenCalled();
   });
 
   const imagePage: ReadingPageDTO = {
@@ -320,6 +557,10 @@ describe("BookPageViewer", () => {
       "data-reading-state",
       "unresolved",
     );
+    const practice = screen.getByRole("button", { name: "đọc" });
+    expect(practice).toHaveAccessibleDescription("Mình sẽ luyện thêm");
+    expect(practice).not.toHaveClass("bg-red-200");
+    expect(practice).not.toHaveClass("bg-green-200");
     expect(initialErrors).toEqual(new Set(["word-0", "word-1"]));
   });
   it("preserves OCR line breaks and paragraph indentation while rendering words", () => {

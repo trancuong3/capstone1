@@ -1,4 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { scanWords } from "@/test/fixtures/scan-words";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,6 +15,13 @@ import { InstantScanReadAlongPanel } from "@/components/reading/instant-scan-rea
 import type { SpeechPlayer } from "@/hooks/use-speech-player";
 import type { SpeechRecorder } from "@/hooks/use-speech-recorder";
 import type { SpeechService } from "@/lib/api/speech-service";
+import { AudioQualityMonitor } from "@/lib/reading/audio-quality";
+import type {
+  SegmentSpeechRecognitionLike,
+  SegmentSpeechResultItem,
+} from "@/lib/reading/local-segment-speech-recognition";
+import * as preloader from "@/lib/reading/voice-preloader";
+import * as comfortCamera from "@/lib/reading-lab/comfort-camera";
 import {
   apiFetchFixture,
   installApiFetchFixture,
@@ -21,6 +35,10 @@ import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider"
 const { pushMock, replaceMock } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   replaceMock: vi.fn(),
+}));
+
+vi.mock("@/hooks/use-auth-runtime", () => ({
+  useAuthRuntime: () => ({ initialUserId: "parent-a", session: null }),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -103,31 +121,16 @@ function makePageFile(name = "trang-chup.png", type = "image/png") {
   });
 }
 
+const scanText = "Con mèo nhỏ ngồi bên cửa sổ.\nTrời mùa thu mát mẻ.";
+const scanTokens = scanWords(scanText);
 const unmatchedOcrPayload = {
   scan_job_id: "11111111-2222-4333-8444-555555555555",
   request_id: "req-unmatched-001",
   idempotency_key: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
   status: "SUCCEEDED" as const,
-  ocr_text: "Con mèo nhỏ ngồi bên cửa sổ.\nTrời mùa thu mát mẻ.",
-  word_count: 12,
-  words: [
-    {
-      word_index: 0,
-      line_index: 0,
-      text: "Con",
-      normalized_text: "con",
-      bbox: [0.1, 0.1, 0.1, 0.05] as [number, number, number, number],
-      ocr_confidence: 0.96,
-    },
-    {
-      word_index: 1,
-      line_index: 0,
-      text: "mèo",
-      normalized_text: "mèo",
-      bbox: [0.22, 0.1, 0.12, 0.05] as [number, number, number, number],
-      ocr_confidence: 0.95,
-    },
-  ],
+  ocr_text: scanText,
+  word_count: scanTokens.length,
+  words: scanTokens,
   provenance: {
     engine: "paddleocr_vietocr_dual",
     device: "cuda" as const,
@@ -141,7 +144,8 @@ const unmatchedOcrPayload = {
   matched: false,
   matched_book_id: null,
   matched_book_title: null,
-  match_confidence: 0.18,
+  match_confidence: 0,
+  review_status: "APPROVED" as const,
   matched_page: null,
   message:
     "Đã nhận diện tiếng Việt trên trang sách. Trang này chưa có sẵn trong thư viện chung.",
@@ -159,6 +163,289 @@ afterEach(() => {
 });
 
 describe("InstantScanReadAlongPanel", () => {
+  const mic = () => screen.getByTestId("instant-scan-mic-start-btn");
+  const pause = () => screen.getByTestId("instant-scan-mic-stop-btn");
+  function session() {
+    const { recorder } = makeSpeechRecorderMock();
+    const transcribe = vi.fn<SpeechService["transcribe"]>();
+    const player = makeSpeechPlayerMock();
+    const panel = (
+      <InstantScanReadAlongPanel
+        ocrText="Mèo con đi học."
+        child={childFixture}
+        ownerId="parent-a"
+        speechPlayerOverride={player}
+        speechRecorderOverride={recorder}
+        speechServiceOverride={{ synthesize: vi.fn(), transcribe }}
+      />
+    );
+    const view = render(panel);
+    return { ...view, recorder, transcribe, player };
+  }
+  function liveEngine() {
+    const instances: SegmentSpeechRecognitionLike[] = [];
+    const current = () => instances.at(-1)!;
+    class Recognition implements SegmentSpeechRecognitionLike {
+      lang = "";
+      continuous = false;
+      interimResults = false;
+      maxAlternatives = 1;
+      onresult: SegmentSpeechRecognitionLike["onresult"] = null;
+      onend: SegmentSpeechRecognitionLike["onend"] = null;
+      onerror = null;
+      start = () => {
+        instances.push(this);
+      };
+      stop = vi.fn(() => this.onend?.());
+      abort = vi.fn();
+    }
+    vi.stubGlobal("SpeechRecognition", Recognition);
+    return {
+      current,
+      send(text: string, options: Partial<SegmentSpeechResultItem> = {}) {
+        const result: SegmentSpeechResultItem = {
+          0: { transcript: text, confidence: 0.92 },
+          isFinal: true,
+          length: 1,
+          ...options,
+        };
+        act(() => current().onresult?.({ resultIndex: 0, results: [result] }));
+      },
+    };
+  }
+  const spoken = (text: string) => ({
+    text,
+    language_probability: 0.99,
+    language_code: "vi",
+    words: null,
+  });
+
+  it("warms speech on demand and resumes a partial recording at the next word", async () => {
+    const warm = vi
+      .spyOn(preloader, "preloadReadingVoiceEngines")
+      .mockResolvedValue();
+    const user = userEvent.setup();
+    const { recorder, transcribe } = session();
+    expect(warm).not.toHaveBeenCalled();
+    transcribe
+      .mockResolvedValueOnce(spoken("Mèo con"))
+      .mockResolvedValueOnce(spoken("đi học"));
+    await user.click(mic());
+    expect(recorder.start).toHaveBeenCalledWith({ mode: "child-passage" });
+    expect(warm).toHaveBeenCalledWith({ warmTts: false });
+    await user.click(pause());
+    expect(
+      await screen.findByTestId("instant-scan-alignment-summary"),
+    ).toHaveTextContent("2/4");
+    expect(screen.getByTestId("instant-scan-word-2")).toHaveAttribute(
+      "data-word-status",
+      "idle",
+    );
+    await user.click(mic());
+    expect(screen.getByTestId("instant-scan-word-2")).toHaveAttribute(
+      "data-word-status",
+      "current",
+    );
+    await user.click(pause());
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("instant-scan-alignment-summary"),
+      ).toHaveTextContent("4/4"),
+    );
+  });
+
+  it.each([
+    "NO_AUDIO",
+    "SILENCE",
+    "AUDIO_TOO_SHORT",
+    "INVALID_AUDIO",
+    "BACKGROUND_NOISE",
+  ] as const)(
+    "keeps %s recordings out of batch recognition",
+    async (status) => {
+      const user = userEvent.setup();
+      const { recorder, transcribe } = session();
+      recorder.getQuality = () => ({
+        ...new AudioQualityMonitor().getSnapshot(),
+        status,
+      });
+      await user.click(mic());
+      await user.click(pause());
+      await screen.findByText(/ViRead chưa nghe rõ/);
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("instant-scan-alignment-summary")).toBeNull();
+    },
+  );
+
+  it("never counts a tentative phrase, waits for the last live word and ignores clipped speech", async () => {
+    const engine = liveEngine();
+    const user = userEvent.setup();
+    const { transcribe } = session();
+    await user.click(mic());
+    engine.send("Mèo con", { isFinal: false });
+    expect(screen.queryByTestId("instant-scan-alignment-summary")).toBeNull();
+    engine.send("Mèo con", {
+      audioQuality: {
+        status: "CLIPPING",
+        peak: 1,
+        rms: 1,
+        speechDurationMs: 300,
+      },
+    });
+    expect(screen.getByTestId("instant-scan-word-0")).toHaveAttribute(
+      "data-word-status",
+      "current",
+    );
+    engine.send("Mèo", {
+      audioQuality: {
+        status: "LOW_VOLUME",
+        peak: 0.02,
+        rms: 0.002,
+        speechDurationMs: 300,
+      },
+    });
+    engine.send("học", {
+      audioQuality: {
+        status: "LOW_VOLUME",
+        peak: 0.02,
+        rms: 0.002,
+        speechDurationMs: 300,
+      },
+    });
+    expect(
+      screen.getByTestId("instant-scan-alignment-summary"),
+    ).toHaveTextContent("1/4");
+    const rec = engine.current();
+    rec.stop = () =>
+      queueMicrotask(() => {
+        engine.send("con đi học", { segmentId: "last" });
+        rec.onend?.();
+      });
+    await user.click(pause());
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("instant-scan-alignment-summary"),
+      ).toHaveTextContent("4/4"),
+    );
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it("keeps live callbacks and pending responses out of a hidden or closed page", async () => {
+    const engine = liveEngine();
+    const user = userEvent.setup();
+    const { recorder, transcribe } = session();
+    await user.click(mic());
+    const rec = engine.current();
+    const callback = rec.onresult;
+    act(() => {
+      document.dispatchEvent(new Event("viread:android-background"));
+    });
+    expect(rec.abort).toHaveBeenCalled();
+    expect(recorder.cancel).toHaveBeenCalled();
+    act(() =>
+      callback?.({
+        resultIndex: 0,
+        results: [{ 0: { transcript: "Mèo con" }, length: 1, isFinal: true }],
+      }),
+    );
+    expect(screen.queryByTestId("instant-scan-alignment-summary")).toBeNull();
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight transcription when the reader closes", async () => {
+    const user = userEvent.setup();
+    const { transcribe, unmount } = session();
+    transcribe.mockImplementation(() => new Promise(() => {}));
+    await user.click(mic());
+    await user.click(pause());
+    await waitFor(() => expect(transcribe).toHaveBeenCalledOnce());
+    const signal = transcribe.mock.calls[0]?.[1]?.signal;
+    unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  function installDialogs() {
+    const show = vi.fn(function (this: HTMLDialogElement) {
+      this.open = true;
+    });
+    HTMLDialogElement.prototype.showModal = show;
+    HTMLDialogElement.prototype.close = vi.fn(function (
+      this: HTMLDialogElement,
+    ) {
+      this.open = false;
+    });
+    return show;
+  }
+
+  it("uses reader consent, keeps quiet tracking silent, and preserves undo after switching the camera off", async () => {
+    const user = userEvent.setup();
+    installDialogs();
+    const dispose = Object.assign(vi.fn<() => void>(), {
+      resetReference: vi.fn(),
+    });
+    const start = vi
+      .spyOn(comfortCamera, "startComfortCamera")
+      .mockReturnValue(dispose);
+    session();
+    await user.click(screen.getByRole("button", { name: "Đọc dễ hơn" }));
+    const begin = screen.getByRole("button", { name: "Bật cho lượt này" });
+    await user.click(screen.getByRole("checkbox", { name: "Ba mẹ đồng ý" }));
+    expect(begin).toBeDisabled();
+    expect(start).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("checkbox", { name: "Con cũng muốn thử" }),
+    );
+    await user.click(screen.getByRole("checkbox", { name: /Tự phóng chữ/ }));
+    await user.click(begin);
+    await waitFor(() => expect(start).toHaveBeenCalledOnce());
+    const [, callbacks, context] = start.mock.calls[0]!;
+    expect(context).toBe("reader");
+    for (const step of [
+      "calibrating",
+      "ready",
+      "missing",
+      "limited",
+    ] as const) {
+      act(() => callbacks.update(step));
+      expect(screen.queryByTestId("comfort-status")).toBeNull();
+    }
+    act(() => callbacks.update("near"));
+    expect(screen.getByTestId("comfort-status")).toHaveTextContent(
+      "Mình lùi ra",
+    );
+    expect(screen.getByTestId("instant-scan-word-0")).toHaveClass("text-2xl");
+    await user.click(screen.getByRole("button", { name: "Tắt camera" }));
+    expect(dispose).toHaveBeenCalledOnce();
+    act(() => callbacks.update("narrow"));
+    expect(screen.queryByTestId("comfort-status")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Cỡ cũ" }));
+    expect(screen.getByTestId("instant-scan-word-0")).not.toHaveClass(
+      "text-2xl",
+    );
+  });
+
+  it("allows larger text and undo without requesting the camera", async () => {
+    const user = userEvent.setup();
+    const getUserMedia = vi.fn();
+    vi.stubGlobal(
+      "navigator",
+      Object.create(navigator, { mediaDevices: { value: { getUserMedia } } }),
+    );
+    const show = installDialogs();
+    session();
+    await user.click(screen.getByRole("button", { name: "Đọc dễ hơn" }));
+    expect(show).toHaveBeenCalledOnce();
+    expect(
+      screen.getByRole("button", { name: "Bật cho lượt này" }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Phóng to từng cụm" }));
+    expect(screen.getByTestId("instant-scan-word-0")).toHaveClass("text-2xl");
+    await user.click(screen.getByRole("button", { name: "Cỡ cũ" }));
+    expect(screen.getByTestId("instant-scan-word-0")).not.toHaveClass(
+      "text-2xl",
+    );
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
   it("plays AI model reading with private cache scope and opens PhonicsLessonCard when any word is tapped", async () => {
     const user = userEvent.setup();
     const playerMock = makeSpeechPlayerMock();
@@ -215,7 +502,74 @@ describe("InstantScanReadAlongPanel", () => {
     expect(playerMock.playPhonicsLesson).toHaveBeenCalledTimes(1);
   });
 
-  it("records child voice, aligns spoken words via RealtimeAlignmentEngine, and highlights matched vs practice words", async () => {
+  it("keeps an unfamiliar word private and offers only the approved whole word", async () => {
+    const user = userEvent.setup();
+    const player = makeSpeechPlayerMock();
+    const analyzePhonics = vi.fn();
+    render(
+      <InstantScanReadAlongPanel
+        ocrText="Bé xem robot."
+        speechPlayerOverride={player}
+        speechServiceOverride={{
+          synthesize: vi.fn(),
+          transcribe: vi.fn(),
+          analyzePhonics,
+        }}
+      />,
+    );
+    await user.click(screen.getByTestId("instant-scan-word-2"));
+    expect(screen.getByTestId("phonics-lesson-unsupported")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Nghe từ" }));
+    expect(analyzePhonics).not.toHaveBeenCalled();
+    expect(player.playPhonicsLesson).not.toHaveBeenCalled();
+    expect(player.play).toHaveBeenCalledWith(
+      "robot.",
+      expect.objectContaining({ cacheScope: "PRIVATE" }),
+    );
+  });
+
+  it("drops delayed highlighting, fallback audio and errors after changing words or leaving the page", async () => {
+    const user = userEvent.setup();
+    let reject!: (reason: Error) => void;
+    const playTimed = vi.fn<SpeechPlayer["playWithWordTimings"]>(
+      () =>
+        new Promise<void>((_, fail) => {
+          reject = fail;
+        }),
+    );
+    const player = makeSpeechPlayerMock({ playWithWordTimings: playTimed });
+    render(
+      <InstantScanReadAlongPanel
+        ocrText="Bé học bài."
+        speechPlayerOverride={player}
+      />,
+    );
+    for (const leave of [false, true]) {
+      await user.click(screen.getByTestId("instant-scan-listen-ai-btn"));
+      const [, options, fallback] = playTimed.mock.calls.at(-1)!;
+      if (leave) {
+        act(() => {
+          document.dispatchEvent(new Event("viread:android-background"));
+        });
+      } else {
+        await user.click(screen.getByTestId("instant-scan-word-1"));
+      }
+      await act(async () => {
+        options.onWordChange?.(2);
+        await fallback?.();
+        reject(new Error("stale playback"));
+      });
+      expect(screen.getByTestId("instant-scan-word-2")).toHaveAttribute(
+        "data-word-status",
+        "idle",
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(player.play).not.toHaveBeenCalled();
+    }
+    expect(player.stop).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports what was heard without scoring a child or flagging an uncertain word", async () => {
     const user = userEvent.setup();
     const playerMock = makeSpeechPlayerMock();
     const { recorder } = makeSpeechRecorderMock();
@@ -258,8 +612,11 @@ describe("InstantScanReadAlongPanel", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId("instant-scan-alignment-summary"),
-      ).toHaveTextContent("Đã đọc khớp 3/4 từ (75%)");
+      ).toHaveTextContent("ViRead nghe được 3/4 từ");
     });
+    expect(
+      screen.getByTestId("instant-scan-alignment-summary"),
+    ).not.toHaveTextContent("%");
 
     expect(screen.getByTestId("instant-scan-word-0")).toHaveAttribute(
       "data-word-status",
@@ -275,7 +632,7 @@ describe("InstantScanReadAlongPanel", () => {
     );
     expect(screen.getByTestId("instant-scan-word-3")).toHaveAttribute(
       "data-word-status",
-      "needs-practice",
+      "idle",
     );
 
     // Reset alignment
@@ -287,7 +644,7 @@ describe("InstantScanReadAlongPanel", () => {
 });
 
 describe("BookScannerScreen unmatched instant Read-Along & 1-tap private save integration", () => {
-  it("enables inline OCR quick-edit, opens InstantScanReadAlongPanel, and saves 1-tap to Sách của tôi without re-uploading image", async () => {
+  it("requires fresh AI approval after edits before reading or saving", async () => {
     const user = userEvent.setup();
     const savedBookId = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
     const savedPageId = "cccccccc-dddd-4eee-8fff-111111111111";
@@ -296,6 +653,18 @@ describe("BookScannerScreen unmatched instant Read-Along & 1-tap private save in
     apiFetchFixture.mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       const path = url.pathname;
+      if (
+        path ===
+        `/reading/scan-page-ocr/jobs/${unmatchedOcrPayload.scan_job_id}/review`
+      ) {
+        const form = init?.body as FormData;
+        expect(form.get("file")).toBeTruthy();
+        return Response.json({
+          ...unmatchedOcrPayload,
+          ocr_text: form.get("text"),
+          words: scanWords(String(form.get("text"))),
+        });
+      }
       if (path === `/profiles/children/${TEST_CHILD_ID}`) {
         return Response.json(childFixture);
       }
@@ -303,6 +672,8 @@ describe("BookScannerScreen unmatched instant Read-Along & 1-tap private save in
         return Response.json(
           {
             job_id: unmatchedOcrPayload.scan_job_id,
+            child_id: TEST_CHILD_ID,
+            book_id: null,
             status: "SUCCEEDED",
             worker_online: true,
             created_at: "2026-11-28T07:00:00Z",
@@ -377,10 +748,8 @@ describe("BookScannerScreen unmatched instant Read-Along & 1-tap private save in
     ) as HTMLInputElement;
     await user.upload(fileInput, makePageFile("trang-sach-meo.png"));
 
-    // Calm notice + both new primary/secondary CTAs appear for unmatched scan
-    expect(
-      await screen.findByTestId("scanner-auto-ocr-calm-notice"),
-    ).toBeInTheDocument();
+    // Both CTAs are only available on a reviewed scan.
+    expect(await screen.findByTestId("local-ocr-text")).toBeInTheDocument();
     const readNowBtn = screen.getByTestId("instant-scan-readalong-cta");
     const saveBtn = screen.getByTestId("save-scan-to-my-books-cta");
     expect(readNowBtn).toHaveTextContent("Đọc ngay cùng AI");
@@ -396,20 +765,27 @@ describe("BookScannerScreen unmatched instant Read-Along & 1-tap private save in
         value: "Chú mèo nhỏ ngồi bên cửa sổ.\nTrời mùa thu mát lành.",
       },
     });
-    await user.click(screen.getByTestId("scanner-quick-edit-ocr-btn"));
-    expect(screen.getByTestId("local-ocr-text")).toHaveTextContent(
+    expect(screen.queryByTestId("instant-scan-readalong-cta")).toBeNull();
+    expect(screen.queryByTestId("save-scan-to-my-books-cta")).toBeNull();
+    await user.click(screen.getByTestId("scanner-recheck"));
+    expect(await screen.findByTestId("local-ocr-text")).toHaveTextContent(
       "Chú mèo nhỏ ngồi bên cửa sổ.",
     );
 
     // Click "Đọc ngay cùng AI" -> opens InstantScanReadAlongPanel with edited words
-    await user.click(readNowBtn);
+    await user.click(screen.getByTestId("instant-scan-readalong-cta"));
     expect(
       await screen.findByTestId("instant-scan-readalong-panel"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("instant-scan-word-0")).toHaveTextContent("Chú");
+    expect(
+      screen.getByRole("button", { name: "Đọc dễ hơn" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).toBeNull();
 
     // Click "Lưu vào Sách của tôi" -> opens modal with pre-filled title & attached file (no 2nd upload!)
-    await user.click(saveBtn);
+    await user.click(screen.getByRole("button", { name: "Thu gọn" }));
+    await user.click(screen.getByTestId("save-scan-to-my-books-cta"));
     const modal = await screen.findByTestId("save-scan-to-my-books-modal");
     expect(modal).toBeInTheDocument();
     expect(
@@ -458,6 +834,8 @@ describe("BookScannerScreen unmatched instant Read-Along & 1-tap private save in
         return Response.json(
           {
             job_id: unmatchedOcrPayload.scan_job_id,
+            child_id: TEST_CHILD_ID,
+            book_id: null,
             status: "SUCCEEDED",
             worker_online: true,
             created_at: "2026-11-28T07:00:00Z",

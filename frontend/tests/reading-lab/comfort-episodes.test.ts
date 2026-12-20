@@ -8,6 +8,7 @@ import {
 const neutral = {
   kind: "face",
   scale: 0.25,
+  pitch: 0.46,
   tilt: 0,
   left: 0.23,
   right: 0.21,
@@ -34,7 +35,7 @@ function replay() {
   }
   show("neutral", 3200);
   function episode(reason: keyof typeof examples) {
-    show(reason, 5600);
+    show(reason, 13_600);
     show("neutral", 90000);
   }
   return { show, episode, notify };
@@ -45,7 +46,7 @@ describe("Parent reading comfort note", () => {
     for (const reason of ["near", "narrow"] as const) {
       expect(compareComfortEpisodes(reason, false)).toEqual({
         note: reason,
-        checkpoints: [4, 100, 196].map((seconds) => ({
+        checkpoints: [12, 108, 204].map((seconds) => ({
           seconds,
           prompted: true,
         })),

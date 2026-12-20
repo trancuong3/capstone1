@@ -99,6 +99,8 @@
     "matchedOverlay": "התאמה — דף {page}",
     "holdSteadyOverlay": "מסגרת תקינה · החזק יציב כדי להתאים דף",
     "alignCornersOverlay": "יישר את ארבעת קצוות הדף בתוך המסגרת",
+    "moreLight": "כדאי להאיר עוד קצת את הדף.",
+    "keepStill": "רק רגע בלי לזוז. ViRead יצלם לבד.",
     "captureAndScan": "צלם וסרוק עכשיו",
     "autoScanOn": "סריקה אוטומטית: פעילה",
     "autoScanOff": "סריקה אוטומטית: כבויה",

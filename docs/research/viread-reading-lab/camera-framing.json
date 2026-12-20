@@ -1,0 +1,1404 @@
+{
+  "caption": "Framing and invalid input checks only. No camera, children, eye narrowing or clinical assessment.",
+  "baseline_commit": "b87bfc2acf9ca68d2b1c275f3a739e31b770efd1",
+  "browser": "153.0.8010.12",
+  "pictures": [
+    "scikit-image astronaut.png",
+    "Matplotlib grace_hopper.jpg"
+  ],
+  "sizes": [
+    [
+      320,
+      240
+    ],
+    [
+      240,
+      320
+    ],
+    [
+      320,
+      180
+    ],
+    [
+      180,
+      320
+    ]
+  ],
+  "interval_ms": 400,
+  "warmup_frames_per_sequence": 9,
+  "action_frames_per_sequence": 15,
+  "requests_per_run": 5,
+  "before": {
+    "frames": 3264,
+    "challengeFrames": 2040,
+    "trials": 136,
+    "positiveTrials": 24,
+    "correctPrompt": 16,
+    "controlTrials": 112,
+    "unexpectedPrompt": 0,
+    "sample_ms": [
+      {
+        "fixture": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+        "worker": "8ea1e5e76f94d9aa35f46ddc5b3d64544d41aa724a0096224ae3933dadff6fd7",
+        "loaded": 711,
+        "p50": 37.6,
+        "p95": 60.4
+      },
+      {
+        "fixture": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+        "worker": "8ea1e5e76f94d9aa35f46ddc5b3d64544d41aa724a0096224ae3933dadff6fd7",
+        "loaded": 763,
+        "p50": 37.3,
+        "p95": 59.3
+      }
+    ],
+    "by_scene": {
+      "seated": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "near": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 8,
+        "mismatched": 0,
+        "prompt_ms": [
+          4000
+        ]
+      },
+      "veryNear": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "multiple": 8,
+          "missing": 56,
+          "face": 56
+        },
+        "prompts": 0,
+        "mismatched": 8,
+        "prompt_ms": []
+      },
+      "roll": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 8,
+        "mismatched": 0,
+        "prompt_ms": [
+          4000
+        ]
+      },
+      "shift": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "croppedChin": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "missing": 90,
+          "face": 30
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "startClose": {
+        "trials": 8,
+        "calibrated": 4,
+        "frames": {
+          "missing": 60,
+          "face": 60
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "lamp": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "backlight": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "covered": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 119,
+          "missing": 1
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "oneCovered": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "two": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 2,
+          "multiple": 112,
+          "missing": 6
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "dark": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "lighting": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "page": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "lighting": 60,
+          "missing": 60
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "shortApproach": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 118,
+          "multiple": 2
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "interrupted": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 114,
+          "missing": 6
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "leaving": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 40,
+          "lighting": 40,
+          "missing": 40
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      }
+    }
+  },
+  "after": {
+    "frames": 3264,
+    "challengeFrames": 2040,
+    "trials": 136,
+    "positiveTrials": 24,
+    "correctPrompt": 24,
+    "controlTrials": 112,
+    "unexpectedPrompt": 0,
+    "sample_ms": [
+      {
+        "fixture": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+        "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+        "loaded": 776,
+        "p50": 37.3,
+        "p95": 66
+      },
+      {
+        "fixture": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+        "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+        "loaded": 699,
+        "p50": 37.1,
+        "p95": 65.1
+      }
+    ],
+    "by_scene": {
+      "seated": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "near": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 8,
+        "mismatched": 0,
+        "prompt_ms": [
+          4000
+        ]
+      },
+      "veryNear": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "partial": 60,
+          "face": 60
+        },
+        "prompts": 8,
+        "mismatched": 0,
+        "prompt_ms": [
+          4000
+        ]
+      },
+      "roll": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 8,
+        "mismatched": 0,
+        "prompt_ms": [
+          4000
+        ]
+      },
+      "shift": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "croppedChin": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "partial": 90,
+          "face": 30
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "startClose": {
+        "trials": 8,
+        "calibrated": 4,
+        "frames": {
+          "partial": 60,
+          "face": 60
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "lamp": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "backlight": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "lighting": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "covered": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "missing": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "oneCovered": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "missing": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "two": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "multiple": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "dark": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "lighting": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "page": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "lighting": 60,
+          "missing": 60
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "shortApproach": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 120
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "interrupted": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 112,
+          "multiple": 8
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      },
+      "leaving": {
+        "trials": 8,
+        "calibrated": 8,
+        "frames": {
+          "face": 40,
+          "lighting": 40,
+          "missing": 40
+        },
+        "prompts": 0,
+        "mismatched": 0,
+        "prompt_ms": []
+      }
+    }
+  },
+  "resolution_comparison": {
+    "description": "Synthetic sensor inputs from the same two pictures. Fixed 384 and adaptive. Time intervals, scenes and safety rules are unchanged. The 640 and 1280 camera sizes are extra stress checks, not independent subjects.",
+    "fixed384": {
+      "frames": 3264,
+      "challengeFrames": 2040,
+      "trials": 136,
+      "positiveTrials": 24,
+      "correctPrompt": 23,
+      "controlTrials": 112,
+      "unexpectedPrompt": 0,
+      "sample_ms": [
+        {
+          "fixture": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+          "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+          "loaded": 706,
+          "p50": 38.3,
+          "p95": 67.2
+        },
+        {
+          "fixture": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+          "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+          "loaded": 718,
+          "p50": 40.8,
+          "p95": 74
+        }
+      ],
+      "by_scene": {
+        "seated": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "near": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "veryNear": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "partial": 59,
+            "face": 60,
+            "multiple": 1
+          },
+          "prompts": 7,
+          "mismatched": 1,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "roll": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "shift": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "croppedChin": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "partial": 90,
+            "face": 30
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "startClose": {
+          "trials": 8,
+          "calibrated": 4,
+          "frames": {
+            "partial": 59,
+            "face": 60,
+            "multiple": 1
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "lamp": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "backlight": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "covered": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "missing": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "oneCovered": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "missing": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "two": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "multiple": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "dark": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "page": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "shortApproach": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "interrupted": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 112,
+            "multiple": 8
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "leaving": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 40,
+            "lighting": 80
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        }
+      }
+    },
+    "adaptive384": {
+      "frames": 3264,
+      "challengeFrames": 2040,
+      "trials": 136,
+      "positiveTrials": 24,
+      "correctPrompt": 24,
+      "controlTrials": 112,
+      "unexpectedPrompt": 0,
+      "framesAtLowerLimit": 1000,
+      "pixels": 284086272,
+      "sample_ms": [
+        {
+          "fixture": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+          "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+          "loaded": 761,
+          "p50": 41,
+          "p95": 72.5
+        },
+        {
+          "fixture": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+          "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+          "loaded": 735,
+          "p50": 42.1,
+          "p95": 78.1
+        }
+      ],
+      "by_scene": {
+        "seated": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "near": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "veryNear": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "partial": 60,
+            "face": 60
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "roll": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "shift": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "croppedChin": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "partial": 90,
+            "face": 30
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "startClose": {
+          "trials": 8,
+          "calibrated": 4,
+          "frames": {
+            "partial": 60,
+            "face": 60
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "lamp": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "backlight": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "covered": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "missing": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "oneCovered": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "missing": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "two": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "multiple": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "dark": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "page": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "shortApproach": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "interrupted": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 112,
+            "multiple": 8
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "leaving": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 40,
+            "lighting": 80
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        }
+      }
+    },
+    "adaptive640": {
+      "frames": 3264,
+      "challengeFrames": 2040,
+      "trials": 136,
+      "positiveTrials": 24,
+      "correctPrompt": 24,
+      "controlTrials": 112,
+      "unexpectedPrompt": 0,
+      "framesAtLowerLimit": 1000,
+      "pixels": 284086272,
+      "sample_ms": [
+        {
+          "fixture": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+          "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+          "loaded": 1798,
+          "p50": 44,
+          "p95": 79
+        },
+        {
+          "fixture": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+          "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+          "loaded": 736,
+          "p50": 41.3,
+          "p95": 93.1
+        }
+      ],
+      "by_scene": {
+        "seated": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "near": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "veryNear": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "partial": 60,
+            "face": 60
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "roll": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "shift": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "croppedChin": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "partial": 90,
+            "face": 30
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "startClose": {
+          "trials": 8,
+          "calibrated": 4,
+          "frames": {
+            "partial": 60,
+            "face": 60
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "lamp": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "backlight": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "covered": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "missing": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "oneCovered": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "missing": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "two": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "multiple": 105,
+            "missing": 15
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "dark": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "page": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "shortApproach": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "interrupted": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 112,
+            "multiple": 7,
+            "missing": 1
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "leaving": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 40,
+            "lighting": 80
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        }
+      }
+    },
+    "adaptive1280": {
+      "frames": 3264,
+      "challengeFrames": 2040,
+      "trials": 136,
+      "positiveTrials": 24,
+      "correctPrompt": 24,
+      "controlTrials": 112,
+      "unexpectedPrompt": 0,
+      "framesAtLowerLimit": 1000,
+      "pixels": 284086272,
+      "sample_ms": [
+        {
+          "fixture": "88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5",
+          "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+          "loaded": 940,
+          "p50": 43,
+          "p95": 79.6
+        },
+        {
+          "fixture": "a8ca6d734765703b09728ab47fe59f473d93ae3967fc24c7c0288c3c7adb7130",
+          "worker": "22e1e8e8627c5b67d68838676d55fcc1d591140b1b446166bb87f91994bf99dd",
+          "loaded": 902,
+          "p50": 40.8,
+          "p95": 70.8
+        }
+      ],
+      "by_scene": {
+        "seated": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "near": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "veryNear": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "partial": 60,
+            "face": 60
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "roll": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 8,
+          "mismatched": 0,
+          "prompt_ms": [
+            4000
+          ]
+        },
+        "shift": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "croppedChin": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "partial": 90,
+            "face": 30
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "startClose": {
+          "trials": 8,
+          "calibrated": 4,
+          "frames": {
+            "partial": 60,
+            "face": 60
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "lamp": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "backlight": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "covered": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "missing": 119,
+            "face": 1
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "oneCovered": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "missing": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "two": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "multiple": 105,
+            "missing": 15
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "dark": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "page": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "lighting": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "shortApproach": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 120
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "interrupted": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 112,
+            "multiple": 7,
+            "missing": 1
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        },
+        "leaving": {
+          "trials": 8,
+          "calibrated": 8,
+          "frames": {
+            "face": 40,
+            "lighting": 80
+          },
+          "prompts": 0,
+          "mismatched": 0,
+          "prompt_ms": []
+        }
+      }
+    }
+  },
+  "current": {
+    "detector": "5b7e66cd4d3f817b4b87d36a9ab2b025c6ed26f2895e131f60efa9a6ddcd5697",
+    "controller": "b868341fb6fad43a537626252623527e3314cb67255bb2a9ded51495853b8d78",
+    "sizePolicy": "d79d7b9b81a6a5d23aef38995abe9f7154024dd9dd9f3fda7928fa5a1ac9c17c",
+    "holdMs": 12000,
+    "intervalMs": 400,
+    "calibrated": 504,
+    "trials": 504,
+    "frames": 19856,
+    "early": 0,
+    "correct": 136,
+    "sustained": 136,
+    "longControls": 288,
+    "controlsWithPrompt": 0,
+    "framingOnly": 80,
+    "groups": [
+      {
+        "run": "standard",
+        "trials": 168,
+        "frames": 7392,
+        "calibrated": 168,
+        "sustained": 40,
+        "correct": 40,
+        "longControls": 128,
+        "controlsWithPrompt": 0,
+        "framingOnly": 0,
+        "early": 0
+      },
+      {
+        "run": "far640",
+        "trials": 80,
+        "frames": 3520,
+        "calibrated": 80,
+        "sustained": 16,
+        "correct": 16,
+        "longControls": 64,
+        "controlsWithPrompt": 0,
+        "framingOnly": 0,
+        "early": 0
+      },
+      {
+        "run": "far960",
+        "trials": 112,
+        "frames": 4928,
+        "calibrated": 112,
+        "sustained": 16,
+        "correct": 16,
+        "longControls": 96,
+        "controlsWithPrompt": 0,
+        "framingOnly": 0,
+        "early": 0
+      },
+      {
+        "run": "frame640",
+        "trials": 40,
+        "frames": 600,
+        "calibrated": 40,
+        "sustained": 0,
+        "correct": 0,
+        "longControls": 0,
+        "controlsWithPrompt": 0,
+        "framingOnly": 40,
+        "early": 0
+      },
+      {
+        "run": "frame960",
+        "trials": 40,
+        "frames": 600,
+        "calibrated": 40,
+        "sustained": 0,
+        "correct": 0,
+        "longControls": 0,
+        "controlsWithPrompt": 0,
+        "framingOnly": 40,
+        "early": 0
+      },
+      {
+        "run": "motion640",
+        "trials": 32,
+        "frames": 1408,
+        "calibrated": 32,
+        "sustained": 32,
+        "correct": 32,
+        "longControls": 0,
+        "controlsWithPrompt": 0,
+        "framingOnly": 0,
+        "early": 0
+      },
+      {
+        "run": "motion960",
+        "trials": 32,
+        "frames": 1408,
+        "calibrated": 32,
+        "sustained": 32,
+        "correct": 32,
+        "longControls": 0,
+        "controlsWithPrompt": 0,
+        "framingOnly": 0,
+        "early": 0
+      }
+    ]
+  }
+}

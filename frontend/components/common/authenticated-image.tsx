@@ -9,13 +9,14 @@ import {
   revokePrivateBlobUrl,
 } from "@/lib/api/api-client";
 import { invalidateBrowserTokenCache } from "@/lib/api/browser-auth";
+import { isServiceError } from "@/lib/api/service-error";
 
 interface AuthenticatedImageProps {
   src: string;
   alt: string;
   className?: string;
   onImageLoad?: (size: { width: number; height: number }) => void;
-  onImageError?: () => void;
+  onImageError?: (error?: unknown) => void;
   fallbackLabel?: string;
 }
 
@@ -67,18 +68,22 @@ export function AuthenticatedImage({
         createdBlob = blobUrl;
         setResolved({ src, blobUrl, failed: false });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!active || controller.signal.aborted) return;
         // Ảnh riêng có thể lỗi vì phiên đăng nhập vừa đổi. Làm mới thông tin xác thực và thử
         // lại một lần cho đúng nguồn ảnh này.
-        if (retriedSrcRef.current !== src) {
+        if (
+          isServiceError(error) &&
+          error.status === 401 &&
+          retriedSrcRef.current !== src
+        ) {
           retriedSrcRef.current = src;
           invalidateBrowserTokenCache();
           setRetryNonce((value) => value + 1);
           return;
         }
         setResolved({ src, blobUrl: null, failed: true });
-        onImageErrorRef.current?.();
+        onImageErrorRef.current?.(error);
       });
 
     return () => {
