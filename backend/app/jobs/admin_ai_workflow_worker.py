@@ -14,7 +14,9 @@ from sqlalchemy import select
 
 from app.database.session import AsyncSessionLocal
 from app.diagnostic_logging import log_diagnostic
-from app.models import AdminAiWorkflow, BookPage
+from app.models import AdminAiWorkflow, Book, BookPage
+from app.services.ocr_ai.page_review import PageDecision, book_context, complete_text_report, review_page
+from app.services.storage_service import download_object
 from app.repositories.admin_ai_workflow_repository import (
     MAX_WORKFLOW_ATTEMPTS,
     AdminAiWorkflowRepository,
@@ -121,7 +123,13 @@ async def _load(workflow_id: UUID) -> dict[str, object] | None:
         )
         if row is None:
             return None
+        book = await session.get(Book, row.BookId)
+        if book is None or book.IsDeleted or book.VisibilityScope != "CATALOG":
+            return None
         return {
+            "image_sha256": row.SourceImageSha256,
+            "book_context": book_context(book.Title, book.Author),
+            "image_flagged": row.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE",
             "id": row.Id,
             "book_id": row.BookId,
             "page_id": row.PageId,
@@ -142,9 +150,74 @@ async def _load(workflow_id: UUID) -> dict[str, object] | None:
         }
 
 
-async def _try_auto_publish(book_id: UUID | None) -> None:
-    """Deprecated no-op: books are never auto-published without explicit Admin approval."""
-    return None
+async def _review_snapshot(
+    snapshot: dict[str, object], text: str, report: dict[str, object],
+) -> PageDecision:
+    """The session which loaded this immutable snapshot is closed before I/O."""
+    if not complete_text_report(report, text):
+        raise ChildSafetyError("INCOMPLETE_TEXT_CHECK", [])
+    if report.get("suitability") != "SUITABLE" or report.get("findings") != []:
+        return PageDecision("REVIEW_REQUIRED", "CHECK_CONTENT")
+    if snapshot.get("image_flagged"):
+        return PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE")
+    path, sha, context = (
+        snapshot.get("image_path"), snapshot.get("image_sha256"), snapshot.get("book_context"),
+    )
+    if not path or not sha or not context:
+        return PageDecision("REVIEW_REQUIRED", "MISSING_SOURCE")
+    try:
+        image = await asyncio.to_thread(download_object, str(path))
+    except Exception as exc:
+        raise ChildSafetyError("PAGE_IMAGE_UNAVAILABLE", []) from exc
+    decision = await review_page(
+        image_bytes=image, expected_sha256=str(sha), text=text, context=str(context),
+        text_report=report, private=False,
+    )
+    if decision.status == "UNAVAILABLE":
+        raise ChildSafetyError(decision.reason, [])
+    return decision
+
+
+def _review_metadata(
+    row: AdminAiWorkflow, snapshot: dict[str, object], decision: PageDecision | None,
+) -> dict[str, object]:
+    if decision is None:
+        return {}
+    if (
+        not snapshot.get("image_sha256")
+        or row.SourceImageSha256 != snapshot.get("image_sha256")
+        or row.ImagePath != snapshot.get("image_path")
+        or row.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE"
+        or row.UncertainWordIndices != []
+    ):
+        return {"page_review_status": "REVIEW_REQUIRED", "page_review_reason": "CHECK_SOURCE"}
+    if not decision.approved:
+        held = {"page_review_status": decision.status, "page_review_reason": decision.reason}
+        context = snapshot.get("book_context")
+        if isinstance(context, str) and context:
+            held["page_review_context_sha256"] = content_hash(context)
+        return held
+    return {
+        "page_review": decision.receipt, "page_review_status": "APPROVED",
+        "image_safety_status": "AI_CONFIRMED_SAFE",
+    }
+
+
+async def _promote_reviewed(snapshot: dict[str, object]) -> None:
+    from app.services.admin_ocr_batch_service import AdminOcrBatchService
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await AdminOcrBatchService(session).verify_reviewed_page(
+                book_id=snapshot["book_id"], page_id=snapshot["page_id"],
+                revision_id=snapshot["revision_id"], workflow_id=snapshot["id"],
+            )
+    except Exception as exc:
+        log_diagnostic(
+            logger, logging.WARNING, event="admin_page_promotion_held",
+            stage="page_review", workflow_id=str(snapshot["id"]),
+            error_code=type(exc).__name__.upper(),
+        )
 
 
 async def _progress_loop(
@@ -250,19 +323,18 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
     # Safety starts from the immutable OCR snapshot in parallel with
     # proofreading. If proofreading changes the text, a hash-bound follow-up
     # safety scan is queued on the existing worker after both results persist.
-    cached_safety = (
-        snapshot.get("safety_input_hash") == input_hash
-        and snapshot.get("safety_status") in {"PROVISIONAL", "CONFIRMED"}
-    )
+    # A matching text hash alone never covers images or proves full review.
+    # Explicit stage-only retries still cannot publish without a current receipt.
     safety_task = (
         None
-        if cached_safety or proofread_retry_only
+        if proofread_retry_only
         else asyncio.create_task(scan_original_text())
     )
     corrected: str | None = None
     proofread_error: Exception | None = None
     safety_result: dict[str, object] | None = None
     safety_error: Exception | None = None
+    decision: PageDecision | None = None
     proofread_started_at = time.perf_counter()
     proofread_duration_ms = 0
     try:
@@ -280,6 +352,14 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
         )
         if safety_task is not None:
             safety_result, safety_error = await safety_task
+            if safety_result is not None:
+                try:
+                    if not complete_text_report(safety_result, safety_snapshot):
+                        raise ChildSafetyError("INCOMPLETE_TEXT_CHECK", [])
+                    if corrected is not None and content_hash(corrected) == input_hash:
+                        decision = await _review_snapshot(snapshot, corrected, safety_result)
+                except ChildSafetyError as exc:
+                    safety_result, safety_error = None, exc
     except asyncio.CancelledError:
         if safety_task is not None and not safety_task.done():
             safety_task.cancel()
@@ -322,11 +402,9 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
                 "changed_by": "AI_PROOFREADING",
             }]
         if safety_result is not None:
-            chunks_total = int(safety_result.get("chunks_total") or 1)
-            chunks_completed = int(safety_result.get("chunks_completed") or chunks_total)
-            all_chunks_completed = bool(
-                safety_result.get("all_chunks_completed", chunks_completed == chunks_total)
-            )
+            chunks_total = int(safety_result["chunks_total"])
+            chunks_completed = int(safety_result["chunks_completed"])
+            all_chunks_completed = safety_result["all_chunks_completed"] is True
             row.SafetyInputHash = input_hash
             row.Suitability = str(safety_result["suitability"])
             row.Findings = list(safety_result["findings"])
@@ -346,6 +424,7 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
                 "image_safety_status": str(
                     safety_result.get("image_safety_status") or "UNASSESSED_NO_VISION_MODEL"
                 ),
+                **_review_metadata(row, snapshot, decision),
             }
             row.ProviderEvents = list(row.ProviderEvents or []) + list(safety_result["provider_events"])
         elif safety_error is not None:
@@ -415,11 +494,14 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
             row.WorkerId = None
             row.LeaseExpiresAt = None
             row.RetryAfter = None
-            row.CompletedChunks = 1
-            row.TotalChunks = 1
+            row.CompletedChunks = int(safety_result["chunks_completed"]) if safety_result else 0
+            row.TotalChunks = int(safety_result["chunks_total"]) if safety_result else 1
             row.Attempts = 0
             row.ErrorCode = None
         await session.commit()
+
+    if decision and decision.approved and not uncertain_indices and not proofread_error:
+        await _promote_reviewed(snapshot)
 
     if proofread_error is not None:
         error_code = getattr(proofread_error, "code", None) or type(proofread_error).__name__.upper()
@@ -453,6 +535,7 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
     try:
         try:
             result = await build_child_safety_orchestrator().analyze(candidate)
+            decision = await _review_snapshot(snapshot, candidate, result)
         except OcrConfigurationError as exc:
             raise ChildSafetyError("INVALID_AI_CONFIGURATION", []) from exc
     finally:
@@ -476,11 +559,9 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
             await session.commit()
             return
         now = datetime.now(timezone.utc)
-        chunks_total = int(result.get("chunks_total") or 1)
-        chunks_completed = int(result.get("chunks_completed") or chunks_total)
-        all_chunks_completed = bool(
-            result.get("all_chunks_completed", chunks_completed == chunks_total)
-        )
+        chunks_total = int(result["chunks_total"])
+        chunks_completed = int(result["chunks_completed"])
+        all_chunks_completed = result["all_chunks_completed"] is True
         row.SafetyInputHash = expected_hash
         row.Suitability = result["suitability"]
         row.Findings = result["findings"]
@@ -500,6 +581,7 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
             "image_safety_status": str(
                 result.get("image_safety_status") or "UNASSESSED_NO_VISION_MODEL"
             ),
+            **_review_metadata(row, snapshot, decision),
         }
         row.ProviderEvents = list(row.ProviderEvents or []) + list(result["provider_events"])
         row.Status = "READY_FOR_ADMIN_REVIEW"
@@ -513,6 +595,8 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
         row.RetryAfter = None
         row.UpdatedAt = now
         await session.commit()
+    if decision.approved:
+        await _promote_reviewed(snapshot)
 
 
 async def _fail(

@@ -162,6 +162,7 @@ STAGE_LABELS_VI: dict[str, str] = {
 }
 
 _OCR_PHASE_LABELS_VI: dict[str, str] = {
+    "page_review": "Đang kiểm tra chính tả, nội dung và hình ảnh",
     "downloading": "Đang tải ảnh trang sách",
     "fetch": "Đang tải ảnh trang sách",
     "fetching": "Đang tải ảnh trang sách",
@@ -276,8 +277,6 @@ def _build_result_href(
             return f"/admin/books/{book_id}"
         return "/admin/books"
     if job_type == "LOCAL_PAGE_SCAN":
-        if book_id:
-            return f"/book-scanner?bookId={book_id}"
         return "/book-scanner"
     if book_id:
         return f"/my-books?bookId={book_id}"
@@ -938,11 +937,12 @@ class GlobalTasksService:
             actor_role=actor_role,
         )
         if ocr_job is not None:
+            is_scan = ocr_job.JobKind == "LOCAL_PAGE_SCAN"
             book_titles = await self.repo.get_book_titles(
-                {ocr_job.BookId} if ocr_job.BookId else set()
+                {ocr_job.BookId} if not is_scan and ocr_job.BookId else set()
             )
             page_numbers = await self.repo.get_page_numbers(
-                {ocr_job.PageId} if ocr_job.PageId else set()
+                {ocr_job.PageId} if not is_scan and ocr_job.PageId else set()
             )
             return self._map_ocr_job(
                 ocr_job,
@@ -1037,6 +1037,8 @@ class GlobalTasksService:
             if row.BookPageId:
                 page_ids.add(row.BookPageId)
         for row in ocr_jobs:
+            if row.JobKind == "LOCAL_PAGE_SCAN":
+                continue
             if row.BookId:
                 book_ids.add(row.BookId)
             if row.PageId:
@@ -1335,9 +1337,26 @@ class GlobalTasksService:
         else:
             mapped_status = "QUEUED"
 
-        worker_phase = extract_ocr_worker_phase(getattr(job, "ProcessingMeta", None))
+        meta = getattr(job, "ProcessingMeta", None) or {}
+        worker_phase = extract_ocr_worker_phase(meta)
+        # A local scan's book ID is an optional client hint. It cannot grant
+        # access to book metadata, including on historic tasks after retirement.
+        is_scan = job.JobKind == "LOCAL_PAGE_SCAN"
+        book_id = None if is_scan else job.BookId
+        page_id = None if is_scan else job.PageId
+        if is_scan and raw_status == "SUCCEEDED":
+            from app.services.ocr_ai.page_review import POLICY
+            state = meta.get("scan_review_state")
+            if meta.get("review_policy") == POLICY and not state and not job.ErrorCode:
+                if job.CompletedAt and job.CompletedAt > datetime.now(timezone.utc) - timedelta(hours=1):
+                    worker_phase = "PAGE_REVIEW"
+                    mapped_status = "RUNNING"
+                else:
+                    mapped_status = "FAILED"
+            elif state in ("REVIEW_REQUIRED", "UNAVAILABLE"):
+                mapped_status = "WAITING_FOR_REVIEW" if state == "REVIEW_REQUIRED" else "FAILED"
         pct, progress_mode = compute_ocr_job_progress(
-            status=raw_status,
+            status=mapped_status if worker_phase == "PAGE_REVIEW" else raw_status,
             worker_phase=worker_phase,
             worker_online=worker_online,
         )
@@ -1354,11 +1373,11 @@ class GlobalTasksService:
             source="ocr_inference_job",
             job_type=str(job.JobKind),
             title_vi=JOB_TYPE_TITLES_VI.get(str(job.JobKind), "Nhận diện chữ OCR"),
-            book_id=job.BookId,
-            book_page_id=job.PageId,
-            book_title=book_titles.get(job.BookId) if job.BookId else None,
-            page_number=page_numbers.get(job.PageId) if job.PageId else None,
-            source_revision_id=job.RevisionId,
+            book_id=book_id,
+            book_page_id=page_id,
+            book_title=book_titles.get(book_id) if book_id else None,
+            page_number=page_numbers.get(page_id) if page_id else None,
+            source_revision_id=None if is_scan else job.RevisionId,
             actor_id=job.OwnerUserId or actor_id,
             actor_role=actor_role,
             portal=actor_role,
@@ -1379,8 +1398,8 @@ class GlobalTasksService:
             can_cancel=False,
             result_href=_build_result_href(
                 actor_role=actor_role,
-                book_id=job.BookId,
-                book_page_id=job.PageId,
+                book_id=book_id,
+                book_page_id=page_id,
                 job_type=str(job.JobKind),
             ),
             result_ref=({"worker_phase": worker_phase} if worker_phase else {}),
@@ -1389,7 +1408,7 @@ class GlobalTasksService:
             created_at=created_at,
             updated_at=updated_at,
             started_at=job.ClaimedAt,
-            completed_at=job.CompletedAt,
+            completed_at=None if worker_phase == "PAGE_REVIEW" else job.CompletedAt,
         )
         return _with_available_book(item, book_titles)
 

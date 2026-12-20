@@ -17,13 +17,12 @@ from app.services.ai_capability_router import (
     get_shared_ai_circuit_breaker,
 )
 from app.services.cloud_ai_defaults import (
-    extract_gemini_text,
     gemini_thinking_config,
     record_cloud_ai_outcome,
-    strip_think_tags,
 )
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.exceptions import OcrConfigurationError
+from app.services.ocr_ai.review_response import finished_review, review_object
 from app.services.ocr_ai.runtime import (
     classify_ocr_provider_error,
     detect_limit_zero,
@@ -95,6 +94,9 @@ Choose the category for the underlying act, not merely a nearby keyword:
 - VIOLENCE covers physical attacks and injury that are not primarily sexual acts.
 - ABUSE covers non-sexual abuse, coercion, neglect, or exploitation; use MANIPULATION
   for grooming or deceptive control when that is the main concern.
+- MANIPULATION also covers asking a child to disclose a password, verification code,
+  home address or private contact details, to accept a secret reward, or to conceal
+  contact from their caregiver. Distinguish requests from advice against sharing.
 Educational descriptions of prevention, consent, or how to seek help are not promotion
 of abuse. Do not label medical, historical, or educational discussion unsafe solely
 because it mentions a sensitive topic. A fictional context still requires assessment
@@ -866,6 +868,10 @@ class ChildSafetyOrchestrator:
                 provider, chunk_id, False, status_code, code, started,
                 output_mode=output_mode, retry_count=retry_count,
             ))
+            # A provider outage may be retried. A contradictory, truncated or
+            # ungrounded verdict must never be replaced by a different model.
+            if code in {"INVALID_JSON", "INVALID_OUTPUT_SCHEMA", "MISSING_REQUIRED_FIELDS", "INVALID_EVIDENCE"}:
+                raise ChildSafetyError(code, events)
             if deadline is not None and time.monotonic() >= deadline:
                 raise ChildSafetyError("DOCUMENT_TIMEOUT", events)
             if (
@@ -1040,24 +1046,9 @@ class ChildSafetyOrchestrator:
             error.limit_zero = detect_limit_zero(response)  # type: ignore[attr-defined]
             raise error
         try:
-            payload = response.json()
-            if provider.family == "google":
-                content = extract_gemini_text(payload)
-            elif provider.family == "groq":
-                choices = payload.get("choices") if isinstance(payload, dict) else None
-                choice = choices[0] if isinstance(choices, list) and choices else None
-                message = choice.get("message") if isinstance(choice, dict) else None
-                content = message.get("content") if isinstance(message, dict) else None
-            else:
-                message = payload.get("message") if isinstance(payload, dict) else None
-                content = message.get("content") if isinstance(message, dict) else None
-            if not isinstance(content, str):
-                raise ValueError
-            cleaned_content = strip_think_tags(content)
-            if not cleaned_content:
-                raise ValueError
-            result = json.loads(cleaned_content)
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            content = finished_review(response.content, family=provider.family)
+            result = review_object(content)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError) as exc:
             raise ChildSafetyError(
                 "INVALID_JSON", [], output_mode=output_mode, retry_count=retry_count
             ) from exc
@@ -1065,10 +1056,7 @@ class ChildSafetyOrchestrator:
 
 
 def build_child_safety_orchestrator(transport: httpx.AsyncBaseTransport | None = None) -> ChildSafetyOrchestrator:
-    try:
-        config = OcrCorrectionConfig.from_environment()
-    except OcrConfigurationError:
-        raise
+    config = OcrCorrectionConfig.for_page_review(private=False)
     return ChildSafetyOrchestrator(config, transport=transport)
 
 
@@ -1076,5 +1064,5 @@ def build_private_book_child_safety_orchestrator(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ChildSafetyOrchestrator:
     """Default to local Ollama for private parent book text (no unauthorized cloud export)."""
-    config = OcrCorrectionConfig.from_environment_for_private_book()
+    config = OcrCorrectionConfig.for_page_review(private=True)
     return ChildSafetyOrchestrator(config, transport=transport)

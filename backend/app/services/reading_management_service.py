@@ -2,12 +2,11 @@ from datetime import date, datetime, time, timedelta, timezone
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Book, ChildProfile
 from app.models.reading_management import ChildBookCollection, ReadingGoal, ReadingPlan, ReadingReminder
-from app.policies.book_access import is_catalog_book, is_private_book_owned_by
 from app.repositories.book_repository import CatalogRepository
 from app.repositories.reading_management_repository import ReadingManagementRepository
 from app.schemas.reading_management import (
@@ -155,7 +154,7 @@ class ReadingManagementService:
     def __init__(self, repository: ReadingManagementRepository):
         self.repository = repository
 
-    async def _repo_eligible_book(self, book_id: UUID, actor_id: UUID):
+    async def _repo_eligible_book(self, book_id: UUID, actor_id: UUID | None):
         if isinstance(ReadingManagementRepository, type) and isinstance(self.repository, ReadingManagementRepository):
             return await self.repository.eligible_book(book_id, actor_id=actor_id)
         return await self.repository.eligible_book(book_id)
@@ -425,7 +424,7 @@ class ReadingManagementService:
         elif preloaded_books is not None:
             book = preloaded_books.get(plan.BookId)
         else:
-            book = await self._repo_book(plan.BookId, actor_id)
+            book = await self._repo_eligible_book(plan.BookId, actor_id)
         return {
             "id": plan.Id,
             "child_id": plan.ChildId,
@@ -486,11 +485,7 @@ class ReadingManagementService:
 
             preloaded_books = {}
             if book_ids and isinstance(getattr(self.repository, "db", None), AsyncSession):
-                visibility = (
-                    or_(is_catalog_book(), is_private_book_owned_by(actor_id))
-                    if actor_id is not None
-                    else is_catalog_book()
-                )
+                visibility = CatalogRepository.readable_book(actor_id)
                 book_rows = await self.repository.db.execute(
                     select(Book).where(Book.Id.in_(book_ids), visibility)
                 )
@@ -631,7 +626,8 @@ class ReadingManagementService:
             result.append({
                 "id": row.Id, "child_id": row.ChildId, "book_id": row.BookId,
                 "collection_type": row.CollectionType, "created_at": row.CreatedAt,
-                "book": {"id": book.Id, "title": book.Title, "author": book.Author,
+                "book": {"id": book.Id, "title": book.Title if available else "Sách chưa sẵn sàng",
+                         "author": book.Author if available else None,
                          "min_grade": book.MinGrade, "max_grade": book.MaxGrade,
                          "lifecycle_status": book.LifecycleStatus,
                          "available_to_read": available},

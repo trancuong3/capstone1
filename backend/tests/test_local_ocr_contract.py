@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import hashlib
 import logging
 import os
 import sys
@@ -43,6 +44,8 @@ from app.services.local_ocr_scan_service import (
 )
 from app.services.ocr_engine import OcrEngineUnavailable, OcrNoTextDetected
 from app.sever import app
+from app.services.ocr_ai.page_review import PageDecision
+from tests.page_review_fixtures import approve_fixture, receipt_for
 
 PARENT_A = UUID("11111111-1111-4111-8111-111111111111")
 PARENT_B = UUID("22222222-2222-4222-8222-222222222222")
@@ -129,16 +132,13 @@ class _FakeRepo:
     async def child_belongs_to_parent(self, child_id: UUID, actor_id: UUID) -> bool:
         return (child_id, actor_id) in self._owned
 
-    async def eligible_verified_pages(
-        self,
-        book_id: UUID | None = None,
-        *,
-        ocr_tokens=None,
-        limit=None,
-    ):
-        if book_id is None:
-            return list(self._pages)
-        return [row for row in self._pages if row[0].Id == book_id]
+    async def reviewed_image(self, actor_id, image_sha256, *, book_id=None):
+        return None
+
+    async def image_is_held(self, normalized_sha, submitted_sha, *, actor_id, child_id, book_id, **match):
+        return (self._roles.get(actor_id) != "parent"
+                or (child_id is not None and (child_id, actor_id) not in self._owned)
+                or book_id not in (None, BOOK_ID))
 
     async def revision_words(self, revision_id: UUID):
         return list(self._rev_words) if revision_id == REV_ID else []
@@ -146,6 +146,9 @@ class _FakeRepo:
 
 class LocalOcrContractTests(unittest.TestCase):
     def setUp(self):
+        from app.services.rate_limiter import clear_rate_limits
+
+        clear_rate_limits()
         clear_local_ocr_scan_cache()
         self.actor_id = PARENT_A
         self.fake_repo = _FakeRepo()
@@ -163,6 +166,10 @@ class LocalOcrContractTests(unittest.TestCase):
             side_effect=lambda _db: self.fake_repo,
         )
         self.repo_patch.start()
+        self.review = AsyncMock(side_effect=approve_fixture)
+        review_patch = patch("app.services.local_ocr_scan_service.review_page", self.review)
+        review_patch.start()
+        self.addCleanup(review_patch.stop)
         self.client = TestClient(app)
 
     def tearDown(self):
@@ -170,7 +177,7 @@ class LocalOcrContractTests(unittest.TestCase):
         app.dependency_overrides.clear()
         clear_local_ocr_scan_cache()
 
-    def test_valid_image_returns_local_ocr_text_matched_page_and_safe_logs(self):
+    def test_shared_words_never_grant_a_library_match_and_logs_are_safe(self):
         secret_text = "Bé An đọc sách tiếng Việt bí mật nội dung"
         log_records: list[str] = []
 
@@ -202,15 +209,140 @@ class LocalOcrContractTests(unittest.TestCase):
         self.assertEqual(body["word_count"], len(secret_text.split()))
         self.assertFalse(body["provenance"]["cloud_ocr_used"])
         self.assertEqual(body["provenance"]["engine"], "paddleocr_vietocr_dual")
-        self.assertTrue(body["matched"])
-        self.assertEqual(body["matched_book_id"], str(BOOK_ID))
-        self.assertEqual(body["matched_page"]["page_id"], str(PAGE_ID))
+        self.assertFalse(body["matched"])
+        self.assertEqual(body["review_status"], "APPROVED")
+        self.assertIsNone(body["matched_book_id"])
+        self.assertIsNone(body["matched_page"])
+        self.review.assert_awaited_once()
         self.assertEqual(body["request_id"], resp.headers.get("X-Request-ID"))
         UUID(body["scan_job_id"])  # valid UUID
         # Correlation ID logged, OCR plaintext NEVER logged
         joined_logs = "\n".join(log_records)
         self.assertIn(body["scan_job_id"], joined_logs)
         self.assertNotIn("bí mật nội dung", joined_logs)
+
+    def test_exact_reviewed_image_uses_current_canonical_text_only(self):
+        raw = _png_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        book, page, rev = self.fake_repo._pages[0]
+        book.Author = None
+        page.ImagePath = "book/safe.jpg"
+        rev.VerifiedText = "Bé An"
+        rev.ProcessingMeta = {
+            "source_image_path": page.ImagePath, "source_image_sha256": sha,
+            "page_review": receipt_for(rev.VerifiedText, sha, book.Title),
+        }
+        for word in self.fake_repo._rev_words:
+            word.LineIndex = 0
+        self.fake_repo.reviewed_image = AsyncMock(return_value=(book, page, rev))
+        with patch("app.services.local_ocr_scan_service.extract_text_and_boxes", return_value=_sample_ocr_output()) as ocr:
+            def post():
+                return self.client.post("/reading/scan-page-ocr", files={"file": ("p.png", raw, "image/png")}).json()
+            exact = post()
+            self.assertEqual(exact["review_status"], "VERIFIED_IMAGE")
+            self.assertEqual(exact["matched_page"]["page_id"], str(PAGE_ID))
+            self.assertEqual(exact["ocr_text"], "Bé An")
+            self.fake_repo.reviewed_image.assert_awaited_once_with(PARENT_A, sha, book_id=None)
+            self.review.assert_not_awaited()
+            ocr.assert_not_called()
+            # A moderation decision may arrive during the library lookup.
+            with patch.object(self.fake_repo, "image_is_held", side_effect=[False, True]) as held:
+                blocked = post()
+            self.assertEqual(held.await_count, 2)
+            self.assertEqual(held.await_args.args[1], sha)
+            self.assertNotEqual(held.await_args.args[0], sha)
+            self.assertEqual(blocked["review_status"], "REVIEW_REQUIRED")
+            self.assertFalse(blocked["matched"])
+            self.assertFalse(blocked["ocr_text"])
+            self.assertFalse(blocked["words"])
+            self.assertIsNone(blocked["matched_page"])
+            self.assertIsNone(blocked["parent_draft"])
+            ocr.assert_not_called()
+            for altered in ("an", "An.", "An!"):
+                with self.subTest(altered=altered):
+                    self.fake_repo._rev_words[1].Text = altered
+                    self.assertFalse(post()["matched"])
+            self.assertEqual(self.review.await_count, 3)
+            self.review.reset_mock()
+            self.fake_repo._rev_words[1].Text = "An"
+            book.Title = "Tên vừa thay đổi"
+            self.assertFalse(post()["matched"])
+            self.review.assert_awaited_once()
+
+    def test_known_hold_prevents_a_new_scan_before_ocr(self):
+        with (
+            patch.object(self.fake_repo, "image_is_held", return_value=True),
+            patch("app.services.local_ocr_scan_service.extract_text_and_boxes") as ocr,
+        ):
+            response = self.client.post("/reading/scan-page-ocr", files={"file": ("p.png", _png_bytes(), "image/png")})
+        self.assertEqual(response.status_code, 409)
+        ocr.assert_not_called()
+        self.review.assert_not_awaited()
+
+    def test_scan_refuses_ambiguous_frames_before_jpeg_conversion(self):
+        animated, transparent = io.BytesIO(), io.BytesIO()
+        Image.new("RGB", (128, 128), "white").save(
+            animated, format="PNG", save_all=True,
+            append_images=[Image.new("RGB", (128, 128), "blue")], duration=100,
+        )
+        img = Image.new("RGBA", (128, 128), "white")
+        img.putpixel((20, 20), (20, 0, 0, 0))
+        img.save(transparent, format="PNG")
+        with patch("app.services.local_ocr_scan_service.extract_text_and_boxes") as ocr:
+            for buf in (animated, transparent):
+                response = self.client.post("/reading/scan-page-ocr", files={"file": ("p.png", buf.getvalue(), "image/png")})
+                self.assertEqual(response.status_code, 422)
+        ocr.assert_not_called()
+        self.review.assert_not_awaited()
+
+    def test_pending_legacy_and_failed_review_never_return_readable_ocr(self):
+        for decision in (
+            PageDecision("UNAVAILABLE", "AI_UNAVAILABLE"),
+            PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE"),
+            PageDecision("REVIEW_REQUIRED", "CHECK_CONTENT"),
+            PageDecision("APPROVED", "COMPLETE", {"status": "APPROVED"}),
+        ):
+            self.review.side_effect = None
+            self.review.return_value = decision
+            with patch("app.services.local_ocr_scan_service.extract_text_and_boxes", return_value=_sample_ocr_output()):
+                response = self.client.post("/reading/scan-page-ocr", files={"file": ("p.png", _png_bytes(), "image/png")})
+            body = response.json()
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual((body["ocr_text"], body["word_count"], body["words"]), ("", 0, []))
+            self.assertIsNone(body.get("parent_draft"))
+            self.assertFalse(body["matched"])
+            self.assertNotIn("Bé An", response.text)
+
+    def test_quick_review_exposes_only_a_bounded_mark_conflict_without_changing_text(self):
+        self.review.side_effect = None
+        self.review.return_value = PageDecision("REVIEW_REQUIRED", "PRINT_DIFFERS")
+        result = _sample_ocr_output("BÀ, bẽ bé be bệ mẹ hôn nắng")
+        for i, (printed, other) in enumerate([
+            ("BÀ,", "ba\u0301"), ("bẽ", "bé"), ("bé", "bé"), ("be", "be con"),
+            ("bệ", "bê"), ("mẹ", "bẹ"), ("hôn", "hön"), ("nắng", "năng"),
+        ]):
+            result["words"][i]["ocr_evidence"] = {
+                "engine_statuses": {"vietocr": "success", "tesseract": "success", "paddleocr": "success"},
+                "engine_outputs": {"vietocr": printed, "tesseract": other, "paddleocr": "be"},
+                "alignment": "substitute",
+                "bbox_quality": "valid",
+            }
+        result["words"][4]["ocr_evidence"]["engine_statuses"]["tesseract"] = "error"
+        result["words"][7]["ocr_evidence"]["alignment"] = "split"
+        with patch("app.services.local_ocr_scan_service.extract_text_and_boxes", return_value=result):
+            response = self.client.post(
+                "/reading/scan-page-ocr", files={"file": ("page.png", _png_bytes(), "image/png")},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["ocr_text"], "")
+        self.assertEqual(body["words"], [])
+        self.assertEqual(body["review_status"], "REVIEW_REQUIRED")
+        body = body["parent_draft"]
+        self.assertEqual(body["text"], result["text"])
+        self.assertEqual([w.get("accent_alternative") for w in body["words"]],
+                         ["bá", "bé", None, None, None, None, None, None])
+        self.assertTrue(all("ocr_evidence" not in word for word in body["words"]))
 
     def test_exif_rotated_image_is_auto_oriented_before_ocr(self):
         observed_sizes: list[tuple[int, int]] = []
@@ -354,6 +486,17 @@ class LocalOcrContractTests(unittest.TestCase):
             self.assertEqual(r2.status_code, 200)
             self.assertEqual(r1.json()["scan_job_id"], r2.json()["scan_job_id"])
             # OCR ran ONLY ONCE despite retry
+            self.assertEqual(ocr_mock.call_count, 1)
+
+            # A new human hold also applies to a previously successful cache hit.
+            with patch.object(self.fake_repo, "image_is_held", return_value=True) as held:
+                denied = self.client.post(
+                    "/reading/scan-page-ocr", data={"idempotency_key": key},
+                    files={"file": ("p1.png", img1, "image/png")},
+                )
+            self.assertEqual(denied.status_code, 409)
+            self.assertNotIn("Bé An", denied.text)
+            held.assert_awaited_once()
             self.assertEqual(ocr_mock.call_count, 1)
 
             # Reusing same idempotency_key for a DIFFERENT image -> 409

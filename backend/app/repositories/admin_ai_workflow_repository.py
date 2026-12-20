@@ -3,11 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, event, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import Session, defer, with_expression
 
-from app.models import AdminAiWorkflow
+from app.models import AdminAiWorkflow, Book, BookPage, PageRevision
+from app.policies.book_access import unsafe_image_flag
 
 
 MAX_WORKFLOW_ATTEMPTS = 6
@@ -19,6 +20,25 @@ class AdminAiWorkflowRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def image_is_held(self, revision_id: UUID | None, image_sha256: str | None) -> bool:
+        return (await self.db.scalar(select(unsafe_image_flag(revision_id, image_sha256)))) is not False
+
+    def stage_new_page_review(self, row: AdminAiWorkflow) -> None:
+        """Wake the existing durable worker only once the upload is visible."""
+        self.db.add(row)
+
+        def wake_after_commit(session):
+            if session.in_nested_transaction():
+                return
+            from app.jobs.admin_ai_workflow_worker import schedule_admin_ai_workflow
+
+            schedule_admin_ai_workflow(source="post_ocr_enqueue")
+
+        # register only on the SQLAlchemy session that owns the transaction
+        session = getattr(self.db, "sync_session", None)
+        if isinstance(session, Session):
+            event.listen(session, "after_commit", wake_after_commit, once=True)
+
     async def get(
         self, workflow_id: UUID, *, page_id: UUID | None = None, lock: bool = False
     ) -> AdminAiWorkflow | None:
@@ -28,6 +48,29 @@ class AdminAiWorkflowRepository:
         if lock:
             query = query.with_for_update()
         return await self.db.scalar(query)
+
+    async def current_review_source(self, row: AdminAiWorkflow) -> tuple[Book, BookPage, PageRevision] | None:
+        """Resolve the visible snapshot without loading word boxes or other workflows."""
+        query = (
+            select(Book, BookPage, PageRevision)
+            .select_from(Book)
+            .join(BookPage, BookPage.BookId == Book.Id)
+            .join(PageRevision, PageRevision.PageId == BookPage.Id)
+            .where(
+                Book.Id == row.BookId, Book.VisibilityScope == "CATALOG",
+                Book.LifecycleStatus == "ACTIVE", Book.IsDeleted.is_(False),
+                BookPage.Id == row.PageId, BookPage.LifecycleStatus == "ACTIVE",
+                BookPage.ImagePath == row.ImagePath,
+                PageRevision.Id == row.PageRevisionId,
+                ~unsafe_image_flag(PageRevision.Id, row.SourceImageSha256),
+                or_(
+                    PageRevision.VerificationStatus == "NEEDS_REVIEW",
+                    and_(PageRevision.VerificationStatus == "VERIFIED",
+                         BookPage.CurrentVerifiedRevisionId == PageRevision.Id),
+                ),
+            )
+        )
+        return (await self.db.execute(query)).one_or_none()
 
     async def by_idempotency(
         self, actor_id: UUID, page_id: UUID, key: UUID
@@ -64,7 +107,12 @@ class AdminAiWorkflowRepository:
                 defer(AdminAiWorkflow.ProviderEvents),
                 defer(AdminAiWorkflow.ProofreadMetadata),
                 defer(AdminAiWorkflow.CorrectionSuggestions),
+                with_expression(
+                    AdminAiWorkflow.HasUnsafeImageFlag,
+                    unsafe_image_flag(AdminAiWorkflow.PageRevisionId, AdminAiWorkflow.SourceImageSha256),
+                ),
             )
+            .execution_options(populate_existing=True)
             .where(AdminAiWorkflow.PageRevisionId.in_(revision_ids))
             .order_by(
                 AdminAiWorkflow.PageRevisionId,
@@ -96,12 +144,7 @@ class AdminAiWorkflowRepository:
             .with_for_update()
         )
         if image_hash is not None:
-            query = query.where(
-                or_(
-                    AdminAiWorkflow.SourceImageSha256 == image_hash,
-                    AdminAiWorkflow.SourceImageSha256.is_(None),
-                )
-            )
+            query = query.where(AdminAiWorkflow.SourceImageSha256 == image_hash)
         return await self.db.scalar(query)
 
     async def active_for_revision(

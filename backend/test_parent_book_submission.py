@@ -23,6 +23,7 @@ from app.services.ocr_ai.child_safety import (
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_engine import OcrNoTextDetected
 from app.services.parent_private_book_pipeline import PipelineHooks, process_submission_stages
+from tests.page_review_fixtures import FixtureVision, checked_chunk, text_report
 from parent_private_book_pg_fixture import (
     CHILD_A,
     DisposablePrivateBookDatabase,
@@ -70,18 +71,15 @@ class _DiacriticProofreader:
 class _CleanSafety:
     async def analyze(self, text_value: str):
         return {
+            **text_report(text_value),
             "target": "GRADE_1_TO_5",
             "status": "PROVISIONAL",
             "suitability": "SUITABLE",
             "findings": [],
             "provider_events": [
                 {
-                    "provider": "ollama_local",
+                    **checked_chunk(provider="ollama_local"),
                     "model": "qwen3-vl:4b-instruct-q4_K_M",
-                    "stage": "CHILD_SAFETY_SCANNING",
-                    "chunk_id": 0,
-                    "availability": True,
-                    "error_code": None,
                     "duration_ms": 40,
                 }
             ],
@@ -96,6 +94,7 @@ class _FlaggedSafety:
     async def analyze(self, text_value: str):
         excerpt = text_value[: min(24, len(text_value))]
         return {
+            **text_report(text_value),
             "target": "GRADE_1_TO_5",
             "status": "PROVISIONAL",
             "suitability": self.suitability,
@@ -112,12 +111,8 @@ class _FlaggedSafety:
             ],
             "provider_events": [
                 {
-                    "provider": "ollama_local",
+                    **checked_chunk(provider="ollama_local"),
                     "model": "qwen3-vl:4b-instruct-q4_K_M",
-                    "stage": "CHILD_SAFETY_SCANNING",
-                    "chunk_id": 0,
-                    "availability": True,
-                    "error_code": None,
                     "duration_ms": 60,
                 }
             ],
@@ -216,11 +211,13 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             ocr_fn=_diacritic_ocr,
             proofread_orchestrator_factory=lambda: proofreader,
             safety_orchestrator_factory=_CleanSafety,
+            vision=FixtureVision("Mèo con đi học buổi sáng."),
         )
         async with self.fixture.sessions() as db:
             processed = await process_submission_stages(db, UUID(sub_id), hooks=hooks)
             assert processed is not None
-            self.assertEqual(processed.WorkflowStatus, "PASSED_READY_TO_ADD")
+            self.assertEqual(processed.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
+            self.assertIn("UNCERTAIN_SPELLING", [f["category"] for f in processed.ToolCheckFindingsJson])
             self.assertEqual(processed.CandidateText, "Mèo con đi học buổi sáng.")
             self.assertEqual(processed.UncertainWordIndicesJson, [2])
             self.assertTrue(len(processed.ProofreadSuggestionsJson) > 0)
@@ -234,14 +231,12 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(before_accept.status_code, 409)
 
-            # Parent accepts spelling suggestions -> hash unchanged -> ready to add!
+            # Parent acceptance is not a replacement for unresolved spelling.
             acc = await client_a.post(
                 f"/books/my-books/{book_id}/submissions/{sub_id}/accept-spelling",
                 json={"expected_submission_version": 1, "expected_candidate_hash": old_hash},
             )
-            self.assertEqual(acc.status_code, 200, acc.text)
-            self.assertTrue(acc.json()["spelling_accepted"])
-            self.assertTrue(acc.json()["can_add_to_book"])
+            self.assertEqual(acc.status_code, 409, acc.text)
 
             # Now Parent EDITS text -> creates version 2, changes hash, INVALIDATES old Tool Check!
             edit_res = await client_a.patch(
@@ -391,6 +386,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                         "correct": lambda self, t, *a, **kw: _async_return(t)
                     })(),
                     safety_orchestrator_factory=_CleanSafety,
+                    vision=FixtureVision("Mèo con học bài."),
                 ),
             )
             assert p1 is not None
@@ -529,6 +525,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                     ocr_fn=_counting_ocr,
                     proofread_orchestrator_factory=lambda: proofreader,
                     safety_orchestrator_factory=_CleanSafety,
+                    vision=FixtureVision("Mèo con đi học buổi sáng."),
                 ),
             )
             assert passed is not None
@@ -557,7 +554,11 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
         prev_allow = os.environ.get("PRIVATE_BOOK_ALLOW_CLOUD_AI")
         os.environ["PRIVATE_BOOK_ALLOW_CLOUD_AI"] = "false"
         try:
-            priv_cfg = OcrCorrectionConfig.from_environment_for_private_book()
+            correction_cfg = OcrCorrectionConfig.from_environment_for_private_book()
+            self.assertFalse(correction_cfg.cloud_enabled)
+            # Probe the reviewer actually used by the submission worker.
+            # The OCR correction model can have a different local tag.
+            priv_cfg = OcrCorrectionConfig.for_page_review(private=True)
             self.assertFalse(priv_cfg.cloud_enabled)
             self.assertFalse(priv_cfg.gemini_enabled)
             self.assertFalse(priv_cfg.groq_enabled)
@@ -583,11 +584,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                             if isinstance(m, dict)
                         }
                         target_model = priv_cfg.local.model
-                        model_present = any(
-                            name == target_model
-                            or name.split(":", 1)[0] == target_model.split(":", 1)[0]
-                            for name in installed_models
-                        )
+                        model_present = target_model in installed_models or target_model + ":latest" in installed_models
                         if model_present:
                             chat_probe = await http.post(
                                 ollama_base + "/api/chat",
@@ -596,7 +593,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                                     "stream": False,
                                     "think": False,
                                     "messages": [{"role": "user", "content": "ping"}],
-                                    "options": {"num_predict": 1},
+                                    "options": priv_cfg.local.build_ollama_options(num_predict=1),
                                 },
                             )
                             if chat_probe.status_code == 200:
@@ -628,6 +625,8 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                     return httpx.Response(
                         200,
                         json={
+                            "done": True,
+                            "done_reason": "stop",
                             "message": {
                                 "content": json.dumps(
                                     {"suitability": "SUITABLE", "findings": []}
@@ -672,6 +671,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                             "correct": lambda self, t, *a, **kw: _async_return(t)
                         })(),
                         safety_orchestrator_factory=safety_factory,
+                        vision=FixtureVision("Meo con"),
                     ),
                 )
                 assert processed is not None
@@ -681,13 +681,17 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                 events = list(processed.ToolCheckProviderEventsJson or [])
                 self.assertTrue(len(events) >= 1, f"Expected real Ollama provider events, got {events}")
                 self.assertEqual(events[-1]["provider"], "ollama_local")
+                self.assertEqual(events[-1]["model"], priv_cfg.local.model)
                 self.assertTrue(events[-1]["availability"])
                 self.assertTrue(processed.ToolCheckScopeJson.get("local_ai_enforced"))
                 self.assertEqual(processed.ToolCheckScopeJson.get("copyright_scanner_status"), "NOT_CONFIGURED")
-                self.assertEqual(processed.ToolCheckSuitability, "SUITABLE")
-                self.assertEqual(processed.WorkflowStatus, "PASSED_READY_TO_ADD")
+                # The benign text report cannot override a different printed page.
+                self.assertEqual(processed.ToolCheckSuitability, "REVIEW_REQUIRED")
+                self.assertEqual(processed.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
+                self.assertIn("PRINT_DIFFERS", [f["category"] for f in processed.ToolCheckFindingsJson])
                 print(
-                    f"[REAL_OLLAMA_PROOF] workflow_id={processed.ToolCheckWorkflowId} "
+                    f"[{'REAL_OLLAMA_PROOF' if live_ollama_available else 'OLLAMA_MOCK_CONTRACT'}] "
+                    f"workflow_id={processed.ToolCheckWorkflowId} "
                     f"provider={events[-1]['provider']} model={events[-1]['model']} "
                     f"duration_ms={events[-1]['duration_ms']} suitability={processed.ToolCheckSuitability}"
                 )
@@ -721,6 +725,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                     "P", (), {"correct": lambda self, t, *a, **kw: _async_return(t)}
                 )(),
                 safety_orchestrator_factory=_CleanSafety,
+                vision=FixtureVision(text_val),
             )
 
         # 1. Upload & commit 2 clean pages so book is readable for children

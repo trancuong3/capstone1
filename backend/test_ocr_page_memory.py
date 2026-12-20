@@ -1,5 +1,6 @@
 """Exercise the full-size allocations that share the web process with OCR polling."""
 
+import hashlib
 import os
 import threading
 import unittest
@@ -7,12 +8,15 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from PIL import Image, ImageOps
 
 from app.jobs import viread_ocr_outbox_worker as outbox
 from app.services import document_rasterizer_service as raster
 from app.services import viread_flow2_hygiene as hygiene
 from app.services.admin_ocr_service import AdminOcrService
+from app.services.local_ocr_scan_service import _decode_and_normalize_image_bytes
+from app.services.ocr_ai.page_review import _views
 
 
 def _source(mode="RGB", orientation=1):
@@ -25,6 +29,76 @@ def _source(mode="RGB", orientation=1):
 
 
 class PageMemoryTests(unittest.TestCase):
+    def test_scanner_reuses_upright_pixels_and_preserves_exact_review_input(self):
+        for mode in ("RGB", "RGBA", "L", "LA"):
+            for orientation in (1, 2, 3, 4, 5, 6, 7, 8):
+                with self.subTest(mode=mode, orientation=orientation):
+                    with Image.new(mode, (320, 216), "white") as page, BytesIO() as buf:
+                        page.paste("black", (5, 18, 81, 27))
+                        exif = page.getexif()
+                        exif[274] = orientation
+                        page.save(buf, "PNG", exif=exif)
+                        raw = buf.getvalue()
+                    with Image.open(BytesIO(raw)) as original, BytesIO() as baseline:
+                        ImageOps.exif_transpose(original).convert("RGB").save(
+                            baseline, "JPEG", quality=85, optimize=True,
+                        )
+                        expected = baseline.getvalue()
+                    with patch.object(Image.Image, "copy", side_effect=AssertionError("full page copy")):
+                        encoded, digest = _decode_and_normalize_image_bytes(raw)
+                    self.assertEqual(encoded, expected)
+                    self.assertEqual(digest, hashlib.sha256(expected).hexdigest())
+
+    def test_scan_and_all_review_crops_discard_private_jpeg_annotations(self):
+        for size in ((640, 480), (960, 1810)):
+            with self.subTest(size=size), Image.new("RGB", size, "white") as image, BytesIO() as buf:
+                image.paste("black", (12, 11, 110, 20))
+                exif = image.getexif()
+                exif[274] = 6
+                exif[315] = "private-author-fixture"
+                image.save(buf, "JPEG", exif=exif, quality=90)
+                raw = buf.getvalue()
+                # Insert a JPEG COM segment independently of the Pillow version.
+                note = b"private-note-fixture"
+                flagged = raw[:2] + b"\xff\xfe" + (len(note) + 2).to_bytes(2, "big") + note + raw[2:]
+                clean, digest = _decode_and_normalize_image_bytes(raw)
+                expected_views = _views(raw)
+                if max(size) > 1280:
+                    self.assertGreater(len(expected_views), 1)
+                photo, actual_digest = _decode_and_normalize_image_bytes(flagged)
+                views = _views(flagged)
+                self.assertNotIn(note, photo)
+                self.assertTrue(all(note not in view for view in views))
+                self.assertTrue(all(b"private-author-fixture" not in data for data in [photo, *views]))
+                self.assertEqual((photo, actual_digest), (clean, digest))
+                self.assertEqual(views, expected_views)
+
+    def test_scanner_still_withholds_a_single_transparent_pixel_in_all_png_modes(self):
+        for mode, hidden, options in (
+            ("RGBA", (20, 36, 17, 254), {}),
+            ("LA", (20, 0), {}),
+            ("P", 1, {"transparency": 1}),
+            ("RGB", (20, 36, 17), {"transparency": (20, 36, 17)}),
+        ):
+            with self.subTest(mode=mode), BytesIO() as buf:
+                image = Image.new(mode, (96, 120), 0 if mode == "P" else "white")
+                if mode == "P":
+                    image.putpalette([255, 255, 255, 20, 36, 17])
+                image.putpixel((95, 119), hidden)
+                image.save(buf, "PNG", **options)
+                with self.assertRaises(HTTPException) as error:
+                    _decode_and_normalize_image_bytes(buf.getvalue())
+                self.assertEqual(error.exception.status_code, 422)
+
+    @patch.dict(os.environ, {"VIREAD_OCR_MODE": "remote_worker"})
+    def test_scanning_and_visual_checks_share_the_small_web_instance_pixel_limit(self):
+        raw = _source()
+        for process in (_decode_and_normalize_image_bytes, _views):
+            with self.subTest(fn=process.__name__), patch.object(raster, "_PAGE_MEMORY_LOCK") as lock:
+                process(raw)
+                lock.__enter__.assert_called_once()
+                lock.__exit__.assert_called_once()
+
     def test_upright_rgb_reuses_decoded_pixels_without_full_page_copies(self):
         raw = _source()
         with patch.object(Image.Image, "copy", side_effect=AssertionError("duplicate page")):

@@ -30,6 +30,9 @@ SOFT_DELETE_MIGRATION_PATH = (
     / "migrations"
     / "20261124120000_soft_delete_catalog_books.sql"
 )
+IMAGE_HOLDS_MIGRATION_PATH = (
+    REPO_ROOT / "supabase" / "migrations" / "20261217160000_admin_unsafe_image_holds.sql"
+)
 
 def _resolve_local_pg_admin_url() -> str:
     explicit = os.getenv("PARENT_PRIVATE_BOOK_TEST_ADMIN_URL")
@@ -738,7 +741,14 @@ class DisposablePrivateBookDatabase:
                 )
                 # Seed a verified page + workflow + approval audit log for LEGACY_CATALOG_BOOK_ADMIN_CREATED
                 wf_id = str(uuid4())
-                cand_hash = "legacy-catalog-hash-1"
+                from tests.page_review_fixtures import admin_report, receipt_for, text_report
+                from app.services.ocr_ai.child_safety import content_hash
+                from psycopg2.extras import Json
+
+                verified_text = "Chú mèo nhỏ đi học."
+                cand_hash = content_hash(verified_text)
+                image_sha = "3" * 64
+                receipt = receipt_for(verified_text, image_sha, "Chú Mèo Nhỏ\nTác giả Hệ thống")
                 cur.execute(
                     """
                     INSERT INTO public.bookpages (id, bookid, pagenumber, imagepath, width, height, lifecyclestatus)
@@ -778,9 +788,12 @@ class DisposablePrivateBookDatabase:
                     """
                     INSERT INTO public.pagerevisionwords (pagerevisionid, wordindex, lineindex, text, normalizedtext, boundingbox)
                     VALUES (%s, 0, 0, 'Chú', 'chú', '[0.1,0.1,0.2,0.05]'::jsonb),
-                           (%s, 1, 0, 'mèo', 'mèo', '[0.32,0.1,0.2,0.05]'::jsonb)
+                           (%s, 1, 0, 'mèo', 'mèo', '[0.32,0.1,0.2,0.05]'::jsonb),
+                           (%s, 2, 0, 'nhỏ', 'nhỏ', '[0.53,0.1,0.1,0.05]'::jsonb),
+                           (%s, 3, 0, 'đi', 'đi', '[0.65,0.1,0.08,0.05]'::jsonb),
+                           (%s, 4, 0, 'học.', 'học', '[0.75,0.1,0.15,0.05]'::jsonb)
                     """,
-                    (str(LEGACY_CATALOG_REV_ID), str(LEGACY_CATALOG_REV_ID)),
+                    (str(LEGACY_CATALOG_REV_ID),) * 5,
                 )
                 cur.execute(
                     """
@@ -812,6 +825,19 @@ class DisposablePrivateBookDatabase:
                         str(ADMIN_1),
                         cand_hash,
                     ),
+                )
+                # This public seed has already been rechecked. A bare legacy
+                # VERIFIED row would be quarantined by the current read policy.
+                cur.execute(
+                    """UPDATE public.pagerevisions SET processingmeta = processingmeta || %s::jsonb
+                       WHERE id=%s""",
+                    (Json({"source_image_sha256": image_sha, "source_image_path": "catalog/cat-p1.png",
+                           "page_review": receipt}), str(LEGACY_CATALOG_REV_ID)),
+                )
+                cur.execute(
+                    """UPDATE public.adminaiworkflows SET sourceimagesha256=%s, imagesafetyimagesha256=%s,
+                       safetymetadata=%s::jsonb, stage='READY_FOR_ADMIN_REVIEW' WHERE id=%s""",
+                    (image_sha, image_sha, Json({**text_report(verified_text), **admin_report(receipt)}), wf_id),
                 )
                 # Compute exact page_snapshot matching CatalogRepository.eligible_book
                 from app.policies.book_approval import BOOK_APPROVAL_POLICY_VERSION
@@ -882,6 +908,8 @@ class DisposablePrivateBookDatabase:
 
                 # Apply soft-delete catalog books migration afterward.
                 cur.execute(soft_delete_migration_sql)
+                # Exercise the real partial index used by catalog and family reads.
+                cur.execute(IMAGE_HOLDS_MIGRATION_PATH.read_text(encoding="utf-8"))
 
             conn.commit()
         finally:

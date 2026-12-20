@@ -289,7 +289,7 @@ class PromptInjectionAndAiRobustnessTests(unittest.IsolatedAsyncioTestCase):
                     }
                     return httpx.Response(
                         200,
-                        json={"candidates": [{"content": {"parts": [{"text": json.dumps(coerced, ensure_ascii=False)}]}}]},
+                        json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(coerced, ensure_ascii=False)}]}}]},
                     )
 
                 result = await ChildSafetyOrchestrator(
@@ -391,6 +391,8 @@ class ConcurrencyRaceAndRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         async def scalar_side_effect(query):
             sql = str(query).lower()
+            if "select exists" in sql and "adminaiworkflows" in sql:
+                return False
             if "adminaiworkflows" in sql:
                 return wf
             if "bookrightsevidences" in sql and "pageid is null" in sql:
@@ -416,6 +418,14 @@ class ConcurrencyRaceAndRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     VerifiedAt=datetime.now(timezone.utc) if state["status"] == "VERIFIED" else None,
                     ContentHash=state["content_hash"],
                 )
+                from tests.page_review_fixtures import admin_report, receipt_for, text_report
+                book = SimpleNamespace(Id=BOOK_ID, IsDeleted=False, LifecycleStatus="ACTIVE", Title="Mẫu", Author=None)
+                service.repo.book = AsyncMock(return_value=book)
+                wf.Stage = "READY_FOR_ADMIN_REVIEW"
+                wf.UncertainWordIndices = []
+                wf.SafetyMetadata = {
+                    **text_report(wf.CandidateText), **admin_report(receipt_for(wf.CandidateText, IMG_SHA, "Mẫu")),
+                }
                 service.repo.page = AsyncMock(return_value=page)
                 service.repo.revision = AsyncMock(return_value=rev)
                 service.repo.words = AsyncMock(return_value=[])
@@ -503,10 +513,9 @@ class ConcurrencyRaceAndRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         class _SlowSafety:
             async def analyze(self, _value):
+                from tests.page_review_fixtures import text_report
                 return {
-                    "suitability": "SUITABLE",
-                    "findings": [],
-                    "provider_events": [],
+                    **text_report(_value),
                     "chunks_total": 1,
                     "chunks_completed": 1,
                     "all_chunks_completed": True,

@@ -59,6 +59,7 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
             revision_words=AsyncMock(
                 return_value=[
                     SimpleNamespace(
+                        WordIndex=0,
                         Text="Chú",
                         BoundingBox=[0.1, 0.2, 0.12, 0.04],
                     )
@@ -98,6 +99,7 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
         word_id = UUID("88888888-8888-4888-8888-888888888888")
         repo.session.return_value = SimpleNamespace(ChildId=CHILD_ID, BookId=BOOK_ID)
         repo.page_by_id.return_value = SimpleNamespace(BookId=BOOK_ID, PageNumber=1)
+        repo.revision_snapshot.return_value = SimpleNamespace(Id=REVISION_ID, PageId=PAGE_ID, VerifiedText="cành")
         repo.revision_words.return_value = [SimpleNamespace(Id=word_id)]
         repo.comparison_reports.return_value = [SimpleNamespace(
             SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID, Transcript="càng",
@@ -885,7 +887,7 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
             Height=800,
             ImagePath="books/test/page.png",
         )
-        revision = SimpleNamespace(Id=REVISION_ID, VerifiedText="Chú mèo", ProcessingMeta={"paragraph_start_line_indices": [2, 2, -1, "3"], "indented_line_indices": [2]})
+        revision = SimpleNamespace(Id=REVISION_ID, VerifiedText="Chú", ProcessingMeta={"paragraph_start_line_indices": [2, 2, -1, "3"], "indented_line_indices": [2]})
         word_row = SimpleNamespace(
             Id=UUID("66666666-6666-4666-8666-666666666666"),
             WordIndex=0,
@@ -898,7 +900,7 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
 
         from unittest.mock import patch
         with patch(
-            "app.services.reading_content_service.create_signed_image_url",
+            "app.services.storage_service.create_signed_image_url",
             return_value="https://example.com/signed-page.png",
         ):
             dto = await service._build_page_dto(page, revision)
@@ -1054,8 +1056,8 @@ class ReadingContentRepositoryQueryTests(unittest.IsolatedAsyncioTestCase):
                 p2: SimpleNamespace(Id=p2, BookId=BOOK_ID, PageNumber=2),
             })) as pages_batch,
             patch.object(repo, "revision_snapshots", AsyncMock(return_value={
-                (p1, r1): SimpleNamespace(Id=r1, PageId=p1),
-                (p2, r2): SimpleNamespace(Id=r2, PageId=p2),
+                (p1, r1): SimpleNamespace(Id=r1, PageId=p1, VerifiedText="mèo"),
+                (p2, r2): SimpleNamespace(Id=r2, PageId=p2, VerifiedText="cây"),
             })) as revs_batch,
             patch.object(repo, "revision_word_ids_by_revisions", AsyncMock(return_value={
                 r1: {w1},

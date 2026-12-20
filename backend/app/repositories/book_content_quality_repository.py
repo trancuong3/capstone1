@@ -6,12 +6,12 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import String, case, cast, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, with_expression
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AuditLog, Book, BookPage, PageRevision, Profile
 from app.models.admin_ai_workflow import AdminAiWorkflow
-from app.policies.book_access import is_catalog_book
+from app.policies.book_access import is_catalog_book, unsafe_image_flag
 from app.models.book_content_quality import (
     BookContentReport,
     BookContentReportHistory,
@@ -140,6 +140,11 @@ class BookContentQualityRepository:
                 & (PageRevision.PageId == BookPage.Id),
             )
             .outerjoin(AdminAiWorkflow, AdminAiWorkflow.Id == latest_workflow_id)
+            .options(with_expression(
+                AdminAiWorkflow.HasUnsafeImageFlag,
+                unsafe_image_flag(PageRevision.Id, PageRevision.ProcessingMeta["source_image_sha256"].as_string()),
+            ))
+            .execution_options(populate_existing=True)
             .where(BookPage.BookId == book_id)
             .order_by(BookPage.PageNumber, BookPage.Id)
         )
@@ -193,6 +198,11 @@ class BookContentQualityRepository:
                 & (PageRevision.PageId == BookPage.Id),
             )
             .outerjoin(AdminAiWorkflow, AdminAiWorkflow.Id == latest_workflow_id)
+            .options(with_expression(
+                AdminAiWorkflow.HasUnsafeImageFlag,
+                unsafe_image_flag(PageRevision.Id, PageRevision.ProcessingMeta["source_image_sha256"].as_string()),
+            ))
+            .execution_options(populate_existing=True)
             .where(BookPage.BookId.in_(book_ids))
             .order_by(BookPage.BookId, BookPage.PageNumber, BookPage.Id)
         )

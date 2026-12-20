@@ -14,6 +14,7 @@ os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 from app.jobs import admin_ai_workflow_worker as worker
+from tests.page_review_fixtures import text_report
 
 
 class _Session:
@@ -154,9 +155,9 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 safety_started.set()
                 await proofreading_waited_for_safety.wait()
                 return {
+                    **text_report(value),
                     "suitability": "REVIEW_REQUIRED",
                     "findings": [{"evidence_text": "original text"}],
-                    "provider_events": [],
                 }
 
         snapshot = {
@@ -320,7 +321,7 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(worker.OcrCorrectionConfig, "from_environment", return_value=object()),
             patch.object(worker.AdminOcrService, "run_prepared_ai_correction", side_effect=correct),
             patch.object(worker, "build_child_safety_orchestrator") as safety_builder,
-            patch.object(worker, "_try_auto_publish", new=AsyncMock()),
+            patch.object(worker, "_promote_reviewed", new=AsyncMock()),
         ):
             await worker._run_proofreading(snapshot, "worker-proofread-retry")
 
@@ -360,9 +361,9 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
         class _Safety:
             async def analyze(self, _value):
                 return {
+                    **text_report(_value),
                     "suitability": "SUITABLE",
                     "findings": [],
-                    "provider_events": [],
                 }
 
         snapshot = {
@@ -376,7 +377,7 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(worker, "_progress_loop", new=AsyncMockProgress()),
             patch.object(worker, "build_child_safety_orchestrator", return_value=_Safety()),
             patch.object(worker.AdminOcrService, "run_prepared_ai_correction", new=AsyncMock()) as proofreader,
-            patch.object(worker, "_try_auto_publish", new=AsyncMock()),
+            patch.object(worker, "_promote_reviewed", new=AsyncMock()),
         ):
             await worker._run_safety(snapshot, "worker-safety-retry")
 
@@ -418,9 +419,9 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
         class _Safety:
             async def analyze(self, _value):
                 return {
+                    **text_report(_value),
                     "suitability": "SUITABLE",
                     "findings": [],
-                    "provider_events": [],
                     "chunks_total": 1,
                     "chunks_completed": 1,
                     "all_chunks_completed": True,
@@ -444,7 +445,7 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(row.SafetyInputHash)
         self.assertEqual(row.WorkerId, "worker-new")
 
-    async def test_worker_never_auto_publishes_books(self):
+    async def test_worker_never_publishes_without_image_evidence(self):
         workflow_id = uuid4()
         candidate = "Nội dung sạch đã kiểm tra"
         row = SimpleNamespace(
@@ -474,9 +475,9 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
         class _Safety:
             async def analyze(self, _value):
                 return {
+                    **text_report(_value),
                     "suitability": "SUITABLE",
                     "findings": [],
-                    "provider_events": [],
                     "chunks_total": 1,
                     "chunks_completed": 1,
                     "all_chunks_completed": True,
@@ -503,6 +504,7 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
             await worker._run_safety(snapshot, "worker-clean")
 
         auto_pub.assert_not_called()
+        self.assertNotIn("page_review", row.SafetyMetadata)
         self.assertEqual(row.Status, "READY_FOR_ADMIN_REVIEW")
         self.assertEqual(row.SafetyStatus, "PROVISIONAL")
 

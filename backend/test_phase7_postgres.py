@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from io import BytesIO
 from datetime import datetime, timezone
 import json
 from math import ceil
@@ -17,9 +18,11 @@ import time
 from statistics import median
 import tracemalloc
 import unittest
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import httpx
+from PIL import Image
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
@@ -28,6 +31,7 @@ from sqlalchemy.pool import NullPool
 
 from app.api.deps import get_current_parent_id, get_db
 from app.api.router import api_router
+from tests.page_review_fixtures import bind_reviewed_fixture
 from app.database.session import Base
 from app.models import (
     AdminAiWorkflow, AuditLog, Book, BookPage, ChildProfile, PageRevision,
@@ -80,6 +84,11 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
         self.book = UUID("33333333-3333-4333-8333-333333333333")
         self.pages = [UUID(f"55555555-5555-4555-8555-{number:012d}") for number in (555555555555, 555555555556)]
         self.revisions = [UUID(f"66666666-6666-4666-8666-{number:012d}") for number in (666666666666, 666666666667)]
+        self.page_images = []
+        for paper in ("#fffaf2", "#ffffff"):
+            buffer = BytesIO()
+            Image.new("RGB", (600, 800), paper).save(buffer, "PNG")
+            self.page_images.append(buffer.getvalue())
         self.words = [[UUID(f"90000000-0000-4000-8000-{index*10+position+1:012d}") for position in range(3)] for index in range(2)]
         async with self.sessions() as db:
             db.add_all([
@@ -93,7 +102,7 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
             await db.flush()
             for index in range(2):
                 db.add(BookPage(Id=self.pages[index], BookId=self.book, PageNumber=index+1,
-                                ImagePath="", Width=600, Height=800, LifecycleStatus="ACTIVE"))
+                                ImagePath=f"books/phase7/{index}.png", Width=600, Height=800, LifecycleStatus="ACTIVE"))
             await db.flush()
             for index in range(2):
                 db.add(PageRevision(Id=self.revisions[index], PageId=self.pages[index], RevisionNo="1",
@@ -113,7 +122,9 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
             approved_text = "Bé mèo đọc"
             approved_hash = hashlib.sha256(approved_text.encode("utf-8")).hexdigest()
             approval_time = datetime.now(timezone.utc)
+            book = await db.get(Book, self.book)
             for index in range(2):
+                page = await db.get(BookPage, self.pages[index])
                 revision = await db.get(PageRevision, self.revisions[index])
                 workflow_id = uuid4()
                 revision.ProcessingMeta = {
@@ -123,12 +134,12 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
                         "safety_input_hash": approved_hash,
                     }
                 }
-                db.add(AdminAiWorkflow(
+                workflow = AdminAiWorkflow(
                     Id=workflow_id, PageId=self.pages[index],
                     BookId=self.book, PageRevisionId=self.revisions[index],
                     ActorId=self.admin_actor, IdempotencyKey=uuid4(),
                     OriginalText=approved_text, InputText=approved_text,
-                    ImagePath="phase7-fixture/page.png",
+                    ImagePath=f"books/phase7/{index}.png", Findings=[],
                     OriginalOcrHash=approved_hash, AdminInputHash=approved_hash,
                     CandidateText=approved_text, CandidateHash=approved_hash,
                     SafetyInputHash=approved_hash,
@@ -137,7 +148,10 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
                     SafetyStatus="CONFIRMED", Suitability="SUITABLE",
                     SafetyConfirmedAt=approval_time, SafetyConfirmedBy=self.admin_actor,
                     OcrApprovedAt=approval_time, OcrApprovedBy=self.admin_actor,
-                ))
+                )
+                workflow.SourceImageSha256 = hashlib.sha256(self.page_images[index]).hexdigest()
+                bind_reviewed_fixture(book, page, revision, workflow, self.admin_actor)
+                db.add(workflow)
             await db.flush()
             # Use the production snapshot builder so its fingerprint format
             # stays identical to the eligibility predicate (no test-only bypass).
@@ -204,6 +218,100 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
             reports = list((await db.scalars(select(ReadingComparisonReport))).all())
             events = list((await db.scalars(select(ReadingEvent))).all())
             return reports, events
+
+    async def test_original_page_route_rechecks_every_page_and_the_actor_after_storage(self):
+        app = FastAPI()
+        app.include_router(api_router)
+
+        async def database():
+            async with self.sessions() as db:
+                yield db
+
+        app.dependency_overrides[get_db] = database
+        app.dependency_overrides[get_current_parent_id] = lambda: self.foreign_actor
+        path = f"/books/catalog/{self.book}/pages/{self.pages[0]}/image"
+        live = path + f"?revision_id={self.revisions[0]}"
+        image = self.page_images[0]
+
+        async def withdraw_second_page(*args, **kwargs):
+            async with self.sessions.begin() as db:
+                other = await db.get(PageRevision, self.revisions[1])
+                other.VerifiedText = "Bản đã thay đổi."
+            return image
+
+        with patch("app.services.storage_service.download_object_async", new_callable=AsyncMock) as download:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://phase7.test",
+            ) as client:
+                self.assertEqual((await client.get(path)).status_code, 422)
+                wrong = await client.get(path + f"?revision_id={self.revisions[1]}")
+                self.assertEqual(wrong.status_code, 404)
+                download.assert_not_awaited()
+                download.return_value = image
+                response = await client.get(live)
+                self.assertEqual(response.status_code, 200, response.text[:80] if not response.is_success else "")
+                self.assertEqual(response.content, image)
+                self.assertEqual(response.headers["x-viread-page-revision"], str(self.revisions[0]))
+                self.assertEqual(response.headers["x-viread-image-sha256"], hashlib.sha256(image).hexdigest())
+                async with self.sessions.begin() as db:
+                    profile = await db.get(Profile, self.foreign_actor)
+                    profile.Active = 0
+                self.assertEqual((await client.get(live)).status_code, 404)
+                download.assert_awaited_once()
+                app.dependency_overrides[get_current_parent_id] = lambda: self.actor
+                download.side_effect = withdraw_second_page
+                self.assertEqual((await client.get(live)).status_code, 404)
+                self.assertEqual(download.await_count, 2)
+                self.assertEqual((await client.get(live)).status_code, 404)
+                self.assertEqual(download.await_count, 2)
+
+    async def test_private_page_restricts_the_exact_image_to_the_active_family(self):
+        from app.services.book_service import CatalogService
+        from app.services.parent_private_book_service import ParentPrivateBookService
+
+        path = f"private-books/{self.actor}/{self.book}/page-1.png"
+        async with self.sessions.begin() as db:
+            book = await db.get(Book, self.book)
+            book.VisibilityScope, book.OwnerParentId = "PARENT_PRIVATE", self.actor
+            page = await db.get(BookPage, self.pages[0])
+            page.ImagePath = path
+            rev = await db.get(PageRevision, self.revisions[0])
+            rev.ProcessingMeta = {**rev.ProcessingMeta, "source_image_path": path}
+        args = self.book, self.pages[0], self.revisions[0]
+        with patch("app.services.storage_service.download_object_async", new_callable=AsyncMock,
+                   return_value=self.page_images[0]) as download:
+            async with self.sessions() as db:
+                catalog = CatalogService(db)
+                for other in (self.foreign_actor, self.admin_actor):
+                    with self.assertRaises(HTTPException) as denied:
+                        await catalog.reviewed_page_image(other, *args)
+                    self.assertEqual(denied.exception.status_code, 404)
+                download.assert_not_awaited()
+                self.assertEqual(await catalog.reviewed_page_image(self.actor, *args),
+                                 (self.page_images[0], "image/png"))
+                async def retire_during_download():
+                    async with self.sessions.begin() as writer:
+                        other = await writer.get(PageRevision, self.revisions[1])
+                        other.ProcessingMeta = {}
+
+                loop = asyncio.get_running_loop()
+                def read_while_retiring(*args, **kwargs):
+                    # The older management route also reads committed originals.
+                    asyncio.run_coroutine_threadsafe(retire_during_download(), loop).result(timeout=20)
+                    return self.page_images[0]
+
+                with patch("app.services.parent_private_book_service.download_object",
+                           side_effect=read_while_retiring) as storage:
+                    with self.assertRaises(HTTPException) as denied:
+                        await ParentPrivateBookService(db).read_owner_page_image(
+                            self.actor, self.book, self.pages[0], revision_id=self.revisions[0],
+                        )
+                    self.assertEqual(denied.exception.status_code, 404)
+                    storage.assert_called_once()
+                with self.assertRaises(HTTPException) as denied:
+                    await catalog.reviewed_page_image(self.actor, *args)
+                self.assertEqual(denied.exception.status_code, 404)
+                download.assert_awaited_once()
 
     async def test_twenty_simultaneous_finalizations_persist_one_immutable_snapshot(self):
         results = await asyncio.gather(*(self.compare() for _ in range(20)))

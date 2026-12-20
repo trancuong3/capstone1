@@ -16,7 +16,7 @@ from app.services.reading_content_service import ReadingContentService
 class ReadingRevisionImageTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_geometry_falls_back_without_rewriting_revision_or_words(self):
         service, repo, page, revision = self.make_content(metadata={})
-        with patch("app.services.reading_content_service.create_signed_image_url", return_value="https://example.com/page.png"):
+        with patch("app.services.storage_service.create_signed_image_url", return_value="https://example.com/page.png"):
             dto = await service._build_page_dto(page, revision)
         self.assertFalse(dto.image_overlay_safe)
         self.assertEqual(dto.words[0].word_id, repo.revision_words.return_value[0].Id)
@@ -27,10 +27,13 @@ class ReadingRevisionImageTests(unittest.IsolatedAsyncioTestCase):
         from copy import deepcopy
         from app.services.word_box_geometry import build_geometry_evidence
         service, repo, page, revision = self.make_content(metadata={})
-        words = [dict(word_index=0, line_index=0, text="Bé", bbox=[0.1, 0.2, 0.12, 0.04])]
+        words = [
+            dict(word_index=w.WordIndex, line_index=w.LineIndex, text=w.Text, bbox=w.BoundingBox)
+            for w in repo.revision_words.return_value
+        ]
         revision.ProcessingMeta = {"word_box_geometry": build_geometry_evidence(words, 1200, 1600, reliable=True)}
         before = deepcopy(revision.ProcessingMeta)
-        with patch("app.services.reading_content_service.create_signed_image_url", return_value="https://example.com/page.png"):
+        with patch("app.services.storage_service.create_signed_image_url", return_value="https://example.com/page.png"):
             good = await service._build_page_dto(page, revision)
             self.assertTrue(good.image_overlay_safe)
             # Simulate edited coordinates, retaining the old metadata.
@@ -43,7 +46,7 @@ class ReadingRevisionImageTests(unittest.IsolatedAsyncioTestCase):
     def make_content(self, *, historical=False, metadata=None):
         revision_id = uuid4()
         page = SimpleNamespace(
-            Id=uuid4(),
+            Id=uuid4(), BookId=uuid4(),
             CurrentVerifiedRevisionId=uuid4() if historical else revision_id,
             PageNumber=1,
             Width=1200,
@@ -62,11 +65,15 @@ class ReadingRevisionImageTests(unittest.IsolatedAsyncioTestCase):
                     Id=uuid4(), WordIndex=0, LineIndex=0, Text="Bé",
                     BoundingBox=[0.1, 0.2, 0.12, 0.04],
                 ),
+                SimpleNamespace(
+                    Id=uuid4(), WordIndex=1, LineIndex=0, Text="đọc",
+                    BoundingBox=[0.30, 0.2, 0.15, 0.04],
+                ),
             ]),
         )
         return ReadingContentService(repo), repo, page, revision
 
-    async def test_historical_revision_uses_its_source_image_and_dimensions(self):
+    async def test_historical_revision_preserves_dimensions_without_issuing_a_stale_url(self):
         service, repo, page, revision = self.make_content(
             historical=True,
             metadata={
@@ -76,33 +83,34 @@ class ReadingRevisionImageTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         with patch(
-            "app.services.reading_content_service.create_signed_image_url",
+            "app.services.storage_service.create_signed_image_url",
             return_value="https://example.com/signed-original.png",
         ) as sign:
             dto = await service._build_page_dto(page, revision)
 
-        sign.assert_called_once_with("books/book/pages/page/original.png")
+        sign.assert_not_called()
         repo.db.rollback.assert_awaited_once()
         self.assertEqual((dto.width, dto.height), (600, 800))
-        self.assertEqual(dto.image_url, "https://example.com/signed-original.png")
+        self.assertIsNone(dto.image_url)
         self.assertEqual(dto.page_revision_id, revision.Id)
         self.assertEqual(dto.words[0].bbox, (0.1, 0.2, 0.12, 0.04))
 
     async def test_legacy_current_revision_can_use_page_image(self):
         service, _, page, revision = self.make_content()
         with patch(
-            "app.services.reading_content_service.create_signed_image_url",
+            "app.services.storage_service.create_signed_image_url",
             return_value="https://example.com/signed-current.png",
         ) as sign:
             dto = await service._build_page_dto(page, revision)
 
-        sign.assert_called_once_with(page.ImagePath)
+        sign.assert_not_called()
+        self.assertTrue(dto.image_url.endswith(f"/books/catalog/{page.BookId}/pages/{page.Id}/image?revision_id={revision.Id}"))
         self.assertEqual((dto.width, dto.height), (1200, 1600))
 
     async def test_historical_revision_without_image_provenance_uses_text_fallback(self):
         service, _, page, revision = self.make_content(historical=True)
         with patch(
-            "app.services.reading_content_service.create_signed_image_url",
+            "app.services.storage_service.create_signed_image_url",
             return_value="https://example.com/unexpected-current.png",
         ) as sign:
             dto = await service._build_page_dto(page, revision)
@@ -110,7 +118,7 @@ class ReadingRevisionImageTests(unittest.IsolatedAsyncioTestCase):
         sign.assert_not_called()
         self.assertIsNone(dto.image_url)
         self.assertEqual(dto.text, "Bé đọc")
-        self.assertEqual(len(dto.words), 1)
+        self.assertEqual([word.text for word in dto.words], ["Bé", "đọc"])
 
     async def test_incomplete_source_snapshot_never_borrows_current_dimensions(self):
         for invalid_width in (None, 0, -1, True, "600"):
@@ -124,7 +132,7 @@ class ReadingRevisionImageTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
                 with patch(
-                    "app.services.reading_content_service.create_signed_image_url",
+                    "app.services.storage_service.create_signed_image_url",
                     return_value="https://example.com/unexpected-current.png",
                 ) as sign:
                     dto = await service._build_page_dto(page, revision)
@@ -143,7 +151,7 @@ class ReadingRevisionImageTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         with patch(
-            "app.services.reading_content_service.create_signed_image_url",
+            "app.services.storage_service.create_signed_image_url",
             side_effect=RuntimeError("Storage unavailable"),
         ):
             dto = await service._build_page_dto(page, revision)
@@ -151,4 +159,4 @@ class ReadingRevisionImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(dto.image_url)
         self.assertEqual((dto.width, dto.height), (600, 800))
         self.assertEqual(dto.text, "Bé đọc")
-        self.assertEqual(len(dto.words), 1)
+        self.assertEqual([word.text for word in dto.words], ["Bé", "đọc"])

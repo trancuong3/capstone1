@@ -11,7 +11,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageDraw
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
@@ -456,12 +456,16 @@ class TestOcrPipelineHardening(unittest.TestCase):
                 providers=[_PassthroughProvider()],
             )
 
+            from tests.page_review_fixtures import checked_chunk, simulate_private_review, text_report
+            simulate_private_review(self)
+
             class _SafeRunner:
                 async def analyze(self, text: str) -> dict[str, Any]:
                     return {
+                        **text_report(text),
                         "suitability": "SUITABLE",
                         "findings": [],
-                        "provider_events": [{"chunk_id": 0, "availability": True, "provider": "mock"}],
+                        "provider_events": [checked_chunk(provider="mock")],
                     }
 
             with patch(
@@ -559,6 +563,9 @@ class TestOcrPipelineHardening(unittest.TestCase):
 
             safety_calls = 0
 
+            from tests.page_review_fixtures import checked_chunk, simulate_private_review, text_report
+            simulate_private_review(self)
+
             class _FlakySafety:
                 async def analyze(self, _txt):
                     nonlocal safety_calls
@@ -568,9 +575,10 @@ class TestOcrPipelineHardening(unittest.TestCase):
                         err.status_code = 503  # type: ignore[attr-defined]
                         raise err
                     return {
+                        **text_report(_txt),
                         "suitability": "SUITABLE",
                         "findings": [],
-                        "provider_events": [{"chunk_id": 0, "availability": True, "provider": "gemini"}],
+                        "provider_events": [checked_chunk(provider="gemini")],
                     }
 
             with patch(
@@ -605,6 +613,48 @@ class TestOcrPipelineHardening(unittest.TestCase):
                 self.assertFalse(cfg.local_enabled)
                 orch = OcrCorrectionOrchestrator(cfg)
                 self.assertNotIn("ollama", [p.family for p in orch.providers])
+
+        asyncio.run(_scenario())
+
+    def test_scan_retries_are_bound_to_original_photo_child_book_and_review_path(self):
+        async def _scenario():
+            svc = self._svc()
+            identity = {
+                "submitted_sha256": "a" * 64, "child_id": str(uuid4()), "review_policy": "current",
+            }
+            request = dict(
+                job_kind=JOB_KIND_LOCAL_SCAN, owner_user_id=self.parent_id,
+                image_path="local-scans/test/page.jpg", image_sha256="c" * 64,
+                book_id=None, processing_meta=identity,
+            )
+            existing = await svc.enqueue_job(**request, idempotency_key="same-upload")
+            for change in (
+                {"book_id": uuid4()},
+                {"processing_meta": {**identity, "child_id": str(uuid4())}},
+                {"processing_meta": {**identity, "submitted_sha256": "b" * 64}},
+                {"processing_meta": {**identity, "review_policy": None}},
+            ):
+                alternate = {**request, **change}
+                # Same compressed JPEG need not mean same source or reader.
+                with patch.object(svc.repo, "find_active_duplicate_job", return_value=existing):
+                    distinct = await svc.enqueue_job(**alternate)
+                    self.assertNotEqual(distinct.Id, existing.Id)
+                for lookup in ([existing], [None, existing]):
+                    with (
+                        patch.object(svc.repo, "get_by_idempotency", side_effect=lookup),
+                        patch.object(svc.repo, "create_job", side_effect=IntegrityError("dup", {}, Exception("uq"))),
+                        self.assertRaises(HTTPException) as raised,
+                    ):
+                        await svc.enqueue_job(**alternate, idempotency_key="same-upload")
+                    self.assertEqual(raised.exception.status_code, 409)
+            with patch.object(svc.repo, "find_active_duplicate_job", return_value=existing):
+                self.assertEqual((await svc.enqueue_job(**request)).Id, existing.Id)
+            with (
+                patch.object(svc.repo, "get_by_idempotency", side_effect=[None, existing]),
+                patch.object(svc.repo, "create_job", side_effect=IntegrityError("dup", {}, Exception("uq"))),
+            ):
+                same = await svc.enqueue_job(**request, idempotency_key="same-upload")
+                self.assertEqual(same.Id, existing.Id)
 
         asyncio.run(_scenario())
 
@@ -737,7 +787,8 @@ class TestOcrPipelineHardening(unittest.TestCase):
             db = MagicMock(spec=AsyncSession)
             job = OcrInferenceJob(
                 Id=uuid4(),
-                ImagePath="local-scans/old-temp.jpg",
+                OwnerUserId=self.parent_id,
+                ImagePath=f"local-scans/{self.parent_id}/old-temp.jpg",
                 ImageBucket="viread-private-books",
                 ProcessingMeta={"keep": 1},
             )
@@ -787,7 +838,7 @@ class TestOcrPipelineHardening(unittest.TestCase):
                 Priority=PRIORITY_LOCAL_SCAN,
                 OwnerUserId=self.parent_id,
                 ImageBucket="viread-private-books",
-                ImagePath="local-scans/old-temp.jpg",
+                ImagePath=f"local-scans/{self.parent_id}/old-temp.jpg",
                 ImageSha256="9" * 64,
                 ProcessingMeta={},
                 CreatedAt=now - timedelta(hours=30),
@@ -803,7 +854,7 @@ class TestOcrPipelineHardening(unittest.TestCase):
                     max_age_hours=24, now=now, db=self.db
                 )
             self.assertEqual(count, 1)
-            self.assertEqual(deleted, ["local-scans/old-temp.jpg"])
+            self.assertEqual(deleted, [f"local-scans/{self.parent_id}/old-temp.jpg"])
             self.assertTrue(old_job.ProcessingMeta.get("temp_image_cleaned"))
 
         asyncio.run(_scenario())
@@ -1120,13 +1171,17 @@ class TestOcrPipelineHardening(unittest.TestCase):
                     )
                     return txt
 
+            from tests.page_review_fixtures import checked_chunk, simulate_private_review, text_report
+            simulate_private_review(self)
+
             class _OkSafety:
                 async def analyze(self, _txt):
                     return {
+                        **text_report(_txt),
                         "suitability": "SUITABLE",
                         "findings": [],
                         "provider_events": [
-                            {"provider": "gemini_primary", "chunk_id": 0, "availability": True}
+                            checked_chunk(provider="gemini_primary")
                         ],
                     }
 

@@ -679,6 +679,25 @@ class _ViReadInMemoryWorld:
             ),
         }
 
+        from tests.page_review_fixtures import checked_artwork, receipt_for
+        from app.services.ocr_ai.page_review import book_context
+
+        for asset in self.assets.values():
+            image = self.cover_webp if asset.AssetRole == "COVER" else self.illus_webp
+            review = checked_artwork(image, role=asset.AssetRole)
+            asset.AssetHash = review["AssetHash"]
+            asset.MetadataJson = review["MetadataJson"]
+        catalog_book = self.books[CATALOG_BOOK_ID]
+        revision = self.revisions[CATALOG_REV_1_ID]
+        sha = hashlib.sha256(self.page_png_1).hexdigest()
+        revision.ProcessingMeta.update(
+            source_image_sha256=sha,
+            source_image_path=self.pages[CATALOG_PAGE_1_ID].ImagePath,
+            source_image_width=self.pages[CATALOG_PAGE_1_ID].Width,
+            source_image_height=self.pages[CATALOG_PAGE_1_ID].Height,
+            page_review=receipt_for(revision.VerifiedText, sha, book_context(catalog_book.Title, catalog_book.Author)),
+        )
+
         self.sessions: dict[UUID, ReadingSession] = {}
         self.session_pages: dict[UUID, list[ReadingSessionPage]] = {}
         self.events: list[ReadingEvent] = []
@@ -1148,7 +1167,7 @@ class _InMemoryTtsRepo:
         self.entries: dict[UUID, TtsAudioCacheEntry] = {}
         self.daily = {"bytes_served": 0, "hit_count": 0, "miss_count": 0}
 
-    async def get_book_scope_info(self, book_id: UUID):
+    async def get_book_scope_info(self, book_id: UUID, *, actor_id: UUID | None = None):
         b = self.world.books.get(book_id)
         if b is None:
             return None
@@ -1161,7 +1180,7 @@ class _InMemoryTtsRepo:
             "is_deleted": b.IsDeleted,
         }
 
-    async def get_page_book_scope_info(self, page_id: UUID):
+    async def get_page_book_scope_info(self, page_id: UUID, *, actor_id: UUID | None = None):
         p = self.world.pages.get(page_id)
         if p is None:
             return None
@@ -1180,7 +1199,7 @@ class _InMemoryTtsRepo:
         }
 
     async def get_page_revision_scope_info(
-        self, *, page_revision_id: UUID, page_id: UUID | None = None, book_id: UUID | None = None
+        self, *, page_revision_id: UUID, actor_id: UUID | None = None, page_id: UUID | None = None, book_id: UUID | None = None
     ):
         rev = self.world.revisions.get(page_revision_id)
         if rev is None:
@@ -1954,16 +1973,19 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
                 c = self_outer.world.children.get(child_id)
                 return c is not None and c.ParentId == actor_id
 
-            async def eligible_verified_pages(self, book_id: UUID | None = None, *, ocr_tokens=None, limit=None):
-                rows = []
-                for p in self_outer.world.pages.values():
-                    b = self_outer.world.books[p.BookId]
-                    if b.VisibilityScope != "CATALOG":
-                        continue
-                    if book_id is not None and b.Id != book_id:
-                        continue
-                    rows.append((b, p, self_outer.world.revisions[p.CurrentVerifiedRevisionId]))
-                return rows
+            async def image_is_held(self, normalized_sha, submitted_sha, **scope):
+                return False
+
+            async def reviewed_image(self, actor_id, image_sha256, *, book_id=None):
+                world = self_outer.world
+                if book_id not in (None, CATALOG_BOOK_ID):
+                    return None
+                if image_sha256 != hashlib.sha256(world.page_png_1).hexdigest():
+                    return None
+                return (
+                    world.books[CATALOG_BOOK_ID], world.pages[CATALOG_PAGE_1_ID],
+                    world.revisions[CATALOG_REV_1_ID],
+                )
 
             async def revision_words(self, revision_id: UUID):
                 return list(self_outer.world.words.get(revision_id, []))
@@ -1981,7 +2003,7 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
                 resp = self.client.post(
                     "/reading/scan-page-ocr",
                     data={"child_id": str(CHILD_A_ID)},
-                    files={"file": ("page.png", _make_image_bytes("PNG"), "image/png")},
+                    files={"file": ("page.png", self.world.page_png_1, "image/png")},
                 )
                 self.assertEqual(resp.status_code, 200, resp.text)
                 body = resp.json()
@@ -1989,6 +2011,7 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
                 self.assertFalse(body["provenance"]["cloud_ocr_used"])
 
             with self.subTest("scan_page_ocr_matches_verified_page"):
+                self.assertEqual(body["review_status"], "VERIFIED_IMAGE")
                 self.assertTrue(body["matched"])
                 self.assertEqual(body["matched_book_id"], str(CATALOG_BOOK_ID))
 
@@ -2729,12 +2752,19 @@ class Tier4EndToEndJourneysTests(unittest.IsolatedAsyncioTestCase, _BackendHarne
             async def child_belongs_to_parent(self, child_id: UUID, actor_id: UUID):
                 return child_id == CHILD_A_ID and actor_id == PARENT_A_ID
 
-            async def eligible_verified_pages(self, book_id: UUID | None = None, *, ocr_tokens=None, limit=None):
-                return [(
-                    self_world.books[CATALOG_BOOK_ID],
-                    self_world.pages[CATALOG_PAGE_1_ID],
-                    self_world.revisions[CATALOG_REV_1_ID],
-                )]
+            async def image_is_held(self, normalized_sha, submitted_sha, **scope):
+                return False
+
+            async def reviewed_image(self, actor_id, image_sha256, *, book_id=None):
+                world = self_world
+                if book_id not in (None, CATALOG_BOOK_ID):
+                    return None
+                if image_sha256 != hashlib.sha256(world.page_png_1).hexdigest():
+                    return None
+                return (
+                    world.books[CATALOG_BOOK_ID], world.pages[CATALOG_PAGE_1_ID],
+                    world.revisions[CATALOG_REV_1_ID],
+                )
 
             async def revision_words(self, revision_id: UUID):
                 return list(self_world.words.get(revision_id, []))
@@ -2769,7 +2799,7 @@ class Tier4EndToEndJourneysTests(unittest.IsolatedAsyncioTestCase, _BackendHarne
                 ocr_resp = await client.post(
                     "/reading/scan-page-ocr",
                     data={"child_id": str(CHILD_A_ID)},
-                    files={"file": ("scan.png", _make_image_bytes("PNG"), "image/png")},
+                    files={"file": ("scan.png", self.world.page_png_1, "image/png")},
                 )
                 self.assertEqual(ocr_resp.status_code, 200, ocr_resp.text)
                 self.assertTrue(ocr_resp.json()["matched"])

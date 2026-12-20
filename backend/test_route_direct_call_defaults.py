@@ -141,7 +141,9 @@ class RouteDirectCallDefaultsTests(unittest.IsolatedAsyncioTestCase):
                 include_private=False,
             )
             self.assertIs(cat_svc.list.await_args.kwargs["include_private"], False)
-            self.assertNotIn("Cache-Control", response.headers)
+            # A catalog entry can be withdrawn even without private books.
+            self.assertEqual(response.headers["Cache-Control"], "private, no-store, max-age=0")
+            self.assertEqual(response.headers["Vary"], "Authorization")
 
             res_admin = await book.get_admin_catalog(actor_id=actor_id, db=None)
             self.assertEqual(res_admin, ["a1"])
@@ -411,6 +413,8 @@ class RouteDirectCallDefaultsTests(unittest.IsolatedAsyncioTestCase):
                 request_id="req-direct-test",
                 active_only=True,
                 limit=10,
+                child_id=None,
+                book_id=None,
             )
             self.assertIs(ocr_svc.list_scan_page_jobs.await_args.kwargs["active_only"], True)
 

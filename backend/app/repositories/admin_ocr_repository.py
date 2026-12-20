@@ -123,7 +123,7 @@ class AdminOcrRepository:
             .where(BookPage.Id == page_id, is_catalog_book())
         )
         if lock:
-            query = query.with_for_update(of=BookPage)
+            query = query.with_for_update(of=BookPage).execution_options(populate_existing=True)
         return await self.db.scalar(query)
 
     def stage_page_reservation(self, page: BookPage) -> None:

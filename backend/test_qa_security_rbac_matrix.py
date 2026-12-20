@@ -188,12 +188,26 @@ class Def001BookRoutesTests(unittest.TestCase):
         self.assertEqual(body[0]["ImagePath"], "")
         self.assertIsNone(body[0]["FeaturePath"])
         self.assertEqual(body[0]["ProcessingMeta"], {})
-        self.assertEqual(
-            body[1]["ImagePath"],
-            "https://example.supabase.co/storage/v1/object/sign/public.png",
-        )
+        # A pre-existing signed URL must never escape via this legacy route.
+        self.assertEqual(body[1]["ImagePath"], "")
+        self.assertNotIn("supabase.co", resp.text)
+        self.assertNotIn("secret-raw-key", resp.text)
         self.assertIsNone(body[1]["FeaturePath"])
         self.assertEqual(body[1]["ProcessingMeta"], {})
+
+        with (
+            patch("app.api.routes.book._verify_optional_active_actor", new=AsyncMock(return_value=PARENT_A)),
+            patch("app.api.routes.book.BookService.list_pages", new=AsyncMock(return_value=[raw_page, public_url_page])),
+        ):
+            authenticated = client.get(f"/books/{BOOK_ID}/pages")
+        self.assertEqual(authenticated.status_code, 200)
+        first, second = authenticated.json()
+        self.assertTrue(first["ImagePath"].endswith(
+            f"/books/catalog/{BOOK_ID}/pages/{PAGE_ID}/image?revision_id={REV_ID}"
+        ))
+        self.assertEqual(second["ImagePath"], "")
+        self.assertNotIn("supabase.co", authenticated.text)
+        self.assertNotIn("secret-raw-key", authenticated.text)
 
 
 class Def002RbacMatrixTests(unittest.IsolatedAsyncioTestCase):

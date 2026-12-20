@@ -77,6 +77,10 @@ propcache==0.5.4
 
 # Imaging & Light Frame Geometry (excludes torch, torchvision, paddlepaddle, paddleocr, vietocr, pytesseract, jiwer)
 pillow==13.0.0
+# Lazy, CPU-only Vietnamese print cross-check. The wheel includes the native runtime.
+tesserocr==2.13.0
+# Local two-dimensional code check before a page, cover or picture is approved.
+zxing-cpp==3.2.2
 numpy==1.26.4
 opencv-python-headless==4.10.0.84
 

@@ -1099,10 +1099,12 @@ class AdminCatalogCoverHydrationTests(unittest.IsolatedAsyncioTestCase):
             MinGrade=1, MaxGrade=5, LifecycleStatus="RETIRED", VisibilityScope="CATALOG",
         )
 
+        from tests.page_review_fixtures import checked_artwork
         cover_assets = [
-            SimpleNamespace(Id=asset_meta_a, BookId=book_a_id, SourceType="METADATA_RENDER"),
-            SimpleNamespace(Id=asset_upload_a, BookId=book_a_id, SourceType="USER_UPLOAD"),
-            SimpleNamespace(Id=asset_ai_b, BookId=book_b_id, SourceType="AI_GENERATED"),
+            SimpleNamespace(Id=asset_meta_a, BookId=book_a_id, SourceType="METADATA_RENDER", **checked_artwork()),
+            SimpleNamespace(Id=asset_upload_a, BookId=book_a_id, SourceType="USER_UPLOAD", **checked_artwork()),
+            SimpleNamespace(Id=asset_ai_b, BookId=book_b_id, SourceType="AI_GENERATED", **checked_artwork()),
+            SimpleNamespace(Id=uuid4(), BookId=book_c_id, SourceType="USER_UPLOAD"),
         ]
 
         class _NestedCtx:

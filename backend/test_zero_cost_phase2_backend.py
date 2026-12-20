@@ -99,16 +99,16 @@ class _InMemoryTtsRepo:
         self.entries: dict[UUID, TtsAudioCacheEntry] = {}
         self.daily = {"bytes_served": 0, "hit_count": 0, "miss_count": 0}
 
-    async def get_book_scope_info(self, book_id: UUID):
+    async def get_book_scope_info(self, book_id: UUID, *, actor_id: UUID | None = None):
         return self.books.get(book_id)
 
-    async def get_page_book_scope_info(self, page_id: UUID):
+    async def get_page_book_scope_info(self, page_id: UUID, *, actor_id: UUID | None = None):
         return self.pages.get(page_id)
 
     async def get_page_revision_scope_info(
         self,
         *,
-        page_revision_id: UUID,
+        page_revision_id: UUID, actor_id: UUID | None = None,
         page_id: UUID | None = None,
         book_id: UUID | None = None,
     ):

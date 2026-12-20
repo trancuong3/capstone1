@@ -14,10 +14,17 @@ class ReadingPracticeStateTests(unittest.IsolatedAsyncioTestCase):
         repo.session.return_value = SimpleNamespace(Id=SESSION_ID, ChildId=content_fixture.CHILD_ID,
             BookId=content_fixture.BOOK_ID, State="IN_PROGRESS")
         repo.page_by_id.return_value = SimpleNamespace(Id=PAGE_ID, BookId=content_fixture.BOOK_ID, PageNumber=4)
-        repo.revision_snapshot.return_value = SimpleNamespace(Id=REVISION_ID, PageId=PAGE_ID)
+        repo.revision_snapshot.return_value = SimpleNamespace(Id=REVISION_ID, PageId=PAGE_ID, VerifiedText="đỏ đỏ")
         repo.revision_words.return_value = [SimpleNamespace(Id=WORD_ID), SimpleNamespace(Id=OTHER_WORD_ID)]
         repo.comparison_reports.return_value = [final_report()]
         return service, repo
+
+    async def test_retry_never_reads_a_stale_spelling_with_the_same_word_id(self):
+        service, repo = self.make_service()
+        repo.comparison_reports.return_value[0].Summary["initial_assessment"][1]["text"] = "đỗ"
+        with self.assertRaises(HTTPException) as error:
+            await service.get_practice_state(SESSION_ID, content_fixture.PARENT_ID)
+        self.assertEqual(error.exception.status_code, 501)
 
     async def test_reload_restores_two_failed_attempts_without_resetting_or_writing(self):
         service, repo = self.make_service()

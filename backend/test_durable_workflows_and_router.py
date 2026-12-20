@@ -1556,9 +1556,12 @@ class R01PrivacyAndOrphanReconcileTests(unittest.IsolatedAsyncioTestCase):
             async def correct(self, text: str, *_args: Any, **_kwargs: Any) -> str:
                 return "Con mèo nhỏ"
 
+        from tests.page_review_fixtures import simulate_private_review, text_report
+        simulate_private_review(self)
+
         class _CleanSafety:
             async def analyze(self, _text: str) -> dict[str, Any]:
-                return {"suitability": "SUITABLE", "findings": [], "provider_events": []}
+                return text_report(_text)
 
         with (
             patch.dict(

@@ -122,6 +122,35 @@ def collect_word_readings(evidence: object) -> dict[str, str]:
     return readings
 
 
+_REVIEW_LETTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzđ"
+    "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩị"
+    "òóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
+)
+
+
+def accent_alternative(surface: str, evidence: object) -> str | None:
+    """A second spelling for a person to compare with the page, never a correction.
+
+    Use two independently aligned Vietnamese line readings. A crop vote or
+    Latin-only engine cannot create a choice. Do not export raw evidence.
+    """
+    if (not isinstance(evidence, dict)
+            or evidence.get("alignment") not in ("match", "substitute")
+            or evidence.get("bbox_quality") != "valid"):
+        return None
+    readings = collect_word_readings(evidence)
+    first, second = readings.get("vietocr_line"), readings.get("tesseract_line")
+    if (not first or not second or first == second or len(first) != len(second)
+            or len(first) > 12 or not _REVIEW_LETTERS.issuperset(first + second)
+            or _base_letters(first) != _base_letters(second)):
+        return None
+    current = adjudication_token(surface)
+    if current not in (first, second):
+        return None
+    return second if current == first else first
+
+
 def adjudicate_word(evidence: object) -> dict[str, Any]:
     """Decide whether the stored image readings identify one candidate.
 

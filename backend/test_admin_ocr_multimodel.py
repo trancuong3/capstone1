@@ -1319,6 +1319,7 @@ class OcrAiRuntimeAndCircuitBreakerTests(unittest.IsolatedAsyncioTestCase):
                 json={
                     "choices": [
                         {
+                            "finish_reason": "stop",
                             "message": {
                                 "content": json.dumps({"suitability": "SUITABLE", "findings": []})
                             }

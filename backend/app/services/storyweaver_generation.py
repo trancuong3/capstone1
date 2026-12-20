@@ -36,7 +36,7 @@ from app.services.storyweaver_content import (
 logger = logging.getLogger(__name__)
 
 
-def storyweaver_config() -> OcrCorrectionConfig:
+def storyweaver_config(*, writing: bool = True) -> OcrCorrectionConfig:
     """Scope an explicit writing opt-in to this request, never to OCR or other private books."""
     override = os.getenv("VIREAD_STORYWEAVER_ALLOW_CLOUD_AI", "").strip().lower()
     try:
@@ -50,7 +50,7 @@ def storyweaver_config() -> OcrCorrectionConfig:
             config = OcrCorrectionConfig.from_environment_for_private_book()
     except OcrConfigurationError:
         raise HTTPException(status_code=503, detail="STORYWEAVER_UNAVAILABLE") from None
-    return replace(config, total_timeout_seconds=14, cloud_timeout_seconds=7)
+    return replace(config, total_timeout_seconds=14, cloud_timeout_seconds=7) if writing else config
 
 
 def _story_router(config: OcrCorrectionConfig, *, isolated: bool) -> AiCapabilityRouter:

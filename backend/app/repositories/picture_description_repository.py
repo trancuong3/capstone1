@@ -158,7 +158,9 @@ class PictureDescriptionRepository:
                 assets = (
                     await self.db.scalars(
                         select(BookPresentationAsset)
+                        .join(BookPage, BookPage.Id == BookPresentationAsset.BookPageId)
                         .where(
+                            BookPresentationAsset.SourceRevisionId == BookPage.CurrentVerifiedRevisionId,
                             BookPresentationAsset.BookPageId.in_(page_ids),
                             BookPresentationAsset.AssetRole == "PAGE_ILLUSTRATION",
                             BookPresentationAsset.IsActive.is_(True),
@@ -171,7 +173,10 @@ class PictureDescriptionRepository:
                         )
                     )
                 ).all()
+                from app.services.ocr_ai.artwork_review import reviewed_artwork
                 for asset in assets:
+                    if not reviewed_artwork(asset):
+                        continue
                     if asset.BookPageId and asset.BookPageId not in ill_by_page and asset.StoragePath:
                         ill_by_page[asset.BookPageId] = (asset.Id, str(asset.StoragePath))
 

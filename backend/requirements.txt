@@ -89,6 +89,8 @@ numpy==1.26.4
 protobuf==3.20.2
 
 pytesseract==0.3.13
+tesserocr==2.13.0
+zxing-cpp==3.2.2
 # Khóa thống nhất bản headless để tránh xung đột DLL
 opencv-python-headless==4.10.0.84
 

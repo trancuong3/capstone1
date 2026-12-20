@@ -1,8 +1,10 @@
 """Real PostgreSQL 18 + Migration + RLS + Storage + FastAPI isolation tests for Parent Private Books."""
 from __future__ import annotations
 
+import asyncio
 import os
 import unittest
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 os.environ["APP_ENVIRONMENT"] = "test"
@@ -11,9 +13,12 @@ os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 import psycopg2
+from fastapi import HTTPException
 from sqlalchemy import text
 
+from app.services.offline_reading_service import OfflineReadingService
 from app.services.parent_private_book_pipeline import PipelineHooks, process_submission_stages
+from tests.page_review_fixtures import FixtureVision, checked_chunk, receipt_for, text_report
 from parent_private_book_pg_fixture import (
     ADMIN_1,
     CHILD_A,
@@ -60,18 +65,15 @@ class _CleanProofreader:
 class _CleanSafety:
     async def analyze(self, text_value: str):
         return {
+            **text_report(text_value),
             "target": "GRADE_1_TO_5",
             "status": "PROVISIONAL",
             "suitability": "SUITABLE",
             "findings": [],
             "provider_events": [
                 {
-                    "provider": "ollama_local",
+                    **checked_chunk(provider="ollama_local"),
                     "model": "qwen3-vl:4b-instruct-q4_K_M",
-                    "stage": "CHILD_SAFETY_SCANNING",
-                    "chunk_id": 0,
-                    "availability": True,
-                    "error_code": None,
                     "duration_ms": 55,
                 }
             ],
@@ -120,6 +122,7 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
             ocr_fn=_clean_ocr,
             proofread_orchestrator_factory=_CleanProofreader,
             safety_orchestrator_factory=_CleanSafety,
+            vision=FixtureVision("Mèo con đi học buổi sáng."),
         )
         async with self.fixture.sessions() as db:
             processed = await process_submission_stages(db, UUID(sub_id), hooks=hooks)
@@ -145,6 +148,44 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
                 "page_id": added["page_id"],
                 "revision_id": added["revision_id"],
             }
+
+    async def test_concurrent_camera_matches_bind_each_owner_and_photo_again(self):
+        ready = await self._create_ready_private_book_for_a()
+        book, page, revision = (UUID(ready[key]) for key in ("book_id", "page_id", "revision_id"))
+        async with self.fixture.sessions() as db:
+            digest = await db.scalar(
+                text("SELECT processingmeta->>'source_image_sha256' FROM pagerevisions WHERE id=:id"),
+                {"id": revision},
+            )
+        self.assertRegex(digest, r"^[a-f0-9]{64}$")
+        other = ("1" if digest[0] == "0" else "0") + digest[1:]
+
+        async def attempt(owner, image, expected):
+            async with self.fixture.sessions() as db:
+                try:
+                    result = await OfflineReadingService(db).reviewed_camera_page(
+                        owner, book, page, revision, image_sha256=image,
+                    )
+                except HTTPException as exc:
+                    self.assertEqual(exc.status_code, expected)
+                    self.assertNotIn("Mèo con", str(exc.detail))
+                else:
+                    self.assertEqual(expected, 200)
+                    self.assertEqual(result.page_revision_id, revision)
+                    self.assertEqual(result.text, "Mèo con đi học buổi sáng.")
+
+        # An identical query shape must never share parameter values or results.
+        await asyncio.gather(
+            attempt(PARENT_A, digest, 200),
+            attempt(PARENT_B, digest, 404),
+            attempt(PARENT_A, other, 409),
+            attempt(PARENT_A, digest, 200),
+        )
+        async with self.fixture.sessions() as db:
+            await db.execute(text("UPDATE pagerevisions SET verifiedtext='Mèo con.' WHERE id=:id"),
+                             {"id": revision})
+            await db.commit()
+        await attempt(PARENT_A, digest, 404)
 
     async def test_verified_text_respects_both_families_current_revision_and_retirement(self):
         ready = await self._create_ready_private_book_for_a()
@@ -185,7 +226,7 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
             self.assertEqual(catalog.status_code, 200, catalog.text)
             self.assertEqual(catalog.json()["book"]["visibility_scope"], "CATALOG")
             catalog_page, = catalog.json()["pages"]
-            self.assertEqual([word["text"] for word in catalog_page["words"]], ["Chú", "mèo"])
+            self.assertEqual([word["text"] for word in catalog_page["words"]], ["Chú", "mèo", "nhỏ", "đi", "học."])
             catalog_open = await owner.get(
                 f"/reading/books/{LEGACY_CATALOG_BOOK_ADMIN_CREATED}/quiet-start"
             )
@@ -212,6 +253,114 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
             self.assertEqual(retired.status_code, 404, retired.text)
             self.assertEqual((await owner.get(cover_url)).status_code, 404)
 
+    async def test_scanner_returns_only_an_owned_current_position_and_no_passage(self):
+        ready = await self._create_ready_private_book_for_a()
+        book = UUID(ready["book_id"])
+        url = f"/reading/scan-page-ocr/last-reviewed?child_id={CHILD_A}"
+        async with self.fixture.sessions() as db:
+            await db.execute(text(
+                "INSERT INTO readingsessions(childid, bookid, currentpageid) VALUES(:child, :book, :page)"
+            ), {"child": CHILD_A, "book": book, "page": UUID(ready["page_id"])})
+            await db.commit()
+        async with self.fixture.client(self.app, "token-parent-b") as stranger:
+            self.assertIsNone((await stranger.get(url)).json())
+        async with self.fixture.client(self.app, "token-parent-a") as owner:
+            # An old position without a revision must not open the edition
+            # currently stored under the same page ID. A real session pins it.
+            self.assertIsNone((await owner.get(url)).json())
+            opened = await owner.post("/reading/sessions", json={
+                "ChildId": str(CHILD_A), "BookId": str(book), "SelectedPageId": ready["page_id"],
+            })
+            self.assertEqual(opened.status_code, 200, opened.text)
+            async with self.fixture.client(self.app, "token-parent-b") as stranger:
+                self.assertIsNone((await stranger.get(url)).json())
+            result = await owner.get(url)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertIn("no-store", result.headers["cache-control"])
+            self.assertEqual(result.json(), {
+                "child_id": str(CHILD_A), "book_id": ready["book_id"],
+                "page_id": ready["page_id"], "page_revision_id": ready["revision_id"],
+                "page_number": 1, "visibility_scope": "PARENT_PRIVATE",
+            })
+            async with self.fixture.sessions() as db:
+                await db.execute(text("UPDATE books SET lifecyclestatus='RETIRED' WHERE id=:id"), {"id": book})
+                await db.commit()
+            self.assertIsNone((await owner.get(url)).json())
+
+    async def test_camera_rechecks_private_page_after_matching_before_returning_words(self):
+        from app.api.routes import reading
+
+        ready = await self._create_ready_private_book_for_a()
+        page_id = UUID(ready["page_id"])
+        url = f"/reading/books/{ready['book_id']}/match-page"
+        image = {"file": ("page.png", make_synthetic_png(), "image/png")}
+        scenario = "ready"
+
+        async def matching_candidates(rows):
+            # Simulate the Storage/OpenCV delay after the first transaction is released.
+            candidate = next((p for p, _ in rows if p.Id == page_id), None)
+            if candidate is None:
+                return []
+            if scenario == "wrong-image":
+                from dataclasses import replace
+                candidate = replace(candidate, SourceImageSha256="0" * 64)
+            if scenario == "retired":
+                async with self.fixture.sessions() as db:
+                    await db.execute(text("UPDATE books SET lifecyclestatus='RETIRED' WHERE id=:id"),
+                                     {"id": UUID(ready["book_id"])})
+                    await db.commit()
+            return [{"page_orm": candidate}]
+
+        def match(_frame, pages):
+            return {"matched": True, "confidence": 0.97, "page": pages[0]}
+
+        with (
+            patch.object(reading.vision_page_matcher, "check_framing", return_value={"framing_valid": True}),
+            patch.object(reading, "_build_match_candidates", side_effect=matching_candidates) as build,
+            patch.object(reading.vision_page_matcher, "match_page", side_effect=match),
+        ):
+            async with self.fixture.client(self.app, "token-parent-b") as stranger:
+                denied = await stranger.post(url, files=image)
+                self.assertEqual(denied.status_code, 404, denied.text)
+                build.assert_not_awaited()
+                for path in ("/reading/scan-page-ocr", "/reading/scan-page-ocr/jobs"):
+                    foreign = await stranger.post(path, data={"book_id": ready["book_id"]}, files=image)
+                    self.assertEqual(foreign.status_code, 404, foreign.text)
+                    self.assertNotIn("Truyện Riêng", foreign.text)
+            async with self.fixture.client(self.app, "token-parent-a") as owner:
+                for path in (url, "/reading/match-page"):
+                    found = await owner.post(path, files=image)
+                    self.assertEqual(found.status_code, 200, found.text)
+                    self.assertEqual(found.json()["review_status"], "VERIFIED_LIBRARY_PAGE")
+                    page = found.json()["matched_page"]
+                    self.assertEqual(page["text"], _clean_ocr(b"")[0])
+                    self.assertEqual(page["page_revision_id"], ready["revision_id"])
+                    self.assertEqual([w["text"] for w in page["words"]], _clean_ocr(b"")[0].split())
+                for scenario, code in (("wrong-image", 409), ("retired", 404)):
+                    stale = await owner.post(url, files=image)
+                    self.assertEqual(stale.status_code, code, stale.text)
+                    self.assertNotIn("Mèo", stale.text)
+                    self.assertNotIn(ready["revision_id"], stale.text)
+
+    async def test_private_copy_of_newly_flagged_raster_is_hidden_without_disclosing_the_flag(self):
+        ready = await self._create_ready_private_book_for_a()
+        book_id = ready["book_id"]
+        async with self.fixture.sessions() as db:
+            await db.execute(text("""
+                UPDATE adminaiworkflows SET imagesafetystatus='ADMIN_FLAGGED_UNSAFE',
+                    imagesafetyimagesha256=(
+                        SELECT processingmeta->>'source_image_sha256' FROM pagerevisions WHERE id=:private_revision
+                    )
+                WHERE pagerevisionid=:catalog_revision
+            """), {"private_revision": UUID(ready["revision_id"]), "catalog_revision": LEGACY_CATALOG_REV_ID})
+            await db.commit()
+        async with self.fixture.client(self.app, "token-parent-a") as owner:
+            result = await owner.get(f"/books/catalog/{book_id}")
+            self.assertEqual(result.status_code, 409, result.text)
+            self.assertNotIn("FLAGGED", result.text)
+            self.assertNotIn(str(LEGACY_CATALOG_REV_ID), result.text)
+            self.assertNotIn(ready["revision_id"], result.text)
+
     async def test_cover_keeps_only_first_text_and_refuses_gaps_or_held_pages(self):
         ready = await self._create_ready_private_book_for_a()
         cover_url = f"/reading/books/{ready['book_id']}/quiet-start"
@@ -230,6 +379,18 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
             await db.execute(text("""
                 UPDATE bookpages SET currentverifiedrevisionid=:rev WHERE id=:page
             """), ids)
+            await db.commit()
+        async with self.fixture.client(self.app, "token-parent-a") as owner:
+            legacy = await owner.get(cover_url)
+            self.assertEqual(legacy.status_code, 404)
+            self.assertNotIn(ready["revision_id"], legacy.text)
+            self.assertNotIn("Chữ riêng ở trang sau", legacy.text)
+        import json
+        async with self.fixture.sessions() as db:
+            meta = {"source_image_sha256": "2" * 64, "source_image_path": "second-private-page.png",
+                    "page_review": receipt_for("Chữ riêng ở trang sau.", "2" * 64, "Truyện Riêng Nhà An\nMẹ của An")}
+            await db.execute(text("UPDATE pagerevisions SET processingmeta=CAST(:meta AS jsonb) WHERE id=:rev"),
+                             {**ids, "meta": json.dumps(meta)})
             await db.commit()
         async with self.fixture.client(self.app, "token-parent-a") as owner:
             response = await owner.get(cover_url)
@@ -252,7 +413,7 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
                     await db.execute(text(sql), ids)
                     await db.commit()
                 blocked = await owner.get(cover_url)
-                self.assertEqual(blocked.status_code, 409, blocked.text)
+                self.assertEqual(blocked.status_code, 404 if "NULL" in sql else 409, blocked.text)
                 self.assertNotIn(ready["revision_id"], blocked.text)
                 self.assertNotIn(str(revision_id), blocked.text)
 
@@ -398,12 +559,19 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
             previews_a = await client_a.get(f"/books/catalog/{book_id}/preview")
             self.assertEqual(previews_a.status_code, 200)
             preview_url = previews_a.json()[0]["preview_url"]
-            self.assertIn(f"/books/my-books/{book_id}/pages/{page_id}/image", preview_url)
+            self.assertTrue(preview_url.endswith(
+                f"/books/catalog/{book_id}/pages/{page_id}/image?revision_id={rev_id}"
+            ))
             self.assertNotIn("token=", preview_url.lower())
 
             # A can fetch A's page image and staging submission image with Cache-Control: private, no-store
             page_img_a = await client_a.get(preview_url.replace("http://testserver", ""))
             self.assertEqual(page_img_a.status_code, 200)
+            self.assertEqual(page_img_a.headers["x-viread-page-revision"], rev_id)
+            self.assertEqual(
+                (await client_a.get(preview_url.replace("http://testserver", "").replace(rev_id, str(uuid4())))).status_code,
+                404,
+            )
             self.assertIn("no-store", page_img_a.headers.get("cache-control", "").lower())
             self.assertTrue(page_img_a.content.startswith((b"\x89PNG", b"\xff\xd8\xff")))
 
@@ -422,7 +590,7 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
             page_dto_res = await client_a.get(f"/reading/sessions/{session_id}/page")
             self.assertEqual(page_dto_res.status_code, 200, page_dto_res.text)
             self.assertEqual(page_dto_res.json()["text"], "Mèo con đi học buổi sáng.")
-            self.assertIn(f"/books/my-books/{book_id}/pages/{page_id}/image", page_dto_res.json()["image_url"])
+            self.assertEqual(page_dto_res.json()["image_url"], preview_url)
 
             # A can save private book to Child A's collection
             coll_a = await client_a.put(

@@ -24,6 +24,7 @@ from app.schemas.admin_ocr import (
 )
 from app.services.admin_ocr_service import AdminOcrService, geometry_quality
 from app.services.ocr_ai.child_safety import content_hash, normalize_safety_text
+from app.services.ocr_ai.page_review import admin_page_review, book_context
 from app.services.ocr_inference_job_service import normalize_word
 from app.services.tts_audio_cache_service import invalidate_tts_cache_best_effort
 
@@ -160,11 +161,7 @@ def _record_confirmation(workflow: AdminAiWorkflow, actor_id: UUID) -> None:
     workflow.SafetyStatus = "CONFIRMED"
     workflow.SafetyConfirmedAt = now
     workflow.SafetyConfirmedBy = actor_id
-    workflow.ImageSafetyStatus = "ADMIN_CONFIRMED_SAFE"
-    workflow.ImageSafetyReviewedAt = now
-    workflow.ImageSafetyReviewedBy = actor_id
-    workflow.ImageSafetyImageSha256 = workflow.SourceImageSha256
-    workflow.ImageSafetyReason = None
+    # A batch click is not evidence that the person saw each illustration.
     workflow.ReviewEvents = list(workflow.ReviewEvents or []) + [{
         "event": "BATCH_CONTENT_SAFETY_CONFIRMED",
         "actor_id": str(actor_id),
@@ -180,6 +177,107 @@ class AdminOcrBatchService:
         self.db = db
         self.ocr = AdminOcrService(db)
         self.catalog = AdminCatalogRepository(db)
+
+    async def verify_reviewed_page(
+        self, *, page_id: UUID, book_id: UUID, revision_id: UUID, workflow_id: UUID,
+    ) -> bool:
+        """Promote one exact, clean server snapshot. Never accept an actor or verdict from a client."""
+        try:
+            book = await self.ocr.repo.book(book_id, lock=True)
+            if book is None or book.IsDeleted or book.LifecycleStatus != "ACTIVE":
+                return False
+            page = await self.ocr.repo.page(page_id, lock=True)
+            if page is None or page.BookId != book_id or page.LifecycleStatus != "ACTIVE":
+                return False
+            revision = await self.ocr.repo.revision(page_id, revision_id, lock=True)
+            if revision is None or revision.VerificationStatus not in {"NEEDS_REVIEW", "VERIFIED"}:
+                return False
+            revisions = await self.ocr.repo.revisions(page_id)
+            if not revisions or revisions[0].Id != revision_id:
+                return False
+            if await OcrInferenceJobRepository(self.db).list_active_for_page(page_id, lock=True):
+                return False
+            rights = await BookContentQualityRepository(self.db).lock_verification_rights(book_id)
+            reviews = await AdminAiWorkflowRepository(self.db).lock_batch_workflows([revision_id])
+            if not reviews or reviews[0].Id != workflow_id or any(
+                review.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE" for review in reviews
+            ):
+                return False
+            workflow = reviews[0]
+            if workflow.HasUnsafeImageFlag is not False:
+                return False
+            actor_id = workflow.ActorId
+            if not actor_id or not admin_page_review(
+                workflow, revision, context=book_context(book.Title, book.Author),
+            ):
+                return False
+            await self.ocr.require_admin(actor_id)
+            expected = AdminBatchReviewPage(
+                page_id=page.Id, page_revision_id=revision.Id, workflow_id=workflow.Id,
+                expected_candidate_hash=workflow.CandidateHash,
+                expected_candidate_version=workflow.CandidateVersion,
+                expected_image_sha256=workflow.SourceImageSha256,
+                expected_workflow_updated_at=workflow.UpdatedAt,
+            )
+            rows = await self.ocr.repo.words(revision_id)
+            if revision.VerificationStatus == "VERIFIED":
+                # A legacy verification may acquire a new receipt, never new
+                # text, a different page image, or new human training provenance.
+                checked = normalize_safety_text(revision.VerifiedText or "")
+                if (
+                    page.CurrentVerifiedRevisionId != revision.Id or page.ImagePath != workflow.ImagePath
+                    # The historical OCR input may have had errors. Only the
+                    # fully reassessed final text and its word rows are served.
+                    or workflow.CandidateText != checked or revision.VerifiedText != checked
+                    or not rows or [row.Text for row in rows] != [
+                        word for word in checked.split() if normalize_word(word)
+                    ]
+                ):
+                    return False
+                await self.ocr._validate_rights_for_verification(book_id, page_id, locked_rights=rights)
+                now = datetime.now(timezone.utc)
+                workflow.SafetyConfirmedBy = None
+                workflow.SafetyConfirmedAt = now
+                workflow.SafetyStatus = "AUTO_CONFIRMED"
+                workflow.OcrApprovedBy = actor_id
+                workflow.OcrApprovedAt = now
+                workflow.FinalApprovedTextHash = workflow.CandidateHash
+                workflow.UpdatedAt = now
+                revision.ProcessingMeta = {
+                    **revision.ProcessingMeta,
+                    "page_review": workflow.SafetyMetadata["page_review"],
+                    "admin_ai_workflow": {
+                        **dict(revision.ProcessingMeta.get("admin_ai_workflow") or {}),
+                        "workflow_id": str(workflow.Id), "candidate_hash": workflow.CandidateHash,
+                        "safety_input_hash": workflow.CandidateHash, "safety_status": "AUTO_CONFIRMED",
+                        "image_safety_status": "AI_CONFIRMED_SAFE", "source_image_sha256": workflow.SourceImageSha256,
+                    },
+                }
+            else:
+                _validate_snapshot(page, revision, workflow, expected)
+                payload = _verification_payload(page, revision, workflow, rows)
+                await self.ocr._stage_verification(
+                    actor_id, page, revision, workflow, payload,
+                    existing_rows=rows, locked_rights=rights,
+                )
+            workflow.ReviewEvents = list(workflow.ReviewEvents or []) + [{
+                "event": "AI_PAGE_REVIEW_COMPLETED",
+                "candidate_hash": workflow.CandidateHash,
+                "image_sha256": workflow.SourceImageSha256,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }]
+            await self.db.commit()
+        except (HTTPException, ValidationError):
+            await self.db.rollback()
+            return False
+        except Exception:
+            await self.db.rollback()
+            raise
+        finally:
+            if self.db.in_transaction():
+                await self.db.rollback()
+        await invalidate_tts_cache_best_effort(self.db, page_id=page_id, commit=True)
+        return True
 
     async def verify(
         self, actor_id: UUID, book_id: UUID, payload: AdminBatchVerifyRequest
@@ -230,6 +328,16 @@ class AdminOcrBatchService:
                     if workflow is None:
                         raise _conflict("Không tìm thấy kết quả rà soát AI.", page)
                     _validate_snapshot(page, revision, workflow, expected[page.Id])
+                    if workflow.HasUnsafeImageFlag is not False:
+                        raise _conflict(
+                            "Ảnh này đã bị đánh dấu không an toàn ở lần kiểm tra khác.",
+                            page, code="IMAGE_SAFETY_FLAGGED_UNSAFE",
+                        )
+                    if not admin_page_review(
+                        workflow, revision, context=book_context(book.Title, book.Author),
+                    ):
+                        raise _conflict("Chưa đủ kiểm tra chính tả, nội dung và ảnh.", page,
+                                        code="PAGE_REVIEW_REQUIRED")
                     rows = words.get(revision.Id, [])
                     verification = _verification_payload(page, revision, workflow, rows)
                     _record_confirmation(workflow, actor_id)
