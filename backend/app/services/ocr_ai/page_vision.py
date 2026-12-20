@@ -11,7 +11,7 @@ import httpx
 from app.services.admin_ocr_local import _validate_loopback_url
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.printed_text import artwork_has_print, read_print
-from app.services.ocr_ai.review_response import finished_review, review_object
+from app.services.ocr_ai.review_response import finished_review, gemini_review_settings, review_object
 
 _SYSTEM = (
     "You independently review complete book pages for Vietnamese primary school children "
@@ -72,20 +72,24 @@ class ReviewUnavailable(Exception):
     """Only generic non-content failure codes leave the model boundary."""
 
 
+class AmbiguousReview(ReviewUnavailable):
+    """A reply was received but cannot serve as an unambiguous decision."""
+
+
 def _validated(raw: object, schema: dict[str, Any]) -> dict[str, str]:
     if not isinstance(raw, str) or not raw or len(raw) > 48_000:
-        raise ReviewUnavailable("INVALID_ANSWER")
+        raise AmbiguousReview("INVALID_ANSWER")
     try:
         data = review_object(raw)
     except (ValueError, RecursionError) as exc:
-        raise ReviewUnavailable("INVALID_JSON") from exc
+        raise AmbiguousReview("INVALID_JSON") from exc
     if not isinstance(data, dict) or data.keys() != schema.keys():
-        raise ReviewUnavailable("INVALID_FIELDS")
+        raise AmbiguousReview("INVALID_FIELDS")
     for key, definition in schema.items():
         if not isinstance(data[key], str) or (
             "enum" in definition and data[key] not in definition["enum"]
         ):
-            raise ReviewUnavailable("INVALID_VALUE")
+            raise AmbiguousReview("INVALID_VALUE")
     return data
 
 
@@ -185,6 +189,7 @@ class PageVision:
             body = {
                 "systemInstruction": {"parts": [{"text": _SYSTEM}]},
                 "contents": [{"role": "user", "parts": parts}],
+                "safetySettings": gemini_review_settings(),
                 "generationConfig": {
                     "temperature": 0, "responseMimeType": "application/json",
                     "responseJsonSchema": schema,
@@ -207,9 +212,12 @@ class PageVision:
                 timeout=timeout, transport=self.transport, trust_env=False, follow_redirects=False
             ) as client:
                 response = await client.post(url, headers=headers, json=body)
-            if response.status_code != 200 or len(response.content) > 512_000:
-                raise ReviewUnavailable("NO_COMPLETE_RESPONSE")
-            raw = finished_review(response.content, family=self.family)
-        except (TimeoutError, httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+        except (TimeoutError, httpx.HTTPError) as exc:
             raise ReviewUnavailable("PROVIDER_ERROR") from exc
+        if response.status_code != 200:
+            raise ReviewUnavailable("NO_COMPLETE_RESPONSE")
+        try:
+            raw = finished_review(response.content, family=self.family)
+        except (KeyError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+            raise AmbiguousReview("INVALID_RESPONSE") from exc
         return _validated(raw, fields)

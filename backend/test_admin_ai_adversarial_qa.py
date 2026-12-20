@@ -592,6 +592,22 @@ class ConcurrencyRaceAndRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row.Status, "FAILED")
             self.assertEqual(row.SafetyStatus, "FAILED")
 
+            # A worker restart must not turn a provider's warning or an
+            # ambiguous verdict into another chance at a clean answer.
+            for reason in ("PROVIDER_SAFETY_HOLD", "INVALID_EVIDENCE", "INVALID_JSON",
+                           "INVALID_OUTPUT_SCHEMA", "MISSING_REQUIRED_FIELDS", "INCOMPLETE_TEXT_CHECK"):
+                with self.subTest(reason=reason):
+                    row.WorkerId = "worker-1"
+                    row.LeaseExpiresAt = datetime.now(timezone.utc) + timedelta(minutes=10)
+                    row.Attempts = 1
+                    row.Status = "CHILD_SAFETY_SCANNING"
+                    row.SafetyStatus = "PENDING"
+                    await worker._fail(wf_id, "worker-1", "CHILD_SAFETY_SCANNING", reason)
+                    self.assertEqual(row.Status, "FAILED")
+                    self.assertEqual(row.SafetyStatus, "FAILED")
+                    self.assertEqual(row.ErrorCode, reason)
+                    self.assertIsNone(row.RetryAfter)
+
 
 class PerformanceAndResourceBoundTests(unittest.TestCase):
     """Group P: Bounded CPU latency and memory on long Vietnamese pages and 250-page books."""

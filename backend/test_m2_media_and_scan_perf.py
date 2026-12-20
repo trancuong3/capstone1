@@ -626,7 +626,7 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
         self.assertTrue(callable(CatalogRepository.current_page_revision_verified))
 
         import json
-        from tests.page_review_fixtures import receipt_for, register_review_sqlite_functions
+        from tests.page_review_fixtures import admin_report, receipt_for, register_review_sqlite_functions
 
         engine = create_engine("sqlite:///:memory:")
         with engine.begin() as conn:
@@ -807,7 +807,7 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                 session.execute(text("""
                     UPDATE adminaiworkflows SET imagesafetystatus = 'UNASSESSED_NO_VISION_MODEL', candidatetext='Xin chào',
                         sourceimagesha256 = :sha, imagepath='books/p1.png', safetymetadata = :meta WHERE id=:id
-                """), {"id": wf_id, "sha": "b" * 64, "meta": json.dumps({"page_review": receipt})})
+                """), {"id": wf_id, "sha": "b" * 64, "meta": json.dumps(admin_report(receipt))})
 
             for aid, act, rid, ts in [
                 (str(uuid4()), "book.children.rejected", b_rej, "2026-11-20T10:00:00+00:00"),
@@ -828,5 +828,15 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                 for row_id in session.scalars(select(Book.Id).where(CatalogRepository.eligible_book())).all()
             }
             self.assertEqual(eligible_ids, {b_ok, b_rec})
+
+            # The same book becomes unavailable as soon as the live report
+            # loses a required field, even with the original receipt intact.
+            session.execute(text("""
+                UPDATE adminaiworkflows
+                SET safetymetadata = json_remove(safetymetadata, '$.image_safety_status')
+                WHERE bookid = :book
+            """), {"book": b_ok})
+            remaining = session.scalars(select(Book.Id).where(CatalogRepository.eligible_book())).all()
+            self.assertEqual({str(book_id) for book_id in remaining}, {b_rec})
 
         engine.dispose()

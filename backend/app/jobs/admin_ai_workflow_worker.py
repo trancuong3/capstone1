@@ -26,6 +26,7 @@ from app.services.admin_ocr_service import AdminOcrService, PreparedLocalOcrCorr
 from app.services.ai_capability_router import get_shared_ai_circuit_breaker
 from app.services.book_content_quality_service import BookContentQualityService
 from app.services.ocr_ai.child_safety import (
+    NON_RETRYABLE_SAFETY_ERRORS,
     ChildSafetyError,
     build_child_safety_orchestrator,
     content_hash,
@@ -368,6 +369,11 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
     finally:
         progress_queue.put_nowait((-1, -1))
         await asyncio.gather(heartbeat, return_exceptions=True)
+    # If both tasks failed, a safety hold outranks a retryable proofreading
+    # outage. Otherwise the queue would silently ask for the verdict again.
+    terminal_safety = (
+        isinstance(safety_error, ChildSafetyError) and safety_error.code in NON_RETRYABLE_SAFETY_ERRORS
+    )
     corrected_hash = content_hash(corrected) if corrected is not None else None
     run_metadata: dict[str, object] | None = None
     if corrected is not None:
@@ -438,8 +444,8 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
                 "status": "FAILED",
                 "error_code": getattr(proofread_error, "code", None) or type(proofread_error).__name__.upper(),
             }
-            row.Stage = "PROOFREADING"
-            row.Status = "PROOFREADING"
+            row.Stage = "CHILD_SAFETY_SCANNING" if terminal_safety else "PROOFREADING"
+            row.Status = row.Stage
             await session.commit()
         elif safety_error is not None:
             row.Stage = "CHILD_SAFETY_SCANNING"
@@ -503,7 +509,7 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
     if decision and decision.approved and not uncertain_indices and not proofread_error:
         await _promote_reviewed(snapshot)
 
-    if proofread_error is not None:
+    if proofread_error is not None and not terminal_safety:
         error_code = getattr(proofread_error, "code", None) or type(proofread_error).__name__.upper()
         await _fail(
             workflow_id,
@@ -520,6 +526,7 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
             "CHILD_SAFETY_SCANNING",
             str(error_code),
             list(getattr(safety_error, "provider_events", []) or []),
+            reviewed_hash=input_hash,
         )
 
 
@@ -602,6 +609,7 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
 async def _fail(
     workflow_id: UUID, worker_id: str, stage: str, error_code: str,
     provider_events: list[dict[str, object]] | None = None,
+    *, reviewed_hash: str | None = None,
 ) -> None:
     effective_max_attempts = _effective_max_attempts(error_code)
     retry_delay_seconds: float | None = None
@@ -622,7 +630,8 @@ async def _fail(
             "created_at": now.isoformat(),
         }]
         row.ErrorCode = error_code[:80]
-        if attempts < effective_max_attempts:
+        review_held = stage == "CHILD_SAFETY_SCANNING" and error_code in NON_RETRYABLE_SAFETY_ERRORS
+        if not review_held and attempts < effective_max_attempts:
             retry_delay_seconds = _compute_retry_delay_seconds(attempts)
             row.Status = "QUEUED"
             row.RetryAfter = now + timedelta(seconds=retry_delay_seconds)
@@ -631,6 +640,14 @@ async def _fail(
             row.RetryAfter = None
             if stage == "CHILD_SAFETY_SCANNING":
                 row.SafetyStatus = "FAILED"
+                if error_code == "PROVIDER_SAFETY_HOLD" and reviewed_hash:
+                    # Preserve the veto for precisely the input that was checked,
+                    # even when another task produced a different candidate.
+                    row.SafetyInputHash = reviewed_hash
+                    row.SafetyMetadata = {
+                        "content_hash": reviewed_hash, "page_review_status": "REVIEW_REQUIRED",
+                        "page_review_reason": "CHECK_CONTENT",
+                    }
         row.Stage = stage
         row.WorkerId = None
         row.LeaseExpiresAt = None
@@ -645,13 +662,14 @@ async def _fail(
         workflow_id=str(workflow_id),
         stage=stage,
         attempt=attempts,
-        terminal=attempts >= effective_max_attempts,
+        terminal=retry_delay_seconds is None,
         error_code=error_code,
     )
 
 
 async def _process(workflow_id: UUID, worker_id: str) -> None:
     stage = "UNKNOWN"
+    reviewed_hash = None
     try:
         snapshot = await _load(workflow_id)
         if snapshot is None or snapshot.get("worker_id") != worker_id:
@@ -660,6 +678,7 @@ async def _process(workflow_id: UUID, worker_id: str) -> None:
         if stage == "PROOFREADING":
             await _run_proofreading(snapshot, worker_id)
         elif stage == "CHILD_SAFETY_SCANNING":
+            reviewed_hash = content_hash(str(snapshot.get("candidate_text") or ""))
             await _run_safety(snapshot, worker_id)
         else:
             await _fail(workflow_id, worker_id, stage, "INVALID_WORKFLOW_STAGE")
@@ -682,7 +701,7 @@ async def _process(workflow_id: UUID, worker_id: str) -> None:
     except OcrOrchestrationError as exc:
         await _fail(workflow_id, worker_id, stage, exc.code)
     except ChildSafetyError as exc:
-        await _fail(workflow_id, worker_id, stage, exc.code, exc.provider_events)
+        await _fail(workflow_id, worker_id, stage, exc.code, exc.provider_events, reviewed_hash=reviewed_hash)
     except HTTPException as exc:
         await _fail(
             workflow_id, worker_id, stage,

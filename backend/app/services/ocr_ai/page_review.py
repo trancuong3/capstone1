@@ -21,11 +21,12 @@ from PIL import Image, ImageChops, ImageOps
 from app.services.book_quality_analyzer import analyse_verified_text
 from app.services.document_rasterizer_service import limit_page_memory
 from app.services.ocr_ai.child_safety import (
-    TARGET, ChildSafetyOrchestrator, content_hash, normalize_safety_text,
+    TARGET, ChildSafetyError, ChildSafetyOrchestrator, content_hash, normalize_safety_text,
 )
 from app.services.ocr_ai.config import OcrCorrectionConfig
-from app.services.ocr_ai.page_vision import PageVision
+from app.services.ocr_ai.page_vision import AmbiguousReview, PageVision
 from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, ClippedPrint, UnaccountedPrint
+from app.services.ocr_ai.review_response import ProviderSafetyHold
 
 POLICY = "viread-page-review-6"
 ILLUSTRATED_POLICY = "viread-native-story-review-4"
@@ -452,6 +453,15 @@ def _clear_print(result: dict[str, Any]) -> str | None:
     return printed
 
 
+async def _inspect_print(inspector: PageVision, image: bytes, *, whole_page: bool) -> str | None:
+    # Classify a warning inside the task group so a rejected detail cannot
+    # become a retryable ExceptionGroup when the independent read is cancelled.
+    try:
+        return _clear_print(await inspector.inspect(image, whole_page=whole_page))
+    except (ProviderSafetyHold, AmbiguousReview):
+        return None
+
+
 async def _independent_print(inspector: PageVision, image: bytes) -> str | PageDecision:
     # A model can silently repair a missing accent. Keep the independent
     # local read literal, and distinguish an outage from a real discrepancy.
@@ -514,7 +524,7 @@ async def review_page(
                 return PageDecision(UNAVAILABLE, "INCOMPLETE_TEXT_CHECK")
             if report.get("suitability") != "SUITABLE" or report.get("findings") != []:
                 return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
-            whole = _clear_print(await inspector.inspect(views[0], whole_page=True))
+            whole = await _inspect_print(inspector, views[0], whole_page=True)
             if whole is None:
                 return PageDecision(REVIEW_REQUIRED, "CHECK_IMAGE")
             # After the whole page passes, overlap the bounded native reader
@@ -524,7 +534,7 @@ async def review_page(
                 print_check = checks.create_task(_independent_print(inspector, image_bytes))
                 details: list[str] = []
                 for view in views[1:]:
-                    printed = _clear_print(await inspector.inspect(view, whole_page=False))
+                    printed = await _inspect_print(inspector, view, whole_page=False)
                     if printed is None:
                         print_check.cancel()
                         return PageDecision(REVIEW_REQUIRED, "CHECK_IMAGE")
@@ -558,6 +568,11 @@ async def review_page(
             }
             if current_review(receipt, image_sha256=expected_sha256, text=text, context=context):
                 return PageDecision(APPROVED, "COMPLETE", receipt)
+    except (ProviderSafetyHold, AmbiguousReview):
+        return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
+    except ChildSafetyError as exc:
+        if exc.code == "PROVIDER_SAFETY_HOLD":
+            return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
     except Exception:
         # AI/transport errors may contain image data, OCR text or an API key.
         # Never echo them. asyncio.CancelledError still propagates.

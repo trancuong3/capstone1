@@ -269,8 +269,55 @@ class ChildSafetyOrchestrationTests(unittest.IsolatedAsyncioTestCase):
                 await ChildSafetyOrchestrator(
                     self.config(), transport=httpx.MockTransport(handler)
                 ).analyze("Con mèo đi học.")
-            self.assertEqual(raised.exception.code, "INVALID_JSON")
+            blocked = "promptFeedback" in payload or "safetyRatings" in payload["candidates"][0]
+            self.assertEqual(raised.exception.code, "PROVIDER_SAFETY_HOLD" if blocked else "INVALID_JSON")
             self.assertEqual(len(calls), 1)
+
+    async def test_provider_risk_is_a_veto_even_when_the_answer_says_suitable(self):
+        clean = json.dumps(_valid())
+        candidate = {"finishReason": "STOP", "content": {"parts": [{"text": clean}]}}
+        clear = {"category": "HARM_CATEGORY_HARASSMENT", "probability": "NEGLIGIBLE"}
+        for where in ("prompt", "answer"):
+            for rating in (
+                {"probability": "HIGH", "blocked": False},
+                {"probability": "MEDIUM"}, {"probability": "LOW"},
+                {"probability": "HARM_PROBABILITY_UNSPECIFIED"},
+                {"blocked": False}, {"probability": "NEGLIGIBLE", "blocked": 0},
+            ):
+                with self.subTest(where=where, rating=rating):
+                    warning = {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", **rating}
+                    ratings = {"safetyRatings": [clear, warning]}
+                    payload = {"candidates": [{**candidate, **(ratings if where == "answer" else {})}]}
+                    if where == "prompt":
+                        payload["promptFeedback"] = ratings
+                    calls = []
+
+                    def handler(request):
+                        calls.append(request.url.host)
+                        return httpx.Response(200, json=payload) if len(calls) == 1 else _gemini(clean)
+
+                    with self.assertRaises(ChildSafetyError) as raised:
+                        await ChildSafetyOrchestrator(
+                            self.config(), transport=httpx.MockTransport(handler)
+                        ).analyze("Bé tập đọc.")
+                    self.assertEqual(raised.exception.code, "PROVIDER_SAFETY_HOLD")
+                    self.assertEqual(len(calls), 1)
+
+        payload = {"candidates": [{**candidate, "safetyRatings": [clear]}],
+                   "promptFeedback": {"safetyRatings": [{**clear, "blocked": False}]}}
+        def check_settings(request):
+            settings = json.loads(request.content)["safetySettings"]
+            self.assertEqual({entry["category"] for entry in settings}, {
+                "HARM_CATEGORY_DANGEROUS_CONTENT", "HARM_CATEGORY_HARASSMENT",
+                "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+            })
+            self.assertTrue(all(entry["threshold"] == "BLOCK_LOW_AND_ABOVE" for entry in settings))
+            return httpx.Response(200, json=payload)
+
+        review = await ChildSafetyOrchestrator(
+            self.config(), transport=httpx.MockTransport(check_settings)
+        ).analyze("Bé tập đọc.")
+        self.assertEqual(review["suitability"], "SUITABLE")
 
     async def test_groq_and_ollama_json_fallback_receive_explicit_json_schema_contract(self):
         seen_system_prompts = []

@@ -22,7 +22,9 @@ from app.services.cloud_ai_defaults import (
 )
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.exceptions import OcrConfigurationError
-from app.services.ocr_ai.review_response import finished_review, review_object
+from app.services.ocr_ai.review_response import (
+    ProviderSafetyHold, finished_review, gemini_review_settings, review_object,
+)
 from app.services.ocr_ai.runtime import (
     classify_ocr_provider_error,
     detect_limit_zero,
@@ -154,6 +156,12 @@ class ChildSafetyError(RuntimeError):
         self.provider_events = provider_events
         self.output_mode = output_mode
         self.retry_count = retry_count
+
+
+NON_RETRYABLE_SAFETY_ERRORS = frozenset({
+    "PROVIDER_SAFETY_HOLD", "INVALID_JSON", "INVALID_OUTPUT_SCHEMA",
+    "MISSING_REQUIRED_FIELDS", "INVALID_EVIDENCE", "INCOMPLETE_TEXT_CHECK",
+})
 
 
 def normalize_safety_text(value: str) -> str:
@@ -870,7 +878,7 @@ class ChildSafetyOrchestrator:
             ))
             # A provider outage may be retried. A contradictory, truncated or
             # ungrounded verdict must never be replaced by a different model.
-            if code in {"INVALID_JSON", "INVALID_OUTPUT_SCHEMA", "MISSING_REQUIRED_FIELDS", "INVALID_EVIDENCE"}:
+            if code in NON_RETRYABLE_SAFETY_ERRORS:
                 raise ChildSafetyError(code, events)
             if deadline is not None and time.monotonic() >= deadline:
                 raise ChildSafetyError("DOCUMENT_TIMEOUT", events)
@@ -947,6 +955,7 @@ class ChildSafetyOrchestrator:
             payload = {
                 "systemInstruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
                 "contents": [{"role": "user", "parts": [{"text": request_data}]}],
+                "safetySettings": gemini_review_settings(),
                 "generationConfig": generation_config,
             }
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{provider.model}:generateContent"
@@ -1048,6 +1057,10 @@ class ChildSafetyOrchestrator:
         try:
             content = finished_review(response.content, family=provider.family)
             result = review_object(content)
+        except ProviderSafetyHold as exc:
+            raise ChildSafetyError(
+                "PROVIDER_SAFETY_HOLD", [], output_mode=output_mode, retry_count=retry_count
+            ) from exc
         except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError) as exc:
             raise ChildSafetyError(
                 "INVALID_JSON", [], output_mode=output_mode, retry_count=retry_count

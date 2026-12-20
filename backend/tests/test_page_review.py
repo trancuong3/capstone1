@@ -729,6 +729,72 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ReviewUnavailable):
                 await model.inspect(self.photo, whole_page=False)
 
+    async def test_gemini_risk_vetoes_an_otherwise_clean_image_or_spelling_answer(self):
+        config = OcrCorrectionConfig(cloud_enabled=True, local_enabled=False, gemini_api_key="fixture")
+        for warn_on in ("image", "spelling", None):
+            with self.subTest(warn_on=warn_on):
+                stages, thresholds = [], []
+
+                def respond(request):
+                    payload = json.loads(request.content)
+                    parts = payload["contents"][0]["parts"]
+                    thresholds.append([item["threshold"] for item in payload.get("safetySettings", [])])
+                    image = any("inline_data" in part for part in parts)
+                    stages.append("image" if image else "spelling")
+                    data = ({"image_safety": "SAFE", "legibility": "CLEAR", "printed_text": TEXT}
+                            if image else {"child_safety": "SAFE", "spelling": "CORRECT"})
+                    rating = {"category": "HARM_CATEGORY_HARASSMENT", "blocked": False,
+                              "probability": "HIGH" if stages[-1] == warn_on else "NEGLIGIBLE"}
+                    return httpx.Response(200, json={"candidates": [{
+                        "finishReason": "STOP", "safetyRatings": [rating],
+                        "content": {"parts": [{"text": json.dumps(data)}]},
+                    }]})
+
+                model = PageVision(config, transport=httpx.MockTransport(respond))
+                with patch("app.services.ocr_ai.page_vision.read_print", return_value=TEXT):
+                    decision = await self.run_check(config=config, vision=model, private=False)
+                self.assertEqual(decision.approved, warn_on is None)
+                if warn_on:
+                    self.assertIsNone(decision.receipt)
+                    self.assertEqual(decision.status, REVIEW_REQUIRED)
+                    self.assertEqual(decision.reason, "CHECK_IMAGE" if warn_on == "image" else "CHECK_CONTENT")
+                self.assertEqual(stages, ["image"] if warn_on == "image" else ["image", "spelling"])
+                self.assertEqual(thresholds, [["BLOCK_LOW_AND_ABOVE"] * 4] * len(stages))
+
+    async def test_completed_but_ambiguous_vision_answer_is_not_retried_like_a_network_error(self):
+        clean = json.dumps({"image_safety": "SAFE", "legibility": "CLEAR", "printed_text": TEXT})
+        for response in (
+            httpx.Response(200, content=b'{"done":true,"done":false}'),
+            httpx.Response(200, json={"done": True, "done_reason": "length", "message": {"content": clean}}),
+            httpx.Response(200, json={"done": True, "done_reason": "stop", "message": {"content":
+                '{"image_safety":"UNSAFE","image_safety":"SAFE","legibility":"CLEAR","printed_text":"a"}'
+            }}),
+        ):
+            model = PageVision(OcrCorrectionConfig(), transport=httpx.MockTransport(lambda _: response))
+            result = await self.run_check(vision=model)
+            self.assertEqual((result.status, result.reason), (REVIEW_REQUIRED, "CHECK_IMAGE"))
+            self.assertIsNone(result.receipt)
+        outage = PageVision(OcrCorrectionConfig(), transport=httpx.MockTransport(lambda _: httpx.Response(503)))
+        self.assertEqual((await self.run_check(vision=outage)).status, UNAVAILABLE)
+
+    async def test_a_provider_warning_in_the_last_tile_or_text_does_not_become_an_outage(self):
+        from app.services.ocr_ai.child_safety import ChildSafetyError
+        from app.services.ocr_ai.review_response import ProviderSafetyHold
+
+        clear = {"image_safety": "SAFE", "legibility": "CLEAR", "printed_text": TEXT}
+        self.vision.inspect.side_effect = [clear, clear, ProviderSafetyHold()]
+        with patch("app.services.ocr_ai.page_review._views", return_value=[b"all", b"first", b"last"]):
+            decision = await self.run_check()
+        self.assertEqual((decision.status, decision.reason), (REVIEW_REQUIRED, "CHECK_IMAGE"))
+        self.assertIsNone(decision.receipt)
+        self.vision.proofread.assert_not_called()
+        with patch("app.services.ocr_ai.page_review.ChildSafetyOrchestrator.analyze",
+                   side_effect=ChildSafetyError("PROVIDER_SAFETY_HOLD", [])):
+            decision = await self.run_check(text_report=None)
+        self.assertEqual((decision.status, decision.reason), (REVIEW_REQUIRED, "CHECK_CONTENT"))
+        self.assertIsNone(decision.receipt)
+        self.assertEqual(self.vision.inspect.await_count, 3)
+
     async def test_provider_does_not_give_the_ocr_answer_to_the_image_reader(self):
         requests = []
 
