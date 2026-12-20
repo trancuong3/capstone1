@@ -581,9 +581,9 @@
     "unavailable": "Máy chưa dùng được nhắc tư thế. Camera đã tắt.",
     "hidden": "Camera đã tắt khi rời bài.",
     "parent": "Ba mẹ cùng xem góc đọc nhé",
-    "parentNear": "Trong một lượt đọc, camera thấy bé tiến gần màn hình nhiều lần so với lúc bắt đầu.",
-    "parentNarrow": "Trong một lượt đọc, camera thấy hai mắt bé hẹp hơn lúc bắt đầu nhiều lần.",
-    "parentHelp": "Góc máy hoặc ánh sáng có thể làm kết quả sai. Hãy hỏi bé có nhìn rõ không, thử phóng chữ và nghỉ mắt. Nếu bé thường nheo mắt hoặc nhìn mờ, ba mẹ nên cho bé khám mắt."
+    "parentNear": "Camera thấy bé nhiều lần tiến gần màn hình hơn lúc đầu.",
+    "parentNarrow": "Camera nhiều lần thấy hai mắt bé hẹp hơn lúc đầu.",
+    "parentHelp": "Góc máy và ánh sáng có thể làm sai kết quả. Ba mẹ hỏi xem bé có nhìn rõ không, thử phóng to chữ hoặc cho bé nghỉ mắt nhé. Nếu bé hay nheo mắt hoặc nhìn mờ, ba mẹ nên cho bé khám mắt."
   },
   "paper": {
     "name": "Thước đọc sách giấy",

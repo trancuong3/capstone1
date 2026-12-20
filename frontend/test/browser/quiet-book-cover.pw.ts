@@ -655,6 +655,22 @@ test("reading aids keep the same phrase, require consent and release camera on A
       name: "Ba mẹ cùng xem góc đọc nhé",
     });
     await expect(note).toContainText("tiến gần màn hình", { timeout: 25_000 });
+    if (testInfo.project.name === "mobile") {
+      // On the narrow dashboard the note must use the row below the icon
+      // and close button, not squeeze the advice between those controls.
+      const layout = await note.evaluate((element) => {
+        const body = element.querySelector("p")!.getBoundingClientRect();
+        const button = element.querySelector("button")!.getBoundingClientRect();
+        return {
+          width: body.width / element.getBoundingClientRect().width,
+          belowClose: body.top >= button.bottom,
+          overflow: element.scrollWidth - element.clientWidth,
+        };
+      });
+      expect(layout.width).toBeGreaterThan(0.85);
+      expect(layout.belowClose).toBe(true);
+      expect(layout.overflow).toBeLessThanOrEqual(1);
+    }
     await page.screenshot({ path: testInfo.outputPath("dashboard-note.png") });
     await note.getByRole("button").click();
     await expect(note).toHaveCount(0);
