@@ -46,7 +46,7 @@ Ghi theo thứ tự. Cột giữa là lời kể tóm ý, kể cả khi người
 1. **Lần gần nhất thầy cô trực tiếp theo dõi một em đọc tiếng Việt diễn ra thế nào?** Khi ấy cả nhóm đang làm gì? Trước mặt em có gì?
 2. **Thầy cô nhớ rõ nhất khoảnh khắc nào?** Ngay trước đó có việc gì? Em làm gì tiếp? Nếu không có chỗ vướng, cứ kể lúc buổi đọc trôi chảy.
 3. Nếu có ngừng hoặc đổi thao tác, hỏi **“Lúc ấy thầy cô trông thấy gì?”** Sau đó có ai làm gì không? Nếu có màn hình, hỏi phần nào thay đổi đầu tiên. Nếu có bạn bên cạnh, hỏi việc nào xảy ra trước khi đổi lượt.
-4. **Sau đó em chọn làm gì?** Thầy cô căn cứ vào đâu để biết em hiểu đến đâu? Nếu đã hỏi, câu ấy đề cập điều gì? Em đáp bằng cách nào?
+4. **Sau đó em chọn làm gì?** **Điều gì giúp thầy cô biết em hiểu bài đến đâu?** Nếu chưa rõ, ghi nhận rồi chuyển câu. Nếu đã hỏi, câu ấy đề cập điều gì? Em đáp bằng cách nào?
 5. Lần nào diễn ra khác hẳn? Lúc đó cách tổ chức có gì khác? Lần vừa kể, thầy cô đã làm gì trước giờ học? Việc nào phải mang về nhà? Việc chia lượt mất bao nhiêu phút của người lớn, nếu còn nhớ?
 6. Lần gần nhất đổi cách dạy, ai đề xuất? Ai cho phép thử? Khoản nào thực sự đã chi? Ai được quyền duyệt khoản đó? Không hỏi mức lương cá nhân.
 

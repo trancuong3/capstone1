@@ -104,7 +104,7 @@ Mỗi mã dưới đây dùng **một dòng chi tiết riêng** ở bảng tiế
 3. **Tách một lần và định kỳ.** Phần thiết bị mỗi tháng bằng `(giá đầu kỳ − giá trị còn lại có căn cứ) × tỷ phần sử dụng / L` nếu L dương và phân bổ đều là phù hợp. Tập huấn hoặc thiết lập dùng nhiều tháng phân bổ theo số tháng hưởng lợi có căn cứ. Kiểm lại khi người thay đổi, phải tập huấn lại hoặc tài sản hỏng sớm. Không cộng cả giá mua và hao mòn trong cùng thước đo. Tách công nghiên cứu một lần khỏi vận hành bắt buộc.
 4. **Khoanh hỗ trợ.** Chốt trước việc nào là hỗ trợ chung F và việc trực tiếp chưa nằm trong F của từng lớp `d_i`. Chẳng hạn phần trực chung phân bổ một lần, thời gian xử lý riêng đã nằm trong ca trực đó không tính lại. Tách chi phục vụ lớp đăng ký chưa hoạt động thành khoản còn phải gánh nếu có. Cho từng sổ và cùng phạm vi, `S = F + tổng d_i của A lớp`. Khi phần trực tiếp đồng đều d, `S = F + A × d`.
 5. **Tính theo lớp.** Nếu A dương, hỗ trợ của lớp i mỗi tháng bằng `F/A + d_i`. Bình quân bằng `S/A`. Không chia cho số đăng ký. Nếu A bằng 0, vẫn báo khoản chung và khoản thực chi còn phải gánh, bỏ trống bình quân. Nếu P dương và chính các lớp trả tiền phải bù toàn bộ hỗ trợ, phần bù bình quân là `S/P`, chưa gồm chi phí khác. Nếu P bằng 0 không chia. Phần bù này không phải giá bán hay doanh thu.
-6. **So cả vòng sử dụng.** Cùng kỳ, cộng phần hỗ trợ, sử dụng tài sản, nội dung, điện, mạng, in, vận hành và công còn lại, mỗi khoản một lần. Tổng chi phí sở hữu theo nguồn lực là tổng các tháng trong kỳ, công bố riêng dòng tiền thực tế và công. Khi hợp nhất các bên, loại khoản chuyển tiền nội bộ đã tính ở đầu cung cấp. Chênh lệch là phương án mới trừ cách hiện tại. Chi phí thêm lớp là `tổng chi khi có thêm lớp − tổng chi hiện tại`, gồm cả bước nhảy khi cần thêm một người hoặc thiết bị.
+6. **So cả vòng sử dụng.** Cùng kỳ, cộng phần hỗ trợ, sử dụng tài sản, nội dung, điện, mạng, in, vận hành và công còn lại, mỗi khoản một lần. Tổng chi phí sở hữu theo nguồn lực là tổng các tháng trong kỳ, công bố riêng dòng tiền thực tế và công. Khi hợp nhất các bên, loại khoản chuyển tiền nội bộ đã tính ở đầu cung cấp. Chênh lệch là phương án mới trừ cách hiện tại. Chi phí thêm lớp là `tổng chi khi có thêm lớp − tổng chi hiện tại`, gồm cả bước nhảy khi cần thêm một người hoặc thiết bị. Khi A dương và tăng đúng một lớp hoạt động, so chi phí tăng thêm với chi phí bình quân hiện tại của cùng khoản. Nếu cao hơn thì bình quân tăng, bằng thì giữ nguyên, thấp hơn thì giảm.
 
 ### Điều gì có thể đảo quyết định?
 
@@ -153,7 +153,7 @@ Mỗi mã dưới đây dùng **một dòng chi tiết riêng** ở bảng tiế
 ### Q4 · Có đủ người và giờ để duy trì không?
 
 - **Chọn** luân phiên, giảm số lượt mỗi ca, thêm người hoặc chuyển sang giấy. **Tạm chọn** chỉ xếp số chỗ thực sự đủ người, giữ riêng người trông nhóm chờ.
-- **Căn cứ** · H03, H04, H08, lịch k, L, W của 02 và T1–T7 của 04. **Rủi ro** · Tiết kiệm máy nhưng chuyển công sang buổi tối hoặc gia đình. **Đảo khi** trùng vai, thiếu phút, mất lượt trợ giúp hoặc công tăng quá mức tiết kiệm. Thêm nguồn lực đã xác nhận hoặc thu hẹp.
+- **Căn cứ** · H03, H04, H08, số chỗ k, số lượt và phút khả dụng W ở 02, công T1–T7 ở 04. **Rủi ro** · Tiết kiệm máy nhưng chuyển công sang buổi tối hoặc gia đình. **Đảo khi** trùng vai, thiếu phút, mất lượt trợ giúp hoặc công tăng quá mức tiết kiệm. Thêm nguồn lực đã xác nhận hoặc thu hẹp.
 - **Phụ trách** · Người lập thời khóa biểu và phụ trách hỗ trợ thử xếp một ca đủ người rồi một ca thiếu người, đối chiếu cả việc sau buổi.
 
 ### Q5 · Ai có thể chi và phải gánh bao nhiêu mỗi lớp?
