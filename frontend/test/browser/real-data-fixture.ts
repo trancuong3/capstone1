@@ -424,6 +424,8 @@ export async function installApiFixture(
       uncertain_word_indices: [],
       proofread_metadata: {},
       safety_metadata: {},
+      all_chunks_completed: false,
+      page_review_complete: false,
       candidate_history: [],
       safety_history: [],
       review_history: [],
@@ -597,6 +599,17 @@ export async function installApiFixture(
         candidate_version: 1,
         safety_input_hash: "c".repeat(64),
         hash_match: true,
+        all_chunks_completed: true,
+        page_review_complete: true,
+        source_image_sha256: "d".repeat(64),
+        safety_metadata: {
+          page_review_status: "APPROVED",
+          image_safety_status: "AI_CONFIRMED_SAFE",
+          content_hash: "c".repeat(64),
+          chunks_completed: 1,
+          chunks_total: 1,
+          all_chunks_completed: true,
+        },
       };
       return respond(route, latestWorkflow);
     }

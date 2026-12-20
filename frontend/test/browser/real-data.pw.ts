@@ -368,6 +368,11 @@ test("Admin OCR draft → combined AI review → save → verify preserves bound
   await expect(proposedChanges).toHaveCount(1);
   await expect(proposedChanges.first()).not.toBeChecked();
   await expect(applySelected).toBeEnabled();
+  const confirmSafety = page.getByRole("button", {
+    name: "Xác nhận kết quả Safety",
+  });
+  await expect(confirmSafety).toBeDisabled();
+  expect(api.safetyDecisionRequest).toBeNull();
 
   await proposedChanges.first().check();
   await expect(applySelected).toBeEnabled();
@@ -405,7 +410,11 @@ test("Admin OCR draft → combined AI review → save → verify preserves bound
     expected_candidate_version: 0,
     candidate_text: "Văn bản đã sửa",
   });
-  await page.getByRole("button", { name: "Xác nhận kết quả Safety" }).click();
+  await expect(confirmSafety).toBeEnabled();
+  await expect(page.getByTestId("image-safety-status")).toHaveText(
+    "AI đã kiểm tra ảnh và chữ",
+  );
+  await confirmSafety.click();
   expect(api.safetyDecisionRequest).toMatchObject({
     expected_candidate_hash: "c".repeat(64),
     confirmed: true,

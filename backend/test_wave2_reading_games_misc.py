@@ -298,7 +298,7 @@ class Item3ReadingRoutesTests(unittest.IsolatedAsyncioTestCase):
             )
             execute_calls = 0
 
-            async def fake_execute(_stmt):
+            async def fake_execute(_stmt, params=None):
                 nonlocal execute_calls
                 execute_calls += 1
                 if execute_calls == 1:
@@ -310,8 +310,12 @@ class Item3ReadingRoutesTests(unittest.IsolatedAsyncioTestCase):
                     return pages_result
                 events.append("recheck")
                 query = _stmt.compile(dialect=postgresql.dialect())
-                for required in (ACTOR_ID, BOOK_ID, PAGE_ID, REV_ID, "a" * 64, "page_review"):
-                    self.assertIn(required, query.params.values())
+                self.assertIn("page_review", query.params.values())
+                self.assertEqual(params, {
+                    "preview_actor": ACTOR_ID, "preview_book": BOOK_ID, "preview_page": PAGE_ID,
+                    "preview_revision": REV_ID, "preview_image": "a" * 64,
+                })
+                self.assertTrue(params.keys() <= query.params.keys())
                 return words_result
 
             db = MagicMock()
