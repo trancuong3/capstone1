@@ -57,7 +57,7 @@ Sao chép bảng cho từng nhóm máy cùng loại. Người phụ trách đế
 | Số máy thử cùng lúc · số hoàn tất cùng lúc · số em chung mỗi máy | | |
 | Đường mạng · số lần gián đoạn mỗi lần diễn tập · khâu bị ngắt | | |
 | Dữ liệu MB mỗi lần tải nếu đo được · đồng mỗi gói hoặc lần · ai trả | | |
-| Nơi tải trước · vai trò tải, kiểm đúng bản và xóa lúc đổi người | | |
+| Nơi tải · ai kiểm đúng bản, quyền dùng theo ca và xóa khi đổi người | | |
 | Chưa kiểm, kể khác thấy · vai trò xác minh · khi cần làm lại | | |
 
 ### Nếu mạng ngắt, phần nào còn dùng được?
@@ -75,9 +75,11 @@ Ghi số máy thực hiện được trên số thử và khâu dừng. Ô chưa
 
 | Bổ sung cho quyết định | Ghi tại đây |
 | --- | --- |
-| Phần bắt buộc · tùy chọn · không áp dụng | |
+| Bản bài và phạm vi đã duyệt · phần bắt buộc, tùy chọn, không áp dụng | |
 | Phần chưa thử · lý do · bằng chứng kỹ thuật cần đối chiếu | |
 | M dùng được suốt tác vụ · tình huống phải kiểm lại | |
+
+**Kiểm quyền trước khi tính M.** [Đề xuất] Người phụ trách nội dung xác nhận đúng phiên bản của bài, ảnh, bản nghe và quyền dùng ở ca này, kể cả bản tải trước. Bài còn mở được không chứng minh còn quyền sử dụng. Nếu ảnh hoặc chữ đã đổi, quyền đã hết, bị thu hồi hay không kiểm được khi mất mạng, loại bản đó khỏi phương án. Không cho xem trước, phát âm hoặc in từ bản chưa đủ căn cứ. Ngoài A/B, có thể chọn bài khác đã được phép trước khi mở buổi. A/B chỉ dùng đúng X và Y, thiếu một bản hợp lệ thì hoãn.
 
 ## C. Cách dùng kết quả
 
