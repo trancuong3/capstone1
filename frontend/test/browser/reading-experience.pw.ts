@@ -11,6 +11,11 @@ test("Image overlay fits the source and large controls at every required viewpor
   const fixture = await installReadingExperience(page);
   const viewer = page.locator("[data-render-mode]");
   await expect(viewer).toHaveAttribute("data-render-mode", "image-overlay");
+  await expect(viewer).toHaveAttribute("data-image-status", "loaded");
+  expect(fixture.imageRequests()).toBeGreaterThan(0);
+  await expect(viewer.locator("[data-word-id]")).toHaveCount(
+    readingWords.length,
+  );
   await expect(page.getByRole("main")).toHaveCount(1);
   await expect(
     page.getByRole("navigation", { name: "Điều hướng dành cho ba mẹ" }),
@@ -88,14 +93,22 @@ for (const image of [
   "broken",
   "bad-boxes",
   "untrusted-boxes",
+  "wrong-shape",
 ] as const) {
   test(`OCR remains readable with ${image} image evidence`, async ({
     page,
   }, testInfo) => {
     const fixture = await installReadingExperience(page, { image });
     await expect(page.locator("[data-render-mode]")).toHaveAttribute(
+      "data-image-status",
+      image === "broken" ? "failed" : image === "missing" ? "none" : "loaded",
+    );
+    expect(fixture.imageRequests() > 0).toBe(image !== "missing");
+    await expect(page.locator("[data-render-mode]")).toHaveAttribute(
       "data-render-mode",
-      image === "bad-boxes" || image === "untrusted-boxes"
+      image === "bad-boxes" ||
+        image === "untrusted-boxes" ||
+        image === "wrong-shape"
         ? "image-reference"
         : "text",
     );
@@ -109,6 +122,35 @@ for (const image of [
     expect(fixture.unexpected).toEqual([]);
   });
 }
+
+test("a refused original withdraws the image and the text together", async ({
+  page,
+}) => {
+  await installReadingExperience(page);
+  const viewer = page.locator("[data-render-mode]");
+  await expect(viewer).toHaveAttribute("data-render-mode", "image-overlay");
+  let refused = false;
+  await page.route(
+    "**/books/catalog/*/pages/*/image?revision_id=*",
+    (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      refused = true;
+      return route.fulfill({
+        status: 403,
+        headers: { "access-control-allow-origin": new URL(page.url()).origin },
+      });
+    },
+  );
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect.poll(() => refused).toBe(true);
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Chưa mở được trang này" }),
+  ).toBeVisible();
+  await expect(viewer).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "mèo", exact: true }),
+  ).toHaveCount(0);
+});
 
 test("Refresh preserves the original error and two failed attempts without starting a microphone", async ({
   page,

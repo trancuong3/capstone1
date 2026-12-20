@@ -1,6 +1,11 @@
 import { expect, type Page, type Route } from "@playwright/test";
 import { fulfillPhonicsFixture } from "./phonics-fixture";
-import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
+import {
+  fulfillReviewedImage,
+  ids,
+  installApiFixture,
+  PLAYWRIGHT_ORIGIN,
+} from "./real-data-fixture";
 
 export const readingWords = ["Bé", "mèo", "đọc"].map((text, index) => ({
   word_id: `90000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
@@ -12,6 +17,34 @@ export const readingWords = ["Bé", "mèo", "đọc"].map((text, index) => ({
 
 const reviewPrompt = "Bé ____ đọc";
 const reviewAnswer = "mèo";
+
+// A one-pixel placeholder intentionally fails the reader's geometry check.
+// Draw this fixture at the declared size and send the exact PNG through the
+// authenticated, revision-bound image endpoint used by the reading screen.
+async function readingPagePng(page: Page) {
+  const png = await page.evaluate((words) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 600;
+    canvas.height = 800;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#fff8df";
+    ctx.fillRect(0, 0, 600, 800);
+    ctx.fillStyle = "#d7e9be";
+    ctx.beginPath();
+    ctx.moveTo(0, 500);
+    ctx.quadraticCurveTo(300, 300, 600, 500);
+    ctx.lineTo(600, 800);
+    ctx.lineTo(0, 800);
+    ctx.fill();
+    ctx.font = "40px sans-serif";
+    ctx.fillStyle = "#172c40";
+    for (const { text, bbox } of words)
+      ctx.fillText(text, bbox[0] * canvas.width, bbox[1] * canvas.height + 48);
+    return canvas.toDataURL("image/png").split(",")[1];
+  }, readingWords);
+  return Buffer.from(png, "base64");
+}
+
 const reviewChoices = [
   { id: "A", label: "chó", value: "chó" },
   { id: "B", label: reviewAnswer, value: reviewAnswer },
@@ -53,7 +86,13 @@ function wav(): Buffer {
 export async function installReadingExperience(
   page: Page,
   options: {
-    image?: "valid" | "missing" | "broken" | "bad-boxes" | "untrusted-boxes";
+    image?:
+      | "valid"
+      | "missing"
+      | "broken"
+      | "bad-boxes"
+      | "untrusted-boxes"
+      | "wrong-shape";
     /** Display-only stress case. No mock comparison is returned for this text. */
     displayText?: string;
     restored?: boolean;
@@ -205,14 +244,27 @@ export async function installReadingExperience(
           ).length,
         }
       : null;
-  await page.route("http://127.0.0.1:8000/reading-source.svg", (route) =>
+  const imageUrl = `http://127.0.0.1:8000/books/catalog/${ids.book}/pages/${ids.page}/image?revision_id=${ids.revision}`;
+  const original =
+    options.image === "missing" ||
+    options.image === "wrong-shape" ||
     options.image === "broken"
-      ? route.fulfill({ status: 403, headers })
-      : route.fulfill({
-          headers,
-          contentType: "image/svg+xml",
-          body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800"><rect width="600" height="800" fill="#fff8df"/><path d="M0 500 Q300 300 600 500V800H0Z" fill="#d7e9be"/><g font-size="40" font-family="sans-serif" fill="#172c40"><text x="60" y="208">Bé</text><text x="228" y="208">mèo</text><text x="396" y="208">đọc</text></g></svg>',
-        }),
+      ? undefined
+      : await readingPagePng(page);
+  let imageRequests = 0;
+  await page.route(
+    (url) => url.href === imageUrl,
+    (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      imageRequests++;
+      if (options.image === "missing")
+        unexpected.push("GET missing page image");
+      // A temporary outage leaves the reviewed text available. A 403 instead
+      // withdraws the entire edition and is covered by a separate regression.
+      if (options.image === "broken")
+        return route.fulfill({ status: 503, headers });
+      return fulfillReviewedImage(route, ids.revision, false, original);
+    },
   );
   await page.route("http://127.0.0.1:8000/reading/**", async (route) => {
     if (route.request().method() === "OPTIONS")
@@ -240,9 +292,7 @@ export async function installReadingExperience(
         height: 800,
         image_overlay_safe: options.image !== "untrusted-boxes",
         image_url:
-          isReportPage || options.image === "missing"
-            ? null
-            : "http://127.0.0.1:8000/reading-source.svg",
+          isReportPage || options.image === "missing" ? null : imageUrl,
         text: options.displayText ?? "Bé mèo đọc",
         words: options.displayText
           ? options.displayText.split(/\s+/).map((text, index) => ({
@@ -637,6 +687,7 @@ export async function installReadingExperience(
     receivedEvents,
     comparisons,
     unexpected,
+    imageRequests: () => imageRequests,
     sttCalls: () => sttCalls,
   };
 }

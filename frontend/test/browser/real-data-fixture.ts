@@ -16,6 +16,7 @@ export function fulfillReviewedImage(
   route: Route,
   revision: string | null,
   wrongBytes = false,
+  png: Buffer = pixel,
 ) {
   expect(route.request().headers().authorization).toMatch(/^Bearer /u);
   return route.fulfill({
@@ -28,10 +29,10 @@ export function fulfillReviewedImage(
       "x-content-type-options": "nosniff",
       ...(revision ? { "x-viread-page-revision": revision } : {}),
       "x-viread-image-sha256": createHash("sha256")
-        .update(wrongBytes ? "different" : pixel)
+        .update(wrongBytes ? "different" : png)
         .digest("hex"),
     },
-    body: pixel,
+    body: png,
   });
 }
 
