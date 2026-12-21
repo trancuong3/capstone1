@@ -227,10 +227,10 @@ async function selectChildAndEnterEntertainment(
   await expect(childButton).toBeVisible({ timeout: 30_000 });
   await childButton.click();
   await expect(childButton).toHaveAttribute("aria-pressed", "true");
-  const enterEntertainmentBtn = page.getByRole("button", {
-    name: "Trò chơi và âm nhạc",
-    exact: true,
-  });
+  const mobileNav = page.getByTestId("mobile-bottom-nav");
+  const enterEntertainmentBtn = (await mobileNav.isVisible())
+    ? mobileNav.getByRole("link", { name: "Chơi", exact: true })
+    : page.getByRole("button", { name: "Trò chơi và âm nhạc", exact: true });
   await expect(enterEntertainmentBtn).toBeEnabled();
   await enterEntertainmentBtn.click();
   await expect(page).toHaveURL(/\/entertainment$/, { timeout: 30_000 });
