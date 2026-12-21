@@ -41,6 +41,9 @@ class UnauthorizedLookupError extends Error {
 
 let inflightTokenLookup: InflightTokenLookup | null = null;
 let inflightTokenRefresh: InflightTokenRefresh | null = null;
+// The SDK can keep an HTTP request alive after our last waiter leaves.
+// Its singleton shares that request even across a new sign-in.
+const sdkRenewals = new WeakMap<object, InflightTokenRefresh>();
 let cachedTokenState: CachedTokenState | null = null;
 let authListenerClient: object | null = null;
 const initializedClients = new WeakSet<object>();
@@ -306,25 +309,31 @@ export async function refreshBrowserAccessToken(
   }
 }
 
+async function renewSession(
+  shared: ReturnType<typeof createBrowserSupabaseClient>["auth"],
+  entry: InflightTokenRefresh,
+) {
+  const previous = sdkRenewals.get(shared);
+  const separate = previous && previous.generation !== entry.generation;
+  // Only overlapping, distinct accounts need an independent SDK operation.
+  // Let Supabase manage cookie rotation and its stale-session commit guard.
+  const client = separate
+    ? createBrowserSupabaseClient("isolated-renewal").auth
+    : shared;
+  sdkRenewals.set(client, entry);
+  try {
+    return await client.refreshSession();
+  } finally {
+    if (sdkRenewals.get(client) === entry) sdkRenewals.delete(client);
+    if (client !== shared) await client.dispose();
+  }
+}
+
 async function renewToken(entry: InflightTokenRefresh, failedToken: string) {
   try {
-    const supabase = createBrowserSupabaseClient();
-    const auth = supabase.auth as unknown as {
-      refreshSession?: () => Promise<{
-        data: {
-          session: {
-            access_token?: string | null;
-            expires_at?: number | null;
-            user?: { id?: string | null } | null;
-          } | null;
-        };
-        error: unknown | null;
-      }>;
-      onAuthStateChange?: unknown;
-    };
-
+    const auth = createBrowserSupabaseClient().auth;
     if (typeof auth.refreshSession !== "function") return null;
-    const result = await auth.refreshSession();
+    const result = await renewSession(auth, entry);
     if (
       entry !== inflightTokenRefresh ||
       entry.generation !== getApiActorGeneration()
