@@ -1,11 +1,53 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+import { createFixtureSession } from "../../test/browser/real-data-fixture";
+
+const registerHeading = "Tạo tài khoản phụ huynh";
+
+async function submitRegistration(page: Page, confirmEmail: boolean) {
+  const session = createFixtureSession();
+  const { user } = session;
+  // The registration form uses the Supabase SDK even in development.
+  // Intercept before navigating so a test can never send a real signup.
+  await page.route("**/auth/v1/signup**", (route) =>
+    route.fulfill({ json: confirmEmail ? user : session }),
+  );
+  if (!confirmEmail) {
+    await page.route("**/auth/v1/user", (route) =>
+      route.fulfill({ json: user }),
+    );
+    await page.route("**/rest/v1/profiles?**", (route) =>
+      route.fulfill({ json: [{ role: "parent", active: 1 }] }),
+    );
+  }
+  await page.goto("/register");
+  await expect(
+    page.getByRole("button", { name: "Tạo tài khoản" }),
+  ).toBeEnabled();
+  await page
+    .getByLabel("Họ và tên ba mẹ")
+    .fill(user.user_metadata.display_name);
+  await page.getByLabel("Email của ba mẹ").fill(user.email);
+  await page.getByLabel("Mật khẩu", { exact: true }).fill("matkhau123");
+  await page.getByLabel("Nhập lại mật khẩu mới").fill("matkhau123");
+  const signup = page.waitForRequest("**/auth/v1/signup**");
+  await page.getByRole("button", { name: "Tạo tài khoản" }).click();
+  const request = await signup;
+  const url = new URL(request.url());
+  expect(url.origin).toBe("https://example.supabase.co");
+  expect(request.method()).toBe("POST");
+  expect(request.postDataJSON().data).toEqual(user.user_metadata);
+  expect(url.searchParams.get("redirect_to")).toBe(
+    new URL("/login?auth_callback=signup", page.url()).href,
+  );
+}
 
 const visualRoutes = [
   { name: "login", path: "/login?state=default", heading: "Đăng nhập" },
   {
     name: "register",
     path: "/register?state=default",
-    heading: /Đăng ký|Tạo tài khoản cho ba mẹ/,
+    heading: registerHeading,
   },
   {
     name: "forgot-submitted",
@@ -62,21 +104,25 @@ test.describe("Group 1 authentication UI", () => {
     await expect(page).toHaveURL(/\/register$/);
     await expect(
       page.getByRole("heading", {
-        name: /Đăng ký|Tạo tài khoản cho ba mẹ/,
+        name: registerHeading,
       }),
     ).toBeVisible();
+  });
+
+  test("registration waits for email confirmation without a session", async ({
+    page,
+  }) => {
+    await submitRegistration(page, true);
+    await expect(
+      page.getByRole("heading", { name: "Kiểm tra email nhé" }),
+    ).toBeVisible();
+    await expect(page).toHaveURL("/register");
   });
 
   test("registration continues to the first child profile", async ({
     page,
   }) => {
-    await page.goto("/register?state=default");
-    await page.getByLabel("Họ và tên ba mẹ").fill("Nguyễn Minh Anh");
-    await page.getByLabel("Email của ba mẹ").fill("minhanh@example.com");
-    await page.getByLabel("Mật khẩu", { exact: true }).fill("matkhau123");
-    await page.getByLabel("Nhập lại mật khẩu mới").fill("matkhau123");
-    await page.getByRole("button", { name: "Tạo tài khoản" }).click();
-
+    await submitRegistration(page, false);
     await expect(page).toHaveURL(/\/children\/new\?from=register$/);
   });
 
