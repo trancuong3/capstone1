@@ -1,13 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { requestApi } from "@/lib/api/api-client";
+import { resetBrowserAuthCache } from "@/lib/api/browser-auth";
+import { setApiReadCacheActorScope } from "@/lib/api/read-cache";
 import { invalidatesOfflineCopy } from "@/lib/offline/review-proof";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
+import { mayShareEarlierRefresh } from "@/lib/supabase/renewal-owner";
 
 // Exercise the installed Supabase client and its cookie store. Only HTTP
 // responses are simulated. No credential or request leaves this process.
 const identity = "https://shared-device.supabase.co";
 const api = "https://api.example.test";
+let testTime = Date.now();
 function session(family: string, fresh = false) {
   return {
     access_token: `fixture-${family}${fresh ? "-new" : ""}`,
@@ -23,27 +27,39 @@ function session(family: string, fresh = false) {
     },
   };
 }
-const preview = (book: string) =>
-  requestApi(
-    `/books/catalog/${book}/preview`,
-    z.object({ ready: z.boolean() }),
-    undefined,
-    {
-      timeoutMs: 500,
-      maxRetries: 0,
-    },
-  ).catch((error: unknown) => error);
-
 afterEach(() => {
+  resetBrowserAuthCache();
+  setApiReadCacheActorScope(null);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
-it.each(["pending", "late success", "late refusal"] as const)(
+it.each([
+  "pending",
+  "late success",
+  "late refusal",
+  "SDK lookup",
+  "SDK background",
+  "SDK backoff",
+  "SDK body",
+] as const)(
   "independently renews a new family when the SDK has an older refresh (%s)",
   async (previous) => {
+    const preview = (book: string) =>
+      requestApi(
+        `/books/catalog/${book}/preview`,
+        z.object({ ready: z.boolean() }),
+        undefined,
+        { timeoutMs: 500, maxRetries: 0 },
+      ).catch((error: unknown) => error);
+    const automatic = previous.startsWith("SDK");
     vi.useFakeTimers();
+    // The installed SSR client is a singleton. Let its retry and failure
+    // windows expire between scenarios so each exercises a fresh decision.
+    testTime += 120_000;
+    vi.setSystemTime(testTime);
+    expect(mayShareEarlierRefresh()).toBe(false);
     vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", identity);
     vi.stubEnv(
       "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
@@ -63,13 +79,23 @@ it.each(["pending", "late success", "late refusal"] as const)(
         if (url.origin === identity && url.pathname === "/auth/v1/token") {
           const body = await request.json();
           if (url.searchParams.get("grant_type") === "password") {
-            return Response.json(
-              session(body.email === "a@example.test" ? "a" : "b"),
-            );
+            const isFirst = body.email === "a@example.test";
+            const signedIn = session(isFirst ? "a" : "b");
+            // A rejected refresh is cached by the SDK using its token.
+            if (isFirst) signedIn.refresh_token += "-" + previous;
+            if (automatic && isFirst) signedIn.expires_in = 60;
+            return Response.json(signedIn);
           }
           if (url.searchParams.get("grant_type") === "refresh_token") {
-            if (body.refresh_token === "renew-a") {
+            if (body.refresh_token === "renew-a-" + previous) {
               renewals.push("a");
+              if (previous === "SDK backoff" && renewals.length === 1)
+                return new Response(null, { status: 503 });
+              if (previous === "SDK body") {
+                const headers = new Response(null);
+                headers.json = async () => (await late.promise).json();
+                return headers;
+              }
               return late.promise;
             }
             if (body.refresh_token === "renew-b") {
@@ -103,17 +129,20 @@ it.each(["pending", "late success", "late refusal"] as const)(
         password: "local-fixture",
       });
       expect(result.data.user?.id).toBe(family);
+      setApiReadCacheActorScope(result.data.user?.id);
     };
     try {
+      await auth.initialize();
       await login("a");
-      const a = preview("one");
-      await vi.advanceTimersByTimeAsync(501);
+      const a =
+        previous === "SDK background" ? auth.getSession() : preview("one");
+      await vi.advanceTimersByTimeAsync(automatic ? 10 : 501);
       expect(renewals).toEqual(["a"]);
-      expect(invalidatesOfflineCopy(await a)).toBe(true);
+      if (!automatic) expect(invalidatesOfflineCopy(await a)).toBe(true);
       await login("b");
       const b = preview("two");
       await vi.advanceTimersByTimeAsync(10);
-      if (previous === "late success")
+      if (previous === "late success" || automatic)
         late.resolve(Response.json(session("a", true)));
       if (previous === "late refusal")
         late.resolve(
@@ -122,17 +151,27 @@ it.each(["pending", "late success", "late refusal"] as const)(
       await vi.advanceTimersByTimeAsync(10);
       current.resolve(Response.json(session("b", true)));
       await vi.advanceTimersByTimeAsync(501);
-      expect(renewals).toEqual(["a", "b"]);
+      expect(renewals).toEqual(
+        previous === "SDK backoff" ? ["a", "b", "a"] : ["a", "b"],
+      );
       expect(await b).toEqual({ ready: true });
       late.resolve(Response.json(session("a", true)));
       await vi.advanceTimersByTimeAsync(5);
+      if (previous === "SDK lookup")
+        expect(invalidatesOfflineCopy(await a)).toBe(false);
+      else await a;
       const stored = (await auth.getSession()).data.session;
       expect(stored?.user.id).toBe("b");
       expect(stored?.access_token === session("b", true).access_token).toBe(
         true,
       );
       expect(await preview("three")).toEqual({ ready: true });
-      expect(reads).toEqual(["a", "b", "renewed b", "renewed b"]);
+      expect(reads).toEqual([
+        ...(automatic ? [] : ["a"]),
+        "b",
+        "renewed b",
+        "renewed b",
+      ]);
       expect(unexpected).toBe(0);
     } finally {
       late.resolve(Response.json(session("a", true)));

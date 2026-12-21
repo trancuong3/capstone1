@@ -3,21 +3,21 @@
 import { createBrowserClient } from "@supabase/ssr";
 
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
+import {
+  noteSharedRefresh,
+  REFRESH_HTTP_TIMEOUT_MS,
+} from "@/lib/supabase/renewal-owner";
 
-// A reader may leave long before the SDK finishes retrying. Bound a single
-// refresh exchange (including its body) without shortening unrelated uploads.
-const REFRESH_HTTP_TIMEOUT_MS = 12_000;
-
-function sessionTransport(url: string): typeof fetch {
+function sessionTransport(url: string, isolated: boolean): typeof fetch {
   const endpoint =
     url.replace(/\/+$/, "") + "/auth/v1/token?grant_type=refresh_token";
   return (input, init) => {
-    if (
-      input !== endpoint ||
-      init?.method !== "POST" ||
-      typeof AbortSignal.timeout !== "function"
-    )
+    if (input !== endpoint || init?.method !== "POST")
       return fetch(input, init);
+    // This also covers getSession(), initialization and the SDK's own timer.
+    // Record only an account generation, never a cookie or request body.
+    if (!isolated) noteSharedRefresh();
+    if (typeof AbortSignal.timeout !== "function") return fetch(input, init);
     const deadline = AbortSignal.timeout(REFRESH_HTTP_TIMEOUT_MS);
     const signal = init.signal
       ? typeof AbortSignal.any === "function"
@@ -40,7 +40,7 @@ export function createBrowserSupabaseClient(
 
   return createBrowserClient(url, publishableKey, {
     ...(isolatedRenewal ? { isSingleton: false } : {}),
-    global: { fetch: sessionTransport(url) },
+    global: { fetch: sessionTransport(url, isolatedRenewal) },
     auth: {
       // The AuthServiceProvider subscribes before initializing so recovery
       // callbacks cannot outrun the PASSWORD_RECOVERY listener.

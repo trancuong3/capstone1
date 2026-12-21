@@ -9,6 +9,10 @@ import {
   setApiReadCacheEnabled,
 } from "@/lib/api/read-cache";
 import { invalidatesOfflineCopy } from "@/lib/offline/review-proof";
+import {
+  mayShareEarlierRefresh,
+  noteSharedRefresh,
+} from "@/lib/supabase/renewal-owner";
 
 const auth = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -250,5 +254,24 @@ describe("book access checks on a shared device", () => {
     expect(fetchMock.mock.lastCall?.[1].headers.Authorization).toBe(
       "Bearer b-new",
     );
+  });
+
+  it("does not mistake a refresh broadcast from another tab for the end of this tab's renewal", async () => {
+    auth.getSession.mockResolvedValueOnce(session("family-a", "a-new"));
+    expect(await preview("one")).toEqual({ title: "Cây khế" });
+    noteSharedRefresh();
+    auth.onAuthStateChange.mock.calls[0]![0](
+      "TOKEN_REFRESHED",
+      session("family-a", "other-tab").data.session,
+    );
+    expect(mayShareEarlierRefresh()).toBe(false);
+    signInB();
+    expect(mayShareEarlierRefresh()).toBe(true);
+    // A retry started by the old SDK after the switch keeps the old owner.
+    await vi.advanceTimersByTimeAsync(200);
+    noteSharedRefresh();
+    expect(mayShareEarlierRefresh()).toBe(true);
+    await vi.advanceTimersByTimeAsync(42_000);
+    expect(mayShareEarlierRefresh()).toBe(false);
   });
 });

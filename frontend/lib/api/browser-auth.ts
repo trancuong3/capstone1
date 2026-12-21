@@ -7,6 +7,7 @@ import {
   setApiReadCacheEnabled,
 } from "@/lib/api/read-cache";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
+import { mayShareEarlierRefresh } from "@/lib/supabase/renewal-owner";
 
 const TOKEN_REFRESH_SAFETY_WINDOW_MS = 30_000;
 const MAX_LOCAL_TOKEN_CACHE_MS = 15_000;
@@ -314,7 +315,9 @@ async function renewSession(
   entry: InflightTokenRefresh,
 ) {
   const previous = sdkRenewals.get(shared);
-  const separate = previous && previous.generation !== entry.generation;
+  const separate =
+    (previous && previous.generation !== entry.generation) ||
+    mayShareEarlierRefresh();
   // Only overlapping, distinct accounts need an independent SDK operation.
   // Let Supabase manage cookie rotation and its stale-session commit guard.
   const client = separate
