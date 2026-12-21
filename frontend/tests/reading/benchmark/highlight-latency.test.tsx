@@ -1,6 +1,8 @@
 import { act, render } from "@testing-library/react";
 import { performance } from "node:perf_hooks";
-import { describe, expect, it } from "vitest";
+import { useContext } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { I18nContext } from "@/components/i18n/i18n-provider";
 import { BookPageContent } from "@/components/reading/book-page-content";
 import type { RealtimeAlignmentSnapshot } from "@/lib/reading/realtime-alignment";
 import type { ReadingPageDTO } from "@/types/reading";
@@ -73,6 +75,55 @@ function percentile(values: readonly number[], p: number): number {
 }
 
 describe("highlight latency benchmark (120-word page, 30 streaming interim updates)", () => {
+  it("formats labels only for changed tokens and updates all labels after a locale switch", () => {
+    const page = makePage(120);
+    const translate = vi.fn((key: string) => "vi " + key);
+    const next = vi.fn((key: string) => "en " + key);
+    function Step({
+      cursor,
+      locale,
+    }: {
+      cursor: number;
+      locale: typeof translate;
+    }) {
+      const base = useContext(I18nContext);
+      return (
+        <I18nContext.Provider value={{ ...base, t: locale }}>
+          <BookPageContent
+            page={page}
+            currentWordId={page.words[0].word_id}
+            previewSnapshot={previewAt(page, cursor)}
+          />
+        </I18nContext.Provider>
+      );
+    }
+    const { container, rerender } = render(
+      <Step cursor={0} locale={translate} />,
+    );
+    const token = (index: number) =>
+      container.querySelector(`[data-word-id="w-${index}"]`)!;
+    expect(token(90).getAttribute("title")).toBe(
+      "vi reading.pageContent.tapToListenAria",
+    );
+    translate.mockClear();
+    rerender(<Step cursor={1} locale={translate} />);
+    const labels = translate.mock.calls.filter(([key]) =>
+      /^reading\.(wordStates\.|pageContent\.tapToListenAria)/.test(key),
+    );
+    expect(labels.length).toBeLessThanOrEqual(6);
+    expect(token(0).querySelector("[hidden]")).toHaveTextContent(
+      "vi reading.wordStates.preview-correct",
+    );
+    expect(token(1).getAttribute("aria-current")).toBe("true");
+    rerender(<Step cursor={1} locale={next} />);
+    expect(token(90).getAttribute("title")).toBe(
+      "en reading.pageContent.tapToListenAria",
+    );
+    expect(token(0).querySelector("[hidden]")).toHaveTextContent(
+      "en reading.wordStates.preview-correct",
+    );
+  });
+
   it("meets G21: p95 <= 50ms and only changed word tokens re-render per interim update", () => {
     const page = makePage(120);
     let stepRenders = 0;
