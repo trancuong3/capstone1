@@ -19,6 +19,14 @@ import { createAdminPageService } from "@/lib/api/admin-page-service";
 import { createOcrReviewService } from "@/lib/api/ocr-review-service";
 import { isServiceError } from "@/lib/api/service-error";
 import {
+  readStoredScanJobId,
+  writeStoredScanJobId,
+} from "@/lib/cache/scan-job-storage";
+import {
+  authSessionFixture,
+  withSignedInParent,
+} from "@/test/fixtures/auth-service-fixture";
+import {
   apiFetchFixture,
   installApiFetchFixture,
 } from "@/test/fixtures/api-test-fixture";
@@ -62,6 +70,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  writeStoredScanJobId(authSessionFixture.user.id, null, TEST_CHILD_ID);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -180,7 +189,7 @@ describe("OCR pipeline UX & polling hardening", () => {
       const { unmount } = render(
         <WithSelectedChild childId={TEST_CHILD_ID}>
           <AppServicesProvider>
-            <BookScannerScreen />
+            {withSignedInParent(<BookScannerScreen />)}
           </AppServicesProvider>
         </WithSelectedChild>,
       );
@@ -228,6 +237,11 @@ describe("OCR pipeline UX & polling hardening", () => {
       expect(pollCalls).toBe(2);
       expect(cancelledJobIds).toEqual(
         action === "cancel" ? ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] : [],
+      );
+      expect(
+        readStoredScanJobId(authSessionFixture.user.id, TEST_CHILD_ID),
+      ).toBe(
+        action === "cancel" ? null : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       );
     },
   );

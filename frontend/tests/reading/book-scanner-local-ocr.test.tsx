@@ -1,6 +1,12 @@
 import { scanWords } from "@/test/fixtures/scan-words";
 import { installDialogFixture } from "@/test/fixtures/dialog-fixture";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +14,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { ScanTaskResult } from "@/components/tasks/scan-task-result";
 import { BookScannerScreen } from "@/components/reading/book-scanner-screen";
-import { writeStoredScanJobId } from "@/lib/cache/scan-job-storage";
+import {
+  readStoredScanJobId,
+  writeStoredScanJobId,
+} from "@/lib/cache/scan-job-storage";
+import { setChildModeLockedForUser } from "@/lib/security/child-mode-lock";
 import {
   apiFetchFixture,
   installApiFetchFixture,
@@ -115,8 +125,142 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  act(() => setChildModeLockedForUser("parent-a", false));
+  writeStoredScanJobId("parent-a", null, TEST_CHILD_ID);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("Unfinished scans in child mode", () => {
+  const jobId = ocrSuccessPayload.scan_job_id;
+  const jobs = "/reading/scan-page-ocr/jobs";
+  const job = {
+    job_id: jobId,
+    child_id: TEST_CHILD_ID,
+    worker_online: true,
+    created_at: "2026-12-14T04:00:00Z",
+    updated_at: "2026-12-14T04:00:02Z",
+    file_name: "private-filename.jpg",
+    error_code: "UNKNOWN",
+    error_message: "Unverified draft from the worker",
+    result: null,
+  };
+
+  function serve(
+    status: string,
+    source: "upload" | "stored" | "queue" = "upload",
+  ) {
+    setChildModeLockedForUser("parent-a", true);
+    if (source === "stored")
+      writeStoredScanJobId("parent-a", jobId, TEST_CHILD_ID);
+    const lookup = vi.fn();
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/profiles/children/${TEST_CHILD_ID}`)
+        return Response.json(childFixture);
+      if (path === "/reading/scan-page-ocr/last-reviewed")
+        return Response.json(null);
+      if (path === jobs && init?.method !== "POST") {
+        if (status === "LIST_DENIED")
+          return Response.json({ detail: job.error_message }, { status: 403 });
+        return Response.json({
+          worker_online: true,
+          jobs: source === "queue" ? [{ ...job, status: "RUNNING" }] : [],
+        });
+      }
+      if (path === `${jobs}/${jobId}`) lookup();
+      if (path === jobs || path === `${jobs}/${jobId}`) {
+        if (status === "LIST_DENIED")
+          return Response.json({
+            ...job,
+            status: "SUCCEEDED",
+            result: ocrSuccessPayload,
+          });
+        if (status === "DENIED")
+          return Response.json({ detail: job.error_message }, { status: 403 });
+        return Response.json({ ...job, status });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    renderScanner();
+    return lookup;
+  }
+
+  function expectSafeExit() {
+    expect(screen.getByTestId("scan-unavailable")).toHaveTextContent(
+      "Trang này chưa mở cho bé",
+    );
+    expect(screen.queryByTestId("scan-review-wait")).toBeNull();
+    expect(screen.queryByTestId("local-ocr-text")).toBeNull();
+    expect(screen.queryByText(/Unverified draft|private-filename/)).toBeNull();
+    expect(document.querySelector("[data-scanner-assistant]")).toBeNull();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByRole("link")).toBe(
+      screen.getByTestId("continue-reviewed-reading"),
+    );
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/books");
+    expect(screen.getByTestId("local-ocr-file-input")).toBeDisabled();
+    expect(screen.getByTestId("native-camera-ocr-input")).toBeDisabled();
+    expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBeNull();
+  }
+
+  it.each(["DEAD_LETTER", "CANCELLED", "SUCCEEDED", "DENIED"])(
+    "stops an upload with %s and no reviewed result without exposing its details",
+    async (status) => {
+      const lookup = serve(status);
+      await userEvent
+        .setup()
+        .upload(
+          await screen.findByTestId("local-ocr-file-input"),
+          makePageFile(),
+        );
+      await screen.findByTestId("scan-unavailable");
+      expectSafeExit();
+      expect(lookup).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["DEAD_LETTER", "SUCCEEDED", "DENIED"])(
+    "retires a stored job with %s and no reviewed result on return",
+    async (status) => {
+      const lookup = serve(status, "stored");
+      await screen.findByTestId("scan-unavailable");
+      expectSafeExit();
+      expect(lookup).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("leaves the waiting screen when a restored active job is denied", async () => {
+    const lookup = serve("DENIED", "queue");
+    await screen.findByTestId("scan-review-wait");
+    await screen.findByTestId("scan-unavailable", {}, { timeout: 4000 });
+    expectSafeExit();
+    expect(lookup).toHaveBeenCalledOnce();
+  });
+
+  it("does not follow a stored job after access to the queue was denied", async () => {
+    const lookup = serve("LIST_DENIED", "stored");
+    await screen.findByTestId("scan-unavailable");
+    expectSafeExit();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("does not echo the worker's message when an adult unlocks recovery", async () => {
+    serve("DEAD_LETTER");
+    await userEvent
+      .setup()
+      .upload(
+        await screen.findByTestId("local-ocr-file-input"),
+        makePageFile(),
+      );
+    await screen.findByTestId("scan-unavailable");
+    act(() => setChildModeLockedForUser("parent-a", false));
+    expect(
+      screen.getByRole("button", { name: /Thử lại với ảnh này/i }),
+    ).toBeVisible();
+    expect(screen.queryByText(/Unverified draft/)).toBeNull();
+    expect(screen.getByTestId("local-ocr-file-input")).toBeEnabled();
+  });
 });
 
 describe("BookScannerScreen local OCR photo upload", () => {

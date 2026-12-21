@@ -279,7 +279,7 @@ export function ReviewedScanResult({
         {t("scanInstant.parentReview")}
       </Button>
     ) : null;
-  const another = (
+  const another = locked ? null : (
     <Button
       className="min-h-12"
       onClick={retakeHint && retakePage ? retakePage : scanAgain}
@@ -318,17 +318,19 @@ export function ReviewedScanResult({
               <p className="font-bold text-ink" role="status">
                 {t("scanInstant.reviewing")}
               </p>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  pending.current?.abort();
-                  pending.current = null;
-                  setDraft("");
-                  setMode("stopped");
-                }}
-              >
-                {t("scanInstant.stopWaiting")}
-              </Button>
+              {!locked ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    pending.current?.abort();
+                    pending.current = null;
+                    setDraft("");
+                    setMode("stopped");
+                  }}
+                >
+                  {t("scanInstant.stopWaiting")}
+                </Button>
+              ) : null}
             </div>
           ) : mode === "error" || locked || !file || !proposal ? (
             <div className="flex flex-col items-start gap-3">
@@ -413,7 +415,7 @@ export function ReviewedScanResult({
           <div className="flex flex-wrap gap-3">
             <ContinueReviewedReading childId={child.id} onRead={onRead} />
             {editButton}
-            {result.review_status === "UNAVAILABLE" && file ? (
+            {!locked && result.review_status === "UNAVAILABLE" && file ? (
               <Button variant="secondary" onClick={retry}>
                 <RefreshCw className="size-5" aria-hidden="true" />
                 {t("scanInstant.retry")}

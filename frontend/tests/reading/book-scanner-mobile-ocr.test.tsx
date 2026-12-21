@@ -14,6 +14,7 @@ import { AppServicesProvider } from "@/components/providers/app-services-provide
 import { BookScannerScreen } from "@/components/reading/book-scanner-screen";
 import { CameraPreview } from "@/components/reading/camera-preview";
 import { withholdEdition } from "@/lib/offline/reviewed-edition";
+import { setChildModeLockedForUser } from "@/lib/security/child-mode-lock";
 import * as pageStability from "@/lib/reading/scan-page-stability";
 import {
   computeOcrOptimalDimensions,
@@ -183,12 +184,56 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  act(() => setChildModeLockedForUser("parent-a", false));
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
+  it.each(["idle", "failed"] as const)(
+    "requires a fresh tap for the page camera after a child lock change while %s",
+    async (state) => {
+      const { getUserMedia, track } = cameraFixture();
+      apiFetchFixture.mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === `/profiles/children/${TEST_CHILD_ID}`)
+          return Response.json(childFixture);
+        if (path === "/reading/scan-page-ocr/jobs")
+          return Response.json({ worker_online: true, jobs: [] });
+        return Response.json(null);
+      });
+      render(
+        <WithSelectedChild childId={TEST_CHILD_ID}>
+          <AppServicesProvider>
+            <BookScannerScreen />
+          </AppServicesProvider>
+        </WithSelectedChild>,
+      );
+      const start = () =>
+        screen.findByRole("button", { name: "Bật camera để quét" });
+      if (state === "failed") {
+        fireEvent.change(await screen.findByTestId("local-ocr-file-input"), {
+          target: {
+            files: [
+              new File(["invalid"], "invalid.pdf", { type: "application/pdf" }),
+            ],
+          },
+        });
+      }
+      await userEvent.setup().click(await start());
+      expect(getUserMedia).toHaveBeenCalledOnce();
+      act(() => setChildModeLockedForUser("parent-a", true));
+      expect(track.stop).toHaveBeenCalledOnce();
+      if (state === "failed")
+        expect(screen.getByTestId("scan-unavailable")).toBeVisible();
+      act(() => setChildModeLockedForUser("parent-a", false));
+      expect(getUserMedia).toHaveBeenCalledOnce();
+      await userEvent.setup().click(await start());
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.each(["decode", "context", "encode"] as const)(
     "does not return a tagged or rotated JPEG on %s failure",
     async (stage) => {

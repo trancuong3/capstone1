@@ -993,13 +993,23 @@ test("camera line guide shows only the verified library text and clears captured
   expect(uploads).toEqual(["/reading/match-page"]);
 });
 
-for (const moved of [false, true]) {
+for (const scenario of ["held", "moved", "failed"] as const) {
+  const moved = scenario === "moved";
+  const failed = scenario === "failed";
   test(
-    moved
-      ? "a superseded scan position resolves one other approved page without a second tap"
-      : "pending and unreviewed scans stay closed, with a direct return to the last reviewed page",
+    failed
+      ? "a failed scan leaves the child on the same approved word without an extra upload"
+      : moved
+        ? "a superseded scan position resolves one other approved page without a second tap"
+        : "pending and unreviewed scans stay closed, with a direct return to the last reviewed page",
     async ({ page }) => {
       const { uploads } = await prepare(page);
+      if (failed) {
+        await page.evaluate((parent) => {
+          sessionStorage.setItem("viread:child-mode-lock:" + parent, "1");
+        }, ids.parent);
+        await page.reload();
+      }
       let resume!: () => void;
       const wait = new Promise<void>((resolve) => {
         resume = resolve;
@@ -1084,6 +1094,17 @@ for (const moved of [false, true]) {
         if (route.request().method() !== "POST") return route.fallback();
         await wait;
         const report = reviewedJob(blocked, true);
+        if (failed)
+          return route.fulfill({
+            headers,
+            json: {
+              ...report,
+              file_name: "unreviewed-filename.jpg",
+              status: "DEAD_LETTER",
+              error_message: blocked,
+              result: null,
+            },
+          });
         // Simulate a stale server that returns draft text alongside a hold.
         report.result.ocr_text = blocked;
         await route.fulfill({ headers, json: report });
@@ -1108,7 +1129,9 @@ for (const moved of [false, true]) {
           .getByTestId("local-ocr-file-input")
           .setInputFiles(await pageFile(page));
         await expect(
-          page.getByTestId("scanner-processing-progress"),
+          page.getByTestId(
+            failed ? "scan-review-wait" : "scanner-processing-progress",
+          ),
         ).toBeVisible();
         await withheld();
         expect(pageRequests).toHaveLength(0);
@@ -1120,14 +1143,30 @@ for (const moved of [false, true]) {
         expect(pageRequests).toHaveLength(moved ? 2 : 1);
         await word.focus();
         resume();
-        await expect(page.getByTestId("scan-held")).toBeVisible();
+        const outcome = page.getByTestId(
+          failed ? "scan-unavailable" : "scan-held",
+        );
+        await expect(outcome).toBeVisible();
         await withheld();
         expect(uploads).toEqual([reviewPath]);
         await expect(word).toBeFocused();
         await expect(page).toHaveURL(/\/book-scanner/);
         await page.keyboard.press("Escape");
         await expect(reader).toHaveCount(0);
-        await expect(page.getByTestId("scan-held")).toBeVisible();
+        await expect(outcome).toBeVisible();
+        if (failed) {
+          await expect(
+            page.getByTestId("continue-reviewed-reading"),
+          ).toBeFocused();
+          await expect(page.getByText("unreviewed-filename.jpg")).toHaveCount(
+            0,
+          );
+          await expect(page.locator("[data-scanner-assistant]")).toHaveCount(0);
+          await expect(page.getByTestId("local-ocr-file-input")).toBeDisabled();
+          await expect(
+            page.getByTestId("native-camera-ocr-input"),
+          ).toBeDisabled();
+        }
         expect(pageRequests).toHaveLength(moved ? 2 : 1);
         expect(
           await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
@@ -1154,11 +1193,16 @@ test("review in child mode offers a single approved route and never displays fil
     worker_phase: "PAGE_REVIEW",
     result: null,
   };
-  await page.route("**" + reviewPath + "/" + waiting.job_id, (route) =>
-    route.request().method() === "OPTIONS"
-      ? route.fulfill({ status: 204, headers })
-      : route.fulfill({ headers, json: waiting }),
-  );
+  let checks = 0;
+  await page.route("**" + reviewPath + "/" + waiting.job_id, (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    checks++;
+    return route.fulfill({
+      headers,
+      json: { ...waiting, status: "SUCCEEDED", result: null },
+    });
+  });
   await page.route("**" + reviewPath, (route) =>
     route.request().method() === "OPTIONS"
       ? route.fulfill({ status: 204, headers })
@@ -1188,6 +1232,17 @@ test("review in child mode offers a single approved route and never displays fil
   ]) {
     await expect(page.getByTestId(id)).toHaveCount(0);
   }
+  await expect(page.getByTestId("scan-unavailable")).toBeVisible({
+    timeout: 12000,
+  });
+  await expect(page.getByTestId("scan-review-wait")).toHaveCount(0);
+  await expect(page.getByTestId("continue-reviewed-reading")).toHaveAttribute(
+    "href",
+    "/books",
+  );
+  await expect(page.getByText("private-filename.jpg")).toHaveCount(0);
+  await expect(page.locator("[data-scanner-assistant]")).toHaveCount(0);
+  expect(checks).toBe(1);
   expect(
     await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
   ).toBe(0);

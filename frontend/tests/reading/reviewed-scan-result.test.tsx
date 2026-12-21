@@ -104,6 +104,25 @@ afterEach(() => {
   act(() => setChildModeLockedForUser("mom", false));
 });
 describe("Scan review before any reading activity", () => {
+  it.each(["REVIEW_REQUIRED", "UNAVAILABLE"] as const)(
+    "keeps only the reviewed reading route for a child after %s",
+    async (status) => {
+      setChildModeLockedForUser("mom", true);
+      render(view({ ...initial, review_status: status }));
+      expect(await screen.findByTestId("scan-held")).toBeVisible();
+      expect(screen.getByRole("link")).toBe(
+        screen.getByTestId("continue-reviewed-reading"),
+      );
+      expect(screen.queryAllByRole("button")).toHaveLength(0);
+      expect(api.review).not.toHaveBeenCalled();
+      noRelease();
+      act(() => setChildModeLockedForUser("mom", false));
+      expect(screen.getByText("scanner.scanAnotherImage")).toBeVisible();
+      if (status === "UNAVAILABLE")
+        expect(screen.getByText("scanInstant.retry")).toBeVisible();
+    },
+  );
+
   it("puts the primary reading action ahead of a long approved transcript", () => {
     render(view(accepted));
     const read = screen.getByTestId("instant-scan-readalong-cta");
