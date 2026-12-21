@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import NamedTuple
 from uuid import UUID, uuid4
 
-from sqlalchemy import Text, and_, case, exists, func, literal, not_, or_, select
+from sqlalchemy import Text, and_, bindparam, case, exists, func, literal, not_, or_, select
 from sqlalchemy.dialects.postgresql import JSON, aggregate_order_by, array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only, with_expression
@@ -81,6 +82,7 @@ class ReadingContentRepository:
 
     async def verified_text_preview(
         self, actor_id: UUID, book_id: UUID, *, requested: tuple[UUID, UUID] | None,
+        expected_image_sha256: str | None = None,
     ) -> VerifiedTextPreview | None:
         """Read access, verified layout and ordered words from one DB snapshot.
 
@@ -89,6 +91,24 @@ class ReadingContentRepository:
         so the word subquery cannot fall back to a client-supplied ID. Only
         a deliberate cover open passes requested=None to build the page index.
         """
+        params: dict[str, UUID | str] = {"preview_actor": actor_id, "preview_book": book_id}
+        if requested is not None:
+            params.update(preview_page=requested[0], preview_revision=requested[1])
+        if expected_image_sha256 is not None:
+            params["preview_image"] = expected_image_sha256
+        stmt = self._text_preview_statement(requested is not None, expected_image_sha256 is not None)
+        row = (await self.db.execute(stmt, params)).one_or_none()
+        return VerifiedTextPreview(*row) if row is not None else None
+
+    @staticmethod
+    @lru_cache(maxsize=4)
+    def _text_preview_statement(selected: bool, pinned_image: bool):
+        """Reuse only the SQL expression tree. Each execution binds fresh
+        identifiers and checks the entire book in the current DB snapshot.
+        No session, family, page, digest or decision enters this cache.
+        """
+        actor_id = bindparam("preview_actor", type_=Profile.Id.type)
+        book_id = bindparam("preview_book", type_=Book.Id.type)
         actor = aliased(Profile, name="preview_parent")
         word = PageRevisionWord
         ordered_words = (
@@ -104,11 +124,21 @@ class ReadingContentRepository:
         )
         meta = PageRevision.ProcessingMeta
         page_match = [BookPage.BookId == Book.Id, BookPage.LifecycleStatus == "ACTIVE"]
-        if requested is not None:
-            page_id, revision_id = requested
+        if selected:
             page_match.extend((
-                BookPage.Id == page_id, BookPage.CurrentVerifiedRevisionId == revision_id,
+                BookPage.Id == bindparam("preview_page", type_=BookPage.Id.type),
+                BookPage.CurrentVerifiedRevisionId == bindparam("preview_revision", type_=PageRevision.Id.type),
             ))
+        revision_match = [
+            CatalogRepository.eligible_page(),
+            or_(~is_private_book(), is_private_page_readable()),
+        ]
+        if pinned_image:
+            # Matching runs outside the read transaction. A replacement at the
+            # same object path must not inherit the earlier camera match.
+            revision_match.append(
+                meta["source_image_sha256"].as_string() == bindparam("preview_image", type_=Text)
+            )
         stmt = (
             select(
                 Book.Id, Book.Title, Book.Name, Book.Author, Book.MinGrade, Book.MaxGrade,
@@ -120,15 +150,10 @@ class ReadingContentRepository:
             .select_from(actor)
             .outerjoin(Book, and_(Book.Id == book_id, CatalogRepository.readable_book(actor_id)))
             .outerjoin(BookPage, and_(*page_match))
-            .outerjoin(PageRevision, and_(
-                PageRevision.Id == BookPage.CurrentVerifiedRevisionId,
-                PageRevision.PageId == BookPage.Id,
-                PageRevision.VerificationStatus == "VERIFIED",
-                or_(~is_private_book(), is_private_page_readable()),
-            ))
+            .outerjoin(PageRevision, and_(*revision_match))
             .where(actor.Id == actor_id, actor.Active == 1, actor.Role == "parent")
         )
-        if requested is None:
+        if not selected:
             # Keep unready ACTIVE pages as holes. The service refuses a broken
             # range instead of silently jumping over a held or stale revision.
             order = (BookPage.PageNumber, BookPage.Id)
@@ -137,8 +162,7 @@ class ReadingContentRepository:
                 type_=JSON,
             ).over(order_by=order, rows=(None, None))
             stmt = stmt.add_columns(refs).order_by(*order).limit(1)
-        row = (await self.db.execute(stmt)).one_or_none()
-        return VerifiedTextPreview(*row) if row is not None else None
+        return stmt
 
     async def comparison_reports(self, session_id: UUID) -> list[ReadingComparisonReport]:
         result = await self.db.execute(
@@ -232,7 +256,7 @@ class ReadingContentRepository:
         """Fetch all ACTIVE pages for a book with their current verified revision in one query."""
         eligible_expr = and_(
             PageRevision.Id.is_not(None),
-            PageRevision.VerificationStatus == "VERIFIED",
+            CatalogRepository.eligible_page(),
         )
         if include_private_batch_check:
             eligible_expr = and_(
@@ -269,18 +293,20 @@ class ReadingContentRepository:
 
     async def revision_word_validation_rows(
         self, revision_ids: list[UUID]
-    ) -> list[tuple[UUID, str, object]]:
-        """Batch-fetch `(PageRevisionId, Text, BoundingBox)` for range validation."""
+    ) -> list[tuple[UUID, int, str, object]]:
+        """Fetch the complete ordered word stream for all selected revisions at once."""
         if not revision_ids:
             return []
         result = await self.db.execute(
             select(
                 PageRevisionWord.PageRevisionId,
+                PageRevisionWord.WordIndex,
                 PageRevisionWord.Text,
                 PageRevisionWord.BoundingBox,
             ).where(PageRevisionWord.PageRevisionId.in_(revision_ids))
+            .order_by(PageRevisionWord.PageRevisionId, PageRevisionWord.WordIndex, PageRevisionWord.Id)
         )
-        return [(row[0], row[1], row[2]) for row in result.all()]
+        return [(row[0], row[1], row[2], row[3]) for row in result.all()]
 
     async def verified_page(
         self,
@@ -350,9 +376,10 @@ class ReadingContentRepository:
         page_id: UUID,
         revision_id: UUID | None = None,
     ) -> PageRevision | None:
-        query = select(PageRevision).options(_reader_revision_metadata()).where(
-            PageRevision.PageId == page_id,
-            PageRevision.VerificationStatus == "VERIFIED",
+        query = (
+            select(PageRevision).options(_reader_revision_metadata())
+            .join(BookPage, BookPage.Id == PageRevision.PageId)
+            .where(PageRevision.PageId == page_id, CatalogRepository.eligible_page())
         )
         if revision_id is not None:
             query = query.where(PageRevision.Id == revision_id)
@@ -484,17 +511,24 @@ class ReadingContentRepository:
         return grouped
 
     async def revision_snapshots(
-        self, keys: list[tuple[UUID, UUID]]
+        self, keys: list[tuple[UUID, UUID]], *, book_id: UUID, actor_id: UUID,
     ) -> dict[tuple[UUID, UUID], PageRevision]:
-        """Batch-fetch PageRevision rows keyed by `(PageId, Id)`."""
+        """Only currently readable editions may supply words in reports and retries."""
         if not keys:
             return {}
         unique_keys = set(keys)
         rev_ids = list(dict.fromkeys(rev_id for _, rev_id in unique_keys))
         result = await self.db.execute(
             select(PageRevision)
-            .options(load_only(PageRevision.PageId, PageRevision.Id, raiseload=True))
-            .where(PageRevision.Id.in_(rev_ids))
+            .options(load_only(PageRevision.PageId, PageRevision.Id, PageRevision.VerifiedText, raiseload=True))
+            .join(BookPage, BookPage.Id == PageRevision.PageId)
+            .join(Book, Book.Id == BookPage.BookId)
+            .where(
+                PageRevision.Id.in_(rev_ids),
+                Book.Id == book_id,
+                CatalogRepository.readable_book(actor_id),
+                CatalogRepository.eligible_page(),
+            )
         )
         return {
             (row.PageId, row.Id): row
@@ -586,14 +620,15 @@ class ReadingContentRepository:
     # Đi từ báo cáo đã chấm về đúng nội dung lịch sử. Phép nối ngoài vẫn cho phép xem phiên
     # cũ chưa có bảng tiến độ từng trang.
     async def report_page(
-        self, session: ReportSession, page_id: UUID, revision_id: UUID,
+        self, session: ReportSession, page_id: UUID, revision_id: UUID, *, actor_id: UUID,
     ) -> tuple[BookPage, PageRevision, int | None] | None:
-        """Only a page/revision actually assessed in the authorized session is reportable."""
+        """Statistics survive retirement, but a report cannot republish a withdrawn page."""
         row = (await self.db.execute(
             select(BookPage, PageRevision, ReadingSessionPage.PageNumber)
             .options(_reader_revision_metadata())
             .select_from(ReadingComparisonReport)
             .join(BookPage, BookPage.Id == ReadingComparisonReport.PageId)
+            .join(Book, Book.Id == BookPage.BookId)
             .join(PageRevision, and_(
                 PageRevision.Id == ReadingComparisonReport.PageRevisionId,
                 PageRevision.PageId == BookPage.Id,
@@ -609,6 +644,8 @@ class ReadingContentRepository:
                 BookPage.BookId == session.BookId,
                 BookPage.Id == page_id,
                 PageRevision.Id == revision_id,
+                CatalogRepository.readable_book(actor_id),
+                CatalogRepository.eligible_page(),
             )
             .limit(1)
         )).first()
@@ -655,6 +692,7 @@ class ReadingContentRepository:
                 and_(
                     PageRevision.Id == ReadingSessionPage.PageRevisionId,
                     PageRevision.PageId == ReadingSessionPage.PageId,
+                    CatalogRepository.eligible_page(),
                 ),
             )
             .where(ReadingSessionPage.SessionId == session_id)

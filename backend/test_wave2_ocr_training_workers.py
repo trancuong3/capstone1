@@ -366,10 +366,12 @@ class LocalOcrScanAndAdminOcrServiceWave2Tests(unittest.IsolatedAsyncioTestCase)
         repo = SimpleNamespace(
             db=db,
             profile_role=AsyncMock(return_value="parent"),
-            eligible_verified_pages=AsyncMock(return_value=[]),
+            reviewed_image=AsyncMock(return_value=None),
+            image_is_held=AsyncMock(return_value=False),
         )
         service = local_ocr_scan_service.LocalOcrScanService(repo)  # type: ignore[arg-type]
-        upload = _FakeUploadFile(_make_png_bytes(32, 32))
+        from tests.page_review_fixtures import approve_fixture
+        upload = _FakeUploadFile(_make_png_bytes(96, 96))
         fake_ocr = {
             "text": "Xin chào",
             "words": [
@@ -391,9 +393,11 @@ class LocalOcrScanAndAdminOcrServiceWave2Tests(unittest.IsolatedAsyncioTestCase)
             "metadata": {"engine": "tesseract"},
         }
         with patch.object(local_ocr_scan_service, "is_remote_ocr_mode", return_value=False), \
+             patch.object(local_ocr_scan_service, "review_page", side_effect=approve_fixture), \
              patch.object(local_ocr_scan_service, "extract_text_and_boxes", return_value=fake_ocr):
             res = await service.scan_page(uuid4(), upload, request_id="req-1")
         self.assertTrue(upload.closed)
+        self.assertGreaterEqual(repo.image_is_held.await_count, 2)
         self.assertGreaterEqual(db.rollback.await_count, 1)
         self.assertEqual(res.word_count, 2)
         self.assertIsNone(res.words[0].ocr_confidence)

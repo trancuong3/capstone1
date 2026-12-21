@@ -85,11 +85,11 @@ from app.services.book_style_bible import (
     analyze_book_style_deterministic,
 )
 from app.services.cloud_ai_defaults import extract_gemini_text, strip_think_tags
-from app.services.ocr_ai.child_safety import (
-    ChildSafetyOrchestrator,
-    content_hash as safety_content_hash,
-)
+from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
 from app.services.ocr_ai.config import OcrCorrectionConfig
+from app.services.ocr_ai.page_review import book_context
+from app.services.ocr_ai.story_review import DraftComprehensionQuestion, review_story_pages
+from app.services.reviewed_reading_words import require_reviewed_words
 from app.services.ocr_inference_job_service import compute_candidate_hash, normalize_word
 from app.services.parent_private_book_service import ParentPrivateBookService
 from app.services.storage_service import delete_object, upload_object
@@ -179,15 +179,6 @@ class DraftMicroStoryPage:
     page_number: int
     text: str
     scene_description_en: str
-
-
-@dataclass(frozen=True)
-class DraftComprehensionQuestion:
-    page_number: int
-    prompt: str
-    choices: tuple[str, ...]
-    correct_answer: str
-    difficulty: str = "EASY"
 
 
 @dataclass(frozen=True)
@@ -549,9 +540,12 @@ def tokenize_story_page_words(
     """Tokenize Vietnamese story page text into `PageRevisionWord` payloads with valid bboxes
     and identify matched target weak-word phrases & token indices for gentle reader highlighting.
     """
-    raw_tokens = [tok for tok in _PAGE_WORD_SPLIT_RE.findall(unicodedata.normalize("NFC", page_text)) if tok]
+    raw_tokens = [
+        tok for tok in _PAGE_WORD_SPLIT_RE.findall(unicodedata.normalize("NFC", page_text))
+        if normalize_word(tok)
+    ]
     if not raw_tokens:
-        raw_tokens = ["Truyện", "của", "bé."]
+        raise HTTPException(status_code=HTTP_422, detail="STORYWEAVER_REVIEW_REQUIRED")
 
     matched_phrases, matched_indices = match_focus_words_in_tokens(raw_tokens, target_phrases)
     total = len(raw_tokens)
@@ -865,44 +859,15 @@ class PersonalizedMicroStoryService:
         return chosen[:MAX_TARGET_WORDS], cold_filled
 
     async def _evaluate_story_safety(self, text: str) -> tuple[bool, str | None]:
-        """Run both deterministic lexical safety and ChildSafetyOrchestrator (when configured/injected)."""
+        """Reject bad drafts early. Every final version still goes through review_story_pages."""
         ok_lex, reason = validate_text_child_safety(text)
         if not ok_lex:
             return False, reason or "LEXICAL_SAFETY_BLOCKED"
 
         if self._safety_check_fn is not None:
             result = await self._safety_check_fn(text)
-            suitability = str(result.get("suitability") or "SUITABLE").upper()
-            findings = result.get("findings") or []
-            has_blocking_finding = any(
-                str(f.get("severity") or "").upper() in {"MEDIUM", "HIGH"}
-                for f in findings
-                if isinstance(f, dict)
-            )
-            if suitability in {"NOT_RECOMMENDED", "REVIEW_REQUIRED"} or has_blocking_finding:
-                return False, f"AI_SAFETY_{suitability}"
-            return True, None
-
-        # Run real ChildSafetyOrchestrator when AI safety providers are configured & enabled in non-test or explicit cloud/local env
-        env = self._source_env()
-        if (env.get("VIREAD_MICRO_STORY_AI_SAFETY_ENABLED") or "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }:
-            try:
-                cfg = OcrCorrectionConfig.from_environment()
-                if not OcrCorrectionConfig.private_book_allow_cloud_ai():
-                    cfg = cfg.local_only_copy()
-                orchestrator = ChildSafetyOrchestrator(cfg)
-                if orchestrator.providers:
-                    result = await orchestrator.analyze(text)
-                    suitability = str(result.get("suitability") or "SUITABLE").upper()
-                    if suitability in {"NOT_RECOMMENDED", "REVIEW_REQUIRED"}:
-                        return False, f"AI_SAFETY_{suitability}"
-            except Exception as exc:
-                logger.warning("Optional ChildSafetyOrchestrator check skipped: %s", type(exc).__name__)
+            if result.get("suitability") != "SUITABLE" or result.get("findings") != []:
+                return False, "AI_SAFETY_REVIEW_REQUIRED"
 
         return True, None
 
@@ -1348,10 +1313,9 @@ class PersonalizedMicroStoryService:
         # Release DB read transaction before external LLM / Cloudflare FLUX / Storage I/O
         await self.db.rollback()
 
-        env = self._source_env()
-        explicit_priv_cloud = (env.get("PRIVATE_BOOK_ALLOW_CLOUD_AI") or "").strip().lower()
-        allow_cloud_text = OcrCorrectionConfig.private_book_allow_cloud_ai()
-        allow_cloud_image = explicit_priv_cloud not in {"0", "false", "no", "off"}
+        # Illustrations contain details from the child's practice words too.
+        # A configured image provider is not permission to share those details.
+        allow_cloud = OcrCorrectionConfig.private_book_allow_cloud_ai()
 
         # Phase 2: Generate cohesive 4-page Vietnamese story + run child_safety gate
         story, safety_status = await self._generate_story_with_safety(
@@ -1360,7 +1324,7 @@ class PersonalizedMicroStoryService:
             target_words=target_word_strings,
             theme_hint=payload.theme_hint,
             title_override=payload.title_override,
-            allow_cloud_text=allow_cloud_text,
+            allow_cloud_text=allow_cloud,
         )
 
         # Build Style Bible for consistent character & palette across all 4 panels
@@ -1378,7 +1342,19 @@ class PersonalizedMicroStoryService:
             child_id=child_uuid,
             story=story,
             style_bible=style_bible,
-            allow_cloud_image=allow_cloud_image,
+            allow_cloud_image=allow_cloud,
+        )
+
+        # A generated or fallback story is a candidate only. Review every
+        # displayed question, answer, distractor, final page and illustration.
+        title = story.title[:200]
+        author = f"Truyện riêng của {child_alias}"[:150]
+        if title != story.title or len(illustrations) != len(story.pages) or len(story.pages) != MICRO_STORY_PAGE_COUNT:
+            raise HTTPException(status_code=HTTP_422, detail="STORYWEAVER_REVIEW_REQUIRED")
+        reviews = await review_story_pages(
+            source="micro_story", context=book_context(title, author),
+            pages=[(page.text, image[0]) for page, image in zip(story.pages, illustrations, strict=True)],
+            questions=story.questions,
         )
 
         # Phase 3: Upload 4 page images concurrently, then open ONE atomic DB transaction to persist
@@ -1415,6 +1391,8 @@ class PersonalizedMicroStoryService:
                     raise res
                 pre_uploaded_pages.append(res)
 
+            if not await self.private_book_repo.story_images_clear([item["image_sha256"] for item in reviews]):
+                raise HTTPException(status_code=HTTP_422, detail="STORYWEAVER_REVIEW_REQUIRED")
             quota_recheck = await self.get_quota(actor_id, child_uuid, now_utc=now)
             if quota_recheck.quota_exceeded:
                 raise HTTPException(
@@ -1431,8 +1409,8 @@ class PersonalizedMicroStoryService:
             book_row = Book(
                 Id=book_id,
                 Name=(story.title[:200].strip() or None),
-                Title=story.title[:200],
-                Author=f"Truyện riêng của {child_alias}"[:150],
+                Title=title,
+                Author=author,
                 MinGrade=child_grade,
                 MaxGrade=child_grade,
                 ExpectedPageCount=MICRO_STORY_PAGE_COUNT,
@@ -1470,6 +1448,9 @@ class PersonalizedMicroStoryService:
                 word_dicts, matched_on_page, matched_indices = tokenize_story_page_words(
                     draft_page.text, target_word_strings
                 )
+                require_reviewed_words(
+                    draft_page.text, ((item["word_index"], item["text"]) for item in word_dicts),
+                )
                 page_row = BookPage(
                     Id=page_id,
                     BookId=book_id,
@@ -1503,6 +1484,8 @@ class PersonalizedMicroStoryService:
                     ContentHash=cand_hash or safety_content_hash(draft_page.text),
                     ProcessingMeta={
                         "source_image_path": storage_path,
+                        "source_image_sha256": img_sha,
+                        "page_review": reviews[idx],
                         "source_image_width": int(w_px),
                         "source_image_height": int(h_px),
                         "micro_story": True,

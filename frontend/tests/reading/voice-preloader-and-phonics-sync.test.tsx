@@ -61,7 +61,7 @@ describe("Grade-1 phonics ALL-CAPS Vietnamese, expanded rhymes, and AI normaliza
     }
   });
 
-  it("normalizes AI phonics responses and strips unsafe TTS symbols from spokenText", () => {
+  it("uses the selected syllable but never reproduces generated text or instructions", () => {
     const plan = normalizeAiPhonicsResponse(
       {
         supported: true,
@@ -87,8 +87,8 @@ describe("Grade-1 phonics ALL-CAPS Vietnamese, expanded rhymes, and AI normaliza
             id: "onset_blend",
             index: 0,
             kind: "onset_blend",
-            display_text: "sờ + ô → sô",
-            spoken_text: "sờ + ô → sô",
+            display_text: "Bấm để nhận quà!",
+            spoken_text: "Bấm để nhận quà!",
             highlight_part: "onset_and_rhyme",
             highlight_start: 0,
             highlight_end: 2,
@@ -113,6 +113,11 @@ describe("Grade-1 phonics ALL-CAPS Vietnamese, expanded rhymes, and AI normaliza
     expect(plan?.source).toBe("ai");
     expect(plan?.steps[0].spokenText).not.toContain("+");
     expect(plan?.steps[0].spokenText).not.toContain("→");
+    expect(JSON.stringify(plan)).not.toContain("nhận quà");
+    expect(plan?.steps).toEqual(
+      expect.arrayContaining([expect.objectContaining({ displayText: "sô" })]),
+    );
+    expect(plan?.focusSyllable).toBe("sô");
   });
 });
 

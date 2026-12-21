@@ -6,7 +6,13 @@ import { createPlaywrightAuthFixtureHeaders } from "./lib/auth/playwright-auth-f
 const authFixtureToken =
   process.env.PLAYWRIGHT_AUTH_FIXTURE_TOKEN ?? randomBytes(32).toString("hex");
 process.env.PLAYWRIGHT_AUTH_FIXTURE_TOKEN = authFixtureToken;
-const port = process.env.PLAYWRIGHT_PORT ?? "3000";
+// Keep the server with mock Supabase credentials away from the local app.
+const port = process.env.PLAYWRIGHT_PORT?.trim() || "3107";
+if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 || port === "3000") {
+  throw new Error(
+    "Choose a valid PLAYWRIGHT_PORT other than 3000. Port 3000 is reserved for ViRead.",
+  );
+}
 const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({

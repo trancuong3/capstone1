@@ -21,8 +21,11 @@ from sqlalchemy.pool import NullPool
 
 from app.api.deps import get_current_parent_id, get_db
 from app.api.router import api_router
+from tests.page_review_fixtures import admin_report, receipt_for
+from app.services.admin_ocr_batch_service import AdminOcrBatchService
 from app.models import (
     AdminAiWorkflow,
+    Book,
     AuditLog,
     BookPage,
     BookRightsEvidence,
@@ -447,6 +450,7 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def _seed_batch_review(self, count=2):
         snapshots = []
         async with self.sessions() as session:
+            book = await session.get(Book, BOOK_ID)
             for number in range(1, count + 1):
                 if number == 1:
                     page = await session.get(BookPage, PAGE_ID)
@@ -496,8 +500,7 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     ProofreadText=candidate, ProofreadOutputHash=candidate_hash,
                     CandidateText=candidate, CandidateHash=candidate_hash, CandidateVersion=1,
                     SafetyInputHash=candidate_hash, Suitability="SUITABLE", SafetyStatus="PROVISIONAL",
-                    Findings=[], SafetyMetadata={"chunks_total": 1, "chunks_completed": 1,
-                        "all_chunks_completed": True, "content_hash": candidate_hash},
+                    Findings=[], SafetyMetadata=admin_report(receipt_for(candidate, image_sha, book.Title)),
                     Status="READY_FOR_ADMIN_REVIEW", Stage="READY_FOR_ADMIN_REVIEW",
                     CompletedChunks=1, TotalChunks=1, UpdatedAt=now,
                 )
@@ -510,6 +513,260 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 })
             await session.commit()
         return {"safety_confirmed": True, "pages": snapshots}
+
+    async def test_repeated_book_quality_requests_preserve_image_hold_and_only_retry_outage(self):
+        from app.repositories.book_content_quality_repository import BookContentQualityRepository
+        from app.services.book_content_quality_service import BookContentQualityService
+
+        pages = (await self._seed_batch_review())["pages"]
+        held_id, interrupted_id = [UUID(page["workflow_id"]) for page in pages]
+        async with self.sessions() as session:
+            for page in pages:
+                self.assertTrue(await AdminOcrBatchService(session).verify_reviewed_page(
+                    book_id=BOOK_ID, page_id=UUID(page["page_id"]),
+                    revision_id=UUID(page["page_revision_id"]), workflow_id=UUID(page["workflow_id"]),
+                ))
+            self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
+            held = await session.get(AdminAiWorkflow, held_id)
+            held.SafetyMetadata = {
+                "content_hash": held.CandidateHash,
+                "page_review_status": "REVIEW_REQUIRED", "page_review_reason": "CHECK_IMAGE",
+            }
+            held.SafetyStatus = "PROVISIONAL"
+            interrupted = await session.get(AdminAiWorkflow, interrupted_id)
+            interrupted.Status = "FAILED"
+            interrupted.Stage = "CHILD_SAFETY_SCANNING"
+            interrupted.ErrorCode = "PROVIDER_TIMEOUT"
+            await session.commit()
+
+        async def refresh():
+            async with self.sessions() as session:
+                service = BookContentQualityService(BookContentQualityRepository(session))
+                await service._ensure_page_ai_workflows(ACTOR, BOOK_ID)
+
+        with patch("app.jobs.admin_ai_workflow_worker.schedule_admin_ai_workflow"):
+            await asyncio.gather(refresh(), refresh())
+        async with self.sessions() as session:
+            held = await session.get(AdminAiWorkflow, held_id)
+            interrupted = await session.get(AdminAiWorkflow, interrupted_id)
+            self.assertEqual(held.Status, "READY_FOR_ADMIN_REVIEW")
+            self.assertEqual(held.SafetyMetadata["page_review_reason"], "CHECK_IMAGE")
+            self.assertEqual(held.SafetyHistory, [])
+            self.assertEqual(interrupted.Status, "QUEUED")
+            self.assertEqual(sum(event["event"] == "WORKFLOW_STAGE_RETRY_QUEUED"
+                                 for event in interrupted.ReviewEvents), 1)
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+
+    async def test_automatic_review_is_bound_to_every_page_and_the_live_book(self):
+        from app.repositories.tts_audio_cache_repository import TtsAudioCacheRepository
+
+        payload = await self._seed_batch_review()
+        async with self.sessions() as session:
+            audio = TtsAudioCacheRepository(session)
+            for index, snapshot in enumerate(payload["pages"]):
+                promoted = await AdminOcrBatchService(session).verify_reviewed_page(
+                    book_id=BOOK_ID, page_id=UUID(snapshot["page_id"]),
+                    revision_id=UUID(snapshot["page_revision_id"]), workflow_id=UUID(snapshot["workflow_id"]),
+                )
+                self.assertTrue(promoted)
+                workflow = await session.get(AdminAiWorkflow, UUID(snapshot["workflow_id"]))
+                self.assertEqual(workflow.SafetyStatus, "AUTO_CONFIRMED")
+                self.assertIsNone(workflow.SafetyConfirmedBy)
+                self.assertIsNone(workflow.ImageSafetyReviewedBy)
+                self.assertEqual(await CatalogRepository(session).is_eligible(BOOK_ID), index == 1)
+                self.assertEqual(bool(await audio.get_book_scope_info(BOOK_ID)), index == 1)
+                self.assertEqual(bool(await audio.get_page_book_scope_info(UUID(snapshot["page_id"]))), index == 1)
+                self.assertEqual(bool(await audio.get_page_revision_scope_info(
+                    page_revision_id=UUID(snapshot["page_revision_id"]),
+                )), index == 1)
+            self.assertTrue(await audio.get_verified_catalog_texts(book_id=BOOK_ID))
+            # Even a complete receipt on both pages cannot override an
+            # interrupted or contradictory live report on the second page.
+            complete = workflow.SafetyMetadata
+            for correction in (
+                {"page_review_status": "REVIEW_REQUIRED"}, {"image_safety_status": "UNASSESSED_NO_VISION_MODEL"},
+                {"chunks_completed": "1"}, {"chunks_total": 2}, {"all_chunks_completed": False},
+                {"content_hash": "0" * 64},
+            ):
+                with self.subTest(correction=correction):
+                    workflow.SafetyMetadata = {**complete, **correction}
+                    await session.flush()
+                    self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+                    self.assertIsNone(await audio.get_page_revision_scope_info(page_revision_id=R1_ID))
+            workflow.SafetyMetadata = complete
+            await session.flush()
+            self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
+            book = await session.get(Book, BOOK_ID)
+            old_title = book.Title
+            book.Title = "Tên khác"
+            await session.flush()
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+            self.assertIsNone(await audio.get_book_scope_info(BOOK_ID))
+            self.assertEqual(await audio.get_verified_catalog_texts(book_id=BOOK_ID), [])
+            book.Title = old_title
+            await session.flush()
+            self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
+            revision = await session.get(PageRevision, R1_ID)
+            revision.VerifiedText = "Ngay xưa có em."
+            await session.flush()
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+            self.assertIsNone(await audio.get_page_revision_scope_info(page_revision_id=R1_ID))
+            self.assertIsNone(await audio.get_page_book_scope_info(revision.PageId))
+            await session.rollback()
+
+    async def _flag_image(self, session, *, revision_id=R1_ID, image_sha=None):
+        # Another reviewer may have opened a different workflow for the same
+        # revision, or for a later upload of the same image.
+        row = AdminAiWorkflow(
+            Id=uuid4(), PageId=PAGE_ID, BookId=BOOK_ID, PageRevisionId=revision_id,
+            ActorId=ACTOR, IdempotencyKey=uuid4(), OriginalText="Bản gốc", InputText="Bản gốc",
+            OriginalOcrHash=safety_content_hash("Bản gốc"), AdminInputHash=safety_content_hash("Bản gốc"),
+            ImagePath="source/other.png", SourceImageSha256=image_sha,
+            ImageSafetyStatus="ADMIN_FLAGGED_UNSAFE", ImageSafetyImageSha256=image_sha,
+            ImageSafetyReviewedBy=ACTOR, ImageSafetyReviewedAt=datetime.now(timezone.utc),
+            ImageSafetyReason="Ảnh không phù hợp", Status="READY_FOR_ADMIN_REVIEW",
+            Stage="READY_FOR_ADMIN_REVIEW",
+        )
+        session.add(row)
+        await session.flush()
+        return row
+
+    async def test_single_page_verify_cannot_select_a_clean_workflow_over_a_flagged_sibling(self):
+        snapshot = (await self._seed_batch_review(count=1))["pages"][0]
+        async with self.sessions() as session:
+            workflow = await session.get(AdminAiWorkflow, UUID(snapshot["workflow_id"]))
+            words = list(workflow.InputWords)
+            words[-1] = {**words[-1], "text": "em.", "normalized_text": "em"}
+            await self._flag_image(session)
+            await session.commit()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self._test_app()), base_url="http://test") as client:
+            result = await client.post(f"/books/admin/pages/{PAGE_ID}/verify", json={
+                "page_revision_id": str(R1_ID), "workflow_id": snapshot["workflow_id"],
+                "expected_image_sha256": snapshot["expected_image_sha256"],
+                "corrected_text": "Ngày xưa có em.", "words": words,
+                "proofread_audit": {"mode": "AI_CHECKED", "checked_text": "Ngày xưa có em.", "suggestions": []},
+            })
+            self.assertEqual(result.status_code, 409, result.text)
+            self.assertEqual(result.json()["detail"]["code"], "IMAGE_SAFETY_FLAGGED_UNSAFE")
+        async with self.sessions() as session:
+            self.assertIsNone((await session.get(BookPage, PAGE_ID)).CurrentVerifiedRevisionId)
+
+    async def test_flag_on_another_workflow_withdraws_current_page_and_reading_audio(self):
+        from app.repositories.tts_audio_cache_repository import TtsAudioCacheRepository
+
+        snapshot = (await self._seed_batch_review(count=1))["pages"][0]
+        async with self.sessions() as session:
+            self.assertTrue(await AdminOcrBatchService(session).verify_reviewed_page(
+                book_id=BOOK_ID, page_id=PAGE_ID, revision_id=R1_ID, workflow_id=UUID(snapshot["workflow_id"]),
+            ))
+            catalog = CatalogRepository(session)
+            self.assertTrue(await catalog.is_eligible(BOOK_ID))
+            await self._flag_image(session)
+            self.assertFalse(await catalog.is_eligible(BOOK_ID))
+            self.assertIsNone(await ReadingContentRepository(session).verified_revision(PAGE_ID))
+            self.assertIsNone(await TtsAudioCacheRepository(session).get_book_scope_info(BOOK_ID))
+
+    async def test_batch_cannot_reuse_flagged_image_from_another_revision(self):
+        payload = await self._seed_batch_review(count=2)
+        async with self.sessions() as session:
+            older = PageRevision(
+                Id=uuid4(), PageId=PAGE_ID, RevisionNo="0", VerificationStatus="NEEDS_REVIEW",
+                OriginalOcrText="Khác", DraftText="Khác", ContentHash="earlier",
+            )
+            session.add(older)
+            await session.flush()
+            # Only the second page reuses the held image. Neither may be committed.
+            await self._flag_image(session, revision_id=older.Id, image_sha=payload["pages"][1]["expected_image_sha256"])
+            await session.commit()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self._test_app()), base_url="http://test") as client:
+            result = await client.post(f"/books/admin/catalog/{BOOK_ID}/verify-batch", json=payload)
+            self.assertEqual(result.status_code, 409, result.text)
+            self.assertEqual(result.json()["detail"]["code"], "IMAGE_SAFETY_FLAGGED_UNSAFE")
+        async with self.sessions() as session:
+            for item in payload["pages"]:
+                self.assertIsNone((await session.get(BookPage, UUID(item["page_id"]))).CurrentVerifiedRevisionId)
+
+    async def test_another_revision_flag_only_blocks_matching_image_bytes(self):
+        from app.repositories.book_content_quality_repository import BookContentQualityRepository
+        from app.services.book_content_quality_service import BookContentQualityService
+
+        snapshot = (await self._seed_batch_review(count=1))["pages"][0]
+        async with self.sessions() as session:
+            older = PageRevision(
+                Id=uuid4(), PageId=PAGE_ID, RevisionNo="0", VerificationStatus="NEEDS_REVIEW",
+                OriginalOcrText="Khác", DraftText="Khác", ContentHash="older",
+            )
+            session.add(older)
+            await session.flush()
+            await self._flag_image(session, revision_id=older.Id, image_sha="9" * 64)
+            await session.commit()
+            args = dict(book_id=BOOK_ID, page_id=PAGE_ID, revision_id=R1_ID, workflow_id=UUID(snapshot["workflow_id"]))
+            self.assertTrue(await AdminOcrBatchService(session).verify_reviewed_page(**args))
+            self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
+            title = (await session.get(Book, BOOK_ID)).Title
+            quality = BookContentQualityRepository(session)
+            before = BookContentQualityService._assessment(
+                await quality.book_assessment_rows(BOOK_ID), [], review_context=title,
+            )
+            self.assertEqual(before.ocr_approval_valid_pages, 1)
+            await self._flag_image(session, revision_id=older.Id, image_sha=snapshot["expected_image_sha256"])
+            await session.commit()
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+            self.assertFalse(await AdminOcrBatchService(session).verify_reviewed_page(**args))
+            for rows in (
+                await quality.book_assessment_rows(BOOK_ID, lock=True),
+                await quality.all_book_assessment_rows([BOOK_ID]),
+            ):
+                after = BookContentQualityService._assessment(rows, [], review_context=title)
+                self.assertEqual(after.ocr_approval_valid_pages, 0)
+                self.assertEqual(after.status, "REJECTED_FOR_CHILDREN")
+                self.assertNotEqual(before.assessment_hash, after.assessment_hash)
+
+    async def test_legacy_verified_page_can_be_rechecked_after_ocr_corrections_without_changing_text(self):
+        snapshot = (await self._seed_batch_review(count=1))["pages"][0]
+        async with self.sessions() as session:
+            args = dict(book_id=BOOK_ID, page_id=PAGE_ID, revision_id=R1_ID, workflow_id=UUID(snapshot["workflow_id"]))
+            service = AdminOcrBatchService(session)
+            self.assertTrue(await service.verify_reviewed_page(**args))
+            revision = await session.get(PageRevision, R1_ID)
+            workflow = await session.get(AdminAiWorkflow, args["workflow_id"])
+            self.assertNotEqual(workflow.InputText, revision.VerifiedText)
+            original = (revision.VerifiedText, revision.VerifiedBy, revision.VerifiedAt, revision.ContentHash)
+            revision.ProcessingMeta = {k: v for k, v in revision.ProcessingMeta.items() if k != "page_review"}
+            await session.commit()
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+            self.assertTrue(await service.verify_reviewed_page(**args))
+            self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
+            await session.refresh(revision)
+            self.assertEqual((revision.VerifiedText, revision.VerifiedBy, revision.VerifiedAt, revision.ContentHash), original)
+            revision.VerifiedText = "Ngày xưa có bé."
+            await session.commit()
+            self.assertFalse(await service.verify_reviewed_page(**args))
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+
+    async def test_even_an_admin_confirmation_cannot_replace_a_missing_ai_image_check(self):
+        payload = await self._seed_batch_review(count=1)
+        snapshot = payload["pages"][0]
+        async with self.sessions() as session:
+            row = await session.get(AdminAiWorkflow, UUID(snapshot["workflow_id"]))
+            row.ImageSafetyStatus = "ADMIN_CONFIRMED_SAFE"
+            row.ImageSafetyImageSha256 = row.SourceImageSha256
+            row.ImageSafetyReviewedBy = ACTOR
+            row.ImageSafetyReviewedAt = datetime.now(timezone.utc)
+            row.SafetyMetadata = {k: v for k, v in row.SafetyMetadata.items() if k != "page_review"}
+            await session.commit()
+            await session.refresh(row)
+            snapshot["expected_workflow_updated_at"] = row.UpdatedAt.isoformat()
+            self.assertFalse(await AdminOcrBatchService(session).verify_reviewed_page(
+                book_id=BOOK_ID, page_id=PAGE_ID, revision_id=R1_ID, workflow_id=row.Id,
+            ))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self._test_app()), base_url="http://test") as client:
+            result = await client.post(f"/books/admin/catalog/{BOOK_ID}/verify-batch", json=payload)
+            self.assertEqual(result.status_code, 409, result.text)
+            self.assertEqual(result.json()["detail"]["code"], "PAGE_REVIEW_REQUIRED")
+        async with self.sessions() as session:
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+            self.assertIsNone((await session.get(BookPage, PAGE_ID)).CurrentVerifiedRevisionId)
 
     async def test_batch_review_requires_confirmation_and_publishes_only_exact_safe_pages(self):
         payload = await self._seed_batch_review()
@@ -553,9 +810,10 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 workflow = await session.get(AdminAiWorkflow, UUID(snapshot["workflow_id"]))
                 self.assertEqual(workflow.SafetyStatus, "CONFIRMED")
                 self.assertEqual(workflow.SafetyConfirmedBy, ACTOR)
-                self.assertEqual(workflow.ImageSafetyStatus, "ADMIN_CONFIRMED_SAFE")
-                self.assertEqual(workflow.ImageSafetyReviewedBy, ACTOR)
-                self.assertEqual(workflow.ImageSafetyImageSha256, snapshot["expected_image_sha256"])
+                self.assertEqual(workflow.ImageSafetyStatus, "UNASSESSED_NO_VISION_MODEL")
+                self.assertIsNone(workflow.ImageSafetyReviewedBy)
+                self.assertIsNone(workflow.ImageSafetyImageSha256)
+                self.assertEqual(workflow.SafetyMetadata["page_review"]["image_sha256"], snapshot["expected_image_sha256"])
                 self.assertEqual(workflow.FinalApprovedTextHash, snapshot["expected_candidate_hash"])
                 revision = await session.get(PageRevision, page.CurrentVerifiedRevisionId)
                 audit = revision.ProcessingMeta["ai_proofread_audit"]
@@ -784,7 +1042,8 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             for snapshot in payload["pages"]:
                 workflow = await session.get(AdminAiWorkflow, UUID(snapshot["workflow_id"]))
                 self.assertEqual(workflow.SafetyConfirmedBy, winner)
-                self.assertEqual(workflow.ImageSafetyReviewedBy, winner)
+                self.assertIsNone(workflow.ImageSafetyReviewedBy)
+                self.assertEqual(workflow.SafetyMetadata["page_review"]["image_safety"], "SAFE")
                 self.assertEqual([event["event"] for event in workflow.ReviewEvents], [
                     "BATCH_CONTENT_SAFETY_CONFIRMED", "OCR_FINAL_APPROVED",
                 ])
@@ -912,8 +1171,14 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             candidate_hash = safety_content_hash("Ngày xưa có em.")
             now_utc = datetime.now(timezone.utc)
             async with self.sessions() as session:
+                revision = await session.get(PageRevision, verified_revision_id)
+                book = await session.get(Book, BOOK_ID)
+                image_sha = "7" * 64
+                revision.ProcessingMeta = {**revision.ProcessingMeta, "source_image_sha256": image_sha,
+                                           "source_image_path": "source/page.png"}
                 session.add(
                     AdminAiWorkflow(
+                        SourceImageSha256=image_sha, ImageSafetyImageSha256=image_sha,
                         Id=workflow_id,
                         PageId=PAGE_ID,
                         BookId=BOOK_ID,
@@ -934,13 +1199,9 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         Suitability="SUITABLE",
                         SafetyStatus="CONFIRMED",
                         Findings=[],
-                        SafetyMetadata={
-                            "chunks_total": 1,
-                            "chunks_completed": 1,
-                            "all_chunks_completed": True,
-                        },
+                        SafetyMetadata=admin_report(receipt_for("Ngày xưa có em.", image_sha, book.Title)),
                         Status="READY_FOR_ADMIN_REVIEW",
-                        Stage="COMPLETED",
+                        Stage="READY_FOR_ADMIN_REVIEW",
                         SafetyConfirmedAt=now_utc,
                         SafetyConfirmedBy=ACTOR,
                         ImageSafetyStatus="ADMIN_CONFIRMED_SAFE",

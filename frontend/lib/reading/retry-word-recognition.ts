@@ -18,6 +18,7 @@ import {
   normalizeVietnameseWord,
   tokenizeVietnameseText,
 } from "@/lib/reading/vietnamese-text";
+import { classifyReadingMistake } from "@/lib/reading/reading-mistake-classifier";
 
 export type RetryRecognitionStatus =
   "CORRECT" | "INCORRECT" | "UNCERTAIN" | "NOT_RECOGNIZED";
@@ -399,6 +400,41 @@ export function buildContrastiveKeyterms(
   return out.slice(0, MAX_CONTRASTIVE_KEYTERMS);
 }
 
+/**
+ * Use the printed word's position. A text-only search can otherwise point to
+ * an earlier occurrence of the same syllable in a different phrase.
+ */
+export function retrySentenceContext(
+  words: readonly { text: string }[],
+  index: number,
+): string | null {
+  if (!words[index]) return null;
+  const target = normalizeVietnameseWord(words[index].text);
+  const endsSentence = /[.!?…;]["”’')\]]*$/u;
+  let start = index;
+  while (start > 0 && index - start < 4) {
+    const previous = words[start - 1].text;
+    if (
+      endsSentence.test(previous) ||
+      normalizeVietnameseWord(previous) === target
+    )
+      break;
+    start--;
+  }
+  let end = index;
+  while (
+    end + 1 < words.length &&
+    end - index < 4 &&
+    !endsSentence.test(words[end].text)
+  ) {
+    end++;
+  }
+  return words
+    .slice(start, end + 1)
+    .map((item) => item.text)
+    .join(" ");
+}
+
 /** Select up to three adjacent words from the child's book for a second try. */
 export function shortWordContext(
   target: string,
@@ -414,11 +450,18 @@ export function shortWordContext(
       expected.every((word, offset) => word === words[start + offset]),
     );
     if (index < 0 || words.length <= expected.length) continue;
-    // OCR word lists may omit the period before the next sentence's capital.
-    const nextCapital = original.findIndex(
-      (word, position) =>
-        position > index + expected.length && /^\p{Lu}/u.test(word),
-    );
+    // An adjacent capital can be a name ("Bé An") or a lost sentence
+    // boundary. Prefer available words on the left. Keep an opening pair
+    // together and do not split all-caps book headings on every word.
+    const afterTarget = index + expected.length;
+    const nextCapital = original.some((word) => /\p{Ll}/u.test(word))
+      ? original.findIndex(
+          (word, position) =>
+            (position > afterTarget ||
+              (index > 0 && position === afterTarget)) &&
+            /^\p{Lu}/u.test(word),
+        )
+      : -1;
     const end = nextCapital < 0 ? words.length : nextCapital;
     if (nextCapital >= 0 && end - index > expected.length)
       return words.slice(index, Math.min(index + 3, end)).join(" ");
@@ -426,6 +469,37 @@ export function shortWordContext(
     return words.slice(start, Math.min(start + 3, end)).join(" ");
   }
   return null;
+}
+
+/**
+ * A single ASR syllable can lose a tone or confuse an onset or coda. Ask for
+ * a little more context once, irrespective of the reader's home or dialect.
+ * This chooses the next prompt only. It must never be used as a match.
+ */
+export function needsSpokenContext(
+  target: string,
+  heard: string,
+  context: string,
+): boolean {
+  const expected = tokenizeVietnameseText(target);
+  const actual = tokenizeVietnameseText(stripNonSpeechAnnotations(heard));
+  if (expected.length !== 1 || actual.length !== 1 || expected[0] === actual[0])
+    return false;
+  const a = decomposeVietnameseSyllable(expected[0]);
+  const b = decomposeVietnameseSyllable(actual[0]);
+  if (!a || !b) return false;
+  const toneOnly = a.untonedSyllable === b.untonedSyllable && a.tone !== b.tone;
+  const similarOnset =
+    a.tone === b.tone &&
+    a.rhyme === b.rhyme &&
+    a.onset !== b.onset &&
+    classifyReadingMistake(expected[0], actual[0]) === "NEAR_SOUND";
+  return (
+    (toneOnly ||
+      similarOnset ||
+      hasConfusableShortCoda(expected[0], actual[0])) &&
+    shortWordContext(target, context) !== null
+  );
 }
 
 /** Similar nasal or stopped codas need corroboration before an attempt is marked wrong. */
@@ -467,6 +541,33 @@ export function hasConfusableNasalEnding(
 
 export interface RetryTranscriptOptions {
   readonly contextPhrase?: string | null;
+  /** Only the short excerpt explicitly requested on this attempt. */
+  readonly promptedPhrase?: string | null;
+}
+
+/** A fragment containing only neighbours supplies no evidence for the target.
+ * Do not bias a second decode of that same clip towards the missing word.
+ */
+export function heardOnlyNeighbours(
+  target: string,
+  heard: string,
+  promptedPhrase?: string | null,
+): boolean {
+  if (!promptedPhrase) return false;
+  const expected = tokenizeShortWordTokens(target);
+  const excerpt = tokenizeShortWordTokens(promptedPhrase);
+  const actual = tokenizeShortWordTokens(stripNonSpeechAnnotations(heard));
+  if (
+    expected.length !== 1 ||
+    excerpt.length < 2 ||
+    excerpt.length > 3 ||
+    !excerpt.includes(expected[0]) ||
+    actual.includes(expected[0]) ||
+    !actual.length
+  )
+    return false;
+  const neighbours = excerpt.filter((word) => word !== expected[0]);
+  return containsContiguousTokenSubslice(actual, neighbours);
 }
 
 function containsContiguousTokenSubslice(
@@ -613,6 +714,8 @@ export function classifyRetryTranscript(
     return "UNCERTAIN";
   }
   if (candidateTokens.includes(expected)) return "CORRECT";
+  if (heardOnlyNeighbours(expected, rawTranscript, options?.promptedPhrase))
+    return "UNCERTAIN";
   if (
     isPhonicsInProgress(candidateTokens, expected) ||
     isPhonicsInProgress(collapsed, expected)

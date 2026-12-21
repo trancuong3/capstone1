@@ -43,7 +43,7 @@
     "textSafetyIncompleteChunks": "安全チェックがページ全体の確認を完了できませんでした。もう一度実行してください。",
     "textSafetyNotReady": "安全チェック結果が未完了または古くなっています。再チェックしてください。",
     "textSafetyHighRiskBlocked": "子どもに不適切な可能性が検出されたため確定できません。",
-    "imageSafetyUnassessed": "確定する前にページのイラストの安全性を直接確認する必要があります。",
+    "imageSafetyUnassessed": "画像と文章の確認がすべて終わるまで、お子さまはこのページを読めません。",
     "imageSafetyFlaggedUnsafe": "ページ画像が子どもに不適切と判断されたため確定できません。",
     "imageSafetyStale": "以前の画像確認は古い画像に対するものです。現在の画像を確認してください。",
     "imageSafetyReasonRequired": "画像を子どもに不適切と記録する場合は理由を明記してください。",

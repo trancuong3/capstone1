@@ -32,7 +32,7 @@ from app.policies.book_access import (
     is_book_private,
     is_private_book,
     is_private_page_readable,
-    private_page_image_url,
+    reviewed_page_image_url,
 )
 from app.repositories.book_repository import CatalogRepository
 from app.repositories.reading_comparison_repository import ReadingComparisonRepository
@@ -53,15 +53,9 @@ from app.services.catalog_tts_cache import (
     resolve_verified_catalog_tts_url,
 )
 from app.services.duet_reading import build_duet_segments_for_page
-from app.services.reading_content_service import (
-    ReadingContentService,
-    _ORIGINAL_CREATE_SIGNED_IMAGE_URL,
-)
-import app.services.reading_content_service as _rcs_module
-from app.services.storage_service import (
-    create_cached_signed_image_urls,
-    is_local_storage_enabled,
-)
+from app.services.ocr_ai.page_review import book_context
+from app.services.reviewed_reading_words import require_reviewed_source, require_reviewed_words
+from app.services.reading_content_service import ReadingContentService
 from app.services.text_alignment import align_text, summarize_alignment
 from app.services.word_box_geometry import has_verified_geometry
 
@@ -111,9 +105,11 @@ class OfflineReadingService:
 
     async def _checked_text_preview(
         self, actor_id: UUID, book_id: UUID, *, requested: tuple[UUID, UUID] | None,
+        expected_image_sha256: str | None = None,
     ) -> VerifiedTextPreview:
         preview = await self.content_repo.verified_text_preview(
             actor_id, book_id, requested=requested,
+            expected_image_sha256=expected_image_sha256,
         )
         # All returned values are detached scalars. Release the connection even
         # for denied, retired or superseded requests before serializing words.
@@ -130,17 +126,29 @@ class OfflineReadingService:
                 status_code=409,
                 detail={
                     "code": "CONTENT_NOT_READY",
-                    "message": "Sách chưa có trang đã xác minh để tải gói đọc ngoại tuyến.",
+                    "message": "Trang sách này chưa sẵn sàng để đọc.",
                 },
             )
         return preview
 
+    async def reviewed_camera_page(
+        self, actor_id: UUID, book_id: UUID, page_id: UUID, revision_id: UUID,
+        *, image_sha256: str,
+    ) -> ReadingPageDTO:
+        """Resolve a visual match to the exact authorized library text, never camera OCR."""
+        if not image_sha256 or not revision_id:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        preview = await self._checked_text_preview(
+            actor_id, book_id, requested=(page_id, revision_id), expected_image_sha256=image_sha256,
+        )
+        return self._reviewed_page(preview)
+
     @staticmethod
-    def _text_pack(preview: VerifiedTextPreview) -> OfflineReadingPackResponse:
+    def _reviewed_page(preview: VerifiedTextPreview) -> ReadingPageDTO:
         words = [
             ReadingPageWordDTO(
                 word_id=word_id, word_index=index, text=word_text,
-                # No image overlay is exposed. Missing boxes cannot erase text.
+                # Missing geometry cannot erase a word or fabricate a highlight.
                 bbox=ReadingContentService._valid_bbox(box) or (0.0, 0.0, 0.0, 0.0),
                 line_index=max(0, int(line or 0)),
             )
@@ -148,13 +156,12 @@ class OfflineReadingService:
             if str(word_text or "").strip()
         ]
         text = (preview.text or "").strip()
-        if not text or not words:
-            raise HTTPException(status_code=409, detail="Verified page text unavailable.")
+        require_reviewed_words(text, ((word.word_index, word.text) for word in words))
         meta = {
             "paragraph_start_line_indices": preview.paragraphs,
             "indented_line_indices": preview.indents,
         }
-        page = ReadingPageDTO(
+        return ReadingPageDTO(
             page_id=preview.page_id, page_revision_id=preview.revision_id,
             page_number=preview.page_number,
             width=max(1, int(preview.width or 1000)),
@@ -163,9 +170,13 @@ class OfflineReadingService:
             paragraph_start_line_indices=_line_indices(meta, "paragraph_start_line_indices"),
             indented_line_indices=_line_indices(meta, "indented_line_indices"),
         )
+
+    @classmethod
+    def _text_pack(cls, preview: VerifiedTextPreview) -> OfflineReadingPackResponse:
+        page = cls._reviewed_page(preview)
         grade = max(1, min(5, int(preview.min_grade or 1)))
         return OfflineReadingPackResponse(
-            pack_version=1, generated_at=datetime.now(timezone.utc),
+            pack_version=2, generated_at=datetime.now(timezone.utc),
             book=OfflineReadingPackBookRead(
                 book_id=preview.book_id, title=str(preview.title or preview.name or "Sách ViRead").strip(),
                 author=preview.author, min_grade=grade,
@@ -207,6 +218,7 @@ class OfflineReadingService:
         text_only: bool = False,
         page_id: UUID | None = None,
         page_revision_id: UUID | None = None,
+        include_media: bool = True,
     ) -> OfflineReadingPackResponse:
         # Never silently widen a stale or incomplete page request to the whole book.
         if text_only != (page_id is not None) or text_only != (page_revision_id is not None):
@@ -228,7 +240,6 @@ class OfflineReadingService:
             raise HTTPException(status_code=404, detail="Resource not found")
 
         book_is_priv = is_book_private(book_row)
-        owner_parent_id = getattr(book_row, "OwnerParentId", None)
         book_title = str(book_row.Title or book_row.Name or "Sách ViRead").strip()
         book_author = book_row.Author
         min_grade = max(1, min(5, int(book_row.MinGrade or 1)))
@@ -244,7 +255,7 @@ class OfflineReadingService:
             .where(
                 BookPage.BookId == book_id,
                 BookPage.LifecycleStatus == "ACTIVE",
-                BookPage.CurrentVerifiedRevisionId.is_not(None),
+                CatalogRepository.eligible_page(),
                 CatalogRepository.readable_book(actor_id),
                 or_(
                     ~is_private_book(),
@@ -253,8 +264,12 @@ class OfflineReadingService:
             )
             .order_by(BookPage.PageNumber)
         )
-        pages_res = await self.db.execute(page_query.limit(MAX_OFFLINE_PACK_PAGES))
+        pages_res = await self.db.execute(
+            page_query.limit(MAX_OFFLINE_PACK_PAGES + 1).execution_options(populate_existing=True)
+        )
         page_pairs = pages_res.all()
+        if len(page_pairs) > MAX_OFFLINE_PACK_PAGES:
+            raise HTTPException(status_code=409, detail={"code": "OFFLINE_PACK_TOO_LARGE"})
         if not page_pairs:
             raise HTTPException(
                 status_code=409,
@@ -287,9 +302,34 @@ class OfflineReadingService:
                 )
             )
 
+        context = book_context(book_title, book_author)
+        reviewed: dict[UUID, str] = {}
+        reviewed_images: dict[UUID, str] = {}
+        text_pages: list[ReadingPageDTO] = []
+        for page, rev in page_pairs:
+            text = unicodedata.normalize("NFC", str(rev.VerifiedText or "")).strip()
+            words = words_by_rev.get(rev.Id, [])
+            require_reviewed_words(text, ((word.word_index, word.text) for word in words))
+            receipt = require_reviewed_source(page, rev, text=text, context=context, private=book_is_priv)
+            reviewed[rev.Id] = receipt["text_sha256"]
+            # Quiet reading downloads no picture. Its edition must still
+            # retire an older picture held by a sibling's audio reader.
+            reviewed_images[rev.Id] = receipt["image_sha256"]
+            if not include_media:
+                text_pages.append(ReadingPageDTO(
+                    page_id=page.Id, page_revision_id=rev.Id, page_number=page.PageNumber,
+                    width=max(1, int(page.Width or 1000)), height=max(1, int(page.Height or 1400)),
+                    text=text, words=words,
+                    paragraph_start_line_indices=_line_indices(rev.ProcessingMeta, "paragraph_start_line_indices"),
+                    indented_line_indices=_line_indices(rev.ProcessingMeta, "indented_line_indices"),
+                ))
+        context_sha = page_pairs[0][1].ProcessingMeta["page_review"]["context_sha256"]
+
         def pack_response(pages: list[ReadingPageDTO]) -> OfflineReadingPackResponse:
             return OfflineReadingPackResponse(
-                pack_version=1,
+                pack_version=2,
+                parent_account_id=actor_id, context_sha256=context_sha, reviewed_text_sha256=reviewed,
+                reviewed_image_sha256=reviewed_images,
                 generated_at=datetime.now(timezone.utc),
                 book=OfflineReadingPackBookRead(
                     book_id=book_id,
@@ -303,9 +343,14 @@ class OfflineReadingService:
                 pages=pages,
             )
 
-        illustrations_by_page: dict[UUID, tuple[UUID, str | None]] = {}
+        if not include_media:
+            await self._release_db()
+            return pack_response(text_pages)
+
+        illustrations_by_page: dict[UUID, UUID] = {}
         try:
             from app.models.smart_book_studio import BookPresentationAsset
+            from app.services.ocr_ai.artwork_review import reviewed_artwork
 
             if callable(getattr(self.db, "begin_nested", None)):
                 async with self.db.begin_nested():
@@ -326,15 +371,12 @@ class OfflineReadingService:
                             )
                         )
                     ).scalars().all()
+                    current_revisions = {page.Id: rev.Id for page, rev in page_pairs}
                     for asset in ill_rows:
+                        if not reviewed_artwork(asset) or asset.SourceRevisionId != current_revisions.get(asset.BookPageId):
+                            continue
                         if asset.BookPageId not in illustrations_by_page:
-                            raw_path = getattr(asset, "StoragePath", None)
-                            illustrations_by_page[asset.BookPageId] = (
-                                asset.Id,
-                                raw_path.strip()
-                                if isinstance(raw_path, str) and raw_path.strip()
-                                else None,
-                            )
+                            illustrations_by_page[asset.BookPageId] = asset.Id
         except Exception:
             illustrations_by_page = {}
 
@@ -369,12 +411,9 @@ class OfflineReadingService:
             extractions_by_page = {}
 
         snapshots: list[dict[str, Any]] = []
-        paths_to_sign: list[str] = []
         for page_orm, rev_orm in page_pairs:
             text_content = (rev_orm.VerifiedText or "").strip()
             rev_words = words_by_rev.get(rev_orm.Id, [])
-            if not text_content or not rev_words:
-                continue
 
             processing_meta = (
                 dict(rev_orm.ProcessingMeta)
@@ -411,9 +450,7 @@ class OfflineReadingService:
             ):
                 image_path = page_orm.ImagePath.strip()
 
-            ill_id, ill_storage_path = illustrations_by_page.get(
-                page_orm.Id, (None, None)
-            )
+            ill_id = illustrations_by_page.get(page_orm.Id)
             ext_kind, ext_blocks = extractions_by_page.get(
                 page_orm.Id, (None, None)
             )
@@ -470,12 +507,6 @@ class OfflineReadingService:
                         tts_voice_id = tts_voice_id or get_catalog_tts_default_voice_id()
                         tts_cached_speed = tts_cached_speed or expected_speed
 
-            if not book_is_priv:
-                if image_path:
-                    paths_to_sign.append(image_path)
-                if ill_id is not None and ill_storage_path and not is_local_storage_enabled():
-                    paths_to_sign.append(ill_storage_path)
-
             snapshots.append(
                 {
                     "page_id": page_orm.Id,
@@ -485,7 +516,6 @@ class OfflineReadingService:
                     "height": page_height,
                     "image_path": image_path,
                     "ill_id": ill_id,
-                    "ill_storage_path": ill_storage_path,
                     "illustration_text_free": ill_id is not None,
                     "page_kind": ext_kind,
                     "blocks_json": ext_blocks,
@@ -510,50 +540,16 @@ class OfflineReadingService:
                 },
             )
 
-        signed_map: dict[str, str | None] = {}
-        if not book_is_priv and paths_to_sign:
-            unique_paths = list(dict.fromkeys(paths_to_sign))
-            try:
-                if _rcs_module.create_signed_image_url is not _ORIGINAL_CREATE_SIGNED_IMAGE_URL:
-                    def _sign_patched() -> dict[str, str | None]:
-                        return {
-                            p: _rcs_module.create_signed_image_url(p)
-                            for p in unique_paths
-                        }
-
-                    signed_map = await asyncio.to_thread(_sign_patched)
-                else:
-                    signed_list = await asyncio.to_thread(
-                        create_cached_signed_image_urls, unique_paths
-                    )
-                    signed_map = dict(zip(unique_paths, signed_list))
-            except Exception:
-                signed_map = {}
-
         pages_dto: list[ReadingPageDTO] = []
         for snap in snapshots:
-            image_url: str | None = None
+            image_url = (
+                reviewed_page_image_url(book_id, snap["page_id"], snap["page_revision_id"], base_url=base_url)
+                if snap["image_path"] else None
+            )
             ill_id = snap["ill_id"]
             illustration_url = (
                 f"/studio/assets/{ill_id}/media" if ill_id is not None else None
             )
-            if book_is_priv:
-                image_url = await asyncio.to_thread(
-                    private_page_image_url,
-                    book_id,
-                    snap["page_id"],
-                    revision_id=snap["page_revision_id"],
-                    base_url=base_url,
-                    storage_path=snap["image_path"],
-                    owner_id=owner_parent_id,
-                )
-            else:
-                if snap["image_path"]:
-                    image_url = signed_map.get(snap["image_path"])
-                ill_sp = snap["ill_storage_path"]
-                if ill_id is not None and ill_sp and signed_map.get(ill_sp):
-                    illustration_url = signed_map[ill_sp]
-
             pmeta = snap["processing_meta"]
 
             para_lines = _line_indices(pmeta, "paragraph_start_line_indices")

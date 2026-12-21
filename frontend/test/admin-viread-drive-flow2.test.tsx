@@ -707,39 +707,98 @@ describe("AdminVireadTrainingScreen - Flow 2 Google Drive & Safety Controls", ()
     });
   });
 
+  const waitingJob: VireadTrainingOverview["jobs"][number] = {
+    job_id: "77777777-7777-4777-8777-777777777777",
+    profile: "FLOW2_ADMIN_VERIFIED",
+    target: "COLAB",
+    status: "WAITING_FOR_COLAB_WORKER",
+    dataset_version_id: "99999999-9999-4999-8999-999999999999",
+    manifest_sha256: "b".repeat(64),
+    config_sha256: "c".repeat(64),
+    parent_checkpoint_sha256: "a".repeat(64),
+    run_id: null,
+    run_status: null,
+    run_config_sha256: null,
+    candidate_has_benchmark: false,
+    attempts: 0,
+    progress: {},
+    last_error_code: null,
+    metadata: {},
+    created_at: "2026-11-21T10:00:00+00:00",
+    updated_at: "2026-11-21T10:00:00+00:00",
+  };
+
+  it.each([
+    ["WAITING_FOR_COLAB_WORKER", {}],
+    ["QUEUED", { completed_steps: 1100, total_steps: 5000 }],
+    [
+      "COLAB_RUNNING",
+      { stage: "downloading_dataset", completed_steps: 0, total_steps: 0 },
+    ],
+    [
+      "COLAB_RUNNING",
+      { stage: "benchmarking", completed_steps: 5000, total_steps: 5000 },
+    ],
+  ] as const)(
+    "does not show stale or estimated training steps (%s, %j)",
+    async (status, progress) => {
+      mockService.overview = vi
+        .fn()
+        .mockResolvedValue(
+          makeOverview({ jobs: [{ ...waitingJob, status, progress }] }),
+        );
+      renderScreen();
+      await userEvent.click(
+        await screen.findByRole("tab", { name: /Huấn luyện & Đánh giá/i }),
+      );
+      expect(screen.getByText(/Từ xa · lần thử 0/)).toBeInTheDocument();
+      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+      expect(screen.queryByText(/\d+\/.*bước/)).not.toBeInTheDocument();
+      if ("stage" in progress && progress.stage === "downloading_dataset") {
+        expect(screen.getByText(/Đang tải dữ liệu huấn luyện/i)).toBeVisible();
+      }
+    },
+  );
+
+  it("shows real training progress even when it is exactly 22%", async () => {
+    mockService.overview = vi.fn().mockResolvedValue(
+      makeOverview({
+        jobs: [
+          {
+            ...waitingJob,
+            status: "COLAB_RUNNING",
+            attempts: 1,
+            progress: {
+              stage: "training",
+              completed_steps: 1100,
+              total_steps: 5000,
+            },
+          },
+        ],
+      }),
+    );
+    renderScreen();
+    await userEvent.click(
+      await screen.findByRole("tab", { name: /Huấn luyện & Đánh giá/i }),
+    );
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "22",
+    );
+  });
+
   it("renders 1-Click Google Colab link and simplified T4 GPU / token guidance in Flow 2", async () => {
-    const base = makeOverview();
-    mockService.overview = vi.fn().mockResolvedValue({
-      ...base,
-      worker_status: {
-        local_training_enabled: false,
-        local_gpu_ready: false,
-        web_heavy_workers_disabled: true,
-        execution_mode: "COLAB",
-      },
-      jobs: [
-        {
-          job_id: "77777777-7777-4777-8777-777777777777",
-          profile: "FLOW2_ADMIN_VERIFIED",
-          target: "COLAB",
-          status: "WAITING_FOR_COLAB_WORKER",
-          dataset_version_id: "99999999-9999-4999-8999-999999999999",
-          manifest_sha256: "b".repeat(64),
-          config_sha256: "c".repeat(64),
-          parent_checkpoint_sha256: "a".repeat(64),
-          run_id: null,
-          run_status: null,
-          run_config_sha256: null,
-          candidate_has_benchmark: false,
-          attempts: 0,
-          progress: {},
-          last_error_code: null,
-          metadata: {},
-          created_at: "2026-11-21T10:00:00+00:00",
-          updated_at: "2026-11-21T10:00:00+00:00",
+    mockService.overview = vi.fn().mockResolvedValue(
+      makeOverview({
+        worker_status: {
+          local_training_enabled: false,
+          local_gpu_ready: false,
+          web_heavy_workers_disabled: true,
+          execution_mode: "COLAB",
         },
-      ],
-    });
+        jobs: [waitingJob],
+      }),
+    );
 
     renderScreen();
     const user = userEvent.setup();

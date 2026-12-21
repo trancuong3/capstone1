@@ -55,7 +55,7 @@ export const wordPresentationClasses: Record<WordPresentationState, string> = {
   "self-corrected":
     "bg-green-200 text-green-900 ring-2 ring-green-600 ring-offset-2 border-b-transparent",
   unresolved:
-    "bg-red-200 text-rose-900 ring-2 ring-rose-500 border-b-transparent",
+    "bg-sky-100 text-sky-950 ring-1 ring-sky-600 border-b-transparent",
   // Not colour alone: dotted underline marks "the app read this one for you".
   assisted:
     "bg-sky text-primary underline decoration-dotted decoration-2 underline-offset-4 border-b-transparent",

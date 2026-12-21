@@ -1,10 +1,9 @@
 """HTTP routes for books, parent catalog, and admin catalog reads."""
 from __future__ import annotations
 
-import asyncio
+import hashlib
 import inspect
 from typing import Any, List, Literal
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -13,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_parent_id, get_db, require_active_profile_id
 from app.database.role_cache import get_cached_profile_role
+from app.policies.book_access import reviewed_page_image_url
 from app.schemas import BookCreate, BookPageResponse, BookResponse
 from app.schemas.book import (
     AdminBookMetadataResponse,
@@ -36,6 +36,7 @@ from app.schemas.admin_book import (
     AdminBookWriteRequest,
 )
 from app.services.book_service import AdminCatalogService, BookService, CatalogService
+from app.services.book_cover_service import BookCoverService
 from app.services.admin_book_service import AdminBookService
 from app.services.metadata_quality_service import MetadataQualityService
 
@@ -175,13 +176,7 @@ async def get_book_pages(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """Return pages for an eligible catalog book; mint signed URLs only for verified active users."""
-    from app.services import storage_service as _storage_service
-    from app.services.storage_service import (
-        create_cached_signed_image_urls,
-        create_cached_signed_image_urls_async,
-    )
-
+    """Eligible pages expose no storage location or unauthenticated image capability."""
     verified_actor_id = await _verify_optional_active_actor(request, db)
     pages = await BookService(db).list_pages(
         book_id,
@@ -206,38 +201,6 @@ async def get_book_pages(
     if hasattr(db, "rollback") and inspect.iscoroutinefunction(db.rollback):
         await db.rollback()
 
-    signed_by_path: dict[str, str] = {}
-    if verified_actor_id is not None:
-        raw_paths_to_sign: list[str] = []
-        for _, _, _, raw_image_path, *_ in page_snapshots:
-            if not raw_image_path or "://" in raw_image_path:
-                continue
-            if raw_image_path not in raw_paths_to_sign:
-                raw_paths_to_sign.append(raw_image_path)
-        if raw_paths_to_sign:
-            try:
-                try:
-                    if (
-                        create_cached_signed_image_urls
-                        is not _storage_service._ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS
-                    ):
-                        signed_urls = await asyncio.to_thread(
-                            create_cached_signed_image_urls,
-                            raw_paths_to_sign,
-                        )
-                    else:
-                        signed_urls = await create_cached_signed_image_urls_async(
-                            raw_paths_to_sign,
-                        )
-                except TypeError:
-                    signed_urls = await asyncio.to_thread(
-                        _storage_service.create_signed_image_urls,
-                        raw_paths_to_sign,
-                    )
-                signed_by_path = dict(zip(raw_paths_to_sign, signed_urls))
-            except Exception:
-                signed_by_path = {}
-
     sanitized: list[BookPageResponse] = []
     for (
         page_id,
@@ -251,11 +214,10 @@ async def get_book_pages(
         created_at,
     ) in page_snapshots:
         safe_image_url = ""
-        parsed = urlsplit(raw_image_path)
-        if parsed.scheme == "https" and parsed.netloc and not parsed.username and not parsed.password:
-            safe_image_url = raw_image_path
-        elif verified_actor_id is not None and raw_image_path in signed_by_path:
-            safe_image_url = signed_by_path[raw_image_path] or ""
+        if verified_actor_id is not None and verified_rev_id and raw_image_path and "://" not in raw_image_path:
+            safe_image_url = reviewed_page_image_url(
+                row_book_id, page_id, verified_rev_id, base_url=str(request.base_url),
+            )
         sanitized.append(
             BookPageResponse(
                 Id=page_id,
@@ -296,9 +258,8 @@ async def get_parent_catalog(
     offset = offset if isinstance(offset, int) and not isinstance(offset, bool) else 0
     service = CatalogService(db)
     await service.require_parent(actor_id)
-    if include_private:
-        response.headers["Cache-Control"] = "private, no-store, max-age=0"
-        response.headers["Vary"] = "Authorization"
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Vary"] = "Authorization"
     items = await service.list(
         search,
         author,
@@ -320,9 +281,8 @@ async def get_parent_catalog_book(
     service = CatalogService(db)
     await service.require_parent(actor_id)
     result = await service.get(book_id, actor_id=actor_id)
-    if result.visibility_scope == "PARENT_PRIVATE":
-        response.headers["Cache-Control"] = "private, no-store, max-age=0"
-        response.headers["Vary"] = "Authorization"
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Vary"] = "Authorization"
     return result
 
 
@@ -344,6 +304,43 @@ async def get_parent_catalog_previews(
         actor_id=actor_id,
         base_url=str(request.base_url),
     )
+
+
+def _reviewed_image_response(data: bytes, media_type: str, revision_id: UUID | None) -> Response:
+    headers = {
+        "Cache-Control": "private, no-store",
+        "Vary": "Authorization",
+        "X-Content-Type-Options": "nosniff",
+        "X-ViRead-Image-SHA256": hashlib.sha256(data).hexdigest(),
+    }
+    if revision_id is not None:
+        headers["X-ViRead-Page-Revision"] = str(revision_id)
+    return Response(content=data, media_type=media_type, headers=headers)
+
+
+@router.get("/catalog/{book_id}/artwork/{asset_id}")
+async def get_reviewed_artwork(
+    book_id: UUID, asset_id: UUID,
+    page_id: UUID | None = None, revision_id: UUID | None = None,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    data, media_type = await BookCoverService(db).get_reviewed_artwork(
+        actor_id, book_id, asset_id, page_id, revision_id,
+    )
+    return _reviewed_image_response(data, media_type, revision_id)
+
+
+@router.get("/catalog/{book_id}/pages/{page_id}/image")
+async def get_reviewed_page_image(
+    book_id: UUID, page_id: UUID, revision_id: UUID,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    data, media_type = await CatalogService(db).reviewed_page_image(
+        actor_id, book_id, page_id, revision_id,
+    )
+    return _reviewed_image_response(data, media_type, revision_id)
 
 
 @router.post(

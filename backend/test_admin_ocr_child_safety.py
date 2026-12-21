@@ -39,15 +39,15 @@ def _valid(findings=None, suitability="SUITABLE"):
 
 
 def _gemini(content: str) -> httpx.Response:
-    return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": content}]}}]})
+    return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": content}]}}]})
 
 
 def _groq(content: str) -> httpx.Response:
-    return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+    return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
 
 
 def _ollama(content: str) -> httpx.Response:
-    return httpx.Response(200, json={"message": {"content": content}})
+    return httpx.Response(200, json={"done": True, "done_reason": "stop", "message": {"content": content}})
 
 
 class ChildSafetyOrchestrationTests(unittest.IsolatedAsyncioTestCase):
@@ -97,7 +97,7 @@ class ChildSafetyOrchestrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(result["status"], "PROVISIONAL")
 
-    async def test_invalid_evidence_tries_gemini_fallback_without_calling_groq(self):
+    async def test_invalid_evidence_cannot_be_replaced_by_a_clean_verdict(self):
         calls = []
 
         def handler(request):
@@ -114,13 +114,14 @@ class ChildSafetyOrchestrationTests(unittest.IsolatedAsyncioTestCase):
                 return _gemini(json.dumps(invalid))
             if "gemini-fallback-test" in request.url.path:
                 return _gemini(json.dumps(_valid()))
-            self.fail("Groq or Ollama must not run after a valid Gemini fallback response")
+            self.fail("Do not seek another decision after invalid evidence")
 
-        result = await ChildSafetyOrchestrator(
-            self.config(), transport=httpx.MockTransport(handler)
-        ).analyze("Một đoạn văn bản.")
-        self.assertEqual(result["findings"], [])
-        self.assertEqual(len(calls), 2)
+        with self.assertRaises(ChildSafetyError) as raised:
+            await ChildSafetyOrchestrator(
+                self.config(), transport=httpx.MockTransport(handler)
+            ).analyze("Một đoạn văn bản.")
+        self.assertEqual(raised.exception.code, "INVALID_EVIDENCE")
+        self.assertEqual(len(calls), 1)
 
     async def test_ollama_runs_only_after_all_cloud_providers_fail(self):
         calls = []
@@ -221,7 +222,7 @@ class ChildSafetyOrchestrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(source[start:end], finding["evidence_text"])
         self.assertEqual(finding["content_hash"], result["content_hash"])
 
-    async def test_evidence_from_another_chunk_is_rejected_then_falls_back(self):
+    async def test_evidence_from_another_chunk_stops_the_review(self):
         calls = []
         invalid = _valid([{
             "category": "VIOLENCE",
@@ -239,14 +240,84 @@ class ChildSafetyOrchestrationTests(unittest.IsolatedAsyncioTestCase):
             return _gemini(json.dumps(_valid(), ensure_ascii=False))
 
         source = "a" * 9050 + " SECOND_CHUNK_ONLY"
-        result = await ChildSafetyOrchestrator(
-            self.config(), transport=httpx.MockTransport(handler)
-        ).analyze(source)
+        with self.assertRaises(ChildSafetyError) as raised:
+            await ChildSafetyOrchestrator(
+                self.config(), transport=httpx.MockTransport(handler)
+            ).analyze(source)
+        self.assertEqual(raised.exception.code, "INVALID_EVIDENCE")
+        self.assertEqual(len(raised.exception.provider_events), 1)
+        self.assertEqual(calls, [1])
 
-        self.assertEqual(result["findings"], [])
-        self.assertEqual(len(result["provider_events"]), 3)
-        self.assertEqual(result["provider_events"][0]["error_code"], "INVALID_EVIDENCE")
-        self.assertEqual(result["provider_events"][1]["provider"], "gemini_fallback")
+    async def test_incomplete_duplicate_or_blocked_answers_never_issue_a_valid_report(self):
+        clean = json.dumps(_valid())
+        candidate = {"finishReason": "STOP", "content": {"parts": [{"text": clean}]}}
+        for payload in [
+            {"candidates": [{**candidate, "finishReason": "MAX_TOKENS"}]},
+            {"candidates": [{**candidate, "safetyRatings": [{"blocked": True}]}]},
+            {"candidates": [candidate], "promptFeedback": {"blockReason": "SAFETY"}},
+            {"candidates": [candidate, candidate]},
+            {"candidates": [{**candidate, "content": {"parts": [{"thought": True, "text": clean}]}}]},
+            {"candidates": [{**candidate, "content": {"parts": [{"text":
+                '{"suitability":"NOT_RECOMMENDED","suitability":"SUITABLE","findings":[]}'
+            }]}}]},
+        ]:
+            calls = []
+            def handler(request):
+                calls.append(request.url.path)
+                return httpx.Response(200, json=payload) if len(calls) == 1 else _gemini(clean)
+            with self.assertRaises(ChildSafetyError) as raised:
+                await ChildSafetyOrchestrator(
+                    self.config(), transport=httpx.MockTransport(handler)
+                ).analyze("Con mèo đi học.")
+            blocked = "promptFeedback" in payload or "safetyRatings" in payload["candidates"][0]
+            self.assertEqual(raised.exception.code, "PROVIDER_SAFETY_HOLD" if blocked else "INVALID_JSON")
+            self.assertEqual(len(calls), 1)
+
+    async def test_provider_risk_is_a_veto_even_when_the_answer_says_suitable(self):
+        clean = json.dumps(_valid())
+        candidate = {"finishReason": "STOP", "content": {"parts": [{"text": clean}]}}
+        clear = {"category": "HARM_CATEGORY_HARASSMENT", "probability": "NEGLIGIBLE"}
+        for where in ("prompt", "answer"):
+            for rating in (
+                {"probability": "HIGH", "blocked": False},
+                {"probability": "MEDIUM"}, {"probability": "LOW"},
+                {"probability": "HARM_PROBABILITY_UNSPECIFIED"},
+                {"blocked": False}, {"probability": "NEGLIGIBLE", "blocked": 0},
+            ):
+                with self.subTest(where=where, rating=rating):
+                    warning = {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", **rating}
+                    ratings = {"safetyRatings": [clear, warning]}
+                    payload = {"candidates": [{**candidate, **(ratings if where == "answer" else {})}]}
+                    if where == "prompt":
+                        payload["promptFeedback"] = ratings
+                    calls = []
+
+                    def handler(request):
+                        calls.append(request.url.host)
+                        return httpx.Response(200, json=payload) if len(calls) == 1 else _gemini(clean)
+
+                    with self.assertRaises(ChildSafetyError) as raised:
+                        await ChildSafetyOrchestrator(
+                            self.config(), transport=httpx.MockTransport(handler)
+                        ).analyze("Bé tập đọc.")
+                    self.assertEqual(raised.exception.code, "PROVIDER_SAFETY_HOLD")
+                    self.assertEqual(len(calls), 1)
+
+        payload = {"candidates": [{**candidate, "safetyRatings": [clear]}],
+                   "promptFeedback": {"safetyRatings": [{**clear, "blocked": False}]}}
+        def check_settings(request):
+            settings = json.loads(request.content)["safetySettings"]
+            self.assertEqual({entry["category"] for entry in settings}, {
+                "HARM_CATEGORY_DANGEROUS_CONTENT", "HARM_CATEGORY_HARASSMENT",
+                "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+            })
+            self.assertTrue(all(entry["threshold"] == "BLOCK_LOW_AND_ABOVE" for entry in settings))
+            return httpx.Response(200, json=payload)
+
+        review = await ChildSafetyOrchestrator(
+            self.config(), transport=httpx.MockTransport(check_settings)
+        ).analyze("Bé tập đọc.")
+        self.assertEqual(review["suitability"], "SUITABLE")
 
     async def test_groq_and_ollama_json_fallback_receive_explicit_json_schema_contract(self):
         seen_system_prompts = []
@@ -536,8 +607,18 @@ class EvidenceValidationTests(unittest.TestCase):
 class WorkflowVerificationGuardTests(unittest.TestCase):
     def workflow(self, **overrides):
         candidate = "Câu chuyện phù hợp với trẻ em."
+        from types import SimpleNamespace
+        from tests.page_review_fixtures import admin_report, receipt_for, text_report
+
         digest = content_hash(candidate)
+        self.revision = SimpleNamespace(Id=uuid4(), PageId=uuid4(), ProcessingMeta={
+            "source_image_sha256": "e" * 64, "source_image_path": "catalog/fixture.jpg",
+        })
         fields = {
+            "PageId": self.revision.PageId, "PageRevisionId": self.revision.Id,
+            "ImagePath": "catalog/fixture.jpg", "SourceImageSha256": "e" * 64,
+            "UncertainWordIndices": [], "Stage": "READY_FOR_ADMIN_REVIEW",
+            "SafetyMetadata": {**text_report(candidate), **admin_report(receipt_for(candidate, "e" * 64))},
             "CandidateText": candidate,
             "CandidateHash": digest,
             "SafetyInputHash": digest,
@@ -547,14 +628,14 @@ class WorkflowVerificationGuardTests(unittest.TestCase):
             "Suitability": "SUITABLE",
             "Findings": [],
             "ImageSafetyStatus": "ADMIN_CONFIRMED_SAFE",
-            "ImageSafetyImageSha256": None,
+            "ImageSafetyImageSha256": "e" * 64,
         }
         return type("Workflow", (), fields | overrides)()
 
     def test_confirmed_matching_safety_scan_allows_workflow_verification(self):
         candidate = "Câu chuyện phù hợp với trẻ em."
         AdminOcrService._validate_ai_workflow_for_verification(
-            self.workflow(), content_hash(candidate)
+            self.workflow(), content_hash(candidate), revision=self.revision
         )
 
     def test_pending_failed_and_stale_safety_are_blocked(self):
@@ -565,18 +646,28 @@ class WorkflowVerificationGuardTests(unittest.TestCase):
                     self.workflow(SafetyStatus=state), content_hash(candidate)
                 )
 
-    def test_clean_provisional_allows_admin_verification_while_auto_confirmed_is_blocked(self):
+    def test_current_receipt_is_required_for_both_provisional_and_automatic_verification(self):
         candidate = "Câu chuyện phù hợp với trẻ em."
         AdminOcrService._validate_ai_workflow_for_verification(
             self.workflow(SafetyStatus="PROVISIONAL", SafetyConfirmedBy=None),
-            content_hash(candidate),
+            content_hash(candidate), revision=self.revision,
         )
         with self.assertRaises(HTTPException) as auto_err:
             AdminOcrService._validate_ai_workflow_for_verification(
                 self.workflow(SafetyStatus="AUTO_CONFIRMED", SafetyConfirmedBy=None),
                 content_hash(candidate),
             )
-        self.assertEqual(auto_err.exception.detail["code"], "TEXT_SAFETY_NOT_READY")
+        self.assertEqual(auto_err.exception.detail["code"], "IMAGE_SAFETY_STALE")
+        auto = self.workflow(SafetyStatus="AUTO_CONFIRMED", SafetyConfirmedBy=None)
+        AdminOcrService._validate_ai_workflow_for_verification(
+            auto, content_hash(candidate), revision=self.revision,
+        )
+        auto.SafetyMetadata.pop("page_review")
+        with self.assertRaises(HTTPException) as missing_review:
+            AdminOcrService._validate_ai_workflow_for_verification(
+                auto, content_hash(candidate), revision=self.revision,
+            )
+        self.assertEqual(missing_review.exception.detail["code"], "PAGE_REVIEW_REQUIRED")
 
     def test_provisional_safety_with_findings_or_review_required_is_blocked(self):
         candidate = "Câu chuyện phù hợp với trẻ em."
@@ -762,7 +853,23 @@ class ImageSafetyDecisionTests(unittest.IsolatedAsyncioTestCase):
                 "IMAGE_REVISION_MISMATCH",
             )
 
-            # Matching SHA -> ADMIN_CONFIRMED_SAFE recorded & audited
+            # A matching image alone must not replace complete AI review.
+            with self.assertRaises(HTTPException) as missing:
+                await service.decide_image_safety(
+                    actor_id, page_id, wf_id,
+                    AdminAiImageSafetyDecision(status="ADMIN_CONFIRMED_SAFE", expected_image_sha256=image_sha),
+                )
+            self.assertEqual(missing.exception.status_code, 409)
+            fake_db.commit.assert_not_called()
+            from tests.page_review_fixtures import bind_reviewed_fixture
+
+            book = SimpleNamespace(Title="Trang mẫu", Author=None)
+            page = SimpleNamespace(Id=page_id, ImagePath="catalog/fixture.jpg")
+            row.CandidateHash = row.SafetyInputHash = content_hash(row.CandidateText)
+            revision.VerifiedText = row.CandidateText
+            bind_reviewed_fixture(book, page, revision, row, actor_id)
+            service.repo.current_review_source = AsyncMock(return_value=(book, page, revision))
+            # A complete AI verdict may be independently acknowledged.
             result = await service.decide_image_safety(
                 actor_id,
                 page_id,
@@ -864,7 +971,11 @@ class ChildSafetyTimeoutAndCircuitTests(unittest.IsolatedAsyncioTestCase):
                 if len(calls) == 1:
                     return {"suitability": "SUITABLE", "findings": []}, 200, "json_schema", 0
                 if len(calls) == 2:
-                    raise ChildSafetyError("INVALID_OUTPUT_SCHEMA", [])
+                    # Transport rejection before any review was returned. A
+                    # malformed verdict would instead put the whole page on hold.
+                    err = ChildSafetyError("PROVIDER_REJECTED", [])
+                    err.status_code = 400
+                    raise err
                 return {"suitability": "SUITABLE", "findings": []}, 200, "json_schema", 0
             if provider.name == "gemini_fallback":
                 err = ChildSafetyError("PROVIDER_UNAVAILABLE", [])
@@ -878,7 +989,7 @@ class ChildSafetyTimeoutAndCircuitTests(unittest.IsolatedAsyncioTestCase):
         res = await orch.analyze(long_text)
         self.assertEqual(res["suitability"], "SUITABLE")
         # Chunk 0: gemini_primary succeeds -> healthy_providers={'gemini_primary'}.
-        # Chunk 1: gemini_primary returns schema error -> gemini_fallback hits 503 (only disables gemini_fallback, NOT google family!) -> groq_qwen succeeds.
+        # Chunk 1: primary rejects the request, fallback hits 503, Groq succeeds.
         # Chunk 2: gemini_primary MUST still be called and succeed!
         self.assertGreaterEqual(res["chunks_total"], 3)
         self.assertIn("gemini_primary", calls[4:])

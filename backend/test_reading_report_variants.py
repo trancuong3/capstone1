@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy.dialects import postgresql
 
 from test_reading_comparison_service import (
-    ACTOR_ID, PAGE_ID, REVISION_ID, SESSION_ID, saved_report, service_with_mocks,
+    ACTOR_ID, BOOK_ID, PAGE_ID, REVISION_ID, SESSION_ID, saved_report, service_with_mocks,
 )
 from app.repositories.reading_content_repository import ReadingContentRepository
 from app.services.text_alignment import align_text
@@ -21,6 +21,7 @@ from app.services.text_alignment import align_text
 
 def sample(book="nghỉ", heard="nghĩ", *, status="MISPRONUNCIATION"):
     report = saved_report()
+    report.reviewed_text = f"Bé {book}."
     report.Transcript = f"Bé {heard}."
     aligned = align_text(f"Bé {book}.", report.Transcript)
     report.Alignment = aligned["alignment"]
@@ -39,8 +40,11 @@ class RegionalReportTests(unittest.IsolatedAsyncioTestCase):
     async def read(self, report, profile="SOUTH_TOLERANT", state="COMPLETED", events=None):
         service = service_with_mocks()
         service.content.require_report_session.return_value = SimpleNamespace(
-            Id=SESSION_ID, State=state, phonetic_profile=profile,
+            Id=SESSION_ID, BookId=BOOK_ID, State=state, phonetic_profile=profile,
         )
+        service.content.repository.revision_snapshots.return_value = {
+            (PAGE_ID, REVISION_ID): SimpleNamespace(VerifiedText=report.reviewed_text),
+        }
         service.repository.list_for_session.return_value = [report]
         service.content.repository.events_for_session.return_value = events or []
         with (
@@ -120,7 +124,10 @@ class RegionalReportTests(unittest.IsolatedAsyncioTestCase):
                     report, None if case == "unsigned" else "SOUTH_TOLERANT",
                     "IN_PROGRESS" if case == "active" else "FINISHED",
                 )
-                self.assertNotIn("regional_variant_word_id", result.reports[0].alignment[1])
+                if case in {"other_word", "other_session"}:
+                    self.assertEqual(result.reports, [])
+                else:
+                    self.assertNotIn("regional_variant_word_id", result.reports[0].alignment[1])
                 self.assertEqual(vars(report), before)
 
     async def test_correction_is_bound_to_page_and_revision(self):
@@ -142,6 +149,7 @@ class RegionalReportTests(unittest.IsolatedAsyncioTestCase):
 
         report = sample()
         report.Transcript = "nghĩ nghĩ"
+        report.reviewed_text = "nghỉ nghỉ"
         report.Alignment = align_text("nghỉ nghỉ", report.Transcript)["alignment"]
         for word in report.Summary["initial_assessment"]:
             word.update(text="nghỉ", status="MISPRONUNCIATION")

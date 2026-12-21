@@ -37,6 +37,7 @@ _STUDIO_RUNNING_STAGE_PCT: dict[str, float] = {
 }
 
 _OCR_PHASE_PCT: dict[str, float] = {
+    "page_review": 92.0,
     "downloading": 30.0,
     "fetch": 30.0,
     "fetching": 30.0,

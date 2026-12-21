@@ -140,6 +140,10 @@ class OfflineOcrQueueBackendTests(unittest.TestCase):
                 new=AsyncMock(return_value=[]),
             ),
             patch(
+                "app.repositories.local_ocr_scan_repository.LocalOcrScanRepository.image_is_held",
+                new=AsyncMock(return_value=False),
+            ),
+            patch(
                 "app.services.storage_service.upload_object",
                 side_effect=lambda path, *_args, **_kwargs: uploaded_objects.append(path),
             ),
@@ -231,7 +235,21 @@ class OfflineOcrQueueBackendTests(unittest.TestCase):
                     "no_text_detected": False,
                 }
 
-                # Polling the job now returns worker_online=True + SUCCEEDED OCR result
+                # A worker can finish OCR while review is pending. The first
+                # poll must contain no text, images or words for the reader.
+                from app.jobs.scan_page_review import scan_snapshot
+                from tests.page_review_fixtures import receipt_for
+
+                stored_job.CompletedAt = datetime.now(timezone.utc)
+                with patch("app.services.local_ocr_scan_service.schedule_scan_review"):
+                    pending = client.get(f"/reading/scan-page-ocr/jobs/{job_id}").json()
+                self.assertEqual(pending["worker_phase"], "PAGE_REVIEW")
+                self.assertIsNone(pending["result"])
+                stored_job.ProcessingMeta["scan_review_state"] = "APPROVED"
+                stored_job.ResultPayload["reading_review"] = {
+                    **scan_snapshot(stored_job), "state": "APPROVED", "reason": "COMPLETE",
+                    "receipt": receipt_for(stored_job.ResultPayload["full_text"], stored_job.ImageSha256),
+                }
                 done_resp = client.get(f"/reading/scan-page-ocr/jobs/{job_id}")
                 self.assertEqual(done_resp.status_code, 200, done_resp.text)
                 done = done_resp.json()
@@ -453,6 +471,8 @@ class OfflineOcrQueueBackendTests(unittest.TestCase):
     def test_durable_queue_hygiene_preserves_queued_jobs_and_images_over_72_hours(self) -> None:
         """Flow 5: Cron cleanup and lease reaper NEVER delete or expire QUEUED jobs/images even after 72h offline."""
         db = FakeAsyncSession(self.state)
+        from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
+
         old_created = self.now - timedelta(hours=72)
         expired_lease = self.now - timedelta(minutes=10)
 
@@ -462,7 +482,7 @@ class OfflineOcrQueueBackendTests(unittest.TestCase):
             Status="QUEUED",
             Priority=10,
             OwnerUserId=self.parent_a,
-            ImageBucket="private-books",
+            ImageBucket=SUPABASE_PRIVATE_BOOKS_BUCKET,
             ImagePath=f"local-scans/{self.parent_a}/queued-72h.jpg",
             ImageSha256="1" * 64,
             ProcessingMeta={"temp_image_ttl_hours": 72},
@@ -477,7 +497,7 @@ class OfflineOcrQueueBackendTests(unittest.TestCase):
             Status="SUCCEEDED",
             Priority=10,
             OwnerUserId=self.parent_a,
-            ImageBucket="private-books",
+            ImageBucket=SUPABASE_PRIVATE_BOOKS_BUCKET,
             ImagePath=f"local-scans/{self.parent_a}/done-72h.jpg",
             ImageSha256="2" * 64,
             ProcessingMeta={"temp_image_ttl_hours": 72},
@@ -486,6 +506,12 @@ class OfflineOcrQueueBackendTests(unittest.TestCase):
             CreatedAt=old_created,
             UpdatedAt=old_created,
             CompletedAt=old_created,
+        )
+        just_finished = OcrInferenceJob(
+            Id=uuid4(), JobKind=JOB_KIND_LOCAL_SCAN, Status="SUCCEEDED",
+            OwnerUserId=self.parent_a, ImageBucket=SUPABASE_PRIVATE_BOOKS_BUCKET,
+            ImagePath=f"local-scans/{self.parent_a}/reviewing.jpg", ImageSha256="3" * 64,
+            ProcessingMeta={}, CreatedAt=old_created, UpdatedAt=self.now, CompletedAt=self.now,
         )
         stuck_running_job = OcrInferenceJob(
             Id=uuid4(),
@@ -505,7 +531,7 @@ class OfflineOcrQueueBackendTests(unittest.TestCase):
             UpdatedAt=old_created,
         )
         self.state.tables[OcrInferenceJob].extend(
-            [queued_local_scan, succeeded_local_scan, stuck_running_job]
+            [queued_local_scan, succeeded_local_scan, just_finished, stuck_running_job]
         )
 
         deleted_paths: list[str] = []

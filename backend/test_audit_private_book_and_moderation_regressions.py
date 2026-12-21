@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.models import BookPage, ParentBookModerationRequest, ParentBookPageSubmission
 from app.services.parent_private_book_pipeline import PipelineHooks, process_submission_stages
+from tests.page_review_fixtures import FixtureVision, checked_chunk, text_report
 from parent_private_book_pg_fixture import (
     DisposablePrivateBookDatabase,
     make_synthetic_png,
@@ -50,20 +51,17 @@ class _CleanProofreader:
 
 
 class _CleanSafety:
-    async def analyze(self, _text_value: str):
+    async def analyze(self, text_value: str):
         return {
+            **text_report(text_value),
             "target": "GRADE_1_TO_5",
             "status": "PROVISIONAL",
             "suitability": "SUITABLE",
             "findings": [],
             "provider_events": [
                 {
-                    "provider": "ollama_local",
+                    **checked_chunk(provider="ollama_local"),
                     "model": "qwen3-vl:4b-instruct-q4_K_M",
-                    "stage": "CHILD_SAFETY_SCANNING",
-                    "chunk_id": 0,
-                    "availability": True,
-                    "error_code": None,
                     "duration_ms": 20,
                 }
             ],
@@ -73,6 +71,7 @@ class _CleanSafety:
 class _FlaggedLowSafety:
     async def analyze(self, text_value: str):
         return {
+            **text_report(text_value),
             "target": "GRADE_1_TO_5",
             "status": "PROVISIONAL",
             "suitability": "SUITABLE_WITH_GUIDANCE",
@@ -89,12 +88,8 @@ class _FlaggedLowSafety:
             ],
             "provider_events": [
                 {
-                    "provider": "ollama_local",
+                    **checked_chunk(provider="ollama_local"),
                     "model": "qwen3-vl:4b-instruct-q4_K_M",
-                    "stage": "CHILD_SAFETY_SCANNING",
-                    "chunk_id": 0,
-                    "availability": True,
-                    "error_code": None,
                     "duration_ms": 20,
                 }
             ],
@@ -141,6 +136,7 @@ class AuditPrivateBookIsolationAndModerationTests(unittest.IsolatedAsyncioTestCa
             ocr_fn=_clean_ocr,
             proofread_orchestrator_factory=_CleanProofreader,
             safety_orchestrator_factory=_CleanSafety,
+            vision=FixtureVision("Bé Na đọc truyện cổ tích."),
         )
         async with self.fixture.sessions() as db:
             processed = await process_submission_stages(db, UUID(sub_id), hooks=hooks)
@@ -250,7 +246,7 @@ class AuditPrivateBookIsolationAndModerationTests(unittest.IsolatedAsyncioTestCa
                 404,
             )
 
-        # 2. Escalated -> Approved -> Added to book: subsequent REJECT / REQUEST_CHANGES on ADDED_TO_BOOK must 409!
+        # An escalated low-severity finding cannot be waived by an administrator.
         async with self.fixture.client(self.app, "token-parent-a") as client_a:
             up2 = await client_a.post(
                 f"/books/my-books/{book_id}/submissions",
@@ -296,7 +292,7 @@ class AuditPrivateBookIsolationAndModerationTests(unittest.IsolatedAsyncioTestCa
                     "expected_lock_version": det["optimistic_lock_version"],
                 },
             )
-            self.assertEqual(app_res.status_code, 200, app_res.text)
+            self.assertEqual(app_res.status_code, 409, app_res.text)
 
         async with self.fixture.client(self.app, "token-parent-a") as client_a:
             add2 = await client_a.post(
@@ -306,25 +302,11 @@ class AuditPrivateBookIsolationAndModerationTests(unittest.IsolatedAsyncioTestCa
                     "expected_candidate_hash": h2,
                 },
             )
-            self.assertEqual(add2.status_code, 201, add2.text)
-
-        async with self.fixture.client(self.app, "token-admin-1") as admin1:
-            det_committed = (
-                await admin1.get(f"/books/admin/quality/user-books/submissions/{flagged_sub_id}")
-            ).json()
-            # Attempting REJECT or REQUEST_CHANGES on an already ADDED_TO_BOOK submission must fail with 409!
-            for forbidden_decision in ("REJECT", "REQUEST_CHANGES"):
-                bad_dec = await admin1.post(
-                    f"/books/admin/quality/user-books/submissions/{flagged_sub_id}/decision",
-                    json={
-                        "decision": forbidden_decision,
-                        "reason": "Thử đổi trạng thái bản đã thêm vào sách.",
-                        "expected_submission_version": det_committed["submission_version"],
-                        "expected_snapshot_hash": det_committed["snapshot_hash"],
-                        "expected_lock_version": det_committed["optimistic_lock_version"],
-                    },
-                )
-                self.assertEqual(bad_dec.status_code, 409, bad_dec.text)
+            self.assertEqual(add2.status_code, 409, add2.text)
+            # No new page has been published. The previous reviewed page remains unchanged.
+            detail = await client_a.get(f"/books/my-books/{book_id}")
+            self.assertEqual(detail.json()["book"]["committed_page_count"], 1)
+            self.assertTrue(detail.json()["book"]["readable_for_children"])
 
     async def test_aud003_admin_suspend_book_closes_open_requests_leases_and_unconsumed_approvals(
         self,

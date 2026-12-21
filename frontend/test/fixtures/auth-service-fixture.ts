@@ -56,6 +56,13 @@ export function createAuthServiceFixture() {
   } satisfies AuthService;
 }
 
+// The selected-child store alone never grants access to reviewed scan text.
+export function withSignedInParent(children: ReactNode) {
+  return withAuthFixture(children, createAuthServiceFixture(), {
+    session: authSessionFixture,
+  });
+}
+
 export function withAuthFixture(
   children: ReactNode,
   service: AuthService,

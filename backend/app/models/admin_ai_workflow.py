@@ -1,5 +1,6 @@
 from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import query_expression
 from sqlalchemy.sql import func
 
 from app.database.session import Base
@@ -64,6 +65,9 @@ class AdminAiWorkflow(Base):
     ImageSafetyReviewedBy = Column("imagesafetyreviewedby", UUID(as_uuid=True), ForeignKey("profiles.id", ondelete="SET NULL"))
     ImageSafetyImageSha256 = Column("imagesafetyimagesha256", String(64))
     ImageSafetyReason = Column("imagesafetyreason", String(500))
+    # Computed from all image decisions by the book assessment query. Never
+    # persist a sibling's decision as if it belonged to this workflow.
+    HasUnsafeImageFlag = query_expression()
     OcrApprovedAt = Column("ocrapprovedat", DateTime(timezone=True))
     OcrApprovedBy = Column("ocrapprovedby", UUID(as_uuid=True), ForeignKey("profiles.id", ondelete="SET NULL"))
     FinalApprovedTextHash = Column("finalapprovedtexthash", String(64))

@@ -10,6 +10,8 @@ from sqlalchemy import desc, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.ocr_ai.artwork_review import reviewed_artwork
+
 from app.models import (
     Book,
     BookPage,
@@ -234,7 +236,7 @@ class BookAssetsRepository:
         if degraded or not covers:
             return None, degraded
         approved = [
-            c for c in covers if c.ModerationStatus == "APPROVED" and not is_bundled_default_cover(c)
+            c for c in covers if reviewed_artwork(c) and not is_bundled_default_cover(c)
         ]
         if not approved:
             return None, False

@@ -122,6 +122,13 @@ export function useOcrWorkerStatus(
       return;
     }
     void runProbe();
+    return () => {
+      // The reader can open while a probe is still pending. A late response
+      // must not restart queue requests or show a false recovery notice.
+      probeIdRef.current += 1;
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+    };
   }, [enabled, runProbe]);
 
   useEffect(() => {

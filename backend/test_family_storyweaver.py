@@ -47,7 +47,7 @@ PROMPT = {"theme": "Cá heo tìm thấy chiếc chuông", "target_grade": 2, "st
 
 
 def _google(data):
-    return {"candidates": [{"content": {"parts": [{"text": json.dumps(data, ensure_ascii=False)}]}}]}
+    return {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(data, ensure_ascii=False)}]}}]}
 
 
 class StoryweaverTests(unittest.IsolatedAsyncioTestCase):
@@ -83,9 +83,9 @@ class StoryweaverTests(unittest.IsolatedAsyncioTestCase):
         if isinstance(reply, int):
             return httpx.Response(reply, json={"error": "unavailable"})
         if request.url.path == "/api/chat":
-            return httpx.Response(200, json={"message": {"content": json.dumps(reply)}})
+            return httpx.Response(200, json={"done": True, "done_reason": "stop", "message": {"content": json.dumps(reply)}})
         if "groq" in request.url.host:
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reply)}}]})
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(reply)}}]})
         return httpx.Response(200, json=_google(reply))
 
     def service(self):

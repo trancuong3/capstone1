@@ -1,5 +1,81 @@
 import { test, expect } from "@playwright/test";
 
+test("small screens keep the story and its next action in view without horizontal scrolling", async ({
+  page,
+}) => {
+  // A 320px browser window with a traditional scrollbar can leave 305px
+  // available for the document. Never require a swipe to find the action.
+  await page.setViewportSize({ width: 305, height: 625 });
+  await page.goto("/reading-lab");
+  const navigation = page.getByRole("navigation", {
+    name: "Các phần thử nghiệm",
+  });
+  const next = page.getByRole("button", { name: "Đọc tiếp", exact: true });
+  const story = page.getByRole("region", { name: "Cuốn sách trên đồi" });
+  await expect(next).toBeEnabled();
+  await page.evaluate(() => document.fonts.ready.then(() => true));
+  const fits = async () => {
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(1);
+  };
+  for (const [width, height] of [
+    [305, 625],
+    [320, 640],
+    [360, 720],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await fits();
+    await expect(next).toBeInViewport({ ratio: 1 });
+    await expect(
+      story.getByRole("button", { name: "Mây", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    const tabs = await navigation.getByRole("button").evaluateAll((elements) =>
+      elements.map((el) => {
+        const rect = el.getBoundingClientRect();
+        return Math.min(rect.width, rect.height);
+      }),
+    );
+    expect(tabs).toHaveLength(5);
+    expect(Math.min(...tabs)).toBeGreaterThanOrEqual(44);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  await next.click();
+  await expect(story.getByText("Cụm 2/4")).toBeVisible();
+  await expect(next).toBeInViewport({ ratio: 1 });
+  await expect(
+    story.getByRole("button", { name: "Bên", exact: true }),
+  ).toBeInViewport({ ratio: 1 });
+  await navigation.getByRole("button", { name: "Tư thế đọc" }).click();
+  await page.getByRole("button", { name: /Thử với camera trước/ }).click();
+  await expect(
+    page.getByRole("button", { name: "Bật camera trước" }),
+  ).toBeDisabled();
+  await fits();
+  await navigation.getByRole("button", { name: "Cùng đọc" }).click();
+  await expect(story.getByText("Cụm 2/4")).toBeVisible();
+  await next.click();
+  await expect(story.getByText("Cụm 3/4")).toBeVisible();
+  await next.click();
+  await expect(story.getByText("Cụm 4/4")).toBeVisible();
+  const repeat = story.getByRole("button", { name: "Đọc lại", exact: true });
+  await expect(repeat).toBeInViewport({ ratio: 1, timeout: 1500 });
+  await fits();
+  await repeat.click();
+  await expect(story.getByText("Cụm 1/4")).toBeVisible();
+  await story.getByRole("button", { name: "sách", exact: true }).click();
+  await expect(story.getByText("sắc", { exact: true })).toBeInViewport({
+    ratio: 1,
+  });
+  await expect(next).toBeInViewport({ ratio: 1 });
+});
+
 test("The reading lab uses a fictional story, local phonics and measured activity with no permission prompts", async ({
   page,
 }, testInfo) => {
@@ -41,6 +117,10 @@ test("The reading lab uses a fictional story, local phonics and measured activit
   await expect(
     source.getByRole("button", { name: "sách", exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Các phần thử nghiệm" }),
+  ).toHaveAttribute("aria-busy", "false");
+  await page.evaluate(() => document.fonts.ready.then(() => true));
   await page.screenshot({
     path: testInfo.outputPath("viread-story.png"),
     fullPage: true,
@@ -68,10 +148,34 @@ test("The reading lab uses a fictional story, local phonics and measured activit
   ).toBeVisible();
   await page.getByRole("button", { name: "Lớp học ồn" }).click();
   await expect(page.getByText("Chưa nghe rõ", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Hỏi hay ngã?" }).click();
+  await page.getByRole("button", { name: "Dấu hoặc âm gần nhau" }).click();
   await expect(
     page.getByText("Cần nghe trong câu", { exact: true }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Mây … chân." }).click();
+  await expect(page.getByText(/Chưa chấm và không tự điền/)).toBeVisible();
+  await page.getByRole("button", { name: "Mây nghĩ chân." }).click();
+  await expect(
+    page.getByText(/Bé đi tiếp, không bị tính thêm lỗi/),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Mây nghỉ chân." }).click();
+  await expect(page.getByText(/Bé đã luyện theo cụm/)).toBeVisible();
+  const example = page.getByLabel("Câu thử đọc lại");
+  for (const [value, sentence] of [
+    ["1", "Làn sương mỏng."],
+    ["2", "Chú trâu nhỏ."],
+    ["3", "Trời nắng đẹp."],
+  ]) {
+    await example.selectOption(value);
+    await expect(page.getByText(/Chọn một bản chép để thử/)).toBeVisible();
+    await page.getByRole("button", { name: sentence }).click();
+    await expect(page.getByText(/Bé đã luyện theo cụm/)).toBeVisible();
+    await expect(
+      page.getByText(`Con thử đọc cả cụm “${sentence.slice(0, -1)}” nhé.`, {
+        exact: true,
+      }),
+    ).toBeVisible();
+  }
   await page
     .getByRole("button", { name: "Thử lại khi chữ và âm đã rõ" })
     .click();
@@ -122,10 +226,49 @@ test("The reading lab uses a fictional story, local phonics and measured activit
   await expect(
     page.getByText("Chớp mắt thoáng qua không tạo lời nhắc."),
   ).toBeVisible();
+  await page.getByRole("button", { name: "Cúi đọc" }).click();
+  await expect(page.getByText(/Góc đầu đã thay đổi/)).toBeVisible();
+  await page.getByRole("button", { name: "Gần sát khung" }).click();
+  await expect(page.getByText(/Trán hoặc cằm đã ra ngoài khung/)).toBeVisible();
   await page.getByRole("button", { name: "Kết quả thử" }).click();
   await expect(
     page.getByRole("heading", { name: "Trước và sau khi chỉnh ViRead" }),
   ).toBeVisible();
+  const limits = page.getByRole("region", { name: "ViRead còn nhầm ở đâu?" });
+  await expect(limits.getByText("7 ảnh nhiều lỗi hơn")).toBeVisible();
+  await limits.getByLabel("Điều kiện chụp").selectOption("fold");
+  await expect(limits.getByText("22 ảnh ít lỗi chữ hơn")).toBeVisible();
+  await limits.getByLabel("Bộ đọc ảnh").selectOption("fallback");
+  await expect(limits.getByText("1 ảnh nhiều lỗi hơn")).toBeVisible();
+  await limits.getByRole("button", { name: "Ảnh sách thật" }).click();
+  await expect(limits.getByText(/1\.051\s*\/\s*3\.090/)).toBeVisible();
+  await expect(limits.getByText("187,1 xuống 18,1 ms")).toBeVisible();
+  await limits.getByLabel("Nhóm ảnh sách thật").selectOption("odd");
+  await expect(limits.getByText("1 ảnh tìm được ít hơn")).toBeVisible();
+  await expect(limits.getByText(/1\.100\s*\/\s*2\.316/)).toBeVisible();
+  await limits.getByRole("button", { name: "Đọc theo cụm" }).click();
+  await expect(limits.getByText(/106\s*\/\s*128/)).toBeVisible();
+  await limits.getByLabel("Vị trí tiếng cần đọc").selectOption("edges");
+  await expect(limits.getByText(/62\s*\/\s*128/)).toBeVisible();
+  await limits.getByLabel("Nền khi đọc cụm").selectOption("cafeteria0");
+  await expect(limits.getByText(/19\s*\/\s*32/)).toBeVisible();
+  await limits.getByRole("button", { name: "Khung camera" }).click();
+  await expect(limits.getByText(/24\s*\/\s*24/)).toBeVisible();
+  await expect(limits.getByText(/Chưa thử trên trẻ/)).toBeVisible();
+  await limits.getByLabel("Nguồn thử camera").selectOption("video");
+  await expect(limits.getByText(/3\.299\s*\/\s*3\.456/)).toBeVisible();
+  await expect(limits.getByText(/2\.450\s*\/\s*2\.474/)).toBeVisible();
+  await expect(
+    limits.getByText("Không có lời nhắc về mí mắt trong cả tám video."),
+  ).toBeVisible();
+  await expect(limits.getByText(/ở 4 khung/)).toBeVisible();
+  await expect(limits.getByText("14/16 lần", { exact: true })).toBeVisible();
+  await expect(limits.getByText(/0\/64 lần nhắc nhầm/)).toBeVisible();
+  await expect(page.locator("html")).toHaveJSProperty(
+    "scrollWidth",
+    await page.evaluate(() => document.documentElement.clientWidth),
+  );
+  await limits.getByRole("button", { name: "Ảnh có nhiễu" }).click();
   await page.screenshot({
     path: testInfo.outputPath("viread-results.png"),
     fullPage: true,

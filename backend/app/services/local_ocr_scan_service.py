@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import unicodedata
-from collections import Counter
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -28,7 +28,16 @@ from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
+from app.jobs.scan_page_review import (
+    decision_for, review_pending, save_decision, scan_snapshot, scan_text, schedule_scan_review,
+)
+from app.services.ocr_ai.page_review import (
+    POLICY, PageDecision, book_context, current_review, require_opaque, review_page,
+)
+from app.services.document_rasterizer_service import limit_page_memory
+from app.services.ocr_adjudication import accent_alternative
 from app.services.ocr_executor import get_ocr_executor
+from app.services.reviewed_reading_words import words_match_review
 
 from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.diagnostic_logging import log_diagnostic
@@ -40,6 +49,7 @@ from app.schemas.reading import (
     LocalOcrPageScanRead,
     LocalOcrProvenanceRead,
     LocalOcrWordRead,
+    ParentScanDraft,
     ReadingPageRead,
     ReadingPageWordRead,
 )
@@ -49,9 +59,9 @@ from app.services.ocr_inference_job_service import (
     PRIORITY_LOCAL_SCAN,
     OcrInferenceJobService,
     is_remote_ocr_mode,
-    normalize_text_tokens,
     normalize_word,
     remote_sync_wait_timeout_seconds,
+    scan_matches_upload,
 )
 
 
@@ -103,6 +113,7 @@ class _CachedScanEntry:
     child_id: UUID | None
     created_at: float
     response: LocalOcrPageScanRead
+    receipt: dict[str, Any] | None
 
 
 _idempotency_lock = threading.Lock()
@@ -191,6 +202,7 @@ def _normalize_bbox(raw_bbox: object) -> tuple[float, float, float, float]:
     return (0.0, 0.0, 0.1, 0.05)
 
 
+@limit_page_memory
 def _decode_and_normalize_image_bytes(raw: bytes) -> tuple[bytes, str]:
     try:
         with Image.open(BytesIO(raw)) as probe:
@@ -208,13 +220,28 @@ def _decode_and_normalize_image_bytes(raw: bytes) -> tuple[bytes, str]:
                     status_code=422,
                     detail="Image dimensions must not exceed 6000 by 6000 pixels",
                 )
-            # Apply EXIF orientation so rotated mobile camera photos are upright,
-            # and store compact JPEG q85 (avoiding multi-MB uncompressed PNGs).
-            oriented = ImageOps.exif_transpose(probe)
-            rgb = oriented.convert("RGB")
-            buf = BytesIO()
-            rgb.save(buf, format="JPEG", quality=85, optimize=True)
-            clean_bytes = buf.getvalue()
+            # JPEG normalization must never hide an unexamined frame or
+            # silently replace the visible content of a transparent image.
+            if width * height > 25_000_000 or getattr(probe, "n_frames", 1) != 1:
+                raise HTTPException(status_code=422, detail="Hãy gửi một ảnh tĩnh của một trang sách.")
+            probe.load()
+            try:
+                require_opaque(probe)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422, detail="Hãy gửi ảnh trang sách có nền rõ, không trong suốt.",
+                ) from exc
+            # Transpose before clearing metadata. For an upright RGB photo
+            # this avoids two full-size copies without changing the JPEG
+            # settings, punctuation, colour or orientation seen by review.
+            ImageOps.exif_transpose(probe, in_place=True)
+            rgb = probe if probe.mode == "RGB" else probe.convert("RGB")
+            if rgb is not probe:
+                probe.close()
+            with rgb, BytesIO() as buf:
+                rgb.info.clear()
+                rgb.save(buf, format="JPEG", quality=85, optimize=True, comment=b"")
+                clean_bytes = buf.getvalue()
     except HTTPException:
         raise
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
@@ -276,21 +303,6 @@ def _detect_runtime_device(metadata: dict[str, Any]) -> str:
     return "cpu" if isinstance(statuses, dict) and statuses.get("paddleocr") == "success" else "unknown"
 
 
-def _token_match_score(ocr_tokens: list[str], reference_tokens: list[str]) -> tuple[float, int]:
-    """Compute NFC Vietnamese token overlap score between OCR text and verified page text."""
-    if not ocr_tokens or not reference_tokens:
-        return 0.0, 0
-    ocr_counts = Counter(ocr_tokens)
-    ref_counts = Counter(reference_tokens)
-    shared = sum((ocr_counts & ref_counts).values())
-    if shared == 0:
-        return 0.0, 0
-    dice = (2.0 * shared) / (len(ocr_tokens) + len(reference_tokens))
-    containment = shared / min(len(ocr_tokens), len(reference_tokens))
-    score = round(min(1.0, 0.6 * dice + 0.4 * containment), 3)
-    return score, shared
-
-
 class LocalOcrScanService:
     def __init__(self, repository: LocalOcrScanRepository):
         self.repository = repository
@@ -314,6 +326,10 @@ class LocalOcrScanService:
                 pass
 
     async def _validate_and_normalize_image(self, file: UploadFile) -> tuple[bytes, str]:
+        clean, sha, _submitted = await self._validated_upload(file)
+        return clean, sha
+
+    async def _validated_upload(self, file: UploadFile) -> tuple[bytes, str, str]:
         chunks: list[bytes] = []
         total = 0
         chunk_size = 1024 * 1024
@@ -346,7 +362,38 @@ class LocalOcrScanService:
         if not raw:
             raise HTTPException(status_code=422, detail="A file is required")
 
-        return await asyncio.to_thread(_decode_and_normalize_image_bytes, raw)
+        clean, sha = await asyncio.to_thread(_decode_and_normalize_image_bytes, raw)
+        return clean, sha, hashlib.sha256(raw).hexdigest()
+
+    async def last_reviewed_page(self, actor_id: UUID, child_id: UUID):
+        from app.schemas.reading import LastReviewedPageRead
+
+        if await self.repository.profile_role(actor_id) != "parent":
+            raise HTTPException(status_code=403, detail="Parent access required")
+        position = await self.repository.last_reviewed_page(actor_id, child_id)
+        if position is None:
+            return None
+        book_id, page_id, revision_id, page_number, scope = position
+        return LastReviewedPageRead(
+            child_id=child_id, book_id=book_id, page_id=page_id,
+            page_revision_id=revision_id, page_number=page_number, visibility_scope=scope,
+        )
+
+    async def _reviewed_image(self, actor_id: UUID, sha: str, book_id: UUID | None):
+        match = await self.repository.reviewed_image(actor_id, sha, book_id=book_id)
+        if not match:
+            return None
+        book, page, revision = match
+        meta = revision.ProcessingMeta or {}
+        if not current_review(
+            meta.get("page_review"), image_sha256=sha, text=revision.VerifiedText or "",
+            context=book_context(book.Title, book.Author),
+        ) or meta.get("source_image_path") != page.ImagePath:
+            return None
+        rows = await self.repository.revision_words(revision.Id)
+        if not rows or not words_match_review(revision.VerifiedText, ((w.WordIndex, w.Text) for w in rows)):
+            return None
+        return book, page, revision, rows
 
     async def _run_remote_ocr_scan(
         self,
@@ -358,6 +405,8 @@ class LocalOcrScanService:
         book_id: UUID | None,
         idempotency_key: UUID | None,
         timeout_seconds: float,
+        submitted_sha: str | None = None,
+        child_id: UUID | None = None,
     ) -> dict[str, Any]:
         job_service = OcrInferenceJobService(self.repository.db)
         if not await job_service.has_online_worker():
@@ -396,6 +445,10 @@ class LocalOcrScanService:
                 image_mime_type=mime_type,
                 priority=PRIORITY_LOCAL_SCAN,
                 idempotency_key=f"local_scan:{idempotency_key}" if idempotency_key else None,
+                processing_meta={
+                    "submitted_sha256": submitted_sha or image_sha256,
+                    "child_id": str(child_id) if child_id else None,
+                },
             )
             job_id = job.Id
             await self.repository.db.commit()
@@ -448,6 +501,18 @@ class LocalOcrScanService:
                 except Exception:
                     pass
 
+    async def _authorize_scan(
+        self, actor_id: UUID, *, child_id: UUID | None, book_id: UUID | None,
+    ) -> None:
+        """Reject out-of-scope book hints before reading the upload or fetching a job."""
+        if await self.repository.profile_role(actor_id) != "parent":
+            raise HTTPException(status_code=403, detail="Parent access required")
+        if child_id is not None and not await self.repository.child_belongs_to_parent(child_id, actor_id):
+            raise HTTPException(status_code=404, detail="Child profile not found")
+        if book_id is not None and not await self.repository.can_scan_book(actor_id, book_id):
+            raise HTTPException(status_code=404, detail="Resource not found")
+        await self._release_db_read_txn()
+
     async def scan_page(
         self,
         actor_id: UUID,
@@ -458,32 +523,46 @@ class LocalOcrScanService:
         child_id: UUID | None = None,
         idempotency_key: UUID | None = None,
     ) -> LocalOcrPageScanRead:
-        role = await self.repository.profile_role(actor_id)
-        if role != "parent":
-            raise HTTPException(status_code=403, detail="Parent access required")
+        await self._authorize_scan(actor_id, child_id=child_id, book_id=book_id)
+        clean_bytes, image_sha256, submitted_sha = await self._validated_upload(file)
 
-        if child_id is not None:
-            if not await self.repository.child_belongs_to_parent(child_id, actor_id):
-                raise HTTPException(status_code=404, detail="Child profile not found")
-
-        # Release read-only auth transaction before image processing & remote /health check.
-        await self._release_db_read_txn()
-        clean_bytes, image_sha256 = await self._validate_and_normalize_image(file)
-
+        cached_response = None
         if idempotency_key is not None:
             now = time.monotonic()
             with _idempotency_lock:
                 _prune_cache(now)
                 cached = _idempotency_cache.get((actor_id, idempotency_key))
                 if cached is not None:
-                    if cached.image_sha256 != image_sha256 or cached.book_id != book_id:
+                    if cached.image_sha256 != submitted_sha or cached.book_id != book_id or cached.child_id != child_id:
                         raise HTTPException(
                             status_code=409,
                             detail="Upload identity already belongs to a different image",
                         )
-                    return cached.response
+                    if (
+                        cached.response.review_status == "APPROVED" and not cached.response.matched
+                        and current_review(cached.receipt, image_sha256=image_sha256, text=cached.response.ocr_text)
+                    ):
+                        cached_response = cached.response.model_copy(deep=True)
+        # Stop known holds before any OCR provider receives a copy. The
+        # delivery gate checks again after OCR and on verified references.
+        if await self.repository.image_is_held(
+            image_sha256, submitted_sha, actor_id=actor_id, child_id=child_id, book_id=book_id,
+        ):
+            raise HTTPException(status_code=409, detail="Trang này chưa sẵn sàng để đọc.")
+        if cached_response is not None:
+            return cached_response
 
         scan_job_id = uuid4()
+        exact = await self._reviewed_image(actor_id, submitted_sha, book_id)
+        if exact:
+            return await self._build_scan_response(
+                actor_id=actor_id, child_id=child_id,
+                ocr_result={"text": exact[2].VerifiedText, "metadata": {"engine": "reviewed_image"}},
+                scan_job_id=scan_job_id, request_id=request_id, idempotency_key=idempotency_key,
+                book_id=book_id, elapsed_ms=0, exact=exact,
+                image_sha256=image_sha256, submitted_sha=submitted_sha,
+            )
+        await self._release_db_read_txn()
         started_at = time.perf_counter()
         timeout_seconds = _resolve_scan_timeout_seconds()
 
@@ -507,6 +586,7 @@ class LocalOcrScanService:
                     book_id=book_id,
                     idempotency_key=idempotency_key,
                     timeout_seconds=timeout_seconds,
+                    submitted_sha=submitted_sha, child_id=child_id,
                 )
             else:
                 ocr_result = await asyncio.wait_for(
@@ -577,7 +657,13 @@ class LocalOcrScanService:
             ) from exc
 
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+        decision = await review_page(
+            image_bytes=clean_bytes, expected_sha256=image_sha256,
+            text=str(ocr_result.get("text") or ""), private=True,
+        )
         response = await self._build_scan_response(
+            actor_id=actor_id, child_id=child_id,
+            decision=decision, image_sha256=image_sha256, submitted_sha=submitted_sha,
             ocr_result=ocr_result,
             scan_job_id=scan_job_id,
             request_id=request_id,
@@ -591,11 +677,11 @@ class LocalOcrScanService:
             with _idempotency_lock:
                 _prune_cache(now)
                 _idempotency_cache[(actor_id, idempotency_key)] = _CachedScanEntry(
-                    image_sha256=image_sha256,
+                    image_sha256=submitted_sha,
                     book_id=book_id,
                     child_id=child_id,
                     created_at=now,
-                    response=response,
+                    response=response.model_copy(deep=True), receipt=decision.receipt,
                 )
 
         # Safe correlation log only: NEVER log image bytes or recognized text!
@@ -620,12 +706,18 @@ class LocalOcrScanService:
     async def _build_scan_response(
         self,
         *,
+        actor_id: UUID,
+        child_id: UUID | None,
         ocr_result: dict[str, Any],
         scan_job_id: UUID,
         request_id: str,
         idempotency_key: UUID | None,
         book_id: UUID | None,
         elapsed_ms: int,
+        decision: PageDecision | None = None,
+        image_sha256: str | None = None,
+        submitted_sha: str | None = None,
+        exact: tuple[Any, Any, Any, list[Any]] | None = None,
     ) -> LocalOcrPageScanRead:
         ocr_text = unicodedata.normalize("NFC", str(ocr_result.get("text", "")).strip())
         if not ocr_text:
@@ -634,7 +726,25 @@ class LocalOcrScanService:
                 detail="Không thể nhận diện chữ trên trang sách này, vui lòng chụp rõ hơn.",
             )
 
+        if exact or (decision and (decision.approved or decision.reason in {"PRINT_DIFFERS", "CHECK_SPELLING"})):
+            if (not image_sha256 or not submitted_sha
+                    or (exact and book_id is not None and book_id != exact[0].Id)
+                    or await self.repository.image_is_held(
+                        image_sha256, submitted_sha, actor_id=actor_id, child_id=child_id,
+                        book_id=exact[0].Id if exact else book_id,
+                        page_id=exact[1].Id if exact else None,
+                        revision_id=exact[2].Id if exact else None,
+                    )
+            ):
+                exact = None
+                decision = PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE")
         raw_words = ocr_result.get("words") if isinstance(ocr_result.get("words"), list) else []
+        if decision and decision.approved:
+            # Word boxes are worker evidence, not an independent source of
+            # readable text. Only the reviewed spelling may reach TTS/highlights.
+            from app.services.parent_private_book_post_ocr import align_edited_text_to_words
+
+            raw_words = align_edited_text_to_words(ocr_text, raw_words)
         parsed_words: list[LocalOcrWordRead] = []
         for idx, raw_word in enumerate(raw_words):
             if not isinstance(raw_word, dict):
@@ -656,6 +766,7 @@ class LocalOcrScanService:
                     normalized_text=normalize_word(surface),
                     bbox=_normalize_bbox(raw_word.get("bbox") or raw_word.get("bounding_box")),
                     ocr_confidence=conf,
+                    accent_alternative=accent_alternative(surface, raw_word.get("ocr_evidence")),
                 )
             )
 
@@ -680,62 +791,52 @@ class LocalOcrScanService:
             elapsed_ms=_safe_nonneg_int(elapsed_ms, 0),
         )
 
-        # Match extracted Vietnamese text against child-safety-approved catalog pages.
-        ocr_tokens = normalize_text_tokens(ocr_text)
-        candidates = await self.repository.eligible_verified_pages(
-            book_id=book_id,
-            ocr_tokens=ocr_tokens,
-        )
-        best_tuple = None
-        best_score = 0.0
-        best_shared = 0
-        for candidate_book, candidate_page, candidate_rev in candidates:
-            ref_text = candidate_rev.VerifiedText or candidate_rev.OriginalOcrText or ""
-            ref_tokens = normalize_text_tokens(ref_text)
-            score, shared = _token_match_score(ocr_tokens, ref_tokens)
-            if score > best_score or (score == best_score and shared > best_shared):
-                best_score = score
-                best_shared = shared
-                best_tuple = (candidate_book, candidate_page, candidate_rev)
-
-        matched = False
-        matched_book_id: UUID | None = None
-        matched_book_title: str | None = None
-        matched_page_dto: ReadingPageRead | None = None
-        if best_tuple is not None and (
-            (best_score >= 0.35 and best_shared >= 3)
-            or (best_score >= 0.60 and best_shared >= 2)
-        ):
-            m_book, m_page, m_rev = best_tuple
-            rev_words = await self.repository.revision_words(m_rev.Id)
-            matched = True
-            matched_book_id = m_book.Id
-            matched_book_title = m_book.Title
+        # Only exact, re-authorized bytes can supply a library revision.
+        matched = exact is not None
+        matched_book_id = matched_book_title = matched_page_dto = None
+        parent_draft = None
+        review_hint = None
+        if exact:
+            m_book, m_page, m_rev, rev_words = exact
+            matched_book_id, matched_book_title = m_book.Id, m_book.Title
+            review_status = "VERIFIED_IMAGE"
+            ocr_text = m_rev.VerifiedText
+            parsed_words = [
+                LocalOcrWordRead(
+                    word_index=w.WordIndex, line_index=w.LineIndex, text=w.Text,
+                    normalized_text=normalize_word(w.Text), bbox=_normalize_bbox(w.BoundingBox),
+                ) for w in rev_words
+            ]
             matched_page_dto = ReadingPageRead(
-                page_id=m_page.Id,
-                page_revision_id=m_rev.Id,
-                page_number=m_page.PageNumber,
-                confidence=best_score,
-                width=max(1, _safe_nonneg_int(m_page.Width, 1000)),
+                page_id=m_page.Id, page_revision_id=m_rev.Id, page_number=m_page.PageNumber,
+                confidence=1.0, width=max(1, _safe_nonneg_int(m_page.Width, 1000)),
                 height=max(1, _safe_nonneg_int(m_page.Height, 1400)),
                 words=[
                     ReadingPageWordRead(
-                        word_id=w.Id,
-                        word_index=w.WordIndex,
-                        text=w.Text,
-                        bbox=_normalize_bbox(w.BoundingBox),
-                    )
-                    for w in rev_words
+                        word_id=w.Id, word_index=w.WordIndex, text=w.Text, bbox=_normalize_bbox(w.BoundingBox),
+                    ) for w in rev_words
                 ],
             )
-            message = (
-                f"Đã nhận diện nội dung trang sách và khớp Trang {m_page.PageNumber} "
-                f"của sách “{m_book.Title}”."
-            )
+            message = f"Ảnh trùng với trang {m_page.PageNumber} đã được kiểm tra trong sách “{m_book.Title}”."
+        elif decision and decision.approved and current_review(
+            decision.receipt, image_sha256=image_sha256, text=ocr_text,
+        ) and words_match_review(ocr_text, ((w.word_index, w.text) for w in parsed_words)):
+            review_status = "APPROVED"
+            message = "Đã kiểm tra chính tả, nội dung và hình ảnh của trang này."
         else:
+            # Old clients also get no readable passage on a hold.
+            review_status = "UNAVAILABLE" if decision and decision.status == "UNAVAILABLE" else "REVIEW_REQUIRED"
+            if decision and decision.reason in {"PRINT_DIFFERS", "CHECK_SPELLING"}:
+                parent_draft = ParentScanDraft(text=ocr_text, words=parsed_words)
+            elif decision and decision.reason == "CHECK_FRAMING":
+                review_hint = "RETAKE_WITH_MARGIN"
+            elif decision and decision.reason in {"READERS_DISAGREE", "CHECK_DETAIL_TEXT"}:
+                review_hint = "RETAKE_CLEAR_PRINT"
+            ocr_text, parsed_words = "", []
             message = (
-                "Đã nhận diện văn bản tiếng Việt, nhưng trang này chưa khớp "
-                "trang đã duyệt trong thư viện. Ba mẹ có thể chọn sách trong thư viện để bắt đầu đọc."
+                "ViRead chưa kiểm tra được đầy đủ. Trang này chưa mở cho bé."
+                if review_status == "UNAVAILABLE"
+                else "Trang này cần rà soát thêm trước khi bé đọc."
             )
 
         return LocalOcrPageScanRead(
@@ -750,7 +851,8 @@ class LocalOcrScanService:
             matched=matched,
             matched_book_id=matched_book_id,
             matched_book_title=matched_book_title,
-            match_confidence=best_score if matched else 0.0,
+            review_status=review_status, review_hint=review_hint, parent_draft=parent_draft,
+            match_confidence=1.0 if matched else 0.0,
             matched_page=matched_page_dto,
             message=message,
         )
@@ -778,6 +880,8 @@ class LocalOcrScanService:
         created_at = job.CreatedAt or now_fallback
         updated_at = job.UpdatedAt or created_at
         proc_meta = dict(job.ProcessingMeta or {})
+        child_id = self._parse_optional_uuid(proc_meta.get("child_id"))
+        invalid_child = proc_meta.get("child_id") is not None and child_id is None
         effective_req_id = str(proc_meta.get("request_id") or request_id or "")
         effective_idem = self._parse_optional_uuid(proc_meta.get("idempotency_key"))
         raw_file_name = proc_meta.get("file_name")
@@ -791,6 +895,10 @@ class LocalOcrScanService:
         error_message = job.ErrorMessage
         job_status = str(job.Status)
 
+        checking = review_pending(job)
+        if checking:
+            schedule_scan_review(job)
+            job_status = "RUNNING"
         if job_status == "SUCCEEDED":
             payload = dict(job.ResultPayload or {})
             if payload.get("no_text_detected") or not str(payload.get("full_text") or "").strip():
@@ -807,9 +915,18 @@ class LocalOcrScanService:
                     ocr_meta["model_profile"] = job.ModelProfile
                 if job.ModelSha256 and not ocr_meta.get("checkpoint_sha256"):
                     ocr_meta["checkpoint_sha256"] = job.ModelSha256
+                exact = None
+                if not invalid_child and proc_meta.get("verified_reference") is True:
+                    exact = await self._reviewed_image(
+                        job.OwnerUserId, str(proc_meta.get("submitted_sha256") or ""), job.BookId,
+                    )
+                decision = PageDecision("UNAVAILABLE", "NO_CURRENT_REVIEW") if invalid_child else decision_for(job)
                 result_dto = await self._build_scan_response(
+                    actor_id=job.OwnerUserId, child_id=child_id,
+                    decision=decision, image_sha256=job.ImageSha256, exact=exact,
+                    submitted_sha=proc_meta.get("submitted_sha256"),
                     ocr_result={
-                        "text": str(payload.get("full_text") or ""),
+                        "text": scan_text(job, decision),
                         "words": list(payload.get("words") or []),
                         "metadata": ocr_meta,
                     },
@@ -825,7 +942,7 @@ class LocalOcrScanService:
             extract_ocr_worker_phase,
         )
 
-        worker_phase = extract_ocr_worker_phase(proc_meta)
+        worker_phase = "PAGE_REVIEW" if checking else extract_ocr_worker_phase(proc_meta)
         progress_pct, _progress_mode = compute_ocr_job_progress(
             status=job_status,
             worker_phase=worker_phase,
@@ -833,6 +950,8 @@ class LocalOcrScanService:
         )
         return LocalOcrPageScanJobRead(
             job_id=job.Id,
+            child_id=child_id,
+            book_id=job.BookId,
             status=job_status,  # type: ignore[arg-type]
             worker_online=worker_online,
             created_at=created_at,
@@ -846,6 +965,18 @@ class LocalOcrScanService:
             result=result_dto,
         )
 
+    @staticmethod
+    def _submit_local_review(job: OcrInferenceJob, source: bytes) -> None:
+        # Local scans deliberately have no second copy in remote storage.
+        # Give the uploader a retryable response instead of silently dropping
+        # the only pixels that can be used to review this job.
+        if not schedule_scan_review(job, source):
+            raise HTTPException(
+                status_code=503,
+                detail="ViRead đang kiểm tra nhiều trang. Vui lòng thử lại sau một lát.",
+                headers={"Retry-After": "10"},
+            )
+
     async def enqueue_scan_page_job(
         self,
         actor_id: UUID,
@@ -858,20 +989,15 @@ class LocalOcrScanService:
         idempotency_key_raw: str | None = None,
     ) -> LocalOcrPageScanJobRead:
         """Enqueue an asynchronous page OCR job (202 Accepted) without blocking on worker availability."""
-        role = await self.repository.profile_role(actor_id)
-        if role != "parent":
-            raise HTTPException(status_code=403, detail="Parent access required")
-
-        if child_id is not None:
-            if not await self.repository.child_belongs_to_parent(child_id, actor_id):
-                raise HTTPException(status_code=404, detail="Child profile not found")
-
-        # Release read-only auth transaction before image processing & remote /health check.
-        await self._release_db_read_txn()
-        clean_bytes, image_sha256 = await self._validate_and_normalize_image(file)
+        await self._authorize_scan(actor_id, child_id=child_id, book_id=book_id)
+        clean_bytes, image_sha256, submitted_sha = await self._validated_upload(file)
         width, height, _fmt = await asyncio.to_thread(
             _probe_image_dimensions_and_format, clean_bytes
         )
+        if await self.repository.image_is_held(
+            image_sha256, submitted_sha, actor_id=actor_id, child_id=child_id, book_id=book_id,
+        ):
+            raise HTTPException(status_code=409, detail="Trang này chưa sẵn sàng để đọc.")
 
         effective_idem_raw = (
             str(idempotency_key)
@@ -880,44 +1006,61 @@ class LocalOcrScanService:
         )
         effective_idem_uuid = idempotency_key or self._parse_optional_uuid(effective_idem_raw)
         job_idem_key = f"local_scan_job:{effective_idem_raw}" if effective_idem_raw else None
+        identity = {
+            "child_id": str(child_id) if child_id else None,
+            "submitted_sha256": submitted_sha,
+        }
 
         job_service = OcrInferenceJobService(self.repository.db)
-        worker_online = await job_service.has_online_worker()
-
         if job_idem_key is not None:
             existing = await job_service.repo.get_by_idempotency(
                 JOB_KIND_LOCAL_SCAN, actor_id, job_idem_key
             )
             if existing is not None:
-                if existing.ImageSha256 != image_sha256:
+                meta = existing.ProcessingMeta if isinstance(existing.ProcessingMeta, dict) else {}
+                # A library reference is re-authorized against the current book
+                # by _serialize_scan_job. A new scan requires the current policy.
+                route = {"verified_reference": True} if meta.get("verified_reference") is True else {"review_policy": POLICY}
+                if not scan_matches_upload(
+                    existing, owner_user_id=actor_id, book_id=book_id, image_sha256=image_sha256,
+                    processing_meta={**identity, **route},
+                ):
                     raise HTTPException(
                         status_code=409,
                         detail="Upload identity already belongs to a different image",
                     )
-                return await self._serialize_scan_job(
-                    existing, worker_online=worker_online, request_id=request_id
-                )
+                if meta.get("temp_image_cleaned") and review_pending(existing):
+                    # Only after ownership, both hashes, the intended child,
+                    # book and policy match. Never retry a finished verdict.
+                    self._submit_local_review(existing, clean_bytes)
+                return await self._job_response(job_service, existing, request_id=request_id)
 
+        exact = await self._reviewed_image(actor_id, submitted_sha, book_id)
+        if exact:
+            reference = {"text": exact[2].VerifiedText, "metadata": {"engine": "reviewed_image"}}
+        else:
+            reference = None
         await self._release_db_read_txn()
         scan_req_id = uuid4()
         storage_path = f"local-scans/{actor_id}/{scan_req_id}.jpg"
         upload_file_name = (getattr(file, "filename", None) or "").strip()[:180] or None
         proc_meta: dict[str, Any] = {
             "request_id": request_id,
-            "child_id": str(child_id) if child_id else None,
+            **identity,
             "idempotency_key": str(effective_idem_uuid) if effective_idem_uuid else None,
             "file_name": upload_file_name,
             "temp_image_ttl_hours": 72,
+            **({"verified_reference": True} if exact else {"review_policy": POLICY}),
         }
 
-        if not is_remote_ocr_mode():
+        if reference or not is_remote_ocr_mode():
             # Dev/local in-process compatibility: execute and persist durable job row
             # so async polling works identically in both local and remote_worker modes.
             now = datetime.now(timezone.utc)
             started_at = time.perf_counter()
             timeout_seconds = _resolve_scan_timeout_seconds()
             try:
-                ocr_result = await asyncio.wait_for(
+                ocr_result = reference or await asyncio.wait_for(
                     _run_local_ocr_in_executor(clean_bytes),
                     timeout=timeout_seconds,
                 )
@@ -996,8 +1139,9 @@ class LocalOcrScanService:
                     UpdatedAt=now,
                     CompletedAt=now,
                 )
-            await job_service.repo.create_job(job)
+            job, _ = await job_service.persist_completed_scan(job)
             await self.repository.db.commit()
+            self._submit_local_review(job, clean_bytes)
             return await self._serialize_scan_job(
                 job, worker_online=True, request_id=request_id
             )
@@ -1025,6 +1169,13 @@ class LocalOcrScanService:
                 idempotency_key=job_idem_key,
                 processing_meta=proc_meta,
             )
+            # An overlapping upload can win after the initial lookup. Never
+            # attach this file to another job, even when JPEG bytes match.
+            if not scan_matches_upload(
+                job, owner_user_id=actor_id, book_id=book_id,
+                image_sha256=image_sha256, processing_meta=proc_meta,
+            ):
+                raise HTTPException(status_code=409, detail="Upload identity does not match this scan")
             await self.repository.db.commit()
         except Exception:
             await self.repository.db.rollback()
@@ -1038,8 +1189,9 @@ class LocalOcrScanService:
                 pass
             raise
 
-        # Clean up temp JPEG immediately on cache hit or idempotent reuse of an existing job.
-        if job.Status == "SUCCEEDED" or job.ImagePath != storage_path:
+        # A cached OCR result still needs a decision for this job.
+        schedule_scan_review(job, clean_bytes)
+        if (job.Status == "SUCCEEDED" and not review_pending(job)) or job.ImagePath != storage_path:
             try:
                 await asyncio.to_thread(
                     storage_service.delete_object,
@@ -1054,12 +1206,37 @@ class LocalOcrScanService:
             positions = await self._safe_queue_positions(job_service, [job.Id])
             queue_position = positions.get(job.Id)
 
-        return await self._serialize_scan_job(
-            job,
-            worker_online=worker_online,
-            request_id=request_id,
-            queue_position=queue_position,
+        return await self._job_response(
+            job_service, job, request_id=request_id, queue_position=queue_position,
         )
+
+    @staticmethod
+    def _needs_ocr_worker(item: LocalOcrPageScanJobRead) -> bool:
+        return item.worker_phase != "PAGE_REVIEW" and item.status in {
+            "QUEUED", "CLAIMED", "RUNNING", "FAILED_RETRYABLE",
+        }
+
+    @staticmethod
+    def _with_worker_state(item: LocalOcrPageScanJobRead, online: bool) -> LocalOcrPageScanJobRead:
+        from app.services.ai_task_progress import compute_ocr_job_progress
+
+        progress, _ = compute_ocr_job_progress(
+            status=item.status, worker_phase=item.worker_phase, worker_online=online,
+        )
+        return item.model_copy(update={"worker_online": online, "progress_pct": progress})
+
+    async def _job_response(
+        self, service: OcrInferenceJobService, job: OcrInferenceJob, *,
+        request_id: str, queue_position: int | None = None, refresh_worker: bool = False,
+    ) -> LocalOcrPageScanJobRead:
+        # Finish local authorization and snapshot the row first. Do not hold a
+        # database connection or delay a completed page while waking an OCR host.
+        item = await self._serialize_scan_job(
+            job, worker_online=False, request_id=request_id, queue_position=queue_position,
+        )
+        await self._release_db_read_txn()
+        online = await service.has_online_worker(probe_remote=refresh_worker or self._needs_ocr_worker(item))
+        return self._with_worker_state(item, online)
 
     @staticmethod
     async def _safe_queue_positions(
@@ -1080,17 +1257,23 @@ class LocalOcrScanService:
         request_id: str,
         active_only: bool = True,
         limit: int = 10,
+        child_id: UUID | None = None,
+        book_id: UUID | None = None,
     ) -> LocalOcrPageScanJobListRead:
         """List authenticated parent's own queued/recent page scan OCR jobs (survives reloads)."""
         role = await self.repository.profile_role(actor_id)
         if role != "parent":
             raise HTTPException(status_code=403, detail="Parent access required")
 
+        if child_id is not None and not await self.repository.child_belongs_to_parent(child_id, actor_id):
+            raise HTTPException(status_code=404, detail="Child not found")
         job_service = OcrInferenceJobService(self.repository.db)
         rows = await job_service.repo.list_local_scans_for_owner(
             actor_id,
             active_only=active_only,
             limit=limit,
+            child_id=child_id,
+            book_id=book_id,
         )
         queued_ids = [row.Id for row in rows if row.Status in ("QUEUED", "FAILED_RETRYABLE")]
         positions = await self._safe_queue_positions(job_service, queued_ids)
@@ -1120,24 +1303,12 @@ class LocalOcrScanService:
                 )
             )
         await self._release_db_read_txn()
-        worker_online = await job_service.has_online_worker()
-        from app.services.ai_task_progress import compute_ocr_job_progress
-
+        worker_online = await job_service.has_online_worker(
+            probe_remote=any(self._needs_ocr_worker(item) for item in serialized_jobs),
+        )
         return LocalOcrPageScanJobListRead(
             worker_online=worker_online,
-            jobs=[
-                item.model_copy(
-                    update={
-                        "worker_online": worker_online,
-                        "progress_pct": compute_ocr_job_progress(
-                            status=item.status,
-                            worker_phase=item.worker_phase,
-                            worker_online=worker_online,
-                        )[0],
-                    }
-                )
-                for item in serialized_jobs
-            ],
+            jobs=[self._with_worker_state(item, worker_online) for item in serialized_jobs],
         )
 
     async def get_scan_page_job(
@@ -1171,7 +1342,7 @@ class LocalOcrScanService:
                 reason="local_scan_poll_nudge",
             )
 
-        if job.Status in ("SUCCEEDED", "DEAD_LETTER", "CANCELLED"):
+        if job.Status in ("SUCCEEDED", "DEAD_LETTER", "CANCELLED") and not review_pending(job):
             await job_service._cleanup_local_scan_temp_object(job)
             try:
                 await self.repository.db.commit()
@@ -1184,33 +1355,101 @@ class LocalOcrScanService:
             positions = await self._safe_queue_positions(job_service, [job.Id])
             queue_position = positions.get(job.Id)
 
-        serialized = await self._serialize_scan_job(
-            job,
-            worker_online=False,
-            request_id=request_id,
-            queue_position=queue_position,
+        return await self._job_response(
+            job_service, job, request_id=request_id, queue_position=queue_position,
         )
-        if not (
-            getattr(self.repository.db, "new", None)
-            or getattr(self.repository.db, "dirty", None)
-            or getattr(self.repository.db, "deleted", None)
-        ):
-            try:
-                await self.repository.db.rollback()
-            except Exception:
-                pass
-        worker_online = await job_service.has_online_worker()
-        from app.services.ai_task_progress import compute_ocr_job_progress
 
-        return serialized.model_copy(
-            update={
-                "worker_online": worker_online,
-                "progress_pct": compute_ocr_job_progress(
-                    status=serialized.status,
-                    worker_phase=serialized.worker_phase,
-                    worker_online=worker_online,
-                )[0],
-            }
+    async def review_edited_scan(
+        self, actor_id: UUID, job_id: UUID, file: UploadFile, text: str, *, request_id: str,
+    ) -> LocalOcrPageScanRead:
+        """Check a parent's edit against the same uploaded page. Never trust the draft."""
+        if await self.repository.profile_role(actor_id) != "parent":
+            raise HTTPException(status_code=403, detail="Parent access required")
+        jobs = OcrInferenceJobService(self.repository.db).repo
+        job = await jobs.get(job_id)
+        if job is None or job.JobKind != JOB_KIND_LOCAL_SCAN or job.OwnerUserId != actor_id:
+            raise HTTPException(status_code=404, detail="Scan OCR job not found")
+        previous = decision_for(job)
+        if not previous.approved and previous.reason not in {"PRINT_DIFFERS", "CHECK_SPELLING"}:
+            raise HTTPException(status_code=409, detail="Trang chưa sẵn sàng để kiểm tra lại.")
+        snapshot = scan_snapshot(job)
+        prior_record = deepcopy(job.ResultPayload["reading_review"])
+        meta = dict(job.ProcessingMeta or {})
+        payload = dict(job.ResultPayload or {})
+        child_id = self._parse_optional_uuid(meta.get("child_id"))
+        if meta.get("child_id") is not None and (
+            child_id is None or not await self.repository.child_belongs_to_parent(child_id, actor_id)
+        ):
+            raise HTTPException(status_code=404, detail="Child profile not found")
+        expected = job.ImageSha256
+        book_id = job.BookId
+        await self._release_db_read_txn()
+        clean, sha, original = await self._validated_upload(file)
+        if sha != expected or original != meta.get("submitted_sha256"):
+            raise HTTPException(status_code=409, detail="Ảnh đã thay đổi. Vui lòng quét lại trang.")
+        adjusted = unicodedata.normalize("NFC", text.strip())
+        if not adjusted or len(adjusted.encode("utf-8")) > 5000:
+            raise HTTPException(status_code=422, detail="Hãy kiểm tra lại từng trang ngắn hơn.")
+        # The parent has raised a concern about approved print. Retire the
+        # old decision before slow AI work, including for readers on another
+        # device. Do not persist the proposed text until all checks pass.
+        if previous.approved:
+            locked = await jobs.get(job_id, lock=True)
+            if (
+                locked is None or scan_snapshot(locked) != snapshot
+                or not decision_for(locked).approved
+                or locked.ResultPayload.get("reading_review") != prior_record
+            ):
+                raise HTTPException(status_code=409, detail="Trang đã thay đổi. Vui lòng mở lại trang.")
+            save_decision(locked, PageDecision("REVIEW_REQUIRED", "PARENT_EDIT_PENDING"))
+            prior_record = deepcopy(locked.ResultPayload["reading_review"])
+            await self.repository.db.commit()
+        if await self.repository.image_is_held(
+            sha, original, actor_id=actor_id, child_id=child_id, book_id=book_id,
+        ):
+            raise HTTPException(status_code=409, detail="Trang này chưa sẵn sàng để đọc.")
+        await self._release_db_read_txn()
+        started = time.perf_counter()
+        review = await review_page(
+            image_bytes=clean, expected_sha256=sha, text=adjusted, private=True,
+        )
+        if await self.repository.profile_role(actor_id) != "parent" or (
+            child_id and not await self.repository.child_belongs_to_parent(child_id, actor_id)
+        ):
+            raise HTTPException(status_code=404, detail="Scan OCR job not found")
+        current = await jobs.get(job_id, lock=True)
+        if (
+            current is None or scan_snapshot(current) != snapshot
+            or decision_for(current).reason not in {"PRINT_DIFFERS", "CHECK_SPELLING", "PARENT_EDIT_PENDING"}
+            or current.ResultPayload.get("reading_review") != prior_record
+        ):
+            raise HTTPException(status_code=409, detail="Trang đã thay đổi. Vui lòng mở lại trang.")
+        if review.approved and current_review(review.receipt, image_sha256=sha, text=adjusted):
+            if await self.repository.image_is_held(
+                sha, original, actor_id=actor_id, child_id=child_id, book_id=book_id,
+            ):
+                raise HTTPException(status_code=409, detail="Trang này chưa sẵn sàng để đọc.")
+            save_decision(current, review, edited_text=adjusted)
+            await self.repository.db.commit()
+        elif previous.approved:
+            # Even a nominal approval with a mismatched receipt is unavailable.
+            held = review if review.status != "APPROVED" else PageDecision(
+                "UNAVAILABLE", "NO_CURRENT_REVIEW",
+            )
+            save_decision(current, held)
+            await self.repository.db.commit()
+        else:
+            await self._release_db_read_txn()
+        return await self._build_scan_response(
+            actor_id=actor_id, child_id=child_id,
+            ocr_result={
+                "text": adjusted,
+                "words": list(payload.get("words") or []),
+                "metadata": dict(payload.get("ocr_meta") or {}),
+            },
+            scan_job_id=job_id, request_id=request_id, idempotency_key=None, book_id=book_id,
+            elapsed_ms=round((time.perf_counter() - started) * 1000),
+            decision=review, image_sha256=sha, submitted_sha=original,
         )
 
     async def cancel_scan_page_job(
@@ -1235,31 +1474,8 @@ class LocalOcrScanService:
 
         await job_service.cancel_job(job_id, reason="USER_CANCELLED")
         refreshed = await job_service.repo.get(job_id) or job
-        serialized = await self._serialize_scan_job(
-            refreshed, worker_online=False, request_id=request_id
-        )
-        if not (
-            getattr(self.repository.db, "new", None)
-            or getattr(self.repository.db, "dirty", None)
-            or getattr(self.repository.db, "deleted", None)
-        ):
-            try:
-                await self.repository.db.rollback()
-            except Exception:
-                pass
-        worker_online = await job_service.has_online_worker()
-        from app.services.ai_task_progress import compute_ocr_job_progress
-
-        return serialized.model_copy(
-            update={
-                "worker_online": worker_online,
-                "progress_pct": compute_ocr_job_progress(
-                    status=serialized.status,
-                    worker_phase=serialized.worker_phase,
-                    worker_online=worker_online,
-                )[0],
-            }
-        )
+        # Cancelling returns the current worker state for the next queued job.
+        return await self._job_response(job_service, refreshed, request_id=request_id, refresh_worker=True)
 
 
 async def cleanup_expired_local_scan_objects(

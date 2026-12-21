@@ -13,8 +13,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.role_cache import get_cached_profile_role
-from app.models import Book, BookPage, ChildProfile, PageRevision, PageRevisionWord
+from app.models import Book, BookPage, ChildProfile, PageRevision, PageRevisionWord, Profile
+from app.models.reading import ReadingSession, ReadingSessionPage
 from app.repositories.book_repository import CatalogRepository
+from app.repositories.reading_content_repository import ReadingContentRepository
+from app.policies.book_access import is_catalog_book, is_private_page_readable, unsafe_image_flag
 
 MAX_GLOBAL_OCR_SCAN_CANDIDATES = 200
 MAX_BOOK_OCR_SCAN_CANDIDATES = 500
@@ -93,6 +96,46 @@ class LocalOcrScanRepository:
     async def profile_role(self, actor_id: UUID) -> str | None:
         return await get_cached_profile_role(self.db, actor_id)
 
+    async def can_scan_book(self, actor_id: UUID, book_id: UUID) -> bool:
+        return await ReadingContentRepository(self.db).book_is_eligible(book_id, actor_id=actor_id)
+
+    async def image_is_held(
+        self, normalized_sha: str, submitted_sha: str, *,
+        actor_id: UUID, child_id: UUID | None, book_id: UUID | None,
+        page_id: UUID | None = None, revision_id: UUID | None = None,
+    ) -> bool:
+        """Check both image holds and live access in one database snapshot.
+
+        Review can finish minutes after upload. A removed child, suspended
+        book or replaced library page must not inherit the original grant.
+        """
+        if not actor_id or (page_id is None) != (revision_id is None):
+            return True
+        checks = [unsafe_image_flag(None, sha) for sha in {normalized_sha, submitted_sha}]
+        checks.append(~select(Profile.Id).where(
+            Profile.Id == actor_id, Profile.Role == "parent", Profile.Active == 1,
+        ).exists())
+        if child_id is not None:
+            checks.append(~select(ChildProfile.Id).where(
+                ChildProfile.Id == child_id, ChildProfile.ParentId == actor_id,
+            ).exists())
+        if page_id is not None:
+            if not book_id:
+                return True
+            checks.append(~select(Book.Id).join(BookPage, BookPage.BookId == Book.Id).join(
+                PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId,
+            ).where(
+                Book.Id == book_id, BookPage.Id == page_id, PageRevision.Id == revision_id,
+                PageRevision.ProcessingMeta["source_image_sha256"].as_string() == submitted_sha,
+                CatalogRepository.readable_book(actor_id), CatalogRepository.eligible_page(),
+                or_(is_catalog_book(), is_private_page_readable()),
+            ).exists())
+        elif book_id is not None:
+            checks.append(~select(Book.Id).where(
+                Book.Id == book_id, CatalogRepository.readable_book(actor_id),
+            ).exists())
+        return await self.db.scalar(select(or_(*checks))) is not False
+
     async def child_belongs_to_parent(self, child_id: UUID, actor_id: UUID) -> bool:
         found = await self.db.scalar(
             select(ChildProfile.Id).where(
@@ -101,6 +144,66 @@ class LocalOcrScanRepository:
             )
         )
         return found is not None
+
+    async def last_reviewed_page(
+        self, actor_id: UUID, child_id: UUID,
+    ) -> tuple[UUID, UUID, UUID, int, str] | None:
+        """Skip replaced editions and find the last still-readable session snapshot."""
+        position = func.coalesce(
+            ReadingSession.CurrentPageId, ReadingSession.SelectedPageId, ReadingSession.StartPageId,
+        )
+        result = await self.db.execute(
+            select(Book.Id, BookPage.Id, PageRevision.Id, BookPage.PageNumber, Book.VisibilityScope)
+            .select_from(ReadingSession)
+            .join(ChildProfile, ChildProfile.Id == ReadingSession.ChildId)
+            .join(Book, Book.Id == ReadingSession.BookId)
+            .join(BookPage, (BookPage.BookId == Book.Id) & (BookPage.Id == position))
+            .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+            .outerjoin(ReadingSessionPage, (
+                (ReadingSessionPage.SessionId == ReadingSession.Id)
+                & (ReadingSessionPage.PageId == BookPage.Id)
+            ))
+            .where(
+                ChildProfile.Id == child_id, ChildProfile.ParentId == actor_id,
+                # A session snapshot takes precedence over the legacy single-page
+                # fields. Never silently substitute a newer approved edition.
+                or_(
+                    ReadingSessionPage.PageRevisionId == PageRevision.Id,
+                    ReadingSessionPage.Id.is_(None)
+                    & (ReadingSession.SelectedPageId == BookPage.Id)
+                    & (ReadingSession.SelectedPageRevisionId == PageRevision.Id),
+                ),
+                CatalogRepository.readable_book(actor_id), CatalogRepository.eligible_page(),
+                or_(is_catalog_book(), is_private_page_readable()),
+            )
+            .order_by(ReadingSession.StartedAt.desc(), ReadingSession.Id.desc())
+            .limit(1)
+        )
+        row = result.first()
+        return (row[0], row[1], row[2], row[3], row[4]) if row else None
+
+    async def reviewed_image(
+        self, actor_id: UUID, image_sha256: str, *, book_id: UUID | None = None,
+    ) -> tuple[Book, BookPage, PageRevision] | None:
+        """Exact bytes, current review, current access. Never search another family's library."""
+        query = (
+            select(Book, BookPage, PageRevision)
+            .join(BookPage, BookPage.BookId == Book.Id)
+            .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+            .where(
+                CatalogRepository.readable_book(actor_id), CatalogRepository.eligible_page(),
+                or_(is_catalog_book(), is_private_page_readable()),
+                PageRevision.ProcessingMeta["source_image_sha256"].as_string() == image_sha256,
+            )
+            .order_by(Book.Id, BookPage.PageNumber).limit(2)
+        )
+        if book_id is not None:
+            query = query.where(Book.Id == book_id)
+        rows = (await self.db.execute(query)).all()
+        if len(rows) != 1:
+            return None
+        book, page, revision = rows[0]
+        return book, page, revision
 
     async def eligible_verified_pages(
         self,

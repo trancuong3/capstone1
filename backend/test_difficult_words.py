@@ -1009,12 +1009,18 @@ class ReadingComparisonSelfCorrectedTests(unittest.IsolatedAsyncioTestCase):
                 Metadata={"retry_attempt": 1},
             ),
         ]
-        service.content.require_report_session = AsyncMock(return_value=SimpleNamespace(Id=SESSION_1))
+        service.content.require_report_session = AsyncMock(return_value=SimpleNamespace(Id=SESSION_1, BookId=BOOK_1))
+        service.content.repository.revision_snapshots = AsyncMock(return_value={
+            (PAGE_1, REV_1): SimpleNamespace(VerifiedText="có ngập xanh"),
+        })
         service.repository.list_for_session = AsyncMock(return_value=[report])
         service.content.repository.events_for_session = AsyncMock(return_value=events)
 
         res = await service.list_for_session(SESSION_1, ACTOR)
         service.content.require_report_session.assert_awaited_once_with(SESSION_1, ACTOR)
+        service.content.repository.revision_snapshots.assert_awaited_once_with(
+            [(PAGE_1, REV_1)], actor_id=ACTOR, book_id=BOOK_1,
+        )
         self.assertEqual(res.total, 1)
         self.assertEqual(res.reports[0].self_corrected_word_ids, [WORD_1])
         self.assertIsNotNone(res.assessment)
@@ -1083,7 +1089,10 @@ class ReadingComparisonSelfCorrectedTests(unittest.IsolatedAsyncioTestCase):
         # 1) Comparison report highlights 'một' green via self_corrected_word_ids,
         # while first-pass accuracy & mispronounced count remain immutable (4/5 = 80%, 1 error).
         comp_service = ReadingComparisonService(MagicMock())
-        comp_service.content.require_report_session = AsyncMock(return_value=SimpleNamespace(Id=SESSION_1))
+        comp_service.content.require_report_session = AsyncMock(return_value=SimpleNamespace(Id=SESSION_1, BookId=BOOK_1))
+        comp_service.content.repository.revision_snapshots = AsyncMock(return_value={
+            (PAGE_1, REV_1): SimpleNamespace(VerifiedText="Bé có một bông hoa."),
+        })
         comp_service.repository.list_for_session = AsyncMock(return_value=[report])
         comp_service.content.repository.events_for_session = AsyncMock(
             return_value=[retry_confirmed_event]

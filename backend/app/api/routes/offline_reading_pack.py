@@ -1,6 +1,7 @@
 """FastAPI routes for Feature #8 Offline Reading Pack Manifest & Outbox Sync."""
 from __future__ import annotations
 
+from hashlib import sha256
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -68,6 +69,7 @@ async def get_offline_pack_page_tts_audio(
     child_id: UUID,
     book_id: UUID,
     page_id: UUID,
+    page_revision_id: UUID | None = None,
     voice_id: str | None = Query(default=None, max_length=80),
     speed: float = Query(default=1.0, ge=0.7, le=1.3),
     actor_id: UUID = Depends(get_current_parent_id),
@@ -86,6 +88,7 @@ async def get_offline_pack_page_tts_audio(
         child_id=child_id,
         book_id=book_id,
         page_id=page_id,
+        page_revision_id=page_revision_id,
         voice_id=resolved_voice,
         speed=resolved_speed,
     )
@@ -95,6 +98,8 @@ async def get_offline_pack_page_tts_audio(
         headers={
             "Cache-Control": "private, no-store",
             "Vary": "Authorization",
+            "X-ViRead-Audio-SHA256": sha256(audio_bytes).hexdigest(),
+            "X-ViRead-Page-Revision": str(page_revision_id),
         },
     )
 

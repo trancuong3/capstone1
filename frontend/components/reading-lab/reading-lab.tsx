@@ -50,11 +50,16 @@ const Results = dynamic(() =>
 );
 
 const panels = [
-  { id: "story", name: "Cùng đọc", icon: BookOpen },
-  { id: "sound", name: "Máy nghe gì?", icon: AudioLines },
-  { id: "comfort", name: "Tư thế đọc", icon: ScanFace },
-  { id: "paper", name: "Sách giấy", icon: ScanLine },
-  { id: "results", name: "Kết quả thử", icon: ChartNoAxesColumn },
+  { id: "story", name: "Cùng đọc", short: "Đọc", icon: BookOpen },
+  { id: "sound", name: "Máy nghe gì?", short: "Nghe", icon: AudioLines },
+  { id: "comfort", name: "Tư thế đọc", short: "Tư thế", icon: ScanFace },
+  { id: "paper", name: "Sách giấy", short: "Sách", icon: ScanLine },
+  {
+    id: "results",
+    name: "Kết quả thử",
+    short: "Kết quả",
+    icon: ChartNoAxesColumn,
+  },
 ] as const;
 
 export function ReadingLab() {
@@ -64,9 +69,14 @@ export function ReadingLab() {
   // or audio may follow a reader into the camera or listening experiments.
   const [storyGroup, setStoryGroup] = useState(0);
   return (
-    <main lang="vi" dir="ltr" className="min-h-dvh bg-[#f6f6ec] text-[#193f3b]">
+    <main
+      data-reading-lab=""
+      lang="vi"
+      dir="ltr"
+      className="min-h-dvh bg-[#f6f6ec] text-[#193f3b]"
+    >
       <header className="border-b border-[#d9e3d6] bg-[#fffef9]">
-        <div className="mx-auto flex max-w-[1120px] items-center justify-between gap-2 px-4 py-3 sm:px-8 sm:py-4 [@media(max-height:720px)]:py-2">
+        <div className="mx-auto flex max-w-[1120px] items-center justify-between gap-2 px-3 py-2 sm:px-8 sm:py-4 [@media(max-height:720px)]:py-2">
           <div className="flex items-center gap-2.5">
             <span className="flex size-10 items-center justify-center rounded-[14px] bg-primary text-white">
               <BookOpen className="size-6" aria-hidden="true" />
@@ -85,29 +95,30 @@ export function ReadingLab() {
           </span>
         </div>
       </header>
-      <div className="mx-auto max-w-[1120px] px-3 pb-14 pt-4 sm:px-8 sm:pt-7 [@media(max-height:720px)]:pt-3">
+      <div className="mx-auto max-w-[1120px] px-2 pb-10 pt-2 min-[360px]:px-3 sm:px-8 sm:pt-7 [@media(max-height:720px)_and_(min-width:640px)]:pt-3">
         <nav
           aria-label="Các phần thử nghiệm"
           aria-busy={!ready}
-          className="mb-4 grid grid-cols-2 gap-1 rounded-[20px] border border-[#d7e3d8] bg-[#fffef9] p-1.5 sm:mb-6 sm:grid-cols-5 [@media(max-height:720px)]:mb-3"
+          className="mb-2 grid grid-cols-5 gap-0.5 rounded-[20px] border border-[#d7e3d8] bg-[#fffef9] p-1 sm:mb-6 sm:gap-1 sm:p-1.5 [@media(max-height:720px)_and_(min-width:640px)]:mb-3"
         >
-          {panels.map(({ id, name, icon: Icon }) => (
+          {panels.map(({ id, name, short, icon: Icon }) => (
             <button
               type="button"
               key={id}
               disabled={!ready}
+              aria-label={name}
               aria-pressed={panel === id}
               onClick={() => setPanel(id)}
               className={cn(
-                "inline-flex min-h-12 items-center justify-center gap-1.5 rounded-[14px] disabled:cursor-wait disabled:opacity-60 px-1.5 py-2 text-[14px] font-extrabold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:gap-2 sm:text-base",
-                id === "results" && "max-sm:col-span-2",
+                "inline-flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-[14px] px-0.5 py-1.5 text-xs font-extrabold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-wait disabled:opacity-60 min-[390px]:text-sm md:flex-row md:gap-2 md:px-1.5 md:py-2 md:text-base",
                 panel === id
                   ? "bg-[#096e60] text-white shadow-sm"
                   : "text-[#44645f] hover:bg-sky",
               )}
             >
               <Icon aria-hidden="true" className="size-5 shrink-0" />
-              {name}
+              <span className="sm:hidden">{short}</span>
+              <span className="hidden sm:inline">{name}</span>
             </button>
           ))}
         </nav>

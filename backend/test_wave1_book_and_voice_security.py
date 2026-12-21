@@ -151,10 +151,10 @@ class BookRouteSecurityWave1Tests(unittest.TestCase):
             )
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
-        self.assertEqual(body[0]["ImagePath"], "https://signed.example.com/books/b1/pages/p1/page1.png?token=abc")
+        self.assertTrue(body[0]["ImagePath"].endswith(f"/books/catalog/{BOOK_ID}/pages/{PAGE_ID}/image?revision_id={REV_ID}"))
         self.assertIsNone(body[0]["FeaturePath"])
         self.assertEqual(body[0]["ProcessingMeta"], {})
-        self.assertEqual(events, ["rollback", "sign"])
+        self.assertEqual(events, ["rollback"])
 
 
 class VoiceWorkerWave0RegressionTests(unittest.TestCase):

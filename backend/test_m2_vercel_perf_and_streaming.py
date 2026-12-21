@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from tests.page_review_fixtures import checked_artwork
 import uuid
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -301,7 +302,7 @@ class TestM2CachedAsyncStorageSigning(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(u1, u2)
             self.assertEqual(sign_mock.call_count, 2)
 
-            # 3) ReadingContentService._build_page_dto caches public page URL
+            # 3) Child-facing originals require no Storage calls to open the text.
             rc_repo = MagicMock()
             rc_repo.db = MagicMock()
             rc_repo.db.rollback = AsyncMock()
@@ -330,7 +331,7 @@ class TestM2CachedAsyncStorageSigning(unittest.IsolatedAsyncioTestCase):
             )
             cat_rev = SimpleNamespace(
                 Id=rc_rev_id,
-                VerifiedText="Xin chao",
+                VerifiedText="Xin",
                 VerificationStatus="VERIFIED",
                 ProcessingMeta={},
             )
@@ -341,7 +342,8 @@ class TestM2CachedAsyncStorageSigning(unittest.IsolatedAsyncioTestCase):
                 cat_page, cat_rev, book_is_private=False, owner_parent_id=None
             )
             self.assertEqual(dto1.image_url, dto2.image_url)
-            self.assertEqual(sign_mock.call_count, 3)
+            self.assertTrue(dto1.image_url.endswith(f"/pages/{cat_page.Id}/image?revision_id={rc_rev_id}"))
+            self.assertEqual(sign_mock.call_count, 2)
 
             # 4) ChildProfileService._response(..., use_prebuilt_url=False) caches avatar URL
             child_id = uuid.uuid4()
@@ -357,9 +359,9 @@ class TestM2CachedAsyncStorageSigning(unittest.IsolatedAsyncioTestCase):
             c1 = await ChildProfileService._response(child, use_prebuilt_url=False)
             c2 = await ChildProfileService._response(child, use_prebuilt_url=False)
             self.assertEqual(c1["avatar_url"], c2["avatar_url"])
-            self.assertEqual(sign_mock.call_count, 4)
+            self.assertEqual(sign_mock.call_count, 3)
 
-            # 5) Private book URLs enforce TTL=300, bounded cache TTL, and owner scope
+            # 5) No link to a committed original can bypass account or revision checks.
             owner_id = uuid.uuid4()
             other_id = uuid.uuid4()
             priv_book_id = uuid.uuid4()
@@ -380,23 +382,15 @@ class TestM2CachedAsyncStorageSigning(unittest.IsolatedAsyncioTestCase):
                     owner_id=owner_id,
                 )
                 self.assertEqual(p_urls, p_urls_2)
-                self.assertEqual(sign_mock.call_count, 5)
-                self.assertEqual(
-                    sign_mock.call_args.kwargs["ttl_seconds"],
-                    book_access.PRIVATE_SIGNED_URL_TTL_SECONDS,
-                )
-                self.assertEqual(
-                    sign_mock.call_args.kwargs["bucket_name"],
-                    "viread-private-books",
-                )
-                # Foreign owner MUST fall back to authenticated proxy URL, never signed URL
+                self.assertIn(f"/books/my-books/{priv_book_id}/pages/{priv_page_id}/image", p_urls[0])
+                self.assertEqual(sign_mock.call_count, 3)
                 foreign_urls = await book_access.private_page_image_urls_async(
                     priv_book_id,
                     [(priv_page_id, None, priv_path)],
                     owner_id=other_id,
                 )
                 self.assertIn(f"/books/my-books/{priv_book_id}/pages/{priv_page_id}/image", foreign_urls[0])
-                self.assertEqual(sign_mock.call_count, 5)
+                self.assertEqual(sign_mock.call_count, 3)
 
 
 class TestM2ReadingPracticeStateBatching(unittest.IsolatedAsyncioTestCase):
@@ -478,9 +472,9 @@ class TestM2ReadingPracticeStateBatching(unittest.IsolatedAsyncioTestCase):
             p3: SimpleNamespace(Id=p3, BookId=book_id, PageNumber=3),
         }
         revisions_map = {
-            (p1, r1): SimpleNamespace(Id=r1, PageId=p1),
-            (p2, r2): SimpleNamespace(Id=r2, PageId=p2),
-            (p3, r3): SimpleNamespace(Id=r3, PageId=p3),
+            (p1, r1): SimpleNamespace(Id=r1, PageId=p1, VerifiedText="ga"),
+            (p2, r2): SimpleNamespace(Id=r2, PageId=p2, VerifiedText="cho"),
+            (p3, r3): SimpleNamespace(Id=r3, PageId=p3, VerifiedText="meo"),
         }
         word_ids_map = {r1: {w1}, r2: {w2}, r3: {w3}}
 
@@ -715,8 +709,8 @@ class TestM2ReadingPracticeStateBatching(unittest.IsolatedAsyncioTestCase):
             p2: SimpleNamespace(Id=p2, BookId=book_id, PageNumber=2),
         }
         revisions_map = {
-            (p1, r1): SimpleNamespace(Id=r1, PageId=p1),
-            (p2, r2): SimpleNamespace(Id=r2, PageId=p2),
+            (p1, r1): SimpleNamespace(Id=r1, PageId=p1, VerifiedText="meo"),
+            (p2, r2): SimpleNamespace(Id=r2, PageId=p2, VerifiedText="cho"),
         }
         word_ids_map = {r1: {w1}, r2: {w2}}
 
@@ -776,14 +770,15 @@ class TestM2ReadingPracticeStateBatching(unittest.IsolatedAsyncioTestCase):
 
         repo = ReadingContentRepository(mock_db)
         self.assertEqual(await repo.pages_by_ids([]), {})
-        self.assertEqual(await repo.revision_snapshots([]), {})
+        scope = {"actor_id": uuid.uuid4(), "book_id": uuid.uuid4()}
+        self.assertEqual(await repo.revision_snapshots([], **scope), {})
         self.assertEqual(await repo.revision_word_ids_by_revisions([]), {})
         mock_db.execute.assert_not_awaited()
 
         p1 = uuid.uuid4()
         r1 = uuid.uuid4()
         await repo.pages_by_ids([p1, p1])
-        await repo.revision_snapshots([(p1, r1)])
+        await repo.revision_snapshots([(p1, r1)], **scope)
         await repo.revision_word_ids_by_revisions([r1, r1])
         self.assertEqual(mock_db.execute.await_count, 3)
 
@@ -795,7 +790,7 @@ class TestM2DirectCatalogCoverAndIllustrationSigning(unittest.IsolatedAsyncioTes
     def tearDown(self) -> None:
         storage_service.clear_signed_url_cache()
 
-    async def test_catalog_list_mixed_public_and_private_signs_only_public_covers(self) -> None:
+    async def test_catalog_list_mixed_public_and_private_uses_revocable_covers(self) -> None:
         actor_id = uuid.uuid4()
         pub_book_id = uuid.uuid4()
         priv_book_id = uuid.uuid4()
@@ -853,6 +848,7 @@ class TestM2DirectCatalogCoverAndIllustrationSigning(unittest.IsolatedAsyncioTes
                 SourceType="USER_UPLOAD",
                 StoragePath="studio/covers/catalog/pub.webp",
                 OwnerId=None,
+                **checked_artwork(),
             ),
             SimpleNamespace(
                 Id=priv_asset_id,
@@ -860,6 +856,7 @@ class TestM2DirectCatalogCoverAndIllustrationSigning(unittest.IsolatedAsyncioTes
                 SourceType="USER_UPLOAD",
                 StoragePath=f"private-books/{actor_id}/{priv_book_id}/cover.webp",
                 OwnerId=actor_id,
+                **checked_artwork(),
             ),
             SimpleNamespace(
                 Id=owned_cat_asset_id,
@@ -867,6 +864,7 @@ class TestM2DirectCatalogCoverAndIllustrationSigning(unittest.IsolatedAsyncioTes
                 SourceType="USER_UPLOAD",
                 StoragePath="studio/covers/owned/c.webp",
                 OwnerId=actor_id,
+                **checked_artwork(),
             ),
         ]
 
@@ -894,7 +892,6 @@ class TestM2DirectCatalogCoverAndIllustrationSigning(unittest.IsolatedAsyncioTes
             return_value=["https://proj.supabase.co/storage/v1/object/sign/book-pages/studio/covers/catalog/pub.webp?token=pub"]
         )
         with (
-            patch("app.services.book_service.is_local_storage_enabled", return_value=False),
             patch("app.services.book_service.create_cached_signed_image_urls_async", sign_async_mock),
         ):
             items = await CatalogService(repository=repo).list(
@@ -902,46 +899,27 @@ class TestM2DirectCatalogCoverAndIllustrationSigning(unittest.IsolatedAsyncioTes
             )
 
         by_id = {item.id: item for item in items}
-        sign_async_mock.assert_awaited_once()
-        self.assertEqual(
-            sign_async_mock.await_args.args[0],
-            ["studio/covers/catalog/pub.webp"],
-        )
-        self.assertTrue(by_id[pub_book_id].cover_url.startswith("https://proj.supabase.co/"))
+        sign_async_mock.assert_not_awaited()
+        self.assertEqual(by_id[pub_book_id].cover_url, f"/studio/assets/{pub_asset_id}/media")
         self.assertEqual(by_id[priv_book_id].cover_url, f"/studio/assets/{priv_asset_id}/media")
         self.assertEqual(by_id[owner_asset_book_id].cover_url, f"/studio/assets/{owned_cat_asset_id}/media")
 
-        # Fallback to proxy URL when local storage is active or signing raises
-        with (
-            patch("app.services.book_service.is_local_storage_enabled", return_value=True),
-            patch("app.services.book_service.create_cached_signed_image_urls_async", sign_async_mock),
-        ):
+        # No storage provider needs to be online to render the catalog.
+        with patch("app.services.book_service.create_cached_signed_image_urls_async",
+                   side_effect=AssertionError("must not sign covers")) as signer:
             items_local = await CatalogService(repository=repo).list(None, None, None)
-        self.assertEqual(
-            {i.id: i for i in items_local}[pub_book_id].cover_url,
-            f"/studio/assets/{pub_asset_id}/media",
-        )
+        signer.assert_not_awaited()
+        self.assertEqual({i.id: i for i in items_local}[pub_book_id].cover_url,
+                         f"/studio/assets/{pub_asset_id}/media")
 
-        with (
-            patch("app.services.book_service.is_local_storage_enabled", return_value=False),
-            patch(
-                "app.services.book_service.create_cached_signed_image_urls_async",
-                AsyncMock(side_effect=HTTPException(status_code=503, detail="storage down")),
-            ),
-        ):
-            items_err = await CatalogService(repository=repo).list(None, None, None)
-        self.assertEqual(
-            {i.id: i for i in items_err}[pub_book_id].cover_url,
-            f"/studio/assets/{pub_asset_id}/media",
-        )
-
-    async def test_reading_page_dto_public_illustration_direct_signed_and_private_proxied(
+    async def test_reading_page_dto_authenticates_both_kinds_of_illustration(
         self,
     ) -> None:
         ill_id = uuid.uuid4()
         pub_ill = SimpleNamespace(
             Id=ill_id,
             StoragePath="studio/illustrations/cat/p1.webp",
+            **checked_artwork(role="PAGE_ILLUSTRATION"),
             OwnerId=None,
         )
 
@@ -985,31 +963,19 @@ class TestM2DirectCatalogCoverAndIllustrationSigning(unittest.IsolatedAsyncioTes
         )
         rev = SimpleNamespace(
             Id=rev_id,
-            VerifiedText="Xin chao",
+            VerifiedText="Xin",
             VerificationStatus="VERIFIED",
             ProcessingMeta={},
         )
 
-        with (
-            patch("app.services.reading_content_service.is_local_storage_enabled", return_value=False),
-            patch(
-                "app.services.reading_content_service.create_cached_signed_image_urls_async",
-                AsyncMock(return_value=["https://proj.supabase.co/storage/v1/object/sign/book-pages/ill.webp?t=1"]),
-            ),
-        ):
-            pub_dto = await svc._build_page_dto(
-                page, rev, book_is_private=False, owner_parent_id=None
-            )
-            self.assertEqual(
-                pub_dto.illustration_url,
-                "https://proj.supabase.co/storage/v1/object/sign/book-pages/ill.webp?t=1",
-            )
-            self.assertTrue(pub_dto.illustration_text_free)
-
-            priv_dto = await svc._build_page_dto(
-                page, rev, book_is_private=True, owner_parent_id=uuid.uuid4()
-            )
-            self.assertEqual(priv_dto.illustration_url, f"/studio/assets/{ill_id}/media")
+        with patch("app.services.storage_service.create_cached_signed_image_urls_async") as signer:
+            for private in (False, True):
+                dto = await svc._build_page_dto(
+                    page, rev, book_is_private=private, owner_parent_id=uuid.uuid4() if private else None,
+                )
+                self.assertEqual(dto.illustration_url, f"/studio/assets/{ill_id}/media")
+                self.assertTrue(dto.illustration_text_free)
+        signer.assert_not_awaited()
 
     async def test_book_cover_service_uses_download_object_async_and_route_returns_200(self) -> None:
         actor_id = uuid.uuid4()
@@ -1038,6 +1004,7 @@ class TestM2DirectCatalogCoverAndIllustrationSigning(unittest.IsolatedAsyncioTes
                         IsActive=True,
                         ModerationStatus="APPROVED",
                         TextFreeVerified=True,
+                        **checked_artwork(b"WEBP_ASYNC_BYTES", complete=False),
                         StoragePath="studio/covers/cat/c.webp",
                         MimeType="image/webp",
                     ),
@@ -1054,7 +1021,7 @@ class TestM2DirectCatalogCoverAndIllustrationSigning(unittest.IsolatedAsyncioTes
         ):
             content, mime, is_priv = await svc.get_authorized_asset_media(actor_id, asset_id)
         dl_async.assert_awaited_once()
-        db.rollback.assert_awaited_once()
+        self.assertEqual(db.rollback.await_count, 2)
         self.assertEqual(content, b"WEBP_ASYNC_BYTES")
         self.assertEqual(mime, "image/webp")
         self.assertFalse(is_priv)
@@ -1409,6 +1376,7 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                     SourceType="USER_UPLOAD",
                     StoragePath="studio/covers/cat/pub-orm.webp",
                     OwnerId=None,
+                    **checked_artwork(),
                 ),
                 SimpleNamespace(
                     Id=priv_asset_id,
@@ -1416,6 +1384,7 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                     SourceType="USER_UPLOAD",
                     StoragePath=f"private-books/{actor_id}/{priv_book_id}/cover.webp",
                     OwnerId=actor_id,
+                    **checked_artwork(),
                 ),
             ]
 
@@ -1445,7 +1414,6 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                 ]
             )
             with (
-                patch("app.services.book_service.is_local_storage_enabled", return_value=False),
                 patch(
                     "app.services.book_service.create_cached_signed_image_urls_async",
                     sign_mock,
@@ -1459,10 +1427,8 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(inspect(priv_book).expired)
             by_id = {item.id: item for item in items}
             self.assertIsInstance(by_id[pub_book_id], CatalogBookResponse)
-            self.assertEqual(
-                by_id[pub_book_id].cover_url,
-                "https://proj.supabase.co/storage/v1/object/sign/book-pages/studio/covers/cat/pub-orm.webp?t=1",
-            )
+            sign_mock.assert_not_awaited()
+            self.assertEqual(by_id[pub_book_id].cover_url, f"/studio/assets/{pub_asset_id}/media")
             self.assertEqual(
                 by_id[priv_book_id].cover_url,
                 f"/studio/assets/{priv_asset_id}/media",
@@ -1485,15 +1451,17 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                 CreatedAt=now,
             )
             self._attach_persistent(session, get_book)
+            get_asset_id = uuid.uuid4()
             session.scalars = AsyncMock(  # type: ignore[method-assign]
                 return_value=_ScalarRows(
                     [
                         SimpleNamespace(
-                            Id=uuid.uuid4(),
+                            Id=get_asset_id,
                             BookId=get_book_id,
                             SourceType="USER_UPLOAD",
                             StoragePath="studio/covers/cat/get-orm.webp",
                             OwnerId=None,
+                            **checked_artwork(),
                         )
                     ]
                 )
@@ -1501,7 +1469,6 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
             cat_repo.get = AsyncMock(return_value=get_book)  # type: ignore[method-assign]
             cat_repo.is_eligible = AsyncMock(return_value=True)  # type: ignore[method-assign]
             with (
-                patch("app.services.book_service.is_local_storage_enabled", return_value=False),
                 patch(
                     "app.services.book_service.create_cached_signed_image_urls_async",
                     AsyncMock(
@@ -1513,7 +1480,7 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
             ):
                 got = await CatalogService(repository=cat_repo).get(get_book_id)
             self.assertTrue(inspect(get_book).expired)
-            self.assertTrue(got.cover_url.endswith("get-orm.webp?t=1"))
+            self.assertEqual(got.cover_url, f"/studio/assets/{get_asset_id}/media")
 
             # AdminCatalogService.list (AdminCatalogRepository path) with real ORM Book
             admin_book_id = uuid.uuid4()
@@ -1532,15 +1499,17 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                 CreatedAt=now,
             )
             self._attach_persistent(session, admin_book)
+            admin_asset_id = uuid.uuid4()
             session.scalars = AsyncMock(  # type: ignore[method-assign]
                 return_value=_ScalarRows(
                     [
                         SimpleNamespace(
-                            Id=uuid.uuid4(),
+                            Id=admin_asset_id,
                             BookId=admin_book_id,
                             SourceType="USER_UPLOAD",
                             StoragePath="studio/covers/cat/admin-orm.webp",
                             OwnerId=None,
+                            **checked_artwork(),
                         )
                     ]
                 )
@@ -1550,7 +1519,6 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                 return_value=[(admin_book, 3, 0, 0, 3, 0, True)]
             )
             with (
-                patch("app.services.book_service.is_local_storage_enabled", return_value=False),
                 patch(
                     "app.services.book_service.create_cached_signed_image_urls_async",
                     AsyncMock(
@@ -1565,7 +1533,7 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertTrue(inspect(admin_book).expired)
             self.assertEqual(len(admin_rows), 1)
-            self.assertTrue(admin_rows[0].book.cover_url.endswith("admin-orm.webp?t=1"))
+            self.assertEqual(admin_rows[0].book.cover_url, f"/studio/assets/{admin_asset_id}/media")
 
             # AdminCatalogService.list (fallback repository path) with real ORM Book
             fb_book_id = uuid.uuid4()
@@ -1584,15 +1552,17 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                 CreatedAt=now,
             )
             self._attach_persistent(session, fb_book)
+            fb_asset_id = uuid.uuid4()
             session.scalars = AsyncMock(  # type: ignore[method-assign]
                 return_value=_ScalarRows(
                     [
                         SimpleNamespace(
-                            Id=uuid.uuid4(),
+                            Id=fb_asset_id,
                             BookId=fb_book_id,
                             SourceType="USER_UPLOAD",
                             StoragePath="studio/covers/cat/fb-orm.webp",
                             OwnerId=None,
+                            **checked_artwork(),
                         )
                     ]
                 )
@@ -1603,7 +1573,6 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
             fb_repo.pages = AsyncMock(return_value=[])
             fb_repo.is_eligible = AsyncMock(return_value=True)
             with (
-                patch("app.services.book_service.is_local_storage_enabled", return_value=False),
                 patch(
                     "app.services.book_service.create_cached_signed_image_urls_async",
                     AsyncMock(
@@ -1618,7 +1587,7 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertTrue(inspect(fb_book).expired)
             self.assertEqual(len(fb_rows), 1)
-            self.assertTrue(fb_rows[0].book.cover_url.endswith("fb-orm.webp?t=1"))
+            self.assertEqual(fb_rows[0].book.cover_url, f"/studio/assets/{fb_asset_id}/media")
         finally:
             await session.close()
             await aeng.dispose()
@@ -1661,6 +1630,14 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                     CreatedAt=now,
                 )
 
+            from hashlib import sha256
+            from app.services.parent_private_book_post_ocr import compute_candidate_hash
+            from app.services.ocr_ai.page_review import reviewed_scope
+            from tests.page_review_fixtures import receipt_for
+
+            digest = sha256(b"PNG").hexdigest()
+            candidate_hash = compute_candidate_hash("Xin chao cac ban nho", source_sha256=digest)
+
             def _make_sub(*, status: str = "CHECKING", committed: bool = False) -> ParentBookPageSubmission:
                 return ParentBookPageSubmission(
                     Id=sub_id,
@@ -1674,7 +1651,7 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                     SourceFileName="page.png",
                     SourceFormat="PNG",
                     SourceStoragePath=f"private-books/{actor_id}/{book_id}/staging/{sub_id}/page.png",
-                    SourceSha256="a" * 64,
+                    SourceSha256=digest,
                     ImageWidth=400,
                     ImageHeight=600,
                     SourceType="SELF_AUTHORED",
@@ -1698,12 +1675,14 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                     ProofreadErrorCode=None,
                     SpellingAcceptedAt=None,
                     CandidateText="Xin chao cac ban nho",
-                    CandidateHash="candhash-1234",
+                    CandidateHash=candidate_hash,
                     CandidateWordsJson=[],
                     ToolCheckStatus="PASSED",
-                    ToolCheckInputHash="candhash-1234",
+                    ToolCheckInputHash=candidate_hash,
                     ToolCheckSuitability="SUITABLE",
-                    ToolCheckScopeJson={},
+                    ToolCheckScopeJson=reviewed_scope(
+                        receipt_for("Xin chao cac ban nho", digest, "Sach Rieng\nPhu huynh"), local_ai_enforced=True,
+                    ),
                     ToolCheckFindingsJson=[],
                     ToolCheckProviderEventsJson=[],
                     ToolCheckPolicyBlocked=False,
@@ -1819,7 +1798,7 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
             svc.repo.is_private_book_readable = AsyncMock(return_value=True)  # type: ignore[method-assign]
             payload = ParentAddPageRequest(
                 expected_submission_version=1,
-                expected_candidate_hash="candhash-1234",
+                expected_candidate_hash=candidate_hash,
             )
             with patch(
                 "app.services.parent_private_book_service.private_submission_image_urls_async",

@@ -201,6 +201,45 @@ describe("fetchOcrWorkerHealth", () => {
 });
 
 describe("useOcrWorkerStatus", () => {
+  it("cancels a pending probe while reading and ignores a late recovery", async () => {
+    const onRecovered = vi.fn();
+    const health = (ready: boolean) => Response.json({ ocr: { ready } });
+    let resolveHealth!: (response: Response) => void;
+    apiFetchFixture
+      .mockResolvedValueOnce(health(false))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveHealth = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(health(true));
+    const { result, rerender } = renderHook(
+      (enabled: boolean) => useOcrWorkerStatus({ enabled, onRecovered }),
+      { initialProps: true },
+    );
+    await waitFor(() => expect(result.current.status).toBe("unavailable"));
+    let pending!: Promise<unknown>;
+    act(() => {
+      pending = result.current.recheckNow();
+    });
+    const signal = apiFetchFixture.mock.calls[1]?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    rerender(false);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      resolveHealth(health(true));
+      await pending;
+    });
+    expect(result.current.status).toBe("unavailable");
+    expect(result.current.isChecking).toBe(false);
+    expect(onRecovered).not.toHaveBeenCalled();
+    expect(apiFetchFixture).toHaveBeenCalledTimes(2);
+    rerender(true);
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(onRecovered).toHaveBeenCalledTimes(1);
+  });
+
   it("polls while offline, pauses when tab hidden, triggers onRecovered + justRecovered on offline -> ready, and stops polling once ready", async () => {
     vi.useFakeTimers();
     let ready = false;

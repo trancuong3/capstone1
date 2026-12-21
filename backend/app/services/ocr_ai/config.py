@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from app.services.admin_ocr_local import LocalCorrectionError, LocalOcrConfig
 from app.services.cloud_ai_defaults import (
@@ -16,6 +16,7 @@ from app.services.ocr_ai.exceptions import OcrConfigurationError
 
 
 _MODEL_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}")
+DEFAULT_PAGE_REVIEW_MODEL = "qwen3.5:4b"
 
 
 def _optional_secret(name: str) -> str | None:
@@ -151,6 +152,28 @@ class OcrCorrectionConfig:
         if not cls.private_book_allow_cloud_ai():
             return config.local_only_copy()
         return config
+
+    @classmethod
+    def for_page_review(cls, *, private: bool) -> "OcrCorrectionConfig":
+        """Select review infrastructure once, independently of OCR correction.
+
+        The same selection covers precomputed safety reports, images and
+        spelling. A local review cannot fall back to an external provider.
+        An unavailable reviewer leaves the page pending.
+        """
+        config = cls.from_environment_for_private_book() if private else cls.from_environment()
+        if not config.local_enabled:
+            return config
+        model = os.getenv("LOCAL_PAGE_REVIEW_MODEL", DEFAULT_PAGE_REVIEW_MODEL).strip()
+        if not _MODEL_PATTERN.fullmatch(model) or "cloud" in model.lower():
+            raise OcrConfigurationError("INVALID_LOCAL_REVIEW_MODEL")
+        # Choose once for every review stage. Never retry a verdict on another
+        # device, change the correction model or alter the daemon globally.
+        device = os.getenv("LOCAL_PAGE_REVIEW_DEVICE", "auto").strip().lower()
+        if device not in ("auto", "cpu"):
+            raise OcrConfigurationError("INVALID_LOCAL_REVIEW_DEVICE")
+        reviewer = replace(config.local, model=model, cpu_only=device == "cpu")
+        return replace(config.local_only_copy(), local=reviewer)
 
     @classmethod
     def from_environment(cls) -> "OcrCorrectionConfig":

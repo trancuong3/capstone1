@@ -742,12 +742,13 @@ class TestOcrInferenceJobsAndResilience(unittest.TestCase):
                 async def correct(self, text, image_bytes, word_boxes, **kwargs):
                     return text
 
+            from tests.page_review_fixtures import text_report
+
             class _FlaggingSafety:
                 async def analyze(self, text):
                     return {
-                        "suitability": "REVIEW_REQUIRED",
+                        **text_report(text), "suitability": "REVIEW_REQUIRED",
                         "findings": [{"category": "TONE", "excerpt": "cần xem xét", "severity": "MEDIUM"}],
-                        "provider_events": [],
                     }
 
             with patch(
@@ -866,9 +867,12 @@ class TestOcrInferenceJobsAndResilience(unittest.TestCase):
                 schedule_post_ocr=False,
             )
 
+            from tests.page_review_fixtures import simulate_private_review, text_report
+            simulate_private_review(self)
+
             class _CleanSafety:
                 async def analyze(self, text):
-                    return {"suitability": "SUITABLE", "findings": [], "provider_events": []}
+                    return text_report(text)
 
             with patch(
                 "app.services.ocr_inference_job_service.AsyncSessionLocal",
@@ -1569,9 +1573,12 @@ class TestOcrInferenceJobsAndResilience(unittest.TestCase):
                 async def correct(self, text: str, *_a: Any, **_kw: Any) -> str:
                     return text
 
+            from tests.page_review_fixtures import simulate_private_review, text_report
+            simulate_private_review(self)
+
             class _CleanSafety:
                 async def analyze(self, _text: str) -> dict[str, Any]:
-                    return {"suitability": "SUITABLE", "findings": [], "provider_events": []}
+                    return text_report(_text)
 
             with patch(
                 "app.services.ocr_inference_job_service.AsyncSessionLocal",
@@ -1908,7 +1915,7 @@ class TestOcrInferenceJobsAndResilience(unittest.TestCase):
             scan_job = await svc.enqueue_job(
                 job_kind=JOB_KIND_LOCAL_SCAN,
                 owner_user_id=self.family_a,
-                image_path="local-scans/tmp-clean.jpg",
+                image_path=f"local-scans/{self.family_a}/tmp-clean.jpg",
                 image_sha256="9" * 64,
                 priority=PRIORITY_LOCAL_SCAN,
             )

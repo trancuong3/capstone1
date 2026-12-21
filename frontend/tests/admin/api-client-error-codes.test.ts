@@ -33,7 +33,7 @@ describe("api-client structured backend error code translation", () => {
   it("translates allowlisted detail.code payloads into user-facing Vietnamese errors", async () => {
     const expectedCases = [
       ["AI_AUTO_VERIFY_DISABLED", "người kiểm duyệt trực tiếp rà soát"],
-      ["IMAGE_SAFETY_UNASSESSED", "xác nhận an toàn"],
+      ["IMAGE_SAFETY_UNASSESSED", "Bé chưa thể đọc trang này"],
       ["RIGHTS_EVIDENCE_REQUIRED", "bằng chứng quyền sử dụng"],
       ["CANDIDATE_HASH_MISMATCH", "kiểm tra an toàn cho nội dung mới"],
       ["TEXT_SAFETY_HIGH_RISK_BLOCKED", "không phù hợp với trẻ em"],

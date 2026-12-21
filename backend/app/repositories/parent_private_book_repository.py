@@ -25,6 +25,7 @@ from app.policies.book_access import (
     VISIBILITY_PARENT_PRIVATE,
     is_private_book_owned_by,
     is_private_book_readable_by,
+    unsafe_image_flag,
 )
 
 
@@ -35,6 +36,13 @@ class ParentPrivateBookRepository:
 
     async def role(self, actor_id: UUID) -> str | None:
         return await get_cached_profile_role(self.db, actor_id)
+
+    async def story_images_clear(self, digests: list[str]) -> bool:
+        """Recheck holds just before committing or returning a generated story."""
+        if not digests:
+            return False
+        held = or_(*(unsafe_image_flag(None, sha) for sha in set(digests)))
+        return await self.db.scalar(select(held)) is False
 
     async def active_profile(self, actor_id: UUID) -> Profile | None:
         return await self.db.scalar(

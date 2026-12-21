@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash, webcrypto } from "node:crypto";
 import path from "node:path";
 import React from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -7,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/components/i18n/i18n-provider";
 import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
+import { BookPageViewer } from "@/components/reading/book-page-viewer";
+import { ServiceError } from "@/lib/api/service-error";
 import {
   getCachedApiRead,
   resetAllApiCachesForTests,
@@ -38,12 +41,14 @@ import {
   getOfflinePageMediaBlob,
   listOfflineBookPacks,
   offlineReadingPackManifestSchema,
+  releaseOfflineImages,
   resetOfflinePackStoreForTests,
   saveOfflineBookPack,
   saveOfflineSessionDescriptor,
   type OfflineReadingPackManifestDTO,
 } from "@/lib/offline/reading-pack-store";
 import { createSupabaseAuthService } from "@/lib/supabase/auth-service";
+import { matchesReviewedBytes } from "@/lib/offline/review-proof";
 import { viMessages } from "@/messages/vi";
 import type { ReadingPlanDTO } from "@/types/reading-management";
 
@@ -97,7 +102,10 @@ function makeManifest(overrides: {
   const wordId = "66666666-6666-4666-8666-666666666666";
 
   return {
-    manifest_version: 1,
+    manifest_version: 2,
+    context_sha256: createHash("sha256")
+      .update((overrides.title ?? "Chú Mèo Con Đi Học") + "\nNguyễn Nhật Ánh")
+      .digest("hex"),
     parent_account_id: parentId,
     child_profile_id: childId,
     book_id: bookId,
@@ -120,17 +128,21 @@ function makeManifest(overrides: {
         width: 800,
         height: 1000,
         verified_text: "Mèo con đi học",
-        words: [
-          {
-            word_id: wordId,
-            word_index: 0,
-            line_index: 0,
-            text: "Mèo",
-            normalized_text: "mèo",
-            bbox: [0.1, 0.2, 0.18, 0.06],
-          },
-        ],
+        text_sha256: createHash("sha256")
+          .update("Mèo con đi học")
+          .digest("hex"),
+        words: ["Mèo", "con", "đi", "học"].map((text, i) => ({
+          word_id: wordId.slice(0, -1) + i,
+          word_index: i,
+          line_index: 0,
+          text,
+          normalized_text: text.toLowerCase(),
+          bbox: [0.1 + 0.2 * i, 0.2, 0.18, 0.06] as const,
+        })),
         phonics_keyterms: ["mèo"],
+        image_sha256: createHash("sha256")
+          .update(Uint8Array.of(1, 2, 3))
+          .digest("hex"),
         image_url: "https://cdn.example.test/p1.webp",
         tts_audio: {
           cached: Boolean(overrides.inlineAudioBase64),
@@ -145,8 +157,17 @@ function makeManifest(overrides: {
           byte_size: overrides.inlineAudioBase64 ? 16 : 0,
           duration_seconds: 1.4,
           audio_url: null,
+          audio_sha256: overrides.inlineAudioBase64
+            ? createHash("sha256")
+                .update(Buffer.from(overrides.inlineAudioBase64, "base64"))
+                .digest("hex")
+            : null,
           inline_audio_base64: overrides.inlineAudioBase64 ?? null,
-          word_timings: [{ index: 0, start: 0.0, end: 0.5 }],
+          word_timings: Array.from({ length: 4 }, (_, index) => ({
+            index,
+            start: index * 0.3,
+            end: (index + 1) * 0.3,
+          })),
         },
       },
     ],
@@ -218,6 +239,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
   };
 
   beforeEach(() => {
+    vi.stubGlobal("crypto", webcrypto);
     resetOfflinePackStoreForTests();
     resetOfflineOutboxForTests();
     fakeCaches = installFakeCaches();
@@ -237,6 +259,847 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     }
   });
 
+  it("never guesses a cached book, overrides a server response or crosses an approved range", async () => {
+    const manifest = makeManifest({});
+    const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    const session = { ...owner, sessionId: "session-1" };
+    const page = manifest.pages[0];
+    const extra = {
+      ...page,
+      page_id: "p2",
+      page_number: 2,
+      page_revision_id: "r2",
+    };
+    await saveOfflineBookPack({
+      ...owner,
+      manifest: { ...manifest, pages: [page, extra] },
+    });
+    setNavigatorOnline(false);
+    for (const hint of [
+      {},
+      { queryBookId: manifest.book_id },
+      { initialPageId: page.page_id },
+    ]) {
+      expect(
+        await resolveOfflineReadingSessionFallback({ ...session, ...hint }),
+      ).toBeNull();
+    }
+    const binding = {
+      ...session,
+      clientSessionId: "88888888-8888-4888-8888-888888888888",
+      bookId: manifest.book_id,
+      child: {
+        id: CHILD_A1,
+        parent_id: PARENT_A,
+        alias: "An",
+        grade: 1 as const,
+        settings: {},
+        created_at: "2026-11-28T07:00:00Z",
+      },
+      startPageId: "p2",
+      endPageId: "p2",
+      currentPageId: "p2",
+      pageRevisions: [{ page_id: "p2", page_revision_id: "r2" }],
+    };
+    await saveOfflineSessionDescriptor(binding);
+    setNavigatorOnline(true);
+    expect(await resolveOfflineReadingSessionFallback(session)).toBeNull();
+    setNavigatorOnline(false);
+    for (const bad of [
+      { queryBookId: "another" },
+      { initialPageId: page.page_id },
+      { initialPageId: "missing" },
+      { childProfileId: CHILD_A2 },
+      { knownChild: { ...binding.child, parent_id: PARENT_B } },
+    ]) {
+      expect(
+        await resolveOfflineReadingSessionFallback({ ...session, ...bad }),
+      ).toBeNull();
+    }
+    const allowed = await resolveOfflineReadingSessionFallback(session);
+    expect(allowed?.pageProgress.total_pages).toBe(1);
+    expect(allowed?.currentPage.page_id).toBe("p2");
+    await saveOfflineSessionDescriptor({
+      ...binding,
+      pageRevisions: [{ page_id: "p2", page_revision_id: "withdrawn" }],
+    });
+    expect(await resolveOfflineReadingSessionFallback(session)).toBeNull();
+  });
+
+  it("blocks missing, altered and reordered words and ambiguous pages before downloading media", async () => {
+    const manifest = makeManifest({});
+    const page = manifest.pages[0];
+    const fetchBinary = vi.fn();
+    for (const pages of [
+      [{ ...page, image_sha256: "" }],
+      [{ ...page, image_sha256: "a".repeat(63) }],
+      [{ ...page, image_sha256: "g".repeat(64) }],
+      [{ ...page, text_sha256: "" }],
+      [{ ...page, text_sha256: "a".repeat(64) }],
+      [
+        {
+          ...page,
+          verified_text: "Méo con đi học",
+          words: page.words.map((word, i) =>
+            i ? word : { ...word, text: "Méo" },
+          ),
+        },
+      ],
+      [{ ...page, words: page.words.slice(0, 3) }],
+      [{ ...page, verified_text: "Méo con đi học" }],
+      [{ ...page, words: [...page.words].reverse() }],
+      [page, { ...page, page_number: 2, page_revision_id: "other" }],
+      [page, { ...page, page_id: "other", page_number: 2 }],
+      [page, { ...page, page_id: "other", page_revision_id: "other" }],
+      [
+        {
+          ...page,
+          tts_audio: { ...page.tts_audio!, cache_scope: "PRIVATE" as const },
+        },
+      ],
+    ]) {
+      await expect(
+        downloadAndSaveOfflineBookPack({
+          parentAccountId: PARENT_A,
+          childProfileId: CHILD_A1,
+          bookId: manifest.book_id,
+          fetchManifest: async () => ({ ...manifest, pages }),
+          fetchBinary,
+        }),
+      ).rejects.toThrow();
+    }
+    expect(fetchBinary).not.toHaveBeenCalled();
+    expect(await listOfflineBookPacks(PARENT_A, CHILD_A1)).toHaveLength(0);
+  });
+
+  it.each(["CATALOG", "PARENT_PRIVATE"] as const)(
+    "only shows locally verified image bytes in a %s pack, never an unchecked URL",
+    async (visibilityScope) => {
+      const manifest = makeManifest({ visibilityScope });
+      const page = manifest.pages[0];
+      const args = [PARENT_A, CHILD_A1, manifest.book_id] as const;
+      const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+      await expect(
+        saveOfflineBookPack({
+          ...owner,
+          manifest,
+          pageImages: { [page.page_id]: Uint8Array.of(1, 2, 4) },
+        }),
+      ).rejects.toThrow();
+      expect(await getOfflineBookPack(...args)).toBeNull();
+      expect(await fakeCaches.keys()).toEqual([]);
+      await saveOfflineBookPack({
+        ...owner,
+        manifest: {
+          ...manifest,
+          cover_url: "https://cdn.example.test/temporary",
+        },
+      });
+      const textOnly = await getOfflineBookPack(...args);
+      expect(textOnly?.pages[0].text).toBe(page.verified_text);
+      expect(textOnly?.pages[0].image_url).toBeNull();
+      expect(textOnly?.book.cover_url).toBeNull();
+      expect(textOnly?.manifest.pages[0].image_url).toBeNull();
+      await saveOfflineBookPack({
+        ...owner,
+        manifest,
+        pageImages: { [page.page_id]: Uint8Array.of(1, 2, 3) },
+      });
+      vi.stubGlobal("crypto", {});
+      expect(
+        await getOfflinePageMediaBlob(
+          ...args,
+          page.page_id,
+          "image",
+          page.page_revision_id,
+        ),
+      ).toBeNull();
+      // Without SHA-256 the device cannot verify either text or pixels.
+      expect(await getOfflineBookPack(...args)).toBeNull();
+      expect(await listOfflineBookPacks(PARENT_A, CHILD_A1)).toEqual([]);
+    },
+  );
+
+  it("keeps the approved Vietnamese text isolated from later changes to the input or returned manifest", async () => {
+    const manifest = makeManifest({});
+    const args = [PARENT_A, CHILD_A1, manifest.book_id] as const;
+    const save = saveOfflineBookPack({
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+      manifest,
+    });
+    const replaceText = (copy: OfflineReadingPackManifestDTO) => {
+      Object.assign(copy.pages[0], { verified_text: "Méo con đi học" });
+      Object.assign(copy.pages[0].words[0], { text: "Méo" });
+    };
+    replaceText(manifest);
+    await save;
+    const pack = await getOfflineBookPack(...args);
+    expect(pack?.pages[0].text).toBe("Mèo con đi học");
+    replaceText(pack!.manifest);
+    const fresh = await getOfflineBookPack(...args);
+    expect(fresh?.pages[0].words[0].text).toBe("Mèo");
+    expect(fresh?.pages[0].text).toBe("Mèo con đi học");
+  });
+
+  function originalResponse(
+    page: OfflineReadingPackManifestDTO["pages"][number],
+  ) {
+    return new Response(Uint8Array.of(1, 2, 3), {
+      headers: {
+        "Content-Type": "image/webp",
+        "X-ViRead-Page-Revision": page.page_revision_id,
+        "X-ViRead-Image-SHA256": page.image_sha256,
+      },
+    });
+  }
+
+  it.each(["CATALOG", "PARENT_PRIVATE"] as const)(
+    "uses only the configured API and exact book, page and revision for offline images in %s",
+    async (visibilityScope) => {
+      const manifest = makeManifest({ visibilityScope });
+      const page = manifest.pages[0];
+      const route = `/books/catalog/${manifest.book_id}/pages/${page.page_id}/image?revision_id=${page.page_revision_id}`;
+      const fetchMedia = vi.fn<typeof fetch>(async () =>
+        originalResponse(page),
+      );
+      vi.stubGlobal("fetch", fetchMedia);
+      const sources = [
+        route,
+        "https://cdn.example.test" + route,
+        "http://127.0.0.1:9999" + route,
+        "https://cdn.example.test/books/my-books/private/p1.webp",
+        "/books/my-books/private/p1.webp",
+      ];
+      for (const image_url of sources) {
+        await downloadAndSaveOfflineBookPack({
+          parentAccountId: PARENT_A,
+          childProfileId: CHILD_A1,
+          bookId: manifest.book_id,
+          fetchManifest: async () => ({
+            ...manifest,
+            pages: [{ ...page, image_url }],
+          }),
+        });
+      }
+      expect(fetchMedia).toHaveBeenCalledTimes(sources.length);
+      for (const [url, options] of fetchMedia.mock.calls) {
+        expect(url).toBe("http://127.0.0.1:8000" + route);
+        expect(new Headers(options?.headers).has("Authorization")).toBe(true);
+        expect(options).toMatchObject({
+          redirect: "error",
+          credentials: "omit",
+          cache: "no-store",
+          referrerPolicy: "no-referrer",
+        });
+      }
+    },
+  );
+
+  it.each([
+    "denied",
+    "old revision",
+    "changed bytes",
+    "wrong reviewed image",
+  ] as const)(
+    "immediately retires an offline edition after a protected image is %s",
+    async (reason) => {
+      const manifest = makeManifest({ visibilityScope: "PARENT_PRIVATE" });
+      const page = manifest.pages[0];
+      const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+      await saveOfflineBookPack({ ...owner, manifest });
+      await saveOfflineBookPack({
+        ...owner,
+        childProfileId: CHILD_A2,
+        manifest: { ...manifest, child_profile_id: CHILD_A2 },
+      });
+      const route = `/books/catalog/${manifest.book_id}/pages/${page.page_id}/image?revision_id=${page.page_revision_id}`;
+      const fetchManifest = vi.fn(async () => ({
+        ...manifest,
+        pages: [{ ...page, image_url: route }],
+      }));
+      const fetchMedia = vi.fn(async () => {
+        if (reason === "denied") return new Response(null, { status: 404 });
+        const res = originalResponse(page);
+        if (reason === "old revision")
+          res.headers.set("X-ViRead-Page-Revision", "other");
+        if (reason === "changed bytes")
+          return new Response(Uint8Array.of(9, 8), { headers: res.headers });
+        if (reason === "wrong reviewed image") {
+          res.headers.set(
+            "X-ViRead-Image-SHA256",
+            createHash("sha256").update(Uint8Array.of(9, 8)).digest("hex"),
+          );
+          return new Response(Uint8Array.of(9, 8), { headers: res.headers });
+        }
+        return res;
+      });
+      vi.stubGlobal("fetch", fetchMedia);
+      await expect(
+        downloadAndSaveOfflineBookPack({
+          ...owner,
+          bookId: manifest.book_id,
+          fetchManifest,
+        }),
+      ).rejects.toThrow();
+      expect(fetchManifest).toHaveBeenCalledOnce();
+      expect(fetchMedia).toHaveBeenCalledOnce();
+      for (const id of [CHILD_A1, CHILD_A2])
+        expect(
+          await getOfflineBookPack(PARENT_A, id, manifest.book_id),
+        ).toBeNull();
+    },
+  );
+
+  it("limits concurrent downloads in a long book and stops issuing requests when it is cancelled", async () => {
+    const manifest = makeManifest({});
+    const pages = Array.from({ length: 16 }, (_, index) => ({
+      ...manifest.pages[0],
+      page_number: index + 1,
+      page_id: crypto.randomUUID(),
+      page_revision_id: crypto.randomUUID(),
+    }));
+    const controller = new AbortController();
+    let active = 0,
+      peak = 0,
+      calls = 0;
+    const options = {
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+      bookId: manifest.book_id,
+      fetchManifest: async () => ({ ...manifest, pages }),
+      fetchBinary: async () => {
+        calls++;
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        active--;
+        return null;
+      },
+    };
+    await downloadAndSaveOfflineBookPack(options);
+    expect(calls).toBe(pages.length);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(3);
+    calls = 0;
+    await expect(
+      downloadAndSaveOfflineBookPack({
+        ...options,
+        signal: controller.signal,
+        fetchBinary: async () => {
+          calls++;
+          await Promise.resolve();
+          controller.abort();
+          return null;
+        },
+      }),
+    ).rejects.toThrow();
+    expect(calls).toBeLessThanOrEqual(3);
+  });
+  it("renders only the verified local original for this family, child, book and revision", async () => {
+    const manifest = makeManifest({ visibilityScope: "PARENT_PRIVATE" });
+    const parent = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    const saved = manifest.pages[0];
+    await saveOfflineBookPack({
+      ...parent,
+      manifest,
+      pageImages: { [saved.page_id]: Uint8Array.of(1, 2, 3) },
+    });
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:local-checked");
+    URL.revokeObjectURL = vi.fn();
+    try {
+      const pack = await getOfflineBookPack(
+        PARENT_A,
+        CHILD_A1,
+        manifest.book_id,
+      );
+      const page = pack!.pages[0];
+      expect(page.image_url).toBe("blob:local-checked");
+      const props = {
+        ownerId: PARENT_A,
+        childId: CHILD_A1,
+        bookId: manifest.book_id,
+        currentWordId: null,
+        readingMode: "ORIGINAL" as const,
+        page,
+      };
+      const { container, unmount } = render(
+        React.createElement(BookPageViewer, props),
+      );
+      expect(
+        container.querySelector("[data-page-image-probe]"),
+      ).toHaveAttribute("src", "blob:local-checked");
+      unmount();
+      for (const extra of [
+        { ownerId: PARENT_B },
+        { childId: CHILD_A2 },
+        { bookId: "other" },
+        { page: { ...page, page_revision_id: "old" } },
+        { page: { ...page, image_url: "blob:foreign" } },
+      ]) {
+        const view = render(
+          React.createElement(BookPageViewer, { ...props, ...extra }),
+        );
+        expect(view.container.querySelector("img")).toBeNull();
+        view.unmount();
+      }
+      releaseOfflineImages(pack!.pages);
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:local-checked");
+      const closed = render(React.createElement(BookPageViewer, props));
+      expect(closed.container.querySelector("img")).toBeNull();
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
+  });
+
+  it("checks the exact byte window without making a second full page copy", async () => {
+    const storage = Uint8Array.of(88, 1, 2, 3, 99);
+    const page = storage.subarray(1, 4);
+    const digest = createHash("sha256").update(page).digest("hex");
+    const copy = vi.spyOn(page, "slice");
+    try {
+      const check = matchesReviewedBytes(page, digest);
+      // Web Crypto takes a synchronous snapshot of this view. Neither the
+      // prefix nor a later write may influence that in-flight decision.
+      storage[1] = 7;
+      expect(await check).toBe(true);
+      expect(await matchesReviewedBytes(page, digest)).toBe(false);
+      expect(await matchesReviewedBytes(storage, digest)).toBe(false);
+      expect(copy).not.toHaveBeenCalled();
+    } finally {
+      copy.mockRestore();
+    }
+  });
+
+  it("does not save an active document as a page even if the bytes match", async () => {
+    const manifest = makeManifest({ visibilityScope: "PARENT_PRIVATE" });
+    const page = manifest.pages[0];
+    const photo = new Blob([Uint8Array.of(1, 2, 3)], { type: "image/svg+xml" });
+    await expect(
+      saveOfflineBookPack({
+        parentAccountId: PARENT_A,
+        childProfileId: CHILD_A1,
+        manifest,
+        pageImages: { [page.page_id]: photo },
+      }),
+    ).rejects.toThrow(/image/i);
+    expect(
+      await getOfflinePageMediaBlob(
+        PARENT_A,
+        CHILD_A1,
+        manifest.book_id,
+        page.page_id,
+        "image",
+        page.page_revision_id,
+      ),
+    ).toBeNull();
+  });
+
+  it("refuses pre-review packs and never plays media from a previous revision", async () => {
+    const manifest = makeManifest({ visibilityScope: "PARENT_PRIVATE" });
+    const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    const page = manifest.pages[0];
+    const args = [PARENT_A, CHILD_A1, manifest.book_id, page.page_id] as const;
+    expect(
+      offlineReadingPackManifestSchema.safeParse({
+        ...manifest,
+        manifest_version: 1,
+      }).success,
+    ).toBe(false);
+    await expect(
+      saveOfflineBookPack({
+        ...owner,
+        manifest: { ...manifest, manifest_version: 1 },
+      }),
+    ).rejects.toThrow();
+    expect(
+      await getOfflinePageMediaBlob(...args, "image", page.page_revision_id),
+    ).toBeNull();
+    await saveOfflineBookPack({
+      ...owner,
+      manifest: {
+        ...manifest,
+        pages: [
+          {
+            ...page,
+            tts_audio: {
+              ...page.tts_audio!,
+              cached: true,
+              byte_size: 2,
+              audio_sha256: createHash("sha256")
+                .update(Uint8Array.of(4, 5))
+                .digest("hex"),
+            },
+          },
+        ],
+      },
+      pageImages: { [page.page_id]: new Uint8Array([1, 2, 3]) },
+      pageTtsClips: { [page.page_id]: new Uint8Array([4, 5]) },
+    });
+    expect(
+      (await getOfflinePageMediaBlob(...args, "image", page.page_revision_id))
+        ?.size,
+    ).toBe(3);
+    expect(
+      await getOfflinePageMediaBlob(...args, "tts", "another-revision"),
+    ).toBeNull();
+    expect(
+      (await getOfflinePageMediaBlob(...args, "tts", page.page_revision_id))
+        ?.size,
+    ).toBe(2);
+    await saveOfflineBookPack({
+      ...owner,
+      manifest: {
+        ...manifest,
+        pages: [{ ...page, page_revision_id: "new", tts_audio: null }],
+      },
+    });
+    expect(await getOfflinePageMediaBlob(...args, "image", "new")).toBeNull();
+    expect(await getOfflinePageMediaBlob(...args, "tts", "new")).toBeNull();
+  });
+
+  it("refuses a changed title or author even with intact reviewed page words", async () => {
+    const original = makeManifest({});
+    for (const patch of [
+      { title: "Khác" },
+      { author: "Khác" },
+      { context_sha256: "" },
+    ]) {
+      await expect(
+        saveOfflineBookPack({
+          parentAccountId: PARENT_A,
+          childProfileId: CHILD_A1,
+          manifest: { ...original, ...patch },
+        }),
+      ).rejects.toThrow();
+    }
+  });
+
+  it("drops unbound or altered clips and timings without losing the reviewed words", async () => {
+    const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    const manifest = makeManifest({
+      inlineAudioBase64: Buffer.from("ID3-private-clip").toString("base64"),
+    });
+    const page = manifest.pages[0];
+    const args = [PARENT_A, CHILD_A1, manifest.book_id] as const;
+    for (const patch of [
+      { audio_sha256: null },
+      { audio_sha256: "0".repeat(64) },
+      { cached: false },
+      { inline_audio_base64: "not base64!" },
+      { inline_audio_base64: Buffer.from("ID3-other-clip").toString("base64") },
+    ]) {
+      const result = await saveOfflineBookPack({
+        ...owner,
+        manifest: {
+          ...manifest,
+          pages: [{ ...page, tts_audio: { ...page.tts_audio!, ...patch } }],
+        },
+      });
+      expect(result.hasCachedTts).toBe(false);
+      const loaded = await getOfflineBookPack(...args);
+      expect(loaded?.pages[0].text).toBe(page.verified_text);
+      expect(loaded?.pages[0].tts_word_timings).toBeNull();
+      expect(
+        await getOfflinePageMediaBlob(
+          ...args,
+          page.page_id,
+          "tts",
+          page.page_revision_id,
+        ),
+      ).toBeNull();
+    }
+    const altered = await saveOfflineBookPack({
+      ...owner,
+      manifest,
+      pageTtsClips: { [page.page_id]: Uint8Array.of(7, 8, 9) },
+    });
+    expect(altered.hasCachedTts).toBe(false);
+  });
+
+  it("only trusts audio bytes and revision headers from the exact authenticated page URL", async () => {
+    const manifest = makeManifest({});
+    const page = manifest.pages[0];
+    const args = [PARENT_A, CHILD_A1, manifest.book_id] as const;
+    const url = `/offline/children/${CHILD_A1}/books/${manifest.book_id}/pages/${page.page_id}/tts-audio?page_revision_id=${page.page_revision_id}`;
+    const bytes = Uint8Array.of(73, 68, 51, 4, 0, 1);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    for (const [path, rev, sha, ok] of [
+      [url, page.page_revision_id, digest, true],
+      [url, "old", digest, false],
+      [url, page.page_revision_id, "e".repeat(64), false],
+      [url, page.page_revision_id, "", false],
+      ["https://cdn.example.test" + url, page.page_revision_id, digest, false],
+      [url.replace(CHILD_A1, CHILD_A2), page.page_revision_id, digest, false],
+      [
+        url.replace(page.page_revision_id, "obsolete"),
+        page.page_revision_id,
+        digest,
+        false,
+      ],
+    ] as const) {
+      const fetchAudio = vi.fn<typeof fetch>(
+        async () =>
+          new Response(bytes, {
+            headers: {
+              "Content-Type": "audio/mpeg",
+              "X-ViRead-Audio-SHA256": sha,
+              "X-ViRead-Page-Revision": rev,
+            },
+          }),
+      );
+      vi.stubGlobal("fetch", fetchAudio);
+      const result = await downloadAndSaveOfflineBookPack({
+        parentAccountId: PARENT_A,
+        childProfileId: CHILD_A1,
+        bookId: manifest.book_id,
+        fetchManifest: async () => ({
+          ...manifest,
+          pages: [
+            {
+              ...page,
+              image_url: null,
+              tts_audio: { ...page.tts_audio!, cached: true, audio_url: path },
+            },
+          ],
+        }),
+      });
+      expect(result.hasCachedTts).toBe(ok);
+      const clip = await getOfflinePageMediaBlob(
+        ...args,
+        page.page_id,
+        "tts",
+        page.page_revision_id,
+      );
+      expect(clip?.size ?? 0).toBe(ok ? bytes.length : 0);
+      if (path !== url) expect(fetchAudio).not.toHaveBeenCalled();
+      else
+        expect(
+          new Headers(fetchAudio.mock.calls[0][1]?.headers).has(
+            "Authorization",
+          ),
+        ).toBe(true);
+    }
+  });
+
+  it("removes obsolete audio from the book mirror when the same revision returns text only", async () => {
+    const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    const manifest = makeManifest({
+      inlineAudioBase64: Buffer.from("ID3-private-clip").toString("base64"),
+    });
+    const page = manifest.pages[0];
+    await saveOfflineBookPack({ ...owner, manifest });
+    const bucket = await fakeCaches.open((await fakeCaches.keys())[0]);
+    expect((await bucket.keys())[0].url).toContain(page.page_revision_id);
+    await saveOfflineBookPack({ ...owner, manifest: makeManifest({}) });
+    expect(await bucket.keys()).toEqual([]);
+    const loaded = await getOfflineBookPack(
+      PARENT_A,
+      CHILD_A1,
+      manifest.book_id,
+    );
+    expect(loaded?.pages[0].tts_word_timings).toBeNull();
+    expect(loaded?.summary.hasCachedTts).toBe(false);
+  });
+
+  it.each([401, 403, 404, 409, 410, 0, 503])(
+    "handles manifest status %i for the withdrawn edition only, preserving other books",
+    async (status) => {
+      const manifest = makeManifest({});
+      const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+      await saveOfflineBookPack({ ...owner, manifest });
+      await saveOfflineBookPack({
+        ...owner,
+        childProfileId: CHILD_A2,
+        manifest: makeManifest({ childId: CHILD_A2 }),
+      });
+      await saveOfflineBookPack({
+        ...owner,
+        childProfileId: CHILD_A2,
+        manifest: makeManifest({
+          childId: CHILD_A2,
+          bookId: "independent-book",
+        }),
+      });
+      const error = new ServiceError({
+        status,
+        code:
+          status === 0
+            ? "NETWORK_ERROR"
+            : status === 401
+              ? "AUTH_REQUIRED"
+              : "CONTENT_INACTIVE",
+        message: "unavailable",
+        request_id: "test",
+        retryable: status === 0 || status >= 500,
+      });
+      await expect(
+        downloadAndSaveOfflineBookPack({
+          ...owner,
+          bookId: manifest.book_id,
+          fetchManifest: async () => {
+            throw error;
+          },
+        }),
+      ).rejects.toBe(error);
+      const keep = status === 0 || status >= 500;
+      expect(
+        Boolean(await getOfflineBookPack(PARENT_A, CHILD_A1, manifest.book_id)),
+      ).toBe(keep);
+      expect(await listOfflineBookPacks(PARENT_A, CHILD_A1)).toHaveLength(
+        keep ? 1 : 0,
+      );
+      // CONTENT_INACTIVE concerns the book itself. Switching profiles must
+      // not reopen it, even if a sibling previously downloaded it.
+      expect(
+        Boolean(await getOfflineBookPack(PARENT_A, CHILD_A2, manifest.book_id)),
+      ).toBe(keep);
+      expect(
+        await getOfflineBookPack(PARENT_A, CHILD_A2, "independent-book"),
+      ).toBeTruthy();
+      expect(await listOfflineBookPacks(PARENT_A, CHILD_A2)).toHaveLength(
+        keep ? 2 : 1,
+      );
+    },
+  );
+
+  it("deleting a local download leaves the sibling's edition available", async () => {
+    const manifest = makeManifest({});
+    for (const childProfileId of [CHILD_A1, CHILD_A2]) {
+      await saveOfflineBookPack({
+        parentAccountId: PARENT_A,
+        childProfileId,
+        manifest: makeManifest({ childId: childProfileId }),
+      });
+    }
+    await deleteOfflineBookPack(PARENT_A, CHILD_A1, manifest.book_id);
+    expect(
+      await getOfflineBookPack(PARENT_A, CHILD_A1, manifest.book_id),
+    ).toBeNull();
+    expect(
+      await getOfflineBookPack(PARENT_A, CHILD_A2, manifest.book_id),
+    ).toBeTruthy();
+  });
+
+  it("quarantines invalid proof and superseded editions before fetching replacement images", async () => {
+    const manifest = makeManifest({});
+    const page = manifest.pages[0];
+    const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    for (const update of [
+      { text_sha256: "e".repeat(64) },
+      { page_revision_id: "replacement" },
+    ]) {
+      await saveOfflineBookPack({ ...owner, manifest });
+      const fetchBinary = vi.fn(async () => {
+        expect(
+          await getOfflineBookPack(PARENT_A, CHILD_A1, manifest.book_id),
+        ).toBeNull();
+        return new Blob([Uint8Array.of(9, 9)], { type: "image/png" });
+      });
+      await expect(
+        downloadAndSaveOfflineBookPack({
+          ...owner,
+          bookId: manifest.book_id,
+          fetchManifest: async () => ({
+            ...manifest,
+            pages: [{ ...page, ...update }],
+          }),
+          fetchBinary,
+        }),
+      ).rejects.toThrow();
+      expect(fetchBinary).toHaveBeenCalledTimes(
+        "page_revision_id" in update ? 1 : 0,
+      );
+      expect(
+        await getOfflineBookPack(PARENT_A, CHILD_A1, manifest.book_id),
+      ).toBeNull();
+    }
+  });
+
+  it.each([401, 404])(
+    "rechecks a protected clip after HTTP %i and never writes the first manifest after revocation",
+    async (status) => {
+      const manifest = makeManifest({ visibilityScope: "PARENT_PRIVATE" });
+      const page = manifest.pages[0];
+      const owner = {
+        parentAccountId: PARENT_A,
+        childProfileId: CHILD_A1,
+        bookId: manifest.book_id,
+      };
+      const initial = {
+        ...manifest,
+        pages: [
+          {
+            ...page,
+            image_url: null,
+            tts_audio: {
+              ...page.tts_audio!,
+              cached: true,
+              audio_url: `/offline/children/${CHILD_A1}/books/${manifest.book_id}/pages/${page.page_id}/tts-audio?page_revision_id=${page.page_revision_id}`,
+            },
+          },
+        ],
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(null, { status })),
+      );
+      const immutable = vi.fn().mockResolvedValue(initial);
+      const stored = await downloadAndSaveOfflineBookPack({
+        ...owner,
+        fetchManifest: immutable,
+      });
+      expect(immutable).toHaveBeenCalledTimes(2);
+      expect(stored.hasCachedTts).toBe(false);
+      const denied = new ServiceError({
+        status: 409,
+        code: "CONTENT_INACTIVE",
+        message: "inactive",
+        request_id: "",
+        retryable: false,
+      });
+      const revoked = vi
+        .fn()
+        .mockResolvedValueOnce(initial)
+        .mockRejectedValueOnce(denied);
+      await expect(
+        downloadAndSaveOfflineBookPack({ ...owner, fetchManifest: revoked }),
+      ).rejects.toBe(denied);
+      expect(
+        await getOfflineBookPack(PARENT_A, CHILD_A1, manifest.book_id),
+      ).toBeNull();
+    },
+  );
+
+  it("never restores a revoked book when an older download finishes late", async () => {
+    const manifest = makeManifest({});
+    const owner = {
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+      bookId: manifest.book_id,
+    };
+    let finish!: (value: OfflineReadingPackManifestDTO) => void;
+    const pending = new Promise<OfflineReadingPackManifestDTO>((resolve) => {
+      finish = resolve;
+    });
+    const earlier = downloadAndSaveOfflineBookPack({
+      ...owner,
+      fetchManifest: () => pending,
+      fetchBinary: async () => null,
+    });
+    await expect(
+      downloadAndSaveOfflineBookPack({
+        ...owner,
+        fetchManifest: async () => ({ ...manifest, pages: [] }),
+      }),
+    ).rejects.toThrow();
+    finish(manifest);
+    await expect(earlier).rejects.toThrow();
+    expect(await listOfflineBookPacks(PARENT_A, CHILD_A1)).toEqual([]);
+  });
+
   it("strictly isolates packs, images, and PRIVATE TTS clips by (parent, child) partition", async () => {
     const inlineAudioB64 = Buffer.from("ID3-private-clip").toString("base64");
     const privManifest = makeManifest({
@@ -253,7 +1116,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
       childProfileId: CHILD_A1,
       manifest: privManifest,
       pageImages: {
-        [privManifest.pages[0].page_id]: new Uint8Array([1, 2, 3, 4, 5]),
+        [privManifest.pages[0].page_id]: new Uint8Array([1, 2, 3]),
       },
     });
 
@@ -278,6 +1141,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
       privManifest.book_id,
       privManifest.pages[0].page_id,
       "tts",
+      privManifest.pages[0].page_revision_id,
     );
     expect(ttsBlob).not.toBeNull();
     expect(ttsBlob?.size).toBe(16);
@@ -318,7 +1182,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
         });
       },
       fetchBinary: async () =>
-        new Blob([new Uint8Array([9, 8, 7])], { type: "image/webp" }),
+        new Blob([new Uint8Array([1, 2, 3])], { type: "image/webp" }),
     });
 
     // Weekly plan download is strictly bounded to at most 3 books
@@ -701,6 +1565,11 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     await authService.signOut();
 
     expect(signOutSpy).toHaveBeenCalled();
+    expect(
+      Object.keys(localStorage).some((key) =>
+        key.startsWith("viread:offline-edition:"),
+      ),
+    ).toBe(false);
     expect(await listOfflineBookPacks(PARENT_A, CHILD_A1)).toEqual([]);
     expect(await listPendingOutboxEvents(PARENT_A, CHILD_A1)).toEqual([]);
     expect(await fakeCaches.keys()).toEqual([]);

@@ -18,6 +18,7 @@ from app.schemas.reading import (
 )
 from app.services.reading_assessment import build_initial_snapshot, initial_snapshot
 from app.services.reading_content_service import ReadingContentService
+from app.services.reviewed_reading_words import words_match_review
 from app.services.text_alignment import align_text, normalize_text, summarize_alignment
 
 
@@ -352,6 +353,12 @@ class ReadingComparisonService:
         assessment = aggregate_assessment(
             session_id, reports, events,
         )["assessment"]
+        # A completed score is durable. Its transcript, alignment and word-level
+        # examples must still belong to an authorized, currently reviewed page.
+        visible = await self.content.repository.revision_snapshots(
+            [(r.PageId, r.PageRevisionId) for r in reports if r.SessionId == session_id],
+            actor_id=actor_id, book_id=session.BookId,
+        )
         # Gom các từ đã đọc lại thành công theo trang và phiên bản để đoạn tô màu trên báo
         # cáo chỉ phản ánh đúng nội dung đã chấm.
         corrected_by_page: dict[tuple[UUID, UUID], set[UUID]] = {}
@@ -371,6 +378,20 @@ class ReadingComparisonService:
         )
         saved_reports = []
         for report in reports:
+            revision = visible.get((report.PageId, report.PageRevisionId))
+            if report.SessionId != session_id or revision is None:
+                continue
+            if isinstance(report.Summary, dict) and "initial_assessment" in report.Summary:
+                snapshot = report.Summary["initial_assessment"]
+                if (
+                    not isinstance(snapshot, list)
+                    or not all(isinstance(word, dict) for word in snapshot)
+                    or not words_match_review(
+                        revision.VerifiedText,
+                        ((word.get("word_index"), word.get("text")) for word in snapshot),
+                    )
+                ):
+                    continue
             corrected = corrected_by_page.get((report.PageId, report.PageRevisionId), set())
             saved = self._to_read(report, sorted(corrected, key=str))
             _annotate_report_variants(saved, profile if saved.session_id == session_id else None)
@@ -378,7 +399,7 @@ class ReadingComparisonService:
         return ReadingSessionReportsRead(
             assessment=assessment,
             session_id=session_id,
-            total=len(reports),
+            total=len(saved_reports),
             reports=saved_reports,
         )
 

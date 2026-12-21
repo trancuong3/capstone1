@@ -6,6 +6,7 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { ids, installApiFixture, setRole } from "./real-data-fixture";
+import { scanWords } from "../fixtures/scan-words";
 
 const TIMESTAMP = "2026-11-27T10:15:00Z";
 
@@ -73,23 +74,17 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
 
     const jobs = new Map<string, ScanJobState>();
 
+    const approvedText = "Chú mèo con chạy ra sân đón nắng mai.";
+    const approvedWords = scanWords(approvedText);
     const completedScanResult = {
       scan_job_id: JOB_1,
       request_id: "req-e2e-scan-1",
       idempotency_key: null,
       status: "SUCCEEDED" as const,
-      ocr_text: "Chú mèo con chạy ra sân đón nắng mai.",
-      word_count: 9,
-      words: [
-        {
-          word_index: 0,
-          line_index: 0,
-          text: "Chú",
-          normalized_text: "chú",
-          bbox: [0.1, 0.1, 0.1, 0.05] as [number, number, number, number],
-          ocr_confidence: 0.99,
-        },
-      ],
+      review_status: "APPROVED" as const,
+      ocr_text: approvedText,
+      word_count: approvedWords.length,
+      words: approvedWords,
       provenance: {
         engine: "paddleocr_vietocr_dual",
         device: "cuda" as const,
@@ -137,12 +132,17 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
         });
       }
 
+      if (path === "/reading/scan-page-ocr/last-reviewed" && method === "GET") {
+        expect(url.searchParams.get("child_id")).toBe(ids.child);
+        return respondJson(route, null);
+      }
       if (path === "/reading/scan-page-ocr/jobs" && method === "GET") {
         const activeJobs = Array.from(jobs.values())
           .filter((item) => item.status === "QUEUED")
           .sort((a, b) => (b.queue_position ?? 0) - (a.queue_position ?? 0))
           .map((item) => ({
             job_id: item.job_id,
+            child_id: ids.child,
             status: item.status,
             worker_online: workerOnline,
             created_at: TIMESTAMP,
@@ -174,6 +174,7 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
           route,
           {
             job_id: state.job_id,
+            child_id: ids.child,
             status: state.status,
             worker_online: workerOnline,
             created_at: TIMESTAMP,
@@ -200,6 +201,7 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
           state.queue_position = null;
           return respondJson(route, {
             job_id: state.job_id,
+            child_id: ids.child,
             status: "CANCELLED",
             worker_online: workerOnline,
             created_at: TIMESTAMP,
@@ -218,6 +220,7 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
           }
           return respondJson(route, {
             job_id: state.job_id,
+            child_id: ids.child,
             status: state.status,
             worker_online: workerOnline,
             created_at: TIMESTAMP,
@@ -256,6 +259,12 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
     });
     await expect(page.getByTestId("async-ocr-job-card")).toContainText(
       "trang-1.png",
+    );
+    await expect(page.getByTestId("local-ocr-text")).toHaveCount(0);
+    await expect(page.getByTestId("instant-scan-readalong-cta")).toHaveCount(0);
+    await expect(page.getByTestId("continue-reviewed-reading")).toHaveAttribute(
+      "href",
+      "/books",
     );
 
     await fileInput.setInputFiles({

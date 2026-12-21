@@ -300,7 +300,7 @@ export function PhonicsLessonCard({
                 onClick={onClose}
                 className={cn(
                   "inline-flex shrink-0 items-center justify-center rounded-control border border-amber-300 bg-white px-2 text-xs font-semibold text-amber-950 hover:bg-amber-100 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
-                  compact ? "min-h-9 min-w-9" : "min-h-11 min-w-11 px-2.5",
+                  "min-h-11 min-w-11",
                 )}
               >
                 <X aria-hidden="true" className="size-4" />
@@ -504,7 +504,7 @@ export function PhonicsLessonCard({
                 aria-selected={activeTab === "PHONICS"}
                 className={cn(
                   "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-extrabold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
-                  compact ? "min-h-8" : "min-h-9 gap-1.5 px-3",
+                  compact ? "min-h-11" : "min-h-11 gap-1.5 px-3",
                   activeTab === "PHONICS"
                     ? "bg-primary text-white shadow-2xs"
                     : "text-ink hover:bg-sky/50",
@@ -525,7 +525,7 @@ export function PhonicsLessonCard({
                 aria-selected={activeTab === "MEANING"}
                 className={cn(
                   "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-extrabold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
-                  compact ? "min-h-8" : "min-h-9 gap-1.5 px-3",
+                  compact ? "min-h-11" : "min-h-11 gap-1.5 px-3",
                   activeTab === "MEANING"
                     ? "bg-primary text-white shadow-2xs"
                     : "text-ink hover:bg-sky/50",
@@ -549,7 +549,7 @@ export function PhonicsLessonCard({
               <div className="flex flex-wrap items-center gap-1.5">
                 {onPlayWord ? (
                   <Button
-                    className="min-h-8! w-auto! px-2.5! py-1! text-xs!"
+                    className="min-h-11! w-auto! px-2! py-1! text-xs!"
                     disabled={isPlayingPhonics || isListeningRetry}
                     onClick={() => {
                       onUserInteract?.();
@@ -566,7 +566,7 @@ export function PhonicsLessonCard({
 
                 {onPlayPhonics ? (
                   <Button
-                    className="min-h-8! w-auto! px-2.5! py-1! text-xs!"
+                    className="min-h-11! w-auto! px-2! py-1! text-xs!"
                     disabled={isPlayingWord || isListeningRetry}
                     onClick={() => {
                       if (isPlayingPhonics && onStopAudio) onStopAudio();
@@ -591,7 +591,7 @@ export function PhonicsLessonCard({
 
                 {onStartRetry ? (
                   <Button
-                    className="min-h-8! w-auto! px-2.5! py-1! text-xs!"
+                    className="min-h-11! w-auto! px-2! py-1! text-xs!"
                     disabled={
                       isPlayingPhonics || isPlayingWord || isListeningRetry
                     }
@@ -631,7 +631,7 @@ export function PhonicsLessonCard({
                 }}
                 className={cn(
                   "inline-flex shrink-0 items-center justify-center rounded-control border border-border bg-white text-xs font-semibold text-ink hover:bg-canvas focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
-                  compact ? "min-h-9 min-w-9 px-2" : "min-h-11 min-w-11 px-2.5",
+                  "min-h-11 min-w-11 px-2",
                 )}
               >
                 <X aria-hidden="true" className="size-4" />

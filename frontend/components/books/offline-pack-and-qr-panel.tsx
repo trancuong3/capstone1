@@ -31,12 +31,17 @@ import {
   type OfflineSyncPageEntry,
   type StoredOfflineReadingPack,
 } from "@/lib/offline/offline-reading-pack";
-import type { BookDetailDTO } from "@/types/book";
+import { reviewedWordsMatch } from "@/lib/reading/scan-verdict";
+import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
 
 interface OfflinePackAndQrPanelProps {
   readonly userId: string;
   readonly book: BookDetailDTO;
+  readonly pages: readonly Pick<
+    BookPagePreviewDTO,
+    "page_id" | "current_verified_revision_id" | "lifecycle_status"
+  >[];
   readonly child: ChildProfileDTO;
   readonly startPageId: string | null;
 }
@@ -44,6 +49,7 @@ interface OfflinePackAndQrPanelProps {
 export function OfflinePackAndQrPanel({
   userId,
   book,
+  pages,
   child,
   startPageId,
 }: OfflinePackAndQrPanelProps) {
@@ -53,9 +59,44 @@ export function OfflinePackAndQrPanel({
   const speechPlayer = useSpeechPlayer({ autoWarmup: false });
   const stopSpeech = speechPlayer.stop;
 
-  const [storedPack, setStoredPack] = useState<StoredOfflineReadingPack | null>(
+  const [localCopy, setStoredPack] = useState<StoredOfflineReadingPack | null>(
     null,
   );
+  // Derive permission during render, including the first frame after a
+  // profile switch. An asynchronous read of the previous copy may finish late.
+  const storedPack = useMemo(() => {
+    if (
+      !localCopy ||
+      !userId ||
+      child.parent_id !== userId ||
+      localCopy.userId !== userId ||
+      localCopy.bookId !== book.id ||
+      localCopy.pack.pack_version !== 2 ||
+      localCopy.pack.book.book_id !== book.id ||
+      localCopy.pack.book.visibility_scope !==
+        (book.visibility_scope ?? "CATALOG") ||
+      localCopy.pack.book.title !== book.title ||
+      (localCopy.pack.book.author ?? null) !== (book.author ?? null) ||
+      book.lifecycle_status !== "ACTIVE" ||
+      !pages.length ||
+      pages.length !== localCopy.pack.pages.length
+    )
+      return null;
+    const approved = new Map(
+      pages.map((page) => [page.page_id, page.current_verified_revision_id]),
+    );
+    return approved.size === pages.length &&
+      pages.every((page) => page.lifecycle_status === "ACTIVE") &&
+      localCopy.pack.pages.every(
+        (page) =>
+          !!page.page_revision_id &&
+          reviewedWordsMatch(page.text, page.words) &&
+          approved.get(page.page_id) === page.page_revision_id &&
+          approved.delete(page.page_id),
+      )
+      ? localCopy
+      : null;
+  }, [book, child.parent_id, localCopy, pages, userId]);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [downloading, setDownloading] = useState(false);
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
@@ -76,7 +117,7 @@ export function OfflinePackAndQrPanel({
   const readerStartedAtRef = useRef<string>(new Date().toISOString());
   useEffect(
     () => () => stopSpeech(),
-    [stopSpeech, readerPageIndex, offlineReaderOpen],
+    [stopSpeech, readerPageIndex, offlineReaderOpen, storedPack, child.id],
   );
 
   const packStages = useMemo(
@@ -184,7 +225,8 @@ export function OfflinePackAndQrPanel({
     const targetIdx = startPageId
       ? storedPack.pack.pages.findIndex((p) => p.page_id === startPageId)
       : 0;
-    setReaderPageIndex(targetIdx >= 0 ? targetIdx : 0);
+    if (targetIdx < 0) return;
+    setReaderPageIndex(targetIdx);
     setPracticedByPage({});
     saveGuard.current = false;
     setSaveFailed(false);

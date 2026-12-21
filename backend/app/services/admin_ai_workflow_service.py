@@ -21,6 +21,7 @@ from app.schemas.admin_ai_workflow import (
     AdminAiWorkflowRead,
 )
 from app.services.admin_ocr_service import AdminOcrService
+from app.services.ocr_ai.page_review import admin_page_review, book_context
 from app.services.ocr_ai.child_safety import (
     compact_finding_text,
     normalize_safety_text,
@@ -35,6 +36,46 @@ class AdminAiWorkflowService:
     @staticmethod
     def _hash(value: str) -> str:
         return hashlib.sha256(normalize_safety_text(value).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def has_review_hold(
+        row: AdminAiWorkflow, *, candidate_hash: str | None = None, context: str | None = None,
+    ) -> bool:
+        """A failed request can be retried. A verdict needs different evidence.
+
+        Edits within a workflow share the same source image. Reinstating a
+        rejected candidate must not give that text another chance at approval.
+        Only the complete review of a corrected input can confer access.
+        """
+        if (
+            getattr(row, "ImageSafetyStatus", None) == "ADMIN_FLAGGED_UNSAFE"
+            or getattr(row, "HasUnsafeImageFlag", None) is True
+        ):
+            return True
+        candidate = candidate_hash or getattr(row, "CandidateHash", None)
+        records = [getattr(row, "SafetyMetadata", None)]
+        records.extend(
+            entry.get("metadata") for entry in (getattr(row, "SafetyHistory", None) or [])
+            if isinstance(entry, dict)
+        )
+        for metadata in records:
+            if not isinstance(metadata, dict) or metadata.get("page_review_status") != "REVIEW_REQUIRED":
+                continue
+            reason = metadata.get("page_review_reason")
+            if reason in {"CHECK_IMAGE", "READERS_DISAGREE", "INVALID_IMAGE", "IMAGE_CHANGED"}:
+                return True
+            checked = metadata.get("content_hash")
+            if candidate and checked and checked != candidate:
+                continue
+            checked_context = metadata.get("page_review_context_sha256")
+            if (
+                reason in {"CHECK_TEXT", "CHECK_SPELLING"} and context
+                and isinstance(checked_context, str) and len(checked_context) == 64
+                and checked_context != AdminAiWorkflowService._hash(context)
+            ):
+                continue
+            return True
+        return False
 
     @staticmethod
     def _archive_safety_result(row: AdminAiWorkflow, now: datetime) -> None:
@@ -111,15 +152,13 @@ class AdminAiWorkflowService:
             in {"UNASSESSED_NO_VISION_MODEL", "ADMIN_CONFIRMED_SAFE", "ADMIN_FLAGGED_UNSAFE"}
             else "UNASSESSED_NO_VISION_MODEL"
         )
-        if "all_chunks_completed" in safety_metadata:
-            all_chunks_completed = bool(safety_metadata["all_chunks_completed"])
-        else:
-            all_chunks_completed = bool(
-                row.SafetyStatus in {"PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED"}
-                and candidate_hash
-                and safety_hash
-                and candidate_hash == safety_hash
-            )
+        total = safety_metadata.get("chunks_total")
+        completed = safety_metadata.get("chunks_completed")
+        all_chunks_completed = bool(
+            type(total) is int and total > 0 and type(completed) is int and completed == total
+            and safety_metadata.get("all_chunks_completed") is True
+            and candidate_hash and candidate_hash == safety_hash == safety_metadata.get("content_hash")
+        )
         from app.services.ai_task_progress import compute_admin_workflow_progress
 
         progress_pct, _progress_mode = compute_admin_workflow_progress(
@@ -173,13 +212,30 @@ class AdminAiWorkflowService:
             updated_at=row.UpdatedAt,
         )
 
+    async def _review_complete(self, row: AdminAiWorkflow) -> bool:
+        metadata = row.SafetyMetadata
+        if not isinstance(metadata, dict) or not isinstance(metadata.get("page_review"), dict):
+            return False
+        source = await self.repo.current_review_source(row)
+        if source is None:
+            return False
+        book, page, revision = source
+        return bool(
+            page.ImagePath == row.ImagePath and admin_page_review(
+                row, revision, context=book_context(book.Title, book.Author),
+            )
+        )
+
+    async def _response(self, row: AdminAiWorkflow) -> AdminAiWorkflowRead:
+        return self._read(row).model_copy(update={"page_review_complete": await self._review_complete(row)})
+
     async def start(
         self, actor_id: UUID, page_id: UUID, payload: AdminAiWorkflowCreate
     ) -> AdminAiWorkflowRead:
         await AdminOcrService(self.db).require_admin(actor_id)
         existing = await self.repo.by_idempotency(actor_id, page_id, payload.idempotency_key)
         if existing is not None:
-            return self._read(existing)
+            return await self._response(existing)
 
         ocr_service = AdminOcrService(self.db)
         prepared = await ocr_service.prepare_ai_correction(
@@ -211,13 +267,6 @@ class AdminAiWorkflowService:
             raise HTTPException(status_code=409, detail="Verified OCR revision is no longer current")
         input_text = prepared.draft_text
         input_hash = self._hash(input_text)
-        existing_snapshot = await self.repo.by_input_snapshot(
-            page_id, revision.Id, input_hash
-        )
-        if existing_snapshot is not None:
-            response = self._read(existing_snapshot)
-            await self.db.rollback()
-            return response
         revision_meta = (
             revision.ProcessingMeta if isinstance(revision.ProcessingMeta, dict) else {}
         )
@@ -227,6 +276,19 @@ class AdminAiWorkflowService:
             and len(str(revision_meta.get("source_image_sha256"))) == 64
             else None
         )
+        existing_snapshot = await self.repo.by_input_snapshot(
+            page_id, revision.Id, input_hash, image_hash=source_image_sha256,
+        )
+        if existing_snapshot is not None and existing_snapshot.ImagePath == prepared.image_path:
+            previous = await self._response(existing_snapshot)
+            if (
+                previous.page_review_complete
+                or existing_snapshot.Status in {"QUEUED", "PROOFREADING", "CHILD_SAFETY_SCANNING"}
+                or existing_snapshot.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE"
+                or previous.safety_metadata.get("page_review_status") == "REVIEW_REQUIRED"
+            ):
+                await self.db.rollback()
+                return previous
         words = [word.model_dump(mode="json") for word in payload.words]
         now = datetime.now(timezone.utc)
         row = AdminAiWorkflow(
@@ -261,11 +323,11 @@ class AdminAiWorkflowService:
             existing = await self.repo.by_idempotency(actor_id, page_id, payload.idempotency_key)
             if existing is None:
                 raise HTTPException(status_code=409, detail="Unable to create AI workflow")
-            return self._read(existing)
+            return await self._response(existing)
         from app.jobs.admin_ai_workflow_worker import schedule_admin_ai_workflow
 
         schedule_admin_ai_workflow()
-        return self._read(row)
+        return await self._response(row)
 
     async def get(
         self, actor_id: UUID, page_id: UUID, workflow_id: UUID
@@ -276,7 +338,7 @@ class AdminAiWorkflowService:
         row = await self.repo.get(workflow_id, page_id=page_id)
         if row is None:
             raise HTTPException(status_code=404, detail="AI workflow not found")
-        return self._read(row)
+        return await self._response(row)
 
     async def get_latest(
         self, actor_id: UUID, page_id: UUID, revision_id: UUID
@@ -285,7 +347,7 @@ class AdminAiWorkflowService:
         if await AdminOcrRepository(self.db).page(page_id) is None:
             raise HTTPException(status_code=404, detail="Page not found")
         row = await self.repo.latest_for_revision(actor_id, page_id, revision_id)
-        return self._read(row) if row is not None else None
+        return await self._response(row) if row is not None else None
 
     async def update_candidate(
         self, actor_id: UUID, page_id: UUID, workflow_id: UUID,
@@ -304,9 +366,11 @@ class AdminAiWorkflowService:
         candidate = normalize_safety_text(payload.candidate_text)
         candidate_hash = self._hash(candidate)
         if candidate_hash == row.CandidateHash:
-            response = self._read(row)
+            response = await self._response(row)
             await self.db.rollback()
             return response
+        if self.has_review_hold(row, candidate_hash=candidate_hash):
+            raise HTTPException(status_code=409, detail="This page needs a corrected source or a new image")
         now = datetime.now(timezone.utc)
         history = list(row.CandidateHistory or [])
         next_version = row.CandidateVersion + 1
@@ -350,7 +414,7 @@ class AdminAiWorkflowService:
         from app.jobs.admin_ai_workflow_worker import schedule_admin_ai_workflow
 
         schedule_admin_ai_workflow()
-        return self._read(row)
+        return await self._response(row)
 
     async def retry(
         self, actor_id: UUID, page_id: UUID, workflow_id: UUID
@@ -359,6 +423,8 @@ class AdminAiWorkflowService:
         row = await self.repo.get(workflow_id, page_id=page_id, lock=True)
         if row is None:
             raise HTTPException(status_code=404, detail="AI workflow not found")
+        if self.has_review_hold(row):
+            raise HTTPException(status_code=409, detail="This page needs a corrected source or a new image")
         if (
             row.Status == "READY_FOR_ADMIN_REVIEW"
             and row.ProofreadText is not None
@@ -375,7 +441,7 @@ class AdminAiWorkflowService:
             from app.jobs.admin_ai_workflow_worker import schedule_admin_ai_workflow
 
             schedule_admin_ai_workflow()
-            return self._read(row)
+            return await self._response(row)
         if row.Status != "FAILED":
             raise HTTPException(status_code=409, detail="Only a failed workflow stage can be retried")
         if row.Stage == "CHILD_SAFETY_SCANNING" and (not row.CandidateText or not row.CandidateHash):
@@ -388,7 +454,7 @@ class AdminAiWorkflowService:
         from app.jobs.admin_ai_workflow_worker import schedule_admin_ai_workflow
 
         schedule_admin_ai_workflow()
-        return self._read(row)
+        return await self._response(row)
 
     @staticmethod
     def prepare_retry(
@@ -485,6 +551,8 @@ class AdminAiWorkflowService:
         if row.SafetyStatus not in {"PROVISIONAL", "CONFIRMED"} or row.SafetyInputHash != row.CandidateHash:
             raise HTTPException(status_code=409, detail="Safety scan is stale or incomplete")
         self.validate_safety_decision_reason(row, payload)
+        if payload.confirmed and not await self._review_complete(row):
+            raise HTTPException(status_code=409, detail="Chưa có kết quả AI đầy đủ cho trang này.")
         if payload.confirmed:
             row.SafetyStatus = "CONFIRMED"
             row.SafetyConfirmedAt = datetime.now(timezone.utc)
@@ -506,7 +574,7 @@ class AdminAiWorkflowService:
         row.UpdatedAt = now
         await self.db.commit()
         await self.db.refresh(row)
-        return self._read(row)
+        return await self._response(row)
 
     async def decide_image_safety(
         self,
@@ -565,6 +633,12 @@ class AdminAiWorkflowService:
                     "message": "Ảnh trang đã thay đổi; hãy tải lại trang trước khi xác nhận an toàn ảnh.",
                 },
             )
+        if payload.status == "ADMIN_CONFIRMED_SAFE" and not await self._review_complete(row):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "IMAGE_SAFETY_UNASSESSED",
+                        "message": "Cần AI kiểm tra đầy đủ ảnh và chữ trước khi xác nhận."},
+            )
         if payload.status == "ADMIN_FLAGGED_UNSAFE" and not payload.reason:
             raise HTTPException(
                 status_code=422,
@@ -594,4 +668,4 @@ class AdminAiWorkflowService:
         row.UpdatedAt = now
         await self.db.commit()
         await self.db.refresh(row)
-        return self._read(row)
+        return await self._response(row)

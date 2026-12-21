@@ -476,6 +476,10 @@ class CameraSpotlightLineRead(BaseModel):
     points: list[tuple[float, float]] = Field(min_length=4, max_length=4)
 
 
+class ReviewedCameraPageRead(ReadingPageRead):
+    text: str = Field(min_length=1)
+
+
 class CameraPageMatchRead(BaseModel):
     framing_valid: bool
     matched: bool
@@ -491,7 +495,9 @@ class CameraPageMatchRead(BaseModel):
     ]
     message: str
     confidence: float = Field(ge=0, le=1)
-    matched_page: ReadingPageRead | None = None
+    # A visual match only locates a reviewed library page. It does not approve the photo.
+    review_status: Literal["VERIFIED_LIBRARY_PAGE"] | None = None
+    matched_page: ReviewedCameraPageRead | None = None
     homography_matrix: list[float] | None = None
     page_quad: list[tuple[float, float]] | None = None
     spotlight_lines: list[CameraSpotlightLineRead] = Field(default_factory=list)
@@ -508,7 +514,13 @@ class OfflineReadingPackBookRead(BaseModel):
 
 
 class OfflineReadingPackResponse(BaseModel):
-    pack_version: int = 1
+    pack_version: int = 2
+    # Persistent copies need the owner and the digests of the accepted review.
+    # One-page online previews have no permission to be stored as a book.
+    parent_account_id: UUID | None = None
+    context_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    reviewed_text_sha256: dict[UUID, str] | None = None
+    reviewed_image_sha256: dict[UUID, str] | None = None
     generated_at: datetime
     book: OfflineReadingPackBookRead
     pages: list[ReadingPageDTO]
@@ -620,6 +632,7 @@ class LocalOcrWordRead(BaseModel):
     normalized_text: str
     bbox: tuple[float, float, float, float]
     ocr_confidence: float | None = Field(default=None, ge=0, le=1)
+    accent_alternative: str | None = Field(default=None, min_length=1, max_length=12)
 
 
 class LocalOcrProvenanceRead(BaseModel):
@@ -633,6 +646,21 @@ class LocalOcrProvenanceRead(BaseModel):
     elapsed_ms: int = Field(ge=0)
 
 
+class LastReviewedPageRead(BaseModel):
+    child_id: UUID
+    book_id: UUID
+    page_id: UUID
+    page_revision_id: UUID
+    page_number: int = Field(ge=1)
+    visibility_scope: Literal["CATALOG", "PARENT_PRIVATE"]
+
+
+class ParentScanDraft(BaseModel):
+    """For the authenticated adult editor only. Never use as a reading passage."""
+    text: str
+    words: list[LocalOcrWordRead]
+
+
 class LocalOcrPageScanRead(BaseModel):
     scan_job_id: UUID
     request_id: str
@@ -642,6 +670,9 @@ class LocalOcrPageScanRead(BaseModel):
     word_count: int = Field(ge=0)
     words: list[LocalOcrWordRead]
     provenance: LocalOcrProvenanceRead
+    review_status: Literal["APPROVED", "VERIFIED_IMAGE", "REVIEW_REQUIRED", "UNAVAILABLE"] = "REVIEW_REQUIRED"
+    review_hint: Literal["RETAKE_WITH_MARGIN", "RETAKE_CLEAR_PRINT"] | None = None
+    parent_draft: ParentScanDraft | None = None
     matched: bool
     matched_book_id: UUID | None = None
     matched_book_title: str | None = None
@@ -652,6 +683,8 @@ class LocalOcrPageScanRead(BaseModel):
 
 class LocalOcrPageScanJobRead(BaseModel):
     job_id: UUID
+    child_id: UUID | None = None
+    book_id: UUID | None = None
     status: Literal[
         "QUEUED",
         "CLAIMED",

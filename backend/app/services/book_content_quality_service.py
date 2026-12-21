@@ -28,6 +28,7 @@ from app.repositories.book_content_quality_repository import BookContentQualityR
 from app.repositories.admin_ai_workflow_repository import AdminAiWorkflowRepository
 from app.repositories.admin_ocr_repository import AdminOcrRepository
 from app.services.admin_ai_workflow_service import AdminAiWorkflowService
+from app.services.ocr_ai.page_review import admin_page_review, book_context
 from app.schemas.admin_ai_workflow import AdminAiWorkflowCreate
 from app.schemas.admin_ocr import AdminOcrWordInput
 from app.schemas.book_content_quality import (
@@ -54,6 +55,13 @@ from app.schemas.book_content_quality import (
     BookRightsEvidenceRead,
     BookRightsEvidenceUpsert,
 )
+
+
+def _image_is_held(workflow: AdminAiWorkflow | None) -> bool:
+    return (
+        getattr(workflow, "ImageSafetyStatus", None) == "ADMIN_FLAGGED_UNSAFE"
+        or getattr(workflow, "HasUnsafeImageFlag", None) is True
+    )
 
 
 class BookContentQualityService:
@@ -158,6 +166,7 @@ class BookContentQualityService:
                     "safety_confirmed": bool(workflow and workflow.SafetyConfirmedAt),
                     "safety_confirmed_by": bool(workflow and workflow.SafetyConfirmedBy),
                     "ocr_approved": bool(workflow and workflow.OcrApprovedAt and workflow.OcrApprovedBy),
+                    **({"unsafe_image_flag": True} if _image_is_held(workflow) else {}),
                     "findings_hash": findings_hash,
                     "safety_metadata_hash": safety_metadata_hash,
                     "proofread_metadata_hash": proofread_metadata_hash,
@@ -391,9 +400,8 @@ class BookContentQualityService:
                     verification_status=revision.VerificationStatus if revision is not None else None,
                     codes=codes,
                     image_safety_status=(
-                        getattr(workflow, "ImageSafetyStatus", "UNASSESSED_NO_VISION_MODEL")
-                        if workflow is not None
-                        else "UNASSESSED_NO_VISION_MODEL"
+                        "ADMIN_FLAGGED_UNSAFE" if _image_is_held(workflow)
+                        else getattr(workflow, "ImageSafetyStatus", "UNASSESSED_NO_VISION_MODEL")
                     ),
                     text_safety_status=workflow.SafetyStatus if workflow is not None else "PENDING",
                     summary=" ".join(labels[code] for code in codes),
@@ -429,6 +437,7 @@ class BookContentQualityService:
         *,
         rights_evidence: BookRightsEvidence | None = None,
         current_rights_fingerprint: str | None = None,
+        review_context: str = "",
     ) -> BookApprovalAssessment:
         now = datetime.now(timezone.utc)
         active_rows = []
@@ -526,19 +535,17 @@ class BookContentQualityService:
             saved_workflow = revision_meta.get("admin_ai_workflow")
             if not isinstance(saved_workflow, dict):
                 saved_workflow = {}
+            receipt = admin_page_review(
+                workflow, revision, context=review_context, require_persisted=True,
+            )
             if (
-                workflow.OcrApprovedAt is not None
+                receipt and not _image_is_held(workflow) and page.ImagePath == workflow.ImagePath
+                and workflow.OcrApprovedAt is not None
                 and workflow.OcrApprovedBy is not None
                 and workflow.FinalApprovedTextHash == workflow.CandidateHash
                 and saved_workflow.get("workflow_id") == str(workflow.Id)
                 and saved_workflow.get("candidate_hash") == workflow.CandidateHash
                 and saved_workflow.get("safety_input_hash") == workflow.CandidateHash
-            ) or (
-                revision.VerificationStatus == "VERIFIED"
-                and bool(revision.VerifiedText)
-                and candidate_is_consistent
-                and AdminAiWorkflowService._hash(revision.VerifiedText)
-                == workflow.CandidateHash
             ):
                 ocr_approval_valid += 1
             if workflow.Status in {"QUEUED", "PROOFREADING", "CHILD_SAFETY_SCANNING"}:
@@ -590,19 +597,14 @@ class BookContentQualityService:
                 unsuitable = True
             if workflow.Suitability == "REVIEW_REQUIRED":
                 review_required = True
-            image_safety_status = getattr(workflow, "ImageSafetyStatus", None)
-            if image_safety_status == "ADMIN_FLAGGED_UNSAFE":
+            if _image_is_held(workflow):
                 unsuitable = True
                 page_blockers.append(
                     f"Trang {page.PageNumber}: Ảnh trang đã bị đánh dấu không an toàn cho trẻ em."
                 )
-            elif (
-                image_safety_status is not None
-                and image_safety_status != "ADMIN_CONFIRMED_SAFE"
-                and saved_workflow.get("image_safety_status") != "ADMIN_CONFIRMED_SAFE"
-            ):
+            elif not receipt or page.ImagePath != workflow.ImagePath:
                 page_blockers.append(
-                    f"Trang {page.PageNumber}: Ảnh trang chưa được Admin xác nhận an toàn."
+                    f"Trang {page.PageNumber} chưa qua đủ kiểm tra chính tả, nội dung và hình ảnh."
                 )
             if not (
                 workflow.SafetyStatus in {"PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED"}
@@ -1384,12 +1386,16 @@ class BookContentQualityService:
 
     async def _ensure_page_ai_workflows(self, actor_id: UUID, book_id: UUID) -> None:
         """Queue missing/stale page Proofreading and Safety on the existing durable worker."""
+        book = await self.repository.book(book_id, lock=True)
+        if book is None:
+            return
         rows = await self.repository.book_assessment_rows(book_id, lock=True)
         ocr_repository = AdminOcrRepository(self.repository.db)
         workflow_repository = AdminAiWorkflowRepository(self.repository.db)
         workflow_service = AdminAiWorkflowService(self.repository.db)
         now = datetime.now(timezone.utc)
         pending_starts: list[tuple[UUID, AdminAiWorkflowCreate]] = []
+        context = book_context(book.Title, getattr(book, "Author", None))
         for page, revision, workflow, *_ in rows:
             if (
                 page.LifecycleStatus != "ACTIVE"
@@ -1401,6 +1407,8 @@ class BookContentQualityService:
             if workflow is not None and workflow.PageRevisionId == revision.Id:
                 if workflow.Status in {"QUEUED", "PROOFREADING", "CHILD_SAFETY_SCANNING"}:
                     continue
+                if AdminAiWorkflowService.has_review_hold(workflow, context=context):
+                    continue
                 if workflow.Status == "FAILED":
                     AdminAiWorkflowService.prepare_retry(workflow, actor_id, now)
                     continue
@@ -1409,6 +1417,8 @@ class BookContentQualityService:
                     and workflow.CandidateHash
                     and workflow.SafetyStatus in {"PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED"}
                     and workflow.SafetyInputHash == workflow.CandidateHash
+                    and admin_page_review(workflow, revision, context=context,
+                                         require_persisted=True)
                 ):
                     continue
                 if workflow.CandidateText and workflow.CandidateHash:
@@ -1570,6 +1580,7 @@ class BookContentQualityService:
                 decisions_by_book.get(book.Id, []),
                 rights_evidence=rights_by_book.get(book.Id),
                 current_rights_fingerprint=rights_fp,
+                review_context=book_context(book.Title, getattr(book, "Author", None)),
             )
             status_counts[assessment.status] = status_counts.get(assessment.status, 0) + 1
             has_safety = assessment.finding_count > 0
@@ -1688,6 +1699,7 @@ class BookContentQualityService:
                 decisions,
                 rights_evidence=rights_row,
                 current_rights_fingerprint=current_rights_fp,
+                review_context=book_context(book.Title, getattr(book, "Author", None)),
             ),
             rights_evidence=self._rights_read(
                 book_id,
@@ -1897,6 +1909,7 @@ class BookContentQualityService:
             decisions,
             rights_evidence=rights_row,
             current_rights_fingerprint=current_rights_fp,
+            review_context=book_context(book.Title, getattr(book, "Author", None)),
         )
         now = datetime.now(timezone.utc)
         actor_name = (await self.repository.profile_name(actor_id) or "Admin")[:160]
@@ -1992,26 +2005,14 @@ class BookContentQualityService:
                     or workflow.SafetyInputHash != workflow.CandidateHash
                 ):
                     page_blockers.append(f"{page_label}: Child Safety thiếu hoặc stale")
-                image_safety_status = getattr(workflow, "ImageSafetyStatus", None)
-                saved_rev_meta = revision.ProcessingMeta if isinstance(revision.ProcessingMeta, dict) else {}
-                saved_wf_meta = saved_rev_meta.get("admin_ai_workflow")
-                saved_image_safety = (
-                    saved_wf_meta.get("image_safety_status")
-                    if isinstance(saved_wf_meta, dict)
-                    else None
-                )
-                if image_safety_status == "ADMIN_FLAGGED_UNSAFE":
+                if _image_is_held(workflow):
                     page_blockers.append(
                         f"{page_label}: Ảnh trang đã bị đánh dấu không an toàn cho trẻ em"
                     )
-                elif (
-                    image_safety_status is not None
-                    and image_safety_status != "ADMIN_CONFIRMED_SAFE"
-                    and saved_image_safety != "ADMIN_CONFIRMED_SAFE"
-                ):
-                    page_blockers.append(
-                        f"{page_label}: Ảnh trang chưa được Admin xác nhận an toàn"
-                    )
+                elif not admin_page_review(
+                    workflow, revision, context=book_context(book.Title, book.Author), require_persisted=True,
+                ) or page.ImagePath != workflow.ImagePath:
+                    page_blockers.append(f"{page_label} chưa qua đủ kiểm tra của AI.")
             if (
                 current.page_count == 0
                 or current.ocr_completed_pages != current.page_count
@@ -2084,6 +2085,10 @@ class BookContentQualityService:
                     or workflow.SafetyInputHash != workflow.CandidateHash
                 ):
                     raise HTTPException(status_code=409, detail="A page Safety result is stale or incomplete.")
+                if not admin_page_review(
+                    workflow, revision, context=book_context(book.Title, book.Author), require_persisted=True,
+                ) or page.ImagePath != workflow.ImagePath:
+                    raise HTTPException(status_code=409, detail="Cần kiểm tra lại toàn bộ trang trước khi duyệt.")
                 workflow.SafetyStatus = "CONFIRMED"
                 workflow.SafetyConfirmedAt = now
                 workflow.SafetyConfirmedBy = actor_id
@@ -2128,9 +2133,12 @@ class BookContentQualityService:
             book.LifecycleStatus = "RETIRED"
         elif payload.decision == "REQUEST_RESCAN":
             action = "book.children.rescan_requested"
+            context = book_context(book.Title, getattr(book, "Author", None))
             for row in rows:
                 page, revision, workflow = row[:3]
                 if page.LifecycleStatus not in {"ACTIVE", "PROCESSING"} or workflow is None:
+                    continue
+                if AdminAiWorkflowService.has_review_hold(workflow, context=context):
                     continue
                 if workflow.Status == "FAILED":
                     AdminAiWorkflowService.prepare_retry(workflow, actor_id, now)
@@ -2156,6 +2164,7 @@ class BookContentQualityService:
             decisions,
             rights_evidence=rights_row,
             current_rights_fingerprint=current_rights_fp,
+            review_context=book_context(book.Title, getattr(book, "Author", None)),
         )
         await self.repository.add_book_decision(
             actor_id=actor_id,
@@ -2198,6 +2207,7 @@ class BookContentQualityService:
                 refreshed_decisions,
                 rights_evidence=refreshed_rights,
                 current_rights_fingerprint=refreshed_fp,
+                review_context=book_context(book.Title, getattr(book, "Author", None)),
             ),
             decision_history=[self._decision_read(row) for row in refreshed_decisions],
         )

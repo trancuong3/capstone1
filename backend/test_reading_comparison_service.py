@@ -23,6 +23,7 @@ ACTOR_ID = UUID("20000000-0000-4000-8000-000000000001")
 PAGE_ID = UUID("30000000-0000-4000-8000-000000000001")
 REVISION_ID = UUID("40000000-0000-4000-8000-000000000001")
 REPORT_ID = UUID("50000000-0000-4000-8000-000000000001")
+BOOK_ID = UUID("60000000-0000-4000-8000-000000000001")
 
 
 def page_dto():
@@ -66,11 +67,16 @@ def saved_report():
 def service_with_mocks():
     service = ReadingComparisonService.__new__(ReadingComparisonService)
     service.content = SimpleNamespace(
-        repository=SimpleNamespace(events_for_session=AsyncMock(return_value=[])),
+        repository=SimpleNamespace(
+            events_for_session=AsyncMock(return_value=[]),
+            revision_snapshots=AsyncMock(return_value={
+                (PAGE_ID, REVISION_ID): SimpleNamespace(VerifiedText="Con mèo đang ngủ."),
+            }),
+        ),
         get_page=AsyncMock(return_value=page_dto()),
         get_session_page=AsyncMock(return_value=page_dto()),
         get_session_summary=AsyncMock(return_value=SimpleNamespace(id=SESSION_ID)),
-        require_report_session=AsyncMock(return_value=SimpleNamespace(Id=SESSION_ID)),
+        require_report_session=AsyncMock(return_value=SimpleNamespace(Id=SESSION_ID, BookId=BOOK_ID)),
     )
     service.repository = SimpleNamespace(
         lock_session=AsyncMock(return_value=SimpleNamespace(State="IN_PROGRESS")),
@@ -233,6 +239,22 @@ class ReadingComparisonServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.total, 1)
         self.assertEqual(result.reports[0].report_id, REPORT_ID)
 
+    async def test_list_keeps_scores_but_hides_a_superseded_transcript(self):
+        service = service_with_mocks()
+        report = saved_report()
+        report.Summary.update(assessment_version=1, initial_assessment=[
+            {"word_id": str(PAGE_ID), "word_index": 0, "text": "Con", "status": "CORRECT"},
+        ])
+        service.repository.list_for_session.return_value = [report]
+        service.content.repository.revision_snapshots.return_value = {}
+        result = await service.list_for_session(SESSION_ID, ACTOR_ID)
+        self.assertEqual(result.assessment.first_pass_correct, 1)
+        self.assertEqual(result.reports, [])
+        self.assertEqual(result.total, 0)
+        service.content.repository.revision_snapshots.assert_awaited_once_with(
+            [(PAGE_ID, REVISION_ID)], actor_id=ACTOR_ID, book_id=BOOK_ID,
+        )
+
     async def test_delete_checks_report_session_ownership_before_deletion(self):
         service = service_with_mocks()
         report = saved_report()
@@ -290,8 +312,8 @@ class ReadingComparisonServiceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(service.content.repository, "session_pages_with_content", AsyncMock(return_value=[(snap_obj, page_obj, rev_obj)])),
             patch.object(service.content.repository, "revision_words", AsyncMock(return_value=[word_row])),
             patch.object(service.content.repository, "book_by_id", AsyncMock(side_effect=AssertionError("compare must not query book_by_id"))),
-            patch("app.services.reading_content_service.create_signed_image_url", side_effect=AssertionError("compare must not sign URLs")),
-            patch("app.services.reading_content_service.create_cached_signed_image_urls", side_effect=AssertionError("compare must not sign URLs")),
+            patch("app.services.storage_service.create_signed_image_url", side_effect=AssertionError("compare must not sign URLs")),
+            patch("app.services.storage_service.create_cached_signed_image_urls", side_effect=AssertionError("compare must not sign URLs")),
             patch.object(service.repository, "lock_session", AsyncMock(return_value=session_obj)),
             patch.object(service.repository, "list_for_session", AsyncMock(return_value=[])) as list_mock,
             patch.object(service.repository, "find_exact", AsyncMock(side_effect=AssertionError("finalize=True must not call find_exact"))),

@@ -82,7 +82,10 @@ export function ReadingFocusTools({
       ? t("session.nextPage")
       : t("pageViewer.nextPhrase");
   return (
-    <div className="mx-auto flex w-full max-w-[44rem] flex-wrap items-center justify-between gap-1.5 pb-2">
+    <div
+      data-focus-tools="true"
+      className="mx-auto flex w-full max-w-[44rem] flex-wrap items-center justify-between gap-1.5 pb-2"
+    >
       <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-2">
         {showArrows ? (
           <button

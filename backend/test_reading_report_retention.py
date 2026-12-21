@@ -60,13 +60,14 @@ class ReadingReportRetentionTests(unittest.IsolatedAsyncioTestCase):
             page = await parent.get(f"{base}/page")
             self.assertEqual(page.status_code, 200, page.text)
             words = page.json()["words"]
-            self.assertEqual([word["text"] for word in words], ["Chú", "mèo"])
+            self.assertEqual([word["text"] for word in words], ["Chú", "mèo", "nhỏ", "đi", "học."])
             payload = {
-                "transcript": "Chú méo", "page_id": str(PAGE),
+                "transcript": "Chú méo nhỏ đi học.", "page_id": str(PAGE),
                 "page_revision_id": str(REVISION), "finalize": True,
                 "initial_assessment": [
                     {"word_id": words[0]["word_id"], "status": "CORRECT", "repeated": True},
                     {"word_id": words[1]["word_id"], "status": "MISPRONUNCIATION"},
+                    *({"word_id": word["word_id"], "status": "CORRECT"} for word in words[2:]),
                 ],
             }
             saved = await parent.post(f"{base}/compare", json=payload)
@@ -83,6 +84,11 @@ class ReadingReportRetentionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(summary.status_code, 200, summary.text)
             original = await parent.get(snapshot)
             self.assertEqual(original.status_code, 200, original.text)
+            self.assertEqual(original.json()["words"], words)
+            self.assertEqual(original.json()["page_number"], 1)
+            self.assertIsNone(original.json().get("image_url"))
+            self.assertIsNone(original.json().get("tts_audio_url"))
+            self.assertIn("no-store", original.headers["cache-control"])
 
             catalog = f"/books/admin/catalog/{BOOK}"
             change = (
@@ -99,16 +105,13 @@ class ReadingReportRetentionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await parent.get(f"{history}/book")).status_code, 200)
             after = await parent.get(f"{base}/reports")
             self.assertEqual(after.status_code, 200, after.text)
-            self.assertEqual(after.json(), before.json())
+            self.assertEqual(after.json()["assessment"], before.json()["assessment"])
+            self.assertEqual(after.json()["reports"], [])
+            self.assertEqual(after.json()["total"], 0)
             self.assertEqual((await parent.get(f"{base}/completion-summary")).json(), summary.json())
             archived = await parent.get(snapshot)
-            self.assertEqual(archived.status_code, 200, archived.text)
-            self.assertEqual(archived.json(), original.json())
-            self.assertEqual(archived.json()["words"], words)
-            self.assertEqual(archived.json()["page_number"], 1)
-            self.assertIsNone(archived.json().get("image_url"))
-            self.assertIsNone(archived.json().get("tts_audio_url"))
-            self.assertIn("no-store", archived.headers["cache-control"])
+            self.assertEqual(archived.status_code, 404, archived.text)
+            self.assertNotIn("words", archived.json())
 
             for path in (f"{base}/reports", f"{base}/completion-summary", snapshot):
                 self.assertEqual((await other_parent.get(path)).status_code, 404)
@@ -120,15 +123,14 @@ class ReadingReportRetentionTests(unittest.IsolatedAsyncioTestCase):
             )).status_code, 404)
             self.assertEqual((await parent.post(f"{base}/compare", json=payload)).status_code, 404)
 
-            # A later edit to the catalog must not change the assessed revision or page number.
+            # Renumbering cannot restore access to a withdrawn transcript.
             async with self.fixture.engine.begin() as conn:
                 await conn.execute(
                     text("UPDATE bookpages SET pagenumber = 9, currentverifiedrevisionid = NULL WHERE id = :page"),
                     {"page": PAGE},
                 )
             moved_page = await parent.get(snapshot)
-            self.assertEqual(moved_page.status_code, 200, moved_page.text)
-            self.assertEqual(moved_page.json(), original.json())
+            self.assertEqual(moved_page.status_code, 404, moved_page.text)
 
             # Older single-page sessions may only have the comparison row.
             async with self.fixture.engine.begin() as conn:
@@ -137,6 +139,4 @@ class ReadingReportRetentionTests(unittest.IsolatedAsyncioTestCase):
                     {"session": session_id},
                 )
             legacy = await parent.get(snapshot)
-            self.assertEqual(legacy.status_code, 200, legacy.text)
-            self.assertEqual(legacy.json()["words"], words)
-            self.assertEqual(legacy.json()["page_revision_id"], str(REVISION))
+            self.assertEqual(legacy.status_code, 404, legacy.text)

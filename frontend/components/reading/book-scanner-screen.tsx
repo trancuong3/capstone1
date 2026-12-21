@@ -1,14 +1,10 @@
 "use client";
 
 import {
-  BookmarkPlus,
-  BookOpen,
   Bot,
   Camera,
-  CheckCircle2,
   Clock3,
   FileImage,
-  Pencil,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -22,25 +18,27 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
 } from "react";
-import { useRouter } from "next/navigation";
 
 import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
+import { QuietBookDialog } from "@/components/books/quiet-book-dialog";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { OcrServiceStatusBanner } from "@/components/common/ocr-service-status-banner";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { StatusMessage } from "@/components/common/status-message";
 import { CameraPreview } from "@/components/reading/camera-preview";
-import { PaperReaderTools } from "@/components/reading/paper-reader-tools";
+import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import {
-  InstantScanReadAlongPanel,
-  tokenizeScannedTextToWords,
-} from "@/components/reading/instant-scan-readalong-panel";
-import { SaveScanToMyBooksModal } from "@/components/reading/save-scan-to-my-books-modal";
+  ContinueReviewedReading,
+  ReviewedScanResult,
+  type ResumeReadingPage,
+} from "@/components/reading/reviewed-scan-result";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
 import { useAiProgress } from "@/hooks/use-ai-progress";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useOcrWorkerStatus } from "@/hooks/use-ocr-worker-status";
@@ -61,10 +59,13 @@ import {
   readStoredScanJobId,
   writeStoredScanJobId,
 } from "@/lib/cache/scan-job-storage";
+import { ScanImagePreparationError } from "@/lib/reading/scan-image-preprocess";
+import { prepareScanForUpload } from "@/lib/reading/scan-image-upload";
+import type { QuietBookStart } from "@/lib/reading/quiet-reading";
 import {
-  preprocessScanImage,
-  ScanImagePreparationError,
-} from "@/lib/reading/scan-image-preprocess";
+  isChildModeLockedForUser,
+  subscribeChildModeLock,
+} from "@/lib/security/child-mode-lock";
 import { cn } from "@/lib/utils/cn";
 import type { ReadingPageDTO } from "@/types/reading";
 
@@ -273,82 +274,83 @@ type LocalOcrScanState =
     };
 
 export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
-  const { formatNumber, formatTime, t: tRoot } = useI18n();
+  const generation = useApiActorGeneration();
   const authRuntime = useAuthRuntime();
   const actorUserId =
     authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? null;
+  const selection = useValidatedSelectedChild();
+  const childId =
+    selection.state.status === "ready" ? selection.state.child.id : null;
+  return (
+    <ScannerForChild
+      key={JSON.stringify([actorUserId, childId, bookId, generation])}
+      actorGeneration={generation}
+      bookId={bookId}
+      actorUserId={actorUserId}
+      selection={selection}
+    />
+  );
+}
+
+function ScannerForChild({
+  bookId,
+  actorUserId,
+  actorGeneration,
+  selection,
+}: BookScannerScreenProps & {
+  actorUserId: string | null;
+  actorGeneration: number;
+  selection: ReturnType<typeof useValidatedSelectedChild>;
+}) {
+  const { formatNumber, formatTime, t: tRoot } = useI18n();
   const t = useTranslations("ocr");
   const reading = useTranslations("reading");
   const tc = useTranslations("child");
   const tCommon = useTranslations("common");
-  const router = useRouter();
   const taskCenter = useOptionalAiTaskCenter();
   const taskCenterRef = useRef(taskCenter);
   useEffect(() => {
     taskCenterRef.current = taskCenter;
   }, [taskCenter]);
-  const { state: childState, retry: retryChild } = useValidatedSelectedChild();
+  const { state: childState, retry: retryChild } = selection;
+  const childReadyId =
+    childState.status === "ready" ? childState.child.id : null;
+  const belongsToReader = useCallback(
+    (job: LocalOcrPageScanJobDTO) =>
+      !!childReadyId &&
+      job.child_id === childReadyId &&
+      (job.book_id ?? null) === (bookId ?? null),
+    [bookId, childReadyId],
+  );
+  const rememberJob = useCallback(
+    (jobId: string | null) =>
+      writeStoredScanJobId(actorUserId, jobId, childReadyId, bookId),
+    [actorUserId, bookId, childReadyId],
+  );
   const [cameraStarted, setCameraStarted] = useState(false);
+  // Keep the quiet reader independent of the scan's progress. Finishing or
+  // holding a new page must never remove the sentence being read.
+  const [quiet, setQuiet] = useState<QuietBookStart | null>(null);
+  const closeQuiet = useCallback(() => setQuiet(null), []);
   const [cameraUnavailable, setCameraUnavailable] = useState(false);
   const [ocrState, setOcrState] = useState<LocalOcrScanState>({
     status: "idle",
   });
+  const locked = useSyncExternalStore(
+    subscribeChildModeLock,
+    () => isChildModeLockedForUser(actorUserId),
+    () => true,
+  );
+  const isScanProcessing = ocrState.status === "processing";
+  const isScanQueued = ocrState.status === "queued";
+  const isReviewing = isScanQueued && ocrState.workerPhase === "PAGE_REVIEW";
+  const calmWait =
+    isReviewing || (locked && (isScanProcessing || isScanQueued));
   const [queuedJobs, setQueuedJobs] = useState<
     readonly LocalOcrPageScanJobDTO[]
   >([]);
   const [queuedJobsPage, setQueuedJobsPage] = useState(1);
   const [checkingQueueNow, setCheckingQueueNow] = useState(false);
-  const [scanActionUi, setScanActionUi] = useState<{
-    readonly scanJobId: string | null;
-    readonly editedOcrText: string | null;
-    readonly isEditingOcrText: boolean;
-    readonly isInstantReadAlongOpen: boolean;
-    readonly isSaveScanModalOpen: boolean;
-  }>({
-    scanJobId: null,
-    editedOcrText: null,
-    isEditingOcrText: false,
-    isInstantReadAlongOpen: false,
-    isSaveScanModalOpen: false,
-  });
-
-  const succeededScanJobId =
-    ocrState.status === "succeeded" ? ocrState.result.scan_job_id : null;
-  const activeScanUi =
-    scanActionUi.scanJobId === succeededScanJobId
-      ? scanActionUi
-      : {
-          scanJobId: succeededScanJobId,
-          editedOcrText: null,
-          isEditingOcrText: false,
-          isInstantReadAlongOpen: false,
-          isSaveScanModalOpen: false,
-        };
-  const updateScanActionUi = useCallback(
-    (
-      patch: Partial<{
-        readonly editedOcrText: string | null;
-        readonly isEditingOcrText: boolean;
-        readonly isInstantReadAlongOpen: boolean;
-        readonly isSaveScanModalOpen: boolean;
-      }>,
-    ) => {
-      setScanActionUi((prev) => {
-        const base =
-          prev.scanJobId === succeededScanJobId
-            ? prev
-            : {
-                scanJobId: succeededScanJobId,
-                editedOcrText: null,
-                isEditingOcrText: false,
-                isInstantReadAlongOpen: false,
-                isSaveScanModalOpen: false,
-              };
-        return { ...base, ...patch };
-      });
-    },
-    [succeededScanJobId],
-  );
 
   const queuedJobsRef = useRef<readonly LocalOcrPageScanJobDTO[]>([]);
   useEffect(() => {
@@ -360,25 +362,39 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
   const ocrAbortRef = useRef<AbortController | null>(null);
   const pollWakeRef = useRef<(() => void) | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
-  const activeJobWorkerOnlineRef = useRef<boolean>(false);
   const ocrGenerationRef = useRef(0);
   const startPollingQueuedJobRef = useRef<
     ((job: LocalOcrPageScanJobDTO) => void) | null
   >(null);
 
+  const loadQueuedJobs = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!childReadyId) return [];
+      const listed = await listScanPageOcrJobs({
+        activeOnly: true,
+        limit: 10,
+        childId: childReadyId,
+        bookId,
+        signal,
+      });
+      return listed.jobs.filter(
+        (job) => belongsToReader(job) && isActiveScanJobStatus(job.status),
+      );
+    },
+    [bookId, childReadyId, belongsToReader],
+  );
+
   const refreshQueuedJobs = useCallback(async () => {
     try {
-      const listed = await listScanPageOcrJobs({ activeOnly: true, limit: 10 });
-      const activeItems = listed.jobs.filter((job) =>
-        isActiveScanJobStatus(job.status),
-      );
+      const activeItems = await loadQueuedJobs();
       setQueuedJobs(activeItems);
     } catch {
       // Older backend or isolated test mock without GET /reading/scan-page-ocr/jobs: stay quiet.
     }
-  }, []);
+  }, [loadQueuedJobs]);
 
   const ocrWorker = useOcrWorkerStatus({
+    enabled: !calmWait && !quiet,
     onRecovered: () => {
       pollWakeRef.current?.();
       void refreshQueuedJobs();
@@ -387,20 +403,16 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
 
   useEffect(() => {
     return () => {
-      // Stop local polling cleanly on unmount. Keep offline-queued jobs durably
-      // saved across reloads/navigation; only cancel an abandoned live interactive
-      // scan when the OCR worker is online.
-      ocrGenerationRef.current += 1;
+      // Leaving to read an approved page stops polling, not the durable review.
+      // Only an explicit cancel should abandon a page in progress.
+      // Generation zero means no user scan has started. Replaying initial
+      // effects must still allow the account-scoped restore below. That
+      // lookup owns a separate AbortController and stale-result check.
+      if (ocrGenerationRef.current !== 0) ocrGenerationRef.current += 1;
       ocrAbortRef.current?.abort();
       ocrAbortRef.current = null;
       pollWakeRef.current = null;
-      const jobIdToCancel = activeJobIdRef.current;
-      const wasWorkerOnline = activeJobWorkerOnlineRef.current;
       activeJobIdRef.current = null;
-      activeJobWorkerOnlineRef.current = false;
-      if (jobIdToCancel && wasWorkerOnline) {
-        void cancelScanPageOcrJob(jobIdToCancel).catch(() => undefined);
-      }
     };
   }, []);
 
@@ -429,9 +441,6 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
     ) => {
       const { generation, controller, file, wasOptimized, idempotencyKey } =
         options;
-      activeJobIdRef.current = initialJob.job_id;
-      activeJobWorkerOnlineRef.current = initialJob.worker_online;
-      writeStoredScanJobId(actorUserId, initialJob.job_id);
       let currentJob = initialJob;
       let onlineAttempts = 0;
       let offlineAttempts = 0;
@@ -449,15 +458,35 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
           return;
         }
 
+        if (
+          !belongsToReader(currentJob) ||
+          currentJob.job_id !== initialJob.job_id ||
+          (currentJob.result &&
+            currentJob.result.scan_job_id !== initialJob.job_id)
+        ) {
+          activeJobIdRef.current = null;
+          rememberJob(null);
+          setOcrState({
+            status: "error",
+            fileName: options.fileName,
+            file: null,
+            idempotencyKey: null,
+            message: t("scanner.errorGeneric"),
+            authExpired: false,
+            retryable: false,
+          });
+          return;
+        }
+        if (currentJob === initialJob) {
+          activeJobIdRef.current = initialJob.job_id;
+          rememberJob(initialJob.job_id);
+        }
         const resolvedFileName =
           currentJob.file_name || options.fileName || "book-page.jpg";
-        activeJobWorkerOnlineRef.current = currentJob.worker_online;
         upsertQueuedJob(currentJob);
-
         if (currentJob.status === "SUCCEEDED" && currentJob.result) {
           activeJobIdRef.current = null;
-          activeJobWorkerOnlineRef.current = false;
-          writeStoredScanJobId(actorUserId, null);
+          rememberJob(null);
           if (
             typeof document === "undefined" ||
             document.visibilityState !== "hidden"
@@ -483,8 +512,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
           currentJob.status === "CANCELLED"
         ) {
           activeJobIdRef.current = null;
-          activeJobWorkerOnlineRef.current = false;
-          writeStoredScanJobId(actorUserId, null);
+          rememberJob(null);
           if (
             typeof document === "undefined" ||
             document.visibilityState !== "hidden"
@@ -514,6 +542,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
           return;
         }
 
+        if (currentJob.worker_phase === "PAGE_REVIEW") setCameraStarted(false);
         setOcrState({
           status: "queued",
           jobId: currentJob.job_id,
@@ -531,12 +560,16 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         });
 
         let pollDelay: number;
-        if (currentJob.worker_online) {
+        if (currentJob.worker_phase === "PAGE_REVIEW") {
+          // OCR worker liveness says nothing about the separate page review.
+          onlineAttempts = 0;
+          offlineAttempts = 0;
+          pollDelay = 5000;
+        } else if (currentJob.worker_online) {
           onlineAttempts += 1;
           offlineAttempts = 0;
           if (onlineAttempts > MAX_ONLINE_POLL_ATTEMPTS) {
             activeJobIdRef.current = null;
-            activeJobWorkerOnlineRef.current = false;
             setOcrState({
               status: "error",
               fileName: resolvedFileName,
@@ -647,7 +680,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         }
       }
     },
-    [actorUserId, refreshQueuedJobs, t, upsertQueuedJob],
+    [belongsToReader, rememberJob, refreshQueuedJobs, t, upsertQueuedJob],
   );
 
   const startPollingQueuedJob = useCallback(
@@ -740,9 +773,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
     refreshQueuedJobs,
   ]);
 
-  // Restore parent's active queued LOCAL_PAGE_SCAN jobs across page reloads.
-  const childReadyId =
-    childState.status === "ready" ? childState.child.id : null;
+  // Never inherit another child's pending scan on a shared device.
   useEffect(() => {
     if (!childReadyId) return;
     let active = true;
@@ -750,15 +781,9 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
 
     async function restoreQueuedScans() {
       try {
-        const listed = await listScanPageOcrJobs({
-          activeOnly: true,
-          limit: 10,
-          signal: restoreController.signal,
-        });
+        const activeItems = await loadQueuedJobs(restoreController.signal);
         if (!active || restoreController.signal.aborted) return;
-        const activeItems = listed.jobs.filter((job) =>
-          isActiveScanJobStatus(job.status),
-        );
+        if (ocrGenerationRef.current !== 0) return;
         setQueuedJobs(activeItems);
 
         if (activeItems.length > 0 && ocrGenerationRef.current === 0) {
@@ -766,15 +791,28 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
           return;
         }
 
-        const storedJobId = readStoredScanJobId(actorUserId);
+        const storedJobId = readStoredScanJobId(
+          actorUserId,
+          childReadyId,
+          bookId,
+        );
         if (storedJobId && ocrGenerationRef.current === 0) {
           const savedJob = await getScanPageOcrJob(
             storedJobId,
             restoreController.signal,
           );
           if (!active || restoreController.signal.aborted) return;
+          if (ocrGenerationRef.current !== 0) return;
+          if (
+            !belongsToReader(savedJob) ||
+            savedJob.job_id !== storedJobId ||
+            (savedJob.result && savedJob.result.scan_job_id !== storedJobId)
+          ) {
+            rememberJob(null);
+            return;
+          }
           if (savedJob.status === "SUCCEEDED" && savedJob.result) {
-            writeStoredScanJobId(actorUserId, null);
+            rememberJob(null);
             if (
               typeof document === "undefined" ||
               document.visibilityState !== "hidden"
@@ -795,7 +833,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
             savedJob.status === "DEAD_LETTER" ||
             savedJob.status === "CANCELLED"
           ) {
-            writeStoredScanJobId(actorUserId, null);
+            rememberJob(null);
             if (
               typeof document === "undefined" ||
               document.visibilityState !== "hidden"
@@ -817,7 +855,15 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
       active = false;
       restoreController.abort();
     };
-  }, [actorUserId, childReadyId, pollScanJobLoop, startPollingQueuedJob]);
+  }, [
+    actorUserId,
+    bookId,
+    childReadyId,
+    belongsToReader,
+    rememberJob,
+    loadQueuedJobs,
+    startPollingQueuedJob,
+  ]);
 
   const handleCameraUnavailable = useCallback(() => {
     setCameraUnavailable(true);
@@ -825,21 +871,38 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
   }, []);
 
   const handleBookPageDetected = useCallback(
-    (
-      matchedBookId: string,
-      matchedPage: ReadingPageDTO,
-      confidence: number,
-    ) => {
-      if (!matchedBookId || !matchedPage.page_id) return;
+    (matchedBookId: string, matchedPage: ReadingPageDTO) => {
+      if (
+        !actorUserId ||
+        !childReadyId ||
+        !matchedBookId ||
+        (bookId && bookId !== matchedBookId) ||
+        !matchedPage.page_id ||
+        !matchedPage.page_revision_id ||
+        !matchedPage.text?.trim()
+      )
+        return;
       setCameraStarted(false);
-      const params = new URLSearchParams({ pageId: matchedPage.page_id });
-      if (Number.isFinite(confidence))
-        params.set("confidence", String(confidence));
-      router.push(
-        `/books/${encodeURIComponent(matchedBookId)}?${params.toString()}`,
-      );
+      // A page ID alone can silently select a replacement edition. Reuse
+      // the text-only reader and keep both the revision and accents pinned.
+      setQuiet({
+        actorGeneration,
+        ownerId: actorUserId,
+        book: {
+          id: matchedBookId,
+          title: t("scanner.openMatchedPage", {
+            page: formatNumber(matchedPage.page_number),
+          }),
+        },
+        singlePage: {
+          page_id: matchedPage.page_id,
+          page_number: matchedPage.page_number,
+          current_verified_revision_id: matchedPage.page_revision_id,
+        },
+        matchedText: matchedPage.text,
+      });
     },
-    [router],
+    [actorGeneration, actorUserId, bookId, childReadyId, formatNumber, t],
   );
 
   const runLocalOcrUpload = useCallback(
@@ -861,7 +924,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
       let uploadFile = rawFile;
       let wasOptimized = false;
       try {
-        const prepared = await preprocessScanImage(rawFile, {
+        const prepared = await prepareScanForUpload(rawFile, {
           signal: controller.signal,
         });
         if (
@@ -954,7 +1017,6 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
           return;
         }
 
-        upsertQueuedJob(job);
         dispatchTasksChanged();
 
         await pollScanJobLoop(job, {
@@ -1011,7 +1073,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         setCheckingQueueNow(false);
       }
     },
-    [bookId, pollScanJobLoop, t, upsertQueuedJob],
+    [bookId, pollScanJobLoop, t],
   );
 
   const handleCheckQueuedNow = useCallback(() => {
@@ -1043,8 +1105,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         ocrAbortRef.current = null;
         pollWakeRef.current = null;
         activeJobIdRef.current = null;
-        activeJobWorkerOnlineRef.current = false;
-        writeStoredScanJobId(actorUserId, null);
+        rememberJob(null);
         if (remaining.length > 0) {
           startPollingQueuedJob(remaining[0]);
         } else {
@@ -1052,7 +1113,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         }
       }
     },
-    [actorUserId, startPollingQueuedJob],
+    [rememberJob, startPollingQueuedJob],
   );
 
   const handleCancelOcr = useCallback(() => {
@@ -1062,8 +1123,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
     pollWakeRef.current = null;
     const jobIdToCancel = activeJobIdRef.current;
     activeJobIdRef.current = null;
-    activeJobWorkerOnlineRef.current = false;
-    writeStoredScanJobId(actorUserId, null);
+    rememberJob(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
     if (nativeCameraInputRef.current) nativeCameraInputRef.current.value = "";
     if (jobIdToCancel) {
@@ -1083,7 +1143,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
       }
     }
     setOcrState({ status: "idle" });
-  }, [actorUserId, startPollingQueuedJob]);
+  }, [rememberJob, startPollingQueuedJob]);
 
   const handleFileChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>, childId: string) => {
@@ -1131,10 +1191,9 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
     [runLocalOcrUpload, t],
   );
 
-  const isScanProcessing = ocrState.status === "processing";
-  const isScanQueued = ocrState.status === "queued";
   const isScanQueuedOffline =
     isScanQueued &&
+    !isReviewing &&
     !ocrState.workerOnline &&
     (ocrState.jobStatus === "QUEUED" ||
       ocrState.jobStatus === "FAILED_RETRYABLE");
@@ -1175,7 +1234,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
       : ocrState.status;
 
   const scanProgress = useAiProgress({
-    active: isScanProcessing || isScanQueued,
+    active: (isScanProcessing || isScanQueued) && !calmWait,
     realPercent: scanRealPercent,
     progressMode: isScanQueuedOffline ? "measured" : "staged",
     stages: scanProgressStages,
@@ -1217,6 +1276,27 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
   }
 
   const child = childState.child;
+  const readPrevious = actorUserId
+    ? (target: ResumeReadingPage) => {
+        if (target.child_id !== child.id) return;
+        setCameraStarted(false);
+        setQuiet({
+          actorGeneration,
+          ownerId: actorUserId,
+          resumeChildId: child.id,
+          book: {
+            id: target.book_id,
+            title: tRoot("scanInstant.continueLast"),
+            visibility_scope: target.visibility_scope,
+          },
+          singlePage: {
+            page_id: target.page_id,
+            page_number: target.page_number,
+            current_verified_revision_id: target.page_revision_id,
+          },
+        });
+      }
+    : undefined;
   const hideOfflineBannerForActiveQueuedCard =
     ocrState.status === "queued" && !ocrState.workerOnline;
   const listedQueuedJobs =
@@ -1257,32 +1337,22 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
             </p>
           ) : null}
         </div>
-        <button
-          type="button"
-          data-scanner-assistant=""
-          aria-label={tCommon("assistant.openAria")}
-          title={tCommon("assistant.openAria")}
-          className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-control border border-border bg-white px-2 text-sm font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-primary sm:px-3"
-          onClick={openViReadAssistant}
-        >
-          <Bot aria-hidden="true" className="size-5" />
-          <span className="hidden sm:inline">
-            {tCommon("assistant.launcherLabel")}
-          </span>
-        </button>
+        {!(locked && calmWait) ? (
+          <button
+            type="button"
+            data-scanner-assistant=""
+            aria-label={tCommon("assistant.openAria")}
+            title={tCommon("assistant.openAria")}
+            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-control border border-border bg-white px-2 text-sm font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-primary sm:px-3"
+            onClick={openViReadAssistant}
+          >
+            <Bot aria-hidden="true" className="size-5" />
+            <span className="hidden sm:inline">
+              {tCommon("assistant.launcherLabel")}
+            </span>
+          </button>
+        ) : null}
       </header>
-
-      {!cameraStarted &&
-      !(ocrState.status === "processing" && ocrState.stage === "optimizing") ? (
-        <PaperReaderTools
-          key={JSON.stringify([actorUserId, child.id])}
-          file={ocrState.status === "idle" ? null : ocrState.file}
-          waiting={
-            ocrState.status === "processing" || ocrState.status === "queued"
-          }
-          complete={ocrState.status === "succeeded"}
-        />
-      ) : null}
 
       <input
         ref={fileInputRef}
@@ -1305,7 +1375,38 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         type="file"
       />
 
-      {!(hideOfflineBannerForActiveQueuedCard && !ocrWorker.justRecovered) ? (
+      {calmWait ? (
+        <ReadingWaitStatus
+          testId="scan-review-wait"
+          label={
+            isReviewing
+              ? tRoot("scanInstant.reviewing")
+              : tRoot("scanInstant.preparing")
+          }
+        />
+      ) : null}
+      {isScanProcessing || isScanQueued ? (
+        <ContinueReviewedReading
+          key={child.id}
+          childId={child.id}
+          onRead={readPrevious}
+          keepUploadOpen={isScanProcessing}
+        />
+      ) : null}
+      {calmWait && !locked ? (
+        <Button
+          variant="quiet"
+          className="min-h-12 self-start"
+          data-testid="cancel-queued-ocr-job"
+          onClick={handleCancelOcr}
+        >
+          <X aria-hidden="true" className="size-5" />
+          {t("scanner.cancelScan")}
+        </Button>
+      ) : null}
+
+      {!calmWait &&
+      !(hideOfflineBannerForActiveQueuedCard && !ocrWorker.justRecovered) ? (
         <OcrServiceStatusBanner
           isChecking={ocrWorker.isChecking}
           justRecovered={ocrWorker.justRecovered}
@@ -1319,7 +1420,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         />
       ) : null}
 
-      {ocrState.status === "processing" ? (
+      {!calmWait && ocrState.status === "processing" ? (
         <div
           aria-live="polite"
           className="flex flex-col gap-4 rounded-card border border-border bg-white p-4 sm:p-6"
@@ -1367,7 +1468,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         </div>
       ) : null}
 
-      {ocrState.status === "queued" ? (
+      {!calmWait && ocrState.status === "queued" ? (
         <div
           aria-live="polite"
           className={cn(
@@ -1531,7 +1632,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         </div>
       ) : null}
 
-      {listedQueuedJobs.length > 0 ? (
+      {!calmWait && !locked && listedQueuedJobs.length > 0 ? (
         <div
           className="flex flex-col gap-3 rounded-card border border-amber-300/90 bg-amber-50/50 p-4"
           data-testid="queued-scan-jobs-list"
@@ -1651,243 +1752,27 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
       ) : null}
 
       {ocrState.status === "succeeded" ? (
-        <section
-          aria-label={t("scanner.resultRegionAria")}
-          className="flex flex-col gap-4 rounded-card border border-emerald-200 bg-white p-4 shadow-sm sm:p-6"
-          data-testid="local-ocr-result"
-        >
-          {(() => {
-            const {
-              editedOcrText,
-              isEditingOcrText,
-              isInstantReadAlongOpen,
-              isSaveScanModalOpen,
-            } = activeScanUi;
-            const effectiveOcrText =
-              editedOcrText !== null ? editedOcrText : ocrState.result.ocr_text;
-            const isUnmatchedWithText =
-              !ocrState.result.matched &&
-              Boolean(
-                effectiveOcrText.trim() || ocrState.result.ocr_text.trim(),
+        <ReviewedScanResult
+          key={ocrState.result.scan_job_id}
+          initial={ocrState.result}
+          bookId={bookId}
+          file={ocrState.file}
+          fileName={ocrState.fileName}
+          child={child}
+          actorId={actorUserId}
+          onRead={readPrevious}
+          openPage={handleBookPageDetected}
+          scanAgain={() => fileInputRef.current?.click()}
+          retakePage={() => nativeCameraInputRef.current?.click()}
+          retry={() => {
+            if (ocrState.file)
+              void runLocalOcrUpload(
+                ocrState.file,
+                createIdempotencyKey(),
+                child.id,
               );
-            const isOcrTextEdited =
-              editedOcrText !== null &&
-              editedOcrText.trim() !== ocrState.result.ocr_text.trim();
-            // Use the same spoken words as read-along and the private book dialog.
-            const displayWordCount =
-              tokenizeScannedTextToWords(effectiveOcrText).length;
-
-            return (
-              <>
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5">
-                    <CheckCircle2
-                      aria-hidden="true"
-                      className="mt-0.5 size-6 shrink-0 text-emerald-600"
-                    />
-                    <div>
-                      <h2 className="text-lg font-extrabold text-ink">
-                        {t("scanner.resultTitle")}
-                      </h2>
-                      <p className="mt-1 text-sm text-muted">
-                        {ocrState.result.message}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {isOcrTextEdited ? (
-                      <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-950">
-                        {tRoot("scanInstant.editedBadge")}
-                      </span>
-                    ) : null}
-                    <span className="inline-flex items-center rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">
-                      {t("scanner.wordCountSummary", {
-                        count: formatNumber(displayWordCount),
-                      })}
-                    </span>
-                  </div>
-                </div>
-
-                {isUnmatchedWithText ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200/80 bg-sky/45 px-3.5 py-2.5 text-xs text-ink">
-                    <span data-testid="scanner-auto-ocr-calm-notice">
-                      {tRoot("scanInstant.autoOcrCalmNotice")}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {isOcrTextEdited ? (
-                        <button
-                          className="font-semibold text-primary underline hover:text-primary-hover"
-                          data-testid="scanner-reset-ocr-text-btn"
-                          onClick={() =>
-                            updateScanActionUi({ editedOcrText: null })
-                          }
-                          type="button"
-                        >
-                          {tRoot("scanInstant.quickEditReset")}
-                        </button>
-                      ) : null}
-                      <button
-                        className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-border bg-white px-3 font-bold text-ink hover:bg-canvas"
-                        data-testid="scanner-quick-edit-ocr-btn"
-                        onClick={() =>
-                          updateScanActionUi({
-                            isEditingOcrText: !isEditingOcrText,
-                          })
-                        }
-                        type="button"
-                      >
-                        <Pencil aria-hidden="true" className="size-3.5" />
-                        {isEditingOcrText
-                          ? tRoot("scanInstant.quickEditDone")
-                          : tRoot("scanInstant.quickEditToggle")}
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-
-                {isEditingOcrText && isUnmatchedWithText ? (
-                  <div className="flex flex-col gap-1.5">
-                    <label
-                      className="sr-only"
-                      htmlFor="scanner-inline-ocr-editor"
-                    >
-                      {tRoot("scanInstant.quickEditLabel")}
-                    </label>
-                    <textarea
-                      className="viread-learning-content min-h-32 w-full rounded-2xl border border-primary/40 bg-cream p-4 text-base leading-relaxed text-ink focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                      data-testid="scanner-inline-ocr-textarea"
-                      dir="ltr"
-                      id="scanner-inline-ocr-editor"
-                      lang="vi"
-                      onChange={(event) =>
-                        updateScanActionUi({
-                          editedOcrText: event.target.value,
-                        })
-                      }
-                      placeholder={tRoot("scanInstant.quickEditPlaceholder")}
-                      value={effectiveOcrText}
-                    />
-                  </div>
-                ) : (
-                  <div
-                    className="viread-learning-content max-h-60 overflow-y-auto rounded-2xl border border-border bg-cream p-4 text-base leading-relaxed whitespace-pre-wrap text-ink"
-                    data-testid="local-ocr-text"
-                    dir="ltr"
-                    lang="vi"
-                  >
-                    {effectiveOcrText}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap gap-3">
-                  {ocrState.result.matched &&
-                  ocrState.result.matched_book_id &&
-                  ocrState.result.matched_page ? (
-                    <Button
-                      className="min-h-14 w-full sm:w-auto"
-                      onClick={() =>
-                        handleBookPageDetected(
-                          ocrState.result.matched_book_id!,
-                          ocrState.result.matched_page!,
-                          ocrState.result.match_confidence,
-                        )
-                      }
-                    >
-                      {t("scanner.openMatchedPage", {
-                        page: formatNumber(
-                          ocrState.result.matched_page.page_number,
-                        ),
-                      })}
-                    </Button>
-                  ) : isUnmatchedWithText ? (
-                    <>
-                      <Button
-                        className="min-h-14 w-full sm:w-auto"
-                        data-testid="instant-scan-readalong-cta"
-                        disabled={!effectiveOcrText.trim()}
-                        onClick={() =>
-                          updateScanActionUi({
-                            isEditingOcrText: false,
-                            isInstantReadAlongOpen: true,
-                          })
-                        }
-                        variant="primary"
-                      >
-                        <BookOpen aria-hidden="true" className="size-5" />
-                        {tRoot("scanInstant.readNowCta")}
-                      </Button>
-                      <Button
-                        className="min-h-14 w-full sm:w-auto"
-                        data-testid="save-scan-to-my-books-cta"
-                        disabled={!effectiveOcrText.trim()}
-                        onClick={() =>
-                          updateScanActionUi({ isSaveScanModalOpen: true })
-                        }
-                        variant="secondary"
-                      >
-                        <BookmarkPlus aria-hidden="true" className="size-5" />
-                        {tRoot("scanInstant.saveToMyBooksCta")}
-                      </Button>
-                      <ButtonLink
-                        className="min-h-14 w-full sm:w-auto"
-                        href="/books"
-                        variant="secondary"
-                      >
-                        {t("scanner.openLibraryForReading")}
-                      </ButtonLink>
-                    </>
-                  ) : (
-                    <ButtonLink
-                      className="min-h-14 w-full sm:w-auto"
-                      href="/books"
-                    >
-                      {t("scanner.openLibraryForReading")}
-                    </ButtonLink>
-                  )}
-                  <Button
-                    className="min-h-14 w-full sm:w-auto"
-                    onClick={() => fileInputRef.current?.click()}
-                    variant="secondary"
-                  >
-                    <FileImage aria-hidden="true" className="size-5" />
-                    {t("scanner.scanAnotherImage")}
-                  </Button>
-                </div>
-
-                {isUnmatchedWithText && isInstantReadAlongOpen ? (
-                  <InstantScanReadAlongPanel
-                    child={child}
-                    isTextEdited={isOcrTextEdited}
-                    ocrText={effectiveOcrText}
-                    onChangeOcrText={(next) =>
-                      updateScanActionUi({ editedOcrText: next })
-                    }
-                    onClose={() =>
-                      updateScanActionUi({ isInstantReadAlongOpen: false })
-                    }
-                    onResetOcrText={() =>
-                      updateScanActionUi({ editedOcrText: null })
-                    }
-                  />
-                ) : null}
-
-                {isUnmatchedWithText ? (
-                  <SaveScanToMyBooksModal
-                    defaultGrade={child.grade}
-                    file={ocrState.file}
-                    fileName={ocrState.fileName}
-                    ocrText={effectiveOcrText}
-                    ocrWords={ocrState.result.words}
-                    onClose={() =>
-                      updateScanActionUi({ isSaveScanModalOpen: false })
-                    }
-                    open={isSaveScanModalOpen}
-                  />
-                ) : null}
-              </>
-            );
-          })()}
-        </section>
+          }}
+        />
       ) : null}
 
       {cameraUnavailable ? (
@@ -1896,8 +1781,10 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         </StatusMessage>
       ) : null}
 
-      {cameraStarted ? (
+      {calmWait || isScanProcessing ? null : cameraStarted ? (
         <CameraPreview
+          actorId={actorUserId}
+          childId={child.id}
           bookId={bookId}
           enableScanner
           onCameraUnavailable={handleCameraUnavailable}
@@ -1941,10 +1828,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
             </Button>
             <Button
               className="min-h-14 w-full"
-              disabled={
-                ocrState.status === "processing" ||
-                (ocrState.status === "queued" && ocrState.workerOnline)
-              }
+              disabled={isScanQueued && ocrState.workerOnline}
               onClick={() => nativeCameraInputRef.current?.click()}
               variant="secondary"
             >
@@ -1953,10 +1837,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
             </Button>
             <Button
               className="min-h-14 w-full"
-              disabled={
-                ocrState.status === "processing" ||
-                (ocrState.status === "queued" && ocrState.workerOnline)
-              }
+              disabled={isScanQueued && ocrState.workerOnline}
               onClick={() => fileInputRef.current?.click()}
               variant="secondary"
             >
@@ -1973,7 +1854,7 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         </section>
       )}
 
-      {cameraStarted && !cameraUnavailable ? (
+      {!calmWait && cameraStarted && !cameraUnavailable ? (
         <div className="rounded-card bg-sky p-4">
           <h2 className="font-extrabold text-ink">
             {t("scanner.afterMatchTitle")}
@@ -1984,7 +1865,9 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         </div>
       ) : null}
 
-      {!cameraStarted || cameraUnavailable ? (
+      {!calmWait &&
+      !isScanProcessing &&
+      (!cameraStarted || cameraUnavailable) ? (
         <ButtonLink
           className="min-h-14 sm:max-w-[400px]"
           href="/books"
@@ -1992,6 +1875,13 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
         >
           {t("scanner.chooseBookFromLibrary")}
         </ButtonLink>
+      ) : null}
+      {quiet ? (
+        <QuietBookDialog
+          context={quiet}
+          childId={child.id}
+          onExit={closeQuiet}
+        />
       ) : null}
     </section>
   );

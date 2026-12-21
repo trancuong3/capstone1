@@ -25,6 +25,7 @@ import {
   resetAutomationPreferencesCache,
   setAutomationPreferences,
 } from "@/lib/reading/automation-preferences";
+import { LocalSegmentSpeechRecognition } from "@/lib/reading/local-segment-speech-recognition";
 
 let previousSpeechRecognition: PropertyDescriptor | undefined;
 const {
@@ -391,6 +392,83 @@ describe("automatic reading flow on the reading screen", () => {
     },
   );
 
+  it("respects an early start and stop instead of reopening the microphone at zero", async () => {
+    renderReading("ready");
+    const start = await screen.findByRole("button", { name: "Bắt đầu đọc" });
+    vi.useFakeTimers();
+    await act(async () => fireEvent.click(start));
+    await act(async () => vi.advanceTimersByTimeAsync(450));
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", MIC_BUTTON)),
+    );
+    expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    const stop = screen.getByRole("button", {
+      name: "Dừng nhận diện giọng nói",
+    });
+    await act(async () => fireEvent.click(stop));
+    for (let i = 0; i < 4; i++)
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", MIC_BUTTON)).toBeEnabled();
+    expect(
+      screen.queryByText("Bé sẵn sàng đọc to nhé"),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each(["live", "ended", "denied"] as const)(
+    "only arms standby with the original live microphone during countdown (%s)",
+    async (state) => {
+      class CountdownRecognition extends LocalSegmentSpeechRecognition {}
+      const arm = vi
+        .spyOn(CountdownRecognition.prototype, "armStandby")
+        .mockResolvedValue(true);
+      Object.defineProperty(window, "SpeechRecognition", {
+        configurable: true,
+        value: CountdownRecognition,
+      });
+      const track = { readyState: state };
+      if (state === "denied") {
+        speechRecorderMock.prepare.mockRejectedValueOnce(
+          new DOMException("Permission denied", "NotAllowedError"),
+        );
+      } else {
+        speechRecorderMock.getStream.mockReturnValue({
+          getAudioTracks: () => [track],
+        });
+      }
+      renderReading("ready");
+      const start = await screen.findByRole("button", { name: "Bắt đầu đọc" });
+      vi.useFakeTimers();
+      await act(async () => fireEvent.click(start));
+      await act(async () => vi.advanceTimersByTimeAsync(450));
+      if (state === "live") expect(arm).toHaveBeenCalledWith(track);
+      else expect(arm).not.toHaveBeenCalled();
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    },
+  );
+
+  it("opening voice settings during the countdown cancels the scheduled microphone", async () => {
+    renderReading("ready");
+    const start = await screen.findByRole("button", { name: "Bắt đầu đọc" });
+    vi.useFakeTimers();
+    await act(async () => fireEvent.click(start));
+    await act(async () => vi.advanceTimersByTimeAsync(450));
+    const voice = screen.getByRole("button", { name: "Giọng đọc" });
+    expect(voice).toBeEnabled();
+    expect(speechRecorderMock.prepare).toHaveBeenCalledOnce();
+    speechRecorderMock.cancel.mockClear();
+    await act(async () => fireEvent.click(voice));
+    expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+      retainStream: false,
+    });
+    for (let i = 0; i < 4; i++)
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText("Bé sẵn sàng đọc to nhé"),
+    ).not.toBeInTheDocument();
+  });
+
   it("starts capture at countdown zero and stays pending until the microphone opens", async () => {
     let openMic!: () => void;
     speechRecorderMock.start.mockImplementationOnce(
@@ -403,6 +481,7 @@ describe("automatic reading flow on the reading screen", () => {
     const start = await screen.findByRole("button", { name: "Bắt đầu đọc" });
     vi.useFakeTimers();
     await act(async () => fireEvent.click(start));
+    expect(speechRecorderMock.prepare).toHaveBeenCalledWith("child-passage");
     for (let remaining = 3; remaining > 0; remaining -= 1) {
       expect(speechRecorderMock.start).not.toHaveBeenCalled();
       await act(async () => vi.advanceTimersByTimeAsync(1_000));
@@ -410,10 +489,14 @@ describe("automatic reading flow on the reading screen", () => {
     await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(speechRecorderMock.start).toHaveBeenCalledOnce();
     await act(async () => vi.advanceTimersByTimeAsync(900));
-    expect(screen.getByText("✓")).toBeInTheDocument();
+    expect(screen.getByText("Đang chuẩn bị microphone...")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Giọng đọc" })).toBeDisabled();
+    expect(screen.queryByText("Bắt đầu đọc")).not.toBeInTheDocument();
     expect(screen.queryByText(/Tự sửa rất nhanh/)).not.toBeInTheDocument();
     await act(async () => openMic());
-    expect(screen.queryByText("✓")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Đang chuẩn bị microphone..."),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
     ).toBeInTheDocument();

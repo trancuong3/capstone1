@@ -2224,6 +2224,100 @@ def _normalize_text_background(gray: np.ndarray, *, small_page: bool = False) ->
     return cv2.divide(gray, background, scale=255)
 
 
+def _despeckle_printed_page(image: np.ndarray) -> np.ndarray:
+    """Repair sparse impulse noise on the original grid for line reading.
+
+    A dot can belong to a Vietnamese vowel, an i, a digit or punctuation.
+    Require isolated, near-black outliers across the page, not just a patch
+    of text or a dense printed pattern. Leave clean pages byte-for-byte alone.
+    Bound the working set to the size of a normal 2048px mobile upload.
+    """
+    height, width = image.shape[:2]
+    if min(height, width) < 96 or height * width > 2048 * 2048:
+        return image
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    neighbors = np.ones((3, 3), dtype=np.uint8)
+    neighbors[1, 1] = 0
+    low = cv2.erode(gray, neighbors)
+    cv2.subtract(low, gray, dst=low)
+    cv2.threshold(low, 100, 255, cv2.THRESH_BINARY, dst=low)
+    dark = cv2.bitwise_and(low, cv2.inRange(gray, 0, 20), dst=low)
+    count = cv2.countNonZero(dark)
+    if not gray.size / 1000 <= count <= gray.size * 0.03:
+        return image
+    spread = sum(
+        np.count_nonzero(cell) >= max(2, cell.size / 4000)
+        for row in np.array_split(dark, 4, axis=0)
+        for cell in np.array_split(row, 4, axis=1)
+    )
+    if spread < 12:
+        return image
+
+    # Limit temporary arrays on 4MP scans. The connection check reaches
+    # two pixels into an adjacent strip. All reads use unmodified pixels.
+    output = image.copy()
+    rows = max(16, 196_608 // width)
+    for start in range(0, height, rows):
+        end = min(start + rows, height)
+        top = max(0, start - 2)
+        band = slice(top, end + 2)
+        center = slice(start - top, end - top)
+        pixels = gray[band]
+        median = cv2.medianBlur(pixels, 3)
+        extreme = cv2.absdiff(pixels, median) > 185
+        high = cv2.dilate(pixels, neighbors)
+        cv2.subtract(pixels, high, dst=high)
+        mask = (dark[band] != 0) | ((pixels >= 235) & (high > 100))
+        # Repair small pairs but leave endpoints attached to a stroke.
+        for ink, saturated in ((pixels < 70, pixels <= 20), (pixels > 185, pixels >= 235)):
+            adjacent = cv2.filter2D(ink.astype(np.uint8), -1, neighbors)
+            connected = ink & (adjacent >= 2)
+            continues = cv2.dilate(connected.astype(np.uint8), neighbors)
+            mask |= extreme & saturated & (adjacent < 2) & (continues == 0)
+        if image.ndim == 3:
+            median = cv2.medianBlur(image[band], 3)
+        cv2.copyTo(median[center], mask[center].astype(np.uint8), output[start:end])
+    return output
+
+
+def _prepare_shaded_book_photo(gray: np.ndarray) -> np.ndarray | None:
+    """Preserve light marks on large, unevenly lit printed pages.
+
+    In phone pictures, a dark hand, shadow or table can dominate the global
+    threshold and look like thick ink. Check local polarity on a thumbnail
+    before bypassing binarization. Do not transform the word coordinate grid.
+    """
+    height, width = gray.shape
+    if min(height, width) < 960 or max(height, width) < 1440 or gray.size > 2048 * 2048:
+        return None
+    thumb = cv2.resize(gray, (384, 384), interpolation=cv2.INTER_AREA)
+    low, middle, high = np.percentile(thumb, [10, 50, 85])
+    if not (96 <= middle <= 224 and high >= 128 and high - low >= 30):
+        return None
+    contrast = cv2.blur(thumb, (11, 11)).astype(np.int16) - thumb
+    strokes = contrast > 22
+    dark = np.count_nonzero(strokes)
+    bright = np.count_nonzero(contrast < -22)
+    if dark < thumb.size * 0.02 or dark < 1.3 * bright:
+        return None
+    # Sparse illustrated pages can have a strong gradient but very little
+    # type. Sharpening the entire page then introduces stray digits or marks.
+    # Require ink in at least two thirds of the horizontal bands.
+    bands = strokes.reshape(12, -1)
+    if np.count_nonzero(bands.mean(axis=1) > 0.01) < 8:
+        return None
+
+    # Reserve highlight headroom instead of clipping paper and pale strokes
+    # together at 255. Reuse the illumination buffer for the sharpened page.
+    clean = _despeckle_printed_page(gray)
+    small = cv2.resize(clean, (width // 4, height // 4), interpolation=cv2.INTER_AREA)
+    shade = cv2.GaussianBlur(small, (0, 0), sigmaX=max(height, width) / 160.0)
+    paper = cv2.resize(shade, (width, height), interpolation=cv2.INTER_LINEAR)
+    level = cv2.divide(clean, paper, scale=214)
+    blurred = cv2.GaussianBlur(level, (0, 0), sigmaX=1.2, dst=paper)
+    return cv2.addWeighted(level, 1.75, blurred, -0.75, 0, dst=level)
+
+
 def _prepare_tesseract_fallback(gray: np.ndarray) -> np.ndarray:
     """Keep faint Vietnamese marks in the single-engine page reading.
 
@@ -2232,6 +2326,9 @@ def _prepare_tesseract_fallback(gray: np.ndarray) -> np.ndarray:
     for thick strokes. Otherwise enhance local edges gently and leave the
     final binarization to Tesseract. This still requires one OCR pass.
     """
+    shaded = _prepare_shaded_book_photo(gray)
+    if shaded is not None:
+        return shaded
     gray = _normalize_text_background(gray, small_page=True)
     _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
     count = cv2.countNonZero(ink)
@@ -2250,6 +2347,9 @@ def _prepare_tesseract_fallback(gray: np.ndarray) -> np.ndarray:
         cv2.subtract(ink, cv2.dilate(ink, neighbours), dst=ink)
         if cv2.countNonZero(ink) >= max(8, ink.size / 1000):
             cv2.medianBlur(gray, 3, dst=gray)
+    else:
+        # Thin strokes cannot tolerate a whole-page median.
+        gray = _despeckle_printed_page(gray)
     blurred = cv2.GaussianBlur(gray, (0, 0), sigmaX=1.0, dst=ink)
     return cv2.addWeighted(gray, 1.5, blurred, -0.5, 0, dst=gray)
 
@@ -2789,6 +2889,28 @@ def _reconcile_punctuation(words: list[dict[str, object]]) -> dict[str, object]:
     return {"changed_words": changed, "disputed_sides": disputed}
 
 
+def _predict_line_batch(engine: Any, images: list[Image.Image]):
+    """Only accelerate the digest-verified Original CPU line predictor."""
+    if (
+        type(engine) is Predictor
+        and 4 <= len(images) <= 16
+        and getattr(engine, "device", None) == "cpu"
+        and not engine.config.get("predictor", {}).get("beamsearch", False)
+        and os.getenv("VIREAD_OCR_CACHED_DECODER", "1").strip().lower() in {"1", "on", "yes", "true"}
+    ):
+        try:
+            proof = _vietocr_verified_runtime.get(engine)
+            if (proof and proof["model_profile"] == "ORIGINAL"
+                    and proof["checkpoint_sha256"] == _ORIGINAL_VIETOCR_SHA256):
+                from app.services.ocr_cached_lines import predict_verified
+
+                return predict_verified(engine, images)
+        except Exception as exc:
+            # Never log a crop, a transcript or an exception carrying text.
+            logger.warning("VietOCR line cache unavailable: %s", type(exc).__name__)
+    return engine.predict_batch(images)
+
+
 def _extract_text_and_boxes_dual_engine(
     image_bytes: bytes,
     paddle_engine: Any,
@@ -2834,8 +2956,13 @@ def _extract_text_and_boxes_dual_engine(
         for item in raw_items:
             item[0] = np.array(item[0], dtype=np.float32) / scale_factor
 
+    # Keep the detector and disputed word crops on the original image.
+    # Filtering before localization can create a spurious digit on a dash.
+    # Only the line recognizers share the repaired, same-size page.
+    del proc_image
+    reading_image = _despeckle_printed_page(image)
     ordered_items, layout_type = sort_reading_order_adaptive(
-        raw_items, img_width=orig_width, image=image
+        raw_items, img_width=orig_width, image=reading_image
     )
     if not ordered_items:
         raise OcrNoTextDetected("Không có dòng chữ khả dụng sau khi xử lý bố cục")
@@ -2907,7 +3034,7 @@ def _extract_text_and_boxes_dual_engine(
         # calls in parallel, change batch membership, or relax the page budget.
         overlap = use_batch and (time.monotonic() - page_started) < min(soft_budget_s, hard_budget_s - 25)
         with (
-            _page_cross_check(image, enabled=overlap) as page_check,
+            _page_cross_check(reading_image, enabled=overlap) as page_check,
             torch.inference_mode() if torch is not None else nullcontext(),
             _vietocr_inference_lock,
         ):
@@ -2924,7 +3051,7 @@ def _extract_text_and_boxes_dual_engine(
                     batch_imgs = [entry["prediction_image"] for entry in chunk]
                     batch_ok = False
                     try:
-                        batch_out = predict_batch_fn(batch_imgs)
+                        batch_out = _predict_line_batch(vietocr_engine, batch_imgs)
                         if (
                             isinstance(batch_out, (list, tuple))
                             and len(batch_out) == len(chunk)
@@ -3229,11 +3356,12 @@ def _extract_text_and_boxes_dual_engine(
         }
     else:
         if page_check is None:
-            tesseract_stats = _attach_tesseract_line_readings(image, words_output)
+            tesseract_stats = _attach_tesseract_line_readings(reading_image, words_output)
         else:
-            tesseract_stats = _attach_tesseract_line_readings(image, words_output, page_check.result())
+            tesseract_stats = _attach_tesseract_line_readings(reading_image, words_output, page_check.result())
             tesseract_stats["overlapped_line_pass"] = True
 
+    del reading_image
     elapsed_before_crops = time.monotonic() - page_started
     if hard_budget_aborted or elapsed_before_crops >= soft_budget_s:
         soft_budget_skipped = True

@@ -34,7 +34,9 @@ const clamp = (at: number, max: number) => Math.max(0, Math.min(max, at));
 export function PaperReader({
   file,
   takeWorker,
+  autoFocus = true,
 }: {
+  autoFocus?: boolean;
   file: File;
   takeWorker?: () => Worker | undefined;
 }) {
@@ -81,7 +83,7 @@ export function PaperReader({
         {t("paper.badImage")}
       </p>
     );
-  if (photo) return <PaperView photo={photo} />;
+  if (photo) return <PaperView photo={photo} autoFocus={autoFocus} />;
   return (
     <div className="flex min-h-48 flex-col items-center gap-3 p-4">
       <p role="status" className="font-bold text-primary-hover">
@@ -97,7 +99,13 @@ export function PaperReader({
   );
 }
 
-function PaperView({ photo }: { photo: PaperPhoto }) {
+function PaperView({
+  photo,
+  autoFocus,
+}: {
+  photo: PaperPhoto;
+  autoFocus: boolean;
+}) {
   const t = useTranslations("reading");
   const { formatNumber } = useI18n();
   const [index, setIndex] = useState(0);
@@ -195,11 +203,11 @@ function PaperView({ photo }: { photo: PaperPhoto }) {
     const guide = overview.current!;
     const line = strip.current!;
     paintPage(guide, page);
-    view.current?.focus({ preventScroll: true });
+    if (autoFocus) view.current?.focus({ preventScroll: true });
     return () => {
       guide.width = guide.height = line.width = line.height = 0;
     };
-  }, [page]);
+  }, [autoFocus, page]);
   useLayoutEffect(() => {
     const canvas = strip.current;
     if (!canvas) return;

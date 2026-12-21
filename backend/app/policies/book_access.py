@@ -9,14 +9,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from typing import Sequence
 from uuid import UUID
 
-from sqlalchemy import String, and_, cast, exists, not_, or_, select
+from sqlalchemy import String, and_, cast, exists, func, literal, not_, or_, select, true
+from sqlalchemy.orm import aliased
+
+from app.services.ocr_ai.page_review import ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES
+from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER
 
 from app.database.config import APP_ENVIRONMENT, SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.diagnostic_logging import log_diagnostic
 from app.models import (
+    AdminAiWorkflow,
     Book,
     BookPage,
     PageRevision,
@@ -79,7 +85,100 @@ def _private_page_has_incomplete_multipage_batch():
     )
 
 
-# Kiểm trang đã hoàn tất quy trình riêng để phần xem trước và đọc sách dùng cùng điều kiện.
+def unsafe_image_flag(revision_id, image_sha256):
+    """A human hold applies to the revision and every copy of the same image.
+
+    Use a separate alias so matching an approved workflow in the outer query
+    cannot hide alerts recorded in another workflow. Legacy flags may lack a
+    digest and therefore still apply to their own revision only.
+    """
+    # Fresh scans have no revision, so only a complete server-side digest
+    # identifies the material. Never interpret missing input as "no hold".
+    if revision_id is None and (
+        image_sha256 is None
+        or (isinstance(image_sha256, str) and not re.fullmatch(r"[0-9a-f]{64}", image_sha256))
+    ):
+        return true()
+    flagged = aliased(AdminAiWorkflow)
+    matches = [] if revision_id is None else [flagged.PageRevisionId == revision_id]
+    if image_sha256 is not None:
+        matches.extend((
+            flagged.SourceImageSha256 == image_sha256,
+            flagged.ImageSafetyImageSha256 == image_sha256,
+        ))
+    return exists(
+        select(flagged.Id).where(
+            # Keep this fixed status visible to the partial index even when
+            # PostgreSQL chooses a generic plan for a prepared query.
+            flagged.ImageSafetyStatus == literal("ADMIN_FLAGGED_UNSAFE", literal_execute=True),
+            or_(*matches),
+        ).correlate_except(flagged)
+    )
+
+
+def has_current_page_review():
+    """Positive child-read gate, shared by catalog and private books.
+
+    Revision markers alone cannot authorize reading. Bind the decision to the
+    current raster, text and book metadata even when older rows say VERIFIED.
+    """
+    review = PageRevision.ProcessingMeta["page_review"]
+    sha = PageRevision.ProcessingMeta["source_image_sha256"].as_string()
+    checked_book = aliased(Book)
+    context = func.concat_ws(
+        "\n", func.nullif(func.btrim(checked_book.Title), ""),
+        func.nullif(func.btrim(checked_book.Author), ""),
+    )
+
+    def digest(value):
+        return func.encode(func.sha256(func.convert_to(value, "UTF8")), "hex")
+
+    return and_(
+        PageRevision.VerifiedText.is_not(None),
+        func.length(func.btrim(PageRevision.VerifiedText)) > 0,
+        PageRevision.ProcessingMeta["source_image_path"].as_string() == BookPage.ImagePath,
+        sha.regexp_match("^[0-9a-f]{64}$"),
+        ~unsafe_image_flag(PageRevision.Id, sha),
+        func.jsonb_contains(review, func.jsonb_build_object(
+            "status", "APPROVED", "image_safety", "SAFE", "spelling", "CORRECT",
+            "text_safety", "SUITABLE", "matrix_check", MATRIX_CHECK,
+        )),
+        review["image_sha256"].as_string() == sha,
+        review["text_sha256"].as_string() == digest(PageRevision.VerifiedText),
+        func.jsonb_typeof(review["views"]) == "number",
+        func.jsonb_typeof(review["text_chunks"]) == "number",
+        func.jsonb_typeof(review["vision_model"]) == "string",
+        review["views"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
+        review["text_chunks"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
+        func.length(func.btrim(review["vision_model"].as_string())) > 0,
+        exists(
+            select(checked_book.Id).where(
+                checked_book.Id == BookPage.BookId,
+                review["context_sha256"].as_string() == digest(context),
+                or_(
+                    func.jsonb_contains(review, func.jsonb_build_object(
+                        "policy", POLICY, "transcription_matches", True, "print_reader", PRINT_READER,
+                    )),
+                    and_(
+                        checked_book.VisibilityScope == VISIBILITY_PARENT_PRIVATE,
+                        review["story_sha256"].as_string().regexp_match("^[0-9a-f]{64}$"),
+                        func.jsonb_contains(review, func.jsonb_build_object(
+                            "policy", ILLUSTRATED_POLICY, "illustration_text", "NONE",
+                            "artwork_print_reader", ARTWORK_READER,
+                            "complete_story_checked", True,
+                        )),
+                        or_(*(and_(
+                            review["source"].as_string() == source,
+                            func.jsonb_contains(BookPage.ProcessingMeta, func.jsonb_build_object(source, True)),
+                            func.jsonb_contains(PageRevision.ProcessingMeta, func.jsonb_build_object(source, True)),
+                        ) for source in STORY_SOURCES)),
+                    ),
+                ),
+            ).correlate(BookPage, PageRevision)
+        ),
+    )
+
+
 def is_private_page_readable():
     """Committed ACTIVE+VERIFIED page of a private book not blocked by an incomplete multi-page batch."""
     return and_(
@@ -87,6 +186,7 @@ def is_private_page_readable():
         PageRevision.Id == BookPage.CurrentVerifiedRevisionId,
         PageRevision.PageId == BookPage.Id,
         PageRevision.VerificationStatus == "VERIFIED",
+        has_current_page_review(),
         not_(_private_page_has_incomplete_multipage_batch()),
     )
 
@@ -115,12 +215,24 @@ def is_private_book_readable_by(actor_id: UUID | None, *, require_active: bool =
         )
         .correlate(Book)
     )
+    # A private multi-page upload must not reveal a partial book, even if
+    # older rows were marked VERIFIED before image review was introduced.
+    unreviewed_page = exists(
+        select(BookPage.Id)
+        .where(
+            BookPage.BookId == Book.Id,
+            BookPage.LifecycleStatus.in_(("ACTIVE", "PROCESSING")),
+            not_(exists(select(PageRevision.Id).where(is_private_page_readable()).correlate(BookPage))),
+        ).correlate(Book)
+    )
     criteria = [
         Book.VisibilityScope == VISIBILITY_PARENT_PRIVATE,
         Book.OwnerParentId == actor_id,
         Book.ModerationStatus == MODERATION_ACTIVE,
+        Book.IsDeleted.is_(False),
         owner_is_active_parent,
         has_ready_page,
+        not_(unreviewed_page),
     ]
     if require_active:
         criteria.append(Book.LifecycleStatus == "ACTIVE")
@@ -139,6 +251,16 @@ def public_api_base_url(request_base_url: str | None = None) -> str:
     if request_base_url:
         return request_base_url.rstrip("/")
     return "http://127.0.0.1:8000"
+
+
+def reviewed_page_image_url(
+    book_id: UUID, page_id: UUID, revision_id: UUID, *, base_url: str | None = None,
+) -> str:
+    """An address only. Loading it requires fresh authorization and the exact reviewed bytes."""
+    return (
+        f"{public_api_base_url(base_url)}/books/catalog/{book_id}/pages/{page_id}/image"
+        f"?revision_id={revision_id}"
+    )
 
 
 def is_private_storage_path_owned_by(
@@ -318,13 +440,7 @@ def private_page_image_url(
     storage_path: str | None = None,
     owner_id: UUID | None = None,
 ) -> str:
-    signed_url = _try_proxyless_private_signed_url(
-        storage_path,
-        owner_id=owner_id,
-        book_id=book_id,
-    )
-    if signed_url:
-        return signed_url
+    # Only the authenticated endpoint can recheck the current committed page.
     root = public_api_base_url(base_url)
     suffix = f"?revision_id={revision_id}" if revision_id is not None else ""
     return f"{root}/books/my-books/{book_id}/pages/{page_id}/image{suffix}"
@@ -338,22 +454,11 @@ async def private_page_image_urls_async(
     owner_id: UUID | None = None,
     ttl_seconds: int = PRIVATE_SIGNED_URL_TTL_SECONDS,
 ) -> list[str]:
-    """Batch-resolve private page image URLs using cached async signing or authenticated proxy URLs."""
-    if not items:
-        return []
-    signed_urls = await _try_proxyless_private_signed_urls_async(
-        [(storage_path, owner_id, book_id) for _, _, storage_path in items],
-        ttl_seconds=ttl_seconds,
-    )
-    root = public_api_base_url(base_url)
-    output: list[str] = []
-    for (page_id, revision_id, _storage_path), signed_url in zip(items, signed_urls):
-        if signed_url:
-            output.append(signed_url)
-        else:
-            suffix = f"?revision_id={revision_id}" if revision_id is not None else ""
-            output.append(f"{root}/books/my-books/{book_id}/pages/{page_id}/image{suffix}")
-    return output
+    """Never mint a bearer link for a committed original, even for the owner."""
+    return [
+        private_page_image_url(book_id, page_id, revision_id=revision_id, base_url=base_url)
+        for page_id, revision_id, _ in items
+    ]
 
 
 def private_submission_image_url(

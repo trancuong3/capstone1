@@ -1,3 +1,5 @@
+import { subscribeToEditionChanges } from "@/lib/offline/reviewed-edition";
+
 const DEFAULT_READ_CACHE_TTL_MS = 15_000;
 const MAX_READ_CACHE_ENTRIES = 80;
 
@@ -32,7 +34,17 @@ export function getApiActorGeneration() {
   return actorGeneration;
 }
 
+const REVIEWED_READ_PATHS = [
+  // A parent, administrator or reviewer can withdraw an edition in another
+  // session. Coalesce simultaneous requests, never replay the last grant.
+  /^\/books\/catalog(?:\/|\?|$)/,
+  /^\/reading\/sessions\/[^/?]+(?:\/(?:page|progress|practice-state|completion-summary))?(?:\?|$)/,
+  /^\/reading\/books\/[^/?]+\/offline-pack(?:\?|$)/,
+  /^\/offline\/children\/[^/?]+\/books(?:\/|\?|$)/,
+];
+
 const NON_CACHEABLE_PATH_PATTERNS = [
+  ...REVIEWED_READ_PATHS,
   // Draft revisions and signed playback can change externally.
   /^\/karaoke(?:\/|\?|$)/,
   /\/health(?:\?|$)/,
@@ -327,6 +339,14 @@ export async function runCoalescedApiGet<T>(
       waiters: 0,
       invalidated: false,
     };
+    // An open reader observes its own book. A new reader must never join
+    // an older permission check after another tab has retired an edition.
+    const detach = REVIEWED_READ_PATHS.some((pattern) => pattern.test(path))
+      ? subscribeToEditionChanges(() => {
+          if (inflightReads.get(key) === inflightEntry)
+            inflightReads.delete(key);
+        })
+      : undefined;
     const promise = loader(controller.signal)
       .then((result) => {
         if (
@@ -347,6 +367,7 @@ export async function runCoalescedApiGet<T>(
         return result;
       })
       .finally(() => {
+        detach?.();
         if (inflightReads.get(key) === inflightEntry) {
           inflightReads.delete(key);
         }

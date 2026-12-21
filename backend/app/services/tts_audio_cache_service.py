@@ -37,9 +37,6 @@ from app.services.storage_service import (
 logger = logging.getLogger(__name__)
 
 _ORIGINAL_DOWNLOAD_OBJECT = download_object
-_SCOPE_CACHE_CATALOG_TTL_SECONDS = 60.0
-_SCOPE_CACHE_PRIVATE_TTL_SECONDS = 15.0
-_SCOPE_CACHE_MAX_ENTRIES = 1024
 _DAILY_USAGE_CACHE_TTL_SECONDS = 15.0
 _SUMMARY_CACHE_TTL_SECONDS = 15.0
 _MISS_LOOKUP_CACHE_TTL_SECONDS = 15.0
@@ -52,7 +49,6 @@ _CONSTRAINED_AUDIO_RAM_LRU_MAX_BYTES = 16 * 1024 * 1024  # 16 MiB on 512 MiB Ren
 _CONSTRAINED_AUDIO_RAM_LRU_MAX_ITEM_BYTES = 2 * 1024 * 1024  # 2 MiB max single clip
 
 _CACHE_STATE_LOCK = threading.Lock()
-_SCOPE_TARGET_CACHE: "OrderedDict[tuple[Any, ...], tuple[float, Any]]" = OrderedDict()
 _DAILY_USAGE_CACHE: dict[tuple[int, date], tuple[float, dict[str, int]]] = {}
 _SUMMARY_CACHE: dict[tuple[int, int, int, date], tuple[float, dict[str, Any]]] = {}
 _MISS_LOOKUP_CACHE: "OrderedDict[tuple[Any, ...], float]" = OrderedDict()
@@ -248,7 +244,6 @@ def clear_tts_cache_runtime_metrics() -> None:
         _RUNTIME_METRICS["bytes_served"] = 0
         _RUNTIME_METRICS["quota_exhausted"] = False
     with _CACHE_STATE_LOCK:
-        _SCOPE_TARGET_CACHE.clear()
         _DAILY_USAGE_CACHE.clear()
         _SUMMARY_CACHE.clear()
         _MISS_LOOKUP_CACHE.clear()
@@ -308,15 +303,6 @@ def _scope_cache_invalidate(
         return
     with _CACHE_STATE_LOCK:
         _HIT_LOOKUP_CACHE.clear()
-        to_remove = [
-            key
-            for key, (_, target) in _SCOPE_TARGET_CACHE.items()
-            if (book_id is not None and target.book_id == book_id)
-            or (page_id is not None and target.page_id == page_id)
-            or (page_revision_id is not None and target.page_revision_id == page_revision_id)
-        ]
-        for key in to_remove:
-            _SCOPE_TARGET_CACHE.pop(key, None)
 
 
 def _db_bind_cache_key(db: AsyncSession | None) -> int:
@@ -1010,6 +996,25 @@ class ResolvedCacheTarget:
     defer_allowlist_check: bool = False
 
 
+def matches_reviewed_page_audio(
+    entry: Any, target: ResolvedCacheTarget, normalized_text: str,
+) -> bool:
+    """A recording saved with a reviewed page cannot come from a looser cache hit."""
+    return bool(
+        normalized_text
+        and target.book_id and target.page_id and target.page_revision_id
+        and target.scope in ("CATALOG", "PRIVATE")
+        and (target.scope == "PRIVATE") == (target.owner_parent_id is not None)
+        and getattr(entry, "Scope", None) == target.scope
+        and getattr(entry, "OwnerParentId", None) == target.owner_parent_id
+        and getattr(entry, "BookId", None) == target.book_id
+        and getattr(entry, "PageId", None) == target.page_id
+        and getattr(entry, "PageRevisionId", None) == target.page_revision_id
+        and getattr(entry, "NormalizedText", None) == normalized_text
+        and getattr(entry, "ContentSha256", None) == canonical_tts_sha256(normalized_text)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class CachedTtsHit:
     content: bytes
@@ -1107,7 +1112,7 @@ class TtsAudioCacheService:
 
         punct = _FOLD_PUNCT_CHARS
         allowed: set[str] = set()
-        for verified_text, word_pairs in rows:
+        for verified_text, _word_pairs in rows:
             if verified_text:
                 norm_page = canonical_tts_text(verified_text)
                 if norm_page:
@@ -1118,25 +1123,20 @@ class TtsAudioCacheService:
                         )
                         if norm_sentence:
                             allowed.add(norm_sentence)
+                    spoken_words = []
                     for piece in norm_page.split():
                         allowed.add(piece)
                         stripped = piece.strip(punct)
                         if stripped:
                             allowed.add(stripped)
                             allowed.add(stripped.lower())
-            tokens: list[str] = []
-            for norm_word, raw_word in word_pairs:
-                token = canonical_tts_text(str(norm_word or raw_word or ""))
-                if not token:
-                    continue
-                tokens.append(token)
-                allowed.add(token)
-                stripped_tok = token.strip(punct)
-                if stripped_tok:
-                    allowed.add(stripped_tok)
-                    allowed.add(stripped_tok.lower())
-            if tokens:
-                allowed.add(canonical_tts_text(" ".join(tokens)))
+                            spoken_words.append(stripped)
+                    # Derive the normalized sequence from the reviewed transcript.
+                    # Neither Text nor NormalizedText in a stale word row may add
+                    # vocabulary to the public audio cache.
+                    if spoken_words:
+                        spoken = " ".join(spoken_words)
+                        allowed.update((spoken, spoken.lower()))
         if candidate in allowed:
             return True
         if candidate.startswith("phonics:"):
@@ -1167,47 +1167,13 @@ class TtsAudioCacheService:
         if self.repo is not None and (
             page_revision_id is not None or page_id is not None or book_id is not None
         ):
-            use_scope_cache = isinstance(self.repo, TtsAudioCacheRepository) and (
-                defer_allowlist_check or allow_cache_write
-            )
-            scope_cache_key: tuple[Any, ...] | None = None
-            if use_scope_cache:
-                scope_cache_key = (
-                    _db_bind_cache_key(self.db),
-                    str(actor_id or "-"),
-                    str(book_id or "-"),
-                    str(page_id or "-"),
-                    str(page_revision_id or "-"),
-                    bool(allow_cache_write),
-                    bool(defer_allowlist_check),
-                )
-                now_mono = time.monotonic()
-                with _CACHE_STATE_LOCK:
-                    cached_scope = _SCOPE_TARGET_CACHE.get(scope_cache_key)
-                    if cached_scope is not None:
-                        if cached_scope[0] > now_mono:
-                            _SCOPE_TARGET_CACHE.move_to_end(scope_cache_key)
-                            return cached_scope[1]
-                        _SCOPE_TARGET_CACHE.pop(scope_cache_key, None)
-
-            def _cache_resolved_target(resolved: ResolvedCacheTarget) -> ResolvedCacheTarget:
-                if scope_cache_key is not None:
-                    ttl = (
-                        _SCOPE_CACHE_PRIVATE_TTL_SECONDS
-                        if resolved.scope == "PRIVATE"
-                        else _SCOPE_CACHE_CATALOG_TTL_SECONDS
-                    )
-                    with _CACHE_STATE_LOCK:
-                        _SCOPE_TARGET_CACHE[scope_cache_key] = (time.monotonic() + ttl, resolved)
-                        _SCOPE_TARGET_CACHE.move_to_end(scope_cache_key)
-                        while len(_SCOPE_TARGET_CACHE) > _SCOPE_CACHE_MAX_ENTRIES:
-                            _SCOPE_TARGET_CACHE.popitem(last=False)
-                return resolved
-
+            # Cache audio bytes, never a grant to read a book. A page may be
+            # withdrawn, edited or reassigned while a clip is still in memory.
             # Nếu yêu cầu gắn bản trang, tra lại sách và trang của chính bản đó để xác định phạm
             # vi lưu âm thanh.
             if page_revision_id is not None:
                 info = await self.repo.get_page_revision_scope_info(
+                    actor_id=actor_id,
                     page_revision_id=page_revision_id,
                     page_id=page_id,
                     book_id=book_id,
@@ -1223,7 +1189,7 @@ class TtsAudioCacheService:
                 resolved_book_id = info["book_id"]
                 resolved_page_id = info["page_id"]
             elif page_id is not None:
-                info = await self.repo.get_page_book_scope_info(page_id)
+                info = await self.repo.get_page_book_scope_info(page_id, actor_id=actor_id)
                 if (
                     info is None
                     or info["is_deleted"]
@@ -1237,9 +1203,12 @@ class TtsAudioCacheService:
                     raise HTTPException(status_code=404, detail="Resource not found")
                 resolved_book_id = info["book_id"]
                 resolved_page_id = page_id
+                # Pin legacy clients that only send a page to the revision
+                # checked by the same eligibility query.
+                page_revision_id = info.get("revision_id")
             else:
                 assert book_id is not None
-                info = await self.repo.get_book_scope_info(book_id)
+                info = await self.repo.get_book_scope_info(book_id, actor_id=actor_id)
                 if info is None or info["is_deleted"] or info["lifecycle_status"] == "RETIRED":
                     await self._end_read_tx()
                     raise HTTPException(status_code=404, detail="Resource not found")
@@ -1257,29 +1226,25 @@ class TtsAudioCacheService:
                     await self._end_read_tx()
                     raise HTTPException(status_code=404, detail="Resource not found")
                 await self._end_read_tx()
-                return _cache_resolved_target(
-                    ResolvedCacheTarget(
-                        scope="PRIVATE",
-                        owner_parent_id=actor_id,
-                        book_id=resolved_book_id,
-                        page_id=resolved_page_id,
-                        page_revision_id=page_revision_id,
-                        can_store_on_miss=True,
-                    )
+                return ResolvedCacheTarget(
+                    scope="PRIVATE",
+                    owner_parent_id=actor_id,
+                    book_id=resolved_book_id,
+                    page_id=resolved_page_id,
+                    page_revision_id=page_revision_id,
+                    can_store_on_miss=True,
                 )
 
             if defer_allowlist_check and not allow_cache_write:
                 await self._end_read_tx()
-                return _cache_resolved_target(
-                    ResolvedCacheTarget(
-                        scope="CATALOG",
-                        owner_parent_id=None,
-                        book_id=resolved_book_id,
-                        page_id=resolved_page_id,
-                        page_revision_id=page_revision_id,
-                        can_store_on_miss=True,
-                        defer_allowlist_check=True,
-                    )
+                return ResolvedCacheTarget(
+                    scope="CATALOG",
+                    owner_parent_id=None,
+                    book_id=resolved_book_id,
+                    page_id=resolved_page_id,
+                    page_revision_id=page_revision_id,
+                    can_store_on_miss=True,
+                    defer_allowlist_check=True,
                 )
 
             # Với danh mục, kiểm tra phần chữ có được phép
@@ -1295,15 +1260,13 @@ class TtsAudioCacheService:
                 )
             )
             await self._end_read_tx()
-            return _cache_resolved_target(
-                ResolvedCacheTarget(
-                    scope="CATALOG",
-                    owner_parent_id=None,
-                    book_id=resolved_book_id,
-                    page_id=resolved_page_id,
-                    page_revision_id=page_revision_id,
-                    can_store_on_miss=can_store_catalog,
-                )
+            return ResolvedCacheTarget(
+                scope="CATALOG",
+                owner_parent_id=None,
+                book_id=resolved_book_id,
+                page_id=resolved_page_id,
+                page_revision_id=page_revision_id,
+                can_store_on_miss=can_store_catalog,
             )
 
         norm_scope = (cache_scope or "").strip().upper() or None
@@ -1394,10 +1357,13 @@ class TtsAudioCacheService:
         audio_format: str | None = None,
         allow_speed_fallback: bool = True,
         require_word_timings: bool = False,
+        exact_page: bool = False,
         background_tasks: Any = None,
     ) -> CachedTtsHit | None:
         if not is_tts_cache_enabled() or self.repo is None or self.db is None:
             return None
+        if target.page_revision_id is not None and not normalized_text.startswith("phonics:"):
+            exact_page = True
         content_sha256 = canonical_tts_sha256(normalized_text)
         formats = preferred_cache_formats(accept=accept, audio_format=audio_format)
         is_real_repo = isinstance(self.repo, TtsAudioCacheRepository)
@@ -1407,7 +1373,8 @@ class TtsAudioCacheService:
         usage_cache_key = (bind_key, today)
         miss_cache_key: tuple[Any, ...] | None = None
         hit_cache_key: tuple[Any, ...] | None = None
-        if is_real_repo and bind_key and use_bg_writes:
+        # The shared lookup keys have no revision id. Never reuse them for a pack.
+        if is_real_repo and bind_key and use_bg_writes and not exact_page:
             miss_cache_key = (
                 bind_key,
                 target.scope,
@@ -1561,7 +1528,7 @@ class TtsAudioCacheService:
             folded_sha256: str | None = None
             if is_real_repo:
                 is_phonics = normalized_text.startswith("phonics:")
-                if target.scope == "CATALOG" and not is_phonics:
+                if not exact_page and target.scope == "CATALOG" and not is_phonics:
                     folded = folded_catalog_tts_text(normalized_text)
                     if folded and folded != canonical_tts_text(normalized_text):
                         folded_sha256 = canonical_tts_sha256(folded)
@@ -1587,10 +1554,12 @@ class TtsAudioCacheService:
                     allow_speed_fallback=allow_speed_fallback,
                     require_word_timings=require_word_timings,
                     include_coaching_fallback=(
-                        target.scope in ("CATALOG", "PRIVATE") and is_phonics
+                        not exact_page and target.scope in ("CATALOG", "PRIVATE") and is_phonics
                     ),
                 )
                 for candidate in candidates:
+                    if exact_page and not matches_reviewed_page_audio(candidate, target, normalized_text):
+                        continue
                     cand_sha = getattr(candidate, "ContentSha256", None)
                     if cand_sha == content_sha256 or (
                         folded_sha256 is not None and cand_sha == folded_sha256
@@ -1622,6 +1591,7 @@ class TtsAudioCacheService:
                 page_fallback_entry = None
                 if (
                     entry is None
+                    and not exact_page
                     and target.scope == "CATALOG"
                     and not normalized_text.startswith("phonics:")
                 ):
@@ -1688,6 +1658,7 @@ class TtsAudioCacheService:
                         entry = page_fallback_entry
                 if (
                     entry is None
+                    and not exact_page
                     and target.scope == "CATALOG"
                     and normalized_text.startswith("phonics:")
                 ):
@@ -1705,6 +1676,8 @@ class TtsAudioCacheService:
                         if callable(nearest_fn):
                             entry = await nearest_fn(**coaching_phonics_kwargs)
 
+            if exact_page and entry is not None and not matches_reviewed_page_audio(entry, target, normalized_text):
+                entry = None
             if entry is not None and not _entry_matches_requested_voice(entry, voice_id):
                 log_diagnostic(
                     logger,

@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.models import AuditLog, Book
 from app.services.parent_private_book_pipeline import PipelineHooks, process_submission_stages
+from tests.page_review_fixtures import FixtureVision, checked_chunk, text_report
 from parent_private_book_pg_fixture import (
     CHILD_A,
     DisposablePrivateBookDatabase,
@@ -57,18 +58,15 @@ def _safety_stub(*, suitability: str, severity: str | None = None, delay_event: 
                     "recommendation": "Admin xem xét hoặc yêu cầu chỉnh sửa.",
                 })
             return {
+                **text_report(text_value),
                 "target": "GRADE_1_TO_5",
                 "status": "PROVISIONAL",
                 "suitability": suitability,
                 "findings": findings,
                 "provider_events": [
                     {
-                        "provider": "ollama_local",
+                        **checked_chunk(provider="ollama_local"),
                         "model": "qwen3-vl:4b-instruct-q4_K_M",
-                        "stage": "CHILD_SAFETY_SCANNING",
-                        "chunk_id": 0,
-                        "availability": True,
-                        "error_code": None,
                         "duration_ms": 30,
                     }
                 ],
@@ -111,6 +109,7 @@ class ParentBookModerationTests(unittest.IsolatedAsyncioTestCase):
             ocr_fn=_ocr_with_text(text_value),
             proofread_orchestrator_factory=lambda: type("P", (), {"correct": staticmethod(_identity_correct)})(),
             safety_orchestrator_factory=_safety_stub(suitability=suitability, severity=severity),
+            vision=FixtureVision(text_value),
         )
         async with self.fixture.sessions() as db:
             processed = await process_submission_stages(db, UUID(sub_id), hooks=hooks)
@@ -251,7 +250,7 @@ class ParentBookModerationTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("0901111111", queue["items"][0]["owner_label"])  # Minimal owner info!
 
             det = (await admin1.get(f"/books/admin/quality/user-books/submissions/{sub_id}")).json()
-            self.assertTrue(det["can_approve"])
+            self.assertFalse(det["can_approve"])
             # Admin can fetch image via authenticated admin proxy
             img_res = await admin1.get(f"/books/admin/quality/user-books/submissions/{sub_id}/image")
             self.assertEqual(img_res.status_code, 200)
@@ -314,7 +313,7 @@ class ParentBookModerationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(req_v2.status_code, 200)
 
-        # 4. Concurrent Admin 1 & Admin 2 approve same revision -> ONLY ONE succeeds, second gets 409!
+        # Two administrators cannot override an unresolved AI finding.
         async with self.fixture.client(self.app, "token-admin-1") as admin1, self.fixture.client(self.app, "token-admin-2") as admin2:
             det_v2 = (await admin1.get(f"/books/admin/quality/user-books/submissions/{sub_id}")).json()
             decision_body = {
@@ -329,9 +328,15 @@ class ParentBookModerationTests(unittest.IsolatedAsyncioTestCase):
                 admin2.post(f"/books/admin/quality/user-books/submissions/{sub_id}/decision", json=decision_body),
             )
             statuses = sorted([r1.status_code, r2.status_code])
-            self.assertEqual(statuses, [200, 409], f"Expected [200, 409] on concurrent admin review, got {statuses}")
+            self.assertEqual(statuses, [409, 409])
+            decision_body["decision"] = "REQUEST_CHANGES"
+            r1, r2 = await asyncio.gather(
+                admin1.post(f"/books/admin/quality/user-books/submissions/{sub_id}/decision", json=decision_body),
+                admin2.post(f"/books/admin/quality/user-books/submissions/{sub_id}/decision", json=decision_body),
+            )
+            self.assertEqual(sorted([r1.status_code, r2.status_code]), [200, 409])
 
-        # 5. Parent A cannot add with wrong hash, CAN add exact approved v2 -> book stays PARENT_PRIVATE!
+        # Neither a guessed hash nor the exact hash grants access to a held page.
         async with self.fixture.client(self.app, "token-parent-a") as client_a:
             wrong_hash = await client_a.post(
                 f"/books/my-books/{book_id}/submissions/{sub_id}/add-page",
@@ -343,8 +348,19 @@ class ParentBookModerationTests(unittest.IsolatedAsyncioTestCase):
                 f"/books/my-books/{book_id}/submissions/{sub_id}/add-page",
                 json={"expected_submission_version": 2, "expected_candidate_hash": sub_v2["candidate_hash"]},
             )
-            self.assertEqual(add_ok.status_code, 201, add_ok.text)
-            page_id = add_ok.json()["page_id"]
+            self.assertEqual(add_ok.status_code, 409, add_ok.text)
+
+        clean = await self._submit_and_process(
+            book_id, text_value="Bé Na ngồi đọc sách.", suitability="SUITABLE", severity=None,
+        )
+        self.assertTrue(clean["can_add_to_book"])
+        async with self.fixture.client(self.app, "token-parent-a") as client_a:
+            add_clean = await client_a.post(
+                f"/books/my-books/{book_id}/submissions/{clean['id']}/add-page",
+                json={"expected_submission_version": clean["submission_version"],
+                      "expected_candidate_hash": clean["candidate_hash"]},
+            )
+            self.assertEqual(add_clean.status_code, 201, add_clean.text)
 
             # Book MUST remain PARENT_PRIVATE (never promoted to public catalog!)
             self.assertNotIn(book_id, [b["id"] for b in (await client_a.get("/books/catalog")).json()])
@@ -369,8 +385,11 @@ class ParentBookModerationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client_a.post("/reading/sessions", json={"ChildId": str(CHILD_A), "BookId": book_id})).status_code, 409)
             # Even ALREADY-STARTED session is immediately blocked!
             self.assertEqual((await client_a.get(f"/reading/sessions/{session_id}/page")).status_code, 404)
-            # Committed private image proxy immediately returns 403!
-            self.assertEqual((await client_a.get(page_img_url.replace("http://testserver", ""))).status_code, 403)
+            # Catalog reads hide the existence of withdrawn and foreign originals alike.
+            denied_image = await client_a.get(page_img_url.replace("http://testserver", ""))
+            self.assertEqual(denied_image.status_code, 404)
+            self.assertNotIn("x-viread-image-sha256", denied_image.headers)
+            self.assertNotIn("image/", denied_image.headers["content-type"])
 
         # Verify audit logs recorded view, decision, and suspension without raw full text
         async with self.fixture.sessions() as db:
@@ -381,7 +400,8 @@ class ParentBookModerationTests(unittest.IsolatedAsyncioTestCase):
             logs = list((await db.execute(select(AuditLog))).scalars().all())
             actions = {log.Action for log in logs}
             self.assertIn("parent_private_book.submission.viewed", actions)
-            self.assertIn("parent_private_book.moderation.approve", actions)
+            self.assertNotIn("parent_private_book.moderation.approve", actions)
+            self.assertIn("parent_private_book.moderation.request_changes", actions)
             self.assertIn("parent_private_book.suspended", actions)
 
     async def test_late_stale_worker_response_discarded_after_parent_replaces_file(self) -> None:

@@ -60,3 +60,7 @@ export class ServiceError extends Error {
 export function isServiceError(error: unknown): error is ServiceError {
   return error instanceof ServiceError;
 }
+
+// The browser can lose its session lookup during a network interruption or
+// an account switch. No book endpoint has refused the original account here.
+export class LocalSessionError extends ServiceError {}

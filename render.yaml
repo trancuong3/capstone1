@@ -1,7 +1,7 @@
 # Render Infrastructure-as-Code Blueprint for ViRead Lightweight Web API
 #
 # Deployment Notes:
-# - Uses `backend/requirements-web.txt` (excludes Torch/Paddle/VietOCR/Tesseract)
+# - Uses `backend/requirements-web.txt` (excludes Torch/Paddle/VietOCR)
 #   to fit safely inside Render Free 512 MiB RAM.
 # - Region `singapore` is strongly recommended to co-locate with Vercel (`sin1`)
 #   and APAC Supabase, avoiding ~2.5s+ cross-ocean RTT observed from `oregon`
@@ -20,7 +20,7 @@ services:
     region: singapore
     autoDeploy: true
     branch: main
-    buildCommand: pip install --no-cache-dir -r backend/requirements-web.txt
+    buildCommand: pip install --no-cache-dir -r backend/requirements-web.txt && python backend/scripts/prepare_review_ocr.py
     startCommand: cd backend && uvicorn app.sever:app --host 0.0.0.0 --port "$PORT" --workers 1
     healthCheckPath: /health
     envVars:

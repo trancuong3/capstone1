@@ -1,0 +1,697 @@
+{
+  "source": "https://huggingface.co/datasets/Delores-Lin/MDPBench",
+  "resolution": [
+    {
+      "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+      "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+      "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+      "browser": "153.0.8010.12",
+      "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+      "mode": "fallback",
+      "edge": 1280,
+      "split": "odd",
+      "pages": 9,
+      "photos": {
+        "views": 27,
+        "emitted": 5154,
+        "input_bytes": 166832198,
+        "marked": 2310,
+        "matched": 793,
+        "matched_marked": 792,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1296.43,
+          "p95": 2300.35
+        },
+        "oriented": 12,
+        "output_bytes": 4631517,
+        "preparation_ms": {
+          "p50": 229.5,
+          "p95": 258.4
+        },
+        "total": 2316,
+        "coverage_pct": 34.24,
+        "coverage_marked_pct": 34.29,
+        "unscored_views": 3
+      },
+      "digital": {
+        "views": 9,
+        "emitted": 1866,
+        "input_bytes": 4642426,
+        "marked": 770,
+        "matched": 671,
+        "matched_marked": 669,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1259.66,
+          "p95": 1634.42
+        },
+        "oriented": 0,
+        "output_bytes": 1221096,
+        "preparation_ms": {
+          "p50": 219.5,
+          "p95": 234.1
+        },
+        "total": 772,
+        "coverage_pct": 86.92,
+        "coverage_marked_pct": 86.88,
+        "unscored_views": 1
+      }
+    },
+    {
+      "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+      "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+      "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+      "browser": "153.0.8010.12",
+      "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+      "mode": "fallback",
+      "edge": 1600,
+      "split": "even",
+      "pages": 6,
+      "photos": {
+        "views": 18,
+        "emitted": 4288,
+        "input_bytes": 110339511,
+        "marked": 3060,
+        "matched": 482,
+        "matched_marked": 478,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1699.71,
+          "p95": 2895.85
+        },
+        "oriented": 9,
+        "output_bytes": 5067192,
+        "preparation_ms": {
+          "p50": 253.4,
+          "p95": 420.2
+        },
+        "total": 3090,
+        "coverage_pct": 15.6,
+        "coverage_marked_pct": 15.62,
+        "unscored_views": 3
+      },
+      "digital": {
+        "views": 6,
+        "emitted": 1697,
+        "input_bytes": 3453333,
+        "marked": 1020,
+        "matched": 579,
+        "matched_marked": 573,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1902.54,
+          "p95": 2181.83
+        },
+        "oriented": 0,
+        "output_bytes": 1175608,
+        "preparation_ms": {
+          "p50": 244.9,
+          "p95": 266.3
+        },
+        "total": 1030,
+        "coverage_pct": 56.21,
+        "coverage_marked_pct": 56.18,
+        "unscored_views": 1
+      }
+    },
+    {
+      "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+      "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+      "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+      "browser": "153.0.8010.12",
+      "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+      "mode": "fallback",
+      "edge": 1600,
+      "split": "odd",
+      "pages": 9,
+      "photos": {
+        "views": 27,
+        "emitted": 5688,
+        "input_bytes": 166832198,
+        "marked": 2310,
+        "matched": 884,
+        "matched_marked": 882,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1245.21,
+          "p95": 2110.84
+        },
+        "oriented": 12,
+        "output_bytes": 6891445,
+        "preparation_ms": {
+          "p50": 294.9,
+          "p95": 417.5
+        },
+        "total": 2316,
+        "coverage_pct": 38.17,
+        "coverage_marked_pct": 38.18,
+        "unscored_views": 3
+      },
+      "digital": {
+        "views": 9,
+        "emitted": 1873,
+        "input_bytes": 4642426,
+        "marked": 770,
+        "matched": 704,
+        "matched_marked": 702,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1038.63,
+          "p95": 1743.58
+        },
+        "oriented": 0,
+        "output_bytes": 1672725,
+        "preparation_ms": {
+          "p50": 236.7,
+          "p95": 268.6
+        },
+        "total": 772,
+        "coverage_pct": 91.19,
+        "coverage_marked_pct": 91.17,
+        "unscored_views": 1
+      }
+    },
+    {
+      "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+      "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+      "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+      "browser": "153.0.8010.12",
+      "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+      "mode": "fallback",
+      "edge": 2048,
+      "split": "even",
+      "pages": 6,
+      "photos": {
+        "views": 18,
+        "emitted": 4565,
+        "input_bytes": 110339511,
+        "marked": 3060,
+        "matched": 650,
+        "matched_marked": 645,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1643.42,
+          "p95": 3387.06
+        },
+        "oriented": 9,
+        "output_bytes": 8502499,
+        "preparation_ms": {
+          "p50": 384.9,
+          "p95": 614.8
+        },
+        "total": 3090,
+        "coverage_pct": 21.04,
+        "coverage_marked_pct": 21.08,
+        "unscored_views": 3
+      },
+      "digital": {
+        "views": 6,
+        "emitted": 1703,
+        "input_bytes": 3453333,
+        "marked": 1020,
+        "matched": 683,
+        "matched_marked": 677,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1500.97,
+          "p95": 2369.15
+        },
+        "oriented": 0,
+        "output_bytes": 1709064,
+        "preparation_ms": {
+          "p50": 299.45,
+          "p95": 309.4
+        },
+        "total": 1030,
+        "coverage_pct": 66.31,
+        "coverage_marked_pct": 66.37,
+        "unscored_views": 1
+      }
+    },
+    {
+      "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+      "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+      "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+      "browser": "153.0.8010.12",
+      "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+      "mode": "fallback",
+      "edge": 2048,
+      "split": "odd",
+      "pages": 9,
+      "photos": {
+        "views": 27,
+        "emitted": 5680,
+        "input_bytes": 166832198,
+        "marked": 2310,
+        "matched": 893,
+        "matched_marked": 892,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1207.85,
+          "p95": 1937.69
+        },
+        "oriented": 12,
+        "output_bytes": 11452026,
+        "preparation_ms": {
+          "p50": 359.8,
+          "p95": 556.6
+        },
+        "total": 2316,
+        "coverage_pct": 38.56,
+        "coverage_marked_pct": 38.61,
+        "unscored_views": 3
+      },
+      "digital": {
+        "views": 9,
+        "emitted": 1884,
+        "input_bytes": 4642426,
+        "marked": 770,
+        "matched": 713,
+        "matched_marked": 711,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1047.62,
+          "p95": 1708.32
+        },
+        "oriented": 0,
+        "output_bytes": 2403966,
+        "preparation_ms": {
+          "p50": 286.6,
+          "p95": 349.9
+        },
+        "total": 772,
+        "coverage_pct": 92.36,
+        "coverage_marked_pct": 92.34,
+        "unscored_views": 1
+      }
+    },
+    {
+      "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+      "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+      "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+      "browser": "153.0.8010.12",
+      "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+      "mode": "fallback",
+      "edge": 2400,
+      "split": "odd",
+      "pages": 9,
+      "photos": {
+        "views": 27,
+        "emitted": 5660,
+        "input_bytes": 166832198,
+        "marked": 2310,
+        "matched": 883,
+        "matched_marked": 881,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1629.51,
+          "p95": 3458.44
+        },
+        "oriented": 12,
+        "output_bytes": 15077557,
+        "preparation_ms": {
+          "p50": 550.6,
+          "p95": 773.5
+        },
+        "total": 2316,
+        "coverage_pct": 38.13,
+        "coverage_marked_pct": 38.14,
+        "unscored_views": 3
+      },
+      "digital": {
+        "views": 9,
+        "emitted": 1862,
+        "input_bytes": 4642426,
+        "marked": 770,
+        "matched": 701,
+        "matched_marked": 699,
+        "no_text": 0,
+        "ocr_ms": {
+          "p50": 1807.13,
+          "p95": 2231.85
+        },
+        "oriented": 0,
+        "output_bytes": 3015681,
+        "preparation_ms": {
+          "p50": 285.7,
+          "p95": 437.9
+        },
+        "total": 772,
+        "coverage_pct": 90.8,
+        "coverage_marked_pct": 90.78,
+        "unscored_views": 1
+      }
+    }
+  ],
+  "responsiveness": {
+    "edge": 2048,
+    "browser": "153.0.8010.12",
+    "preprocessor": "484c91e436b4c8555328e3cbbfce931b6bf982f82f9176b8c50d46b2f78bb0d1",
+    "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+    "renderer": {
+      "/before": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+      "/scan-image-preprocess": "484c91e436b4c8555328e3cbbfce931b6bf982f82f9176b8c50d46b2f78bb0d1",
+      "/scan-image-upload": "dedfc97e04f7ea4aeaa65c9267f72e43777c64e04cfb93c3624f2a66fec36129",
+      "/scan-image.worker.ts": "8757b69703541b67f74454a2f6ed151278cc8401291d3ee9f9251735a280663e"
+    },
+    "workerLoads": 60,
+    "revision": "92abc50fe359f1232eff725b9b7822d62dc551d7",
+    "identical": 60,
+    "rejected": 0,
+    "photos": [
+      {
+        "views": 45,
+        "worker_results": 0,
+        "gaps_over_50_ms": 45,
+        "ms": {
+          "p50": 350.8,
+          "p95": 586.5
+        },
+        "gap": {
+          "p50": 187.1,
+          "p95": 419.1
+        }
+      },
+      {
+        "views": 45,
+        "worker_results": 45,
+        "gaps_over_50_ms": 0,
+        "ms": {
+          "p50": 348.7,
+          "p95": 635.6
+        },
+        "gap": {
+          "p50": 18.1,
+          "p95": 18.2
+        }
+      }
+    ],
+    "digital": [
+      {
+        "views": 15,
+        "worker_results": 0,
+        "gaps_over_50_ms": 14,
+        "ms": {
+          "p50": 287.2,
+          "p95": 358.3
+        },
+        "gap": {
+          "p50": 119.2,
+          "p95": 154.5
+        }
+      },
+      {
+        "views": 15,
+        "worker_results": 15,
+        "gaps_over_50_ms": 0,
+        "ms": {
+          "p50": 295.8,
+          "p95": 358.3
+        },
+        "gap": {
+          "p50": 18,
+          "p95": 18.1
+        }
+      }
+    ]
+  },
+  "pixels": {
+    "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+    "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+    "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+    "browser": "153.0.8010.12",
+    "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+    "mode": "pixels",
+    "edge": 2048,
+    "split": "all",
+    "pages": 15,
+    "photos": {
+      "views": 45,
+      "fallback_changed": 0,
+      "gate_ms": {
+        "p50": 7.32,
+        "p95": 10.44
+      },
+      "hybrid_changed": 0,
+      "input_bytes": 277171709,
+      "oriented": 21,
+      "output_bytes": 19954525,
+      "preparation_ms": {
+        "p50": 360.9,
+        "p95": 573.4
+      }
+    },
+    "digital": {
+      "views": 15,
+      "fallback_changed": 0,
+      "gate_ms": {
+        "p50": 7.03,
+        "p95": 10.5
+      },
+      "hybrid_changed": 0,
+      "input_bytes": 8095759,
+      "oriented": 0,
+      "output_bytes": 4113030,
+      "preparation_ms": {
+        "p50": 298.3,
+        "p95": 349.9
+      }
+    }
+  },
+  "lighting": {
+    "odd": {
+      "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+      "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+      "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+      "browser": "153.0.8010.12",
+      "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+      "mode": "lighting",
+      "edge": 2048,
+      "split": "odd",
+      "pages": 9,
+      "photos": {
+        "views": 27,
+        "after_emitted": 5926,
+        "after_matched": 1100,
+        "after_matched_marked": 1096,
+        "after_no_text": 0,
+        "after_ocr_ms": {
+          "p50": 1569.76,
+          "p95": 2778.79
+        },
+        "before_emitted": 5680,
+        "before_matched": 893,
+        "before_matched_marked": 892,
+        "before_no_text": 0,
+        "before_ocr_ms": {
+          "p50": 1417.16,
+          "p95": 2287.21
+        },
+        "improved": 14,
+        "input_bytes": 166832198,
+        "marked": 2310,
+        "oriented": 12,
+        "output_bytes": 11452026,
+        "preparation_ms": {
+          "p50": 359.8,
+          "p95": 556.6
+        },
+        "selected": 22,
+        "total": 2316,
+        "unchanged": 12,
+        "worse": 1,
+        "before_coverage_pct": 38.56,
+        "before_coverage_marked_pct": 38.61,
+        "after_coverage_pct": 47.5,
+        "after_coverage_marked_pct": 47.45,
+        "unscored_views": 3
+      },
+      "digital": {
+        "views": 9,
+        "after_emitted": 1884,
+        "after_matched": 713,
+        "after_matched_marked": 711,
+        "after_no_text": 0,
+        "after_ocr_ms": {
+          "p50": 1144.13,
+          "p95": 1775.34
+        },
+        "before_emitted": 1884,
+        "before_matched": 713,
+        "before_matched_marked": 711,
+        "before_no_text": 0,
+        "before_ocr_ms": {
+          "p50": 1246.14,
+          "p95": 1738.98
+        },
+        "improved": 0,
+        "input_bytes": 4642426,
+        "marked": 770,
+        "oriented": 0,
+        "output_bytes": 2403966,
+        "preparation_ms": {
+          "p50": 286.6,
+          "p95": 349.9
+        },
+        "selected": 0,
+        "total": 772,
+        "unchanged": 9,
+        "worse": 0,
+        "before_coverage_pct": 92.36,
+        "before_coverage_marked_pct": 92.34,
+        "after_coverage_pct": 92.36,
+        "after_coverage_marked_pct": 92.34,
+        "unscored_views": 1
+      }
+    },
+    "even": {
+      "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+      "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+      "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+      "browser": "153.0.8010.12",
+      "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+      "mode": "lighting",
+      "edge": 2048,
+      "split": "even",
+      "pages": 6,
+      "photos": {
+        "views": 18,
+        "after_emitted": 5416,
+        "after_matched": 1051,
+        "after_matched_marked": 1044,
+        "after_no_text": 0,
+        "after_ocr_ms": {
+          "p50": 1843.46,
+          "p95": 2897.92
+        },
+        "before_emitted": 4565,
+        "before_matched": 650,
+        "before_matched_marked": 645,
+        "before_no_text": 0,
+        "before_ocr_ms": {
+          "p50": 1445.84,
+          "p95": 2482.52
+        },
+        "improved": 10,
+        "input_bytes": 110339511,
+        "marked": 3060,
+        "oriented": 9,
+        "output_bytes": 8502499,
+        "preparation_ms": {
+          "p50": 384.9,
+          "p95": 614.8
+        },
+        "selected": 15,
+        "total": 3090,
+        "unchanged": 8,
+        "worse": 0,
+        "before_coverage_pct": 21.04,
+        "before_coverage_marked_pct": 21.08,
+        "after_coverage_pct": 34.01,
+        "after_coverage_marked_pct": 34.12,
+        "unscored_views": 3
+      },
+      "digital": {
+        "views": 6,
+        "after_emitted": 1703,
+        "after_matched": 683,
+        "after_matched_marked": 677,
+        "after_no_text": 0,
+        "after_ocr_ms": {
+          "p50": 1382.88,
+          "p95": 2229.45
+        },
+        "before_emitted": 1703,
+        "before_matched": 683,
+        "before_matched_marked": 677,
+        "before_no_text": 0,
+        "before_ocr_ms": {
+          "p50": 1395.54,
+          "p95": 2101.33
+        },
+        "improved": 0,
+        "input_bytes": 3453333,
+        "marked": 1020,
+        "oriented": 0,
+        "output_bytes": 1709064,
+        "preparation_ms": {
+          "p50": 299.45,
+          "p95": 309.4
+        },
+        "selected": 0,
+        "total": 1030,
+        "unchanged": 6,
+        "worse": 0,
+        "before_coverage_pct": 66.31,
+        "before_coverage_marked_pct": 66.37,
+        "after_coverage_pct": 66.31,
+        "after_coverage_marked_pct": 66.37,
+        "unscored_views": 1
+      }
+    }
+  },
+  "hybrid": {
+    "revision": "b17f061400103313fd92094395b82e0bf9fcf386",
+    "input": "27e0eec4e2b274c543f720fadb9d44c153320738483f945773b4880226f26faa",
+    "reference": "9b5f0f233917f5ab6c83c55dd526f66c930414254079097477d2ec5572e450f3",
+    "browser": "153.0.8010.12",
+    "preprocessor": "b94619dbe2bc9189653023650a8736787e772d44d774a97438e7d521c2b875ae",
+    "mode": "hybrid",
+    "edge": 2048,
+    "split": "all",
+    "pages": 15,
+    "photos": {
+      "views": 45,
+      "emitted": 9848,
+      "hard_stops": 0,
+      "input_bytes": 277171709,
+      "marked": 5370,
+      "matched": 3099,
+      "matched_marked": 3073,
+      "no_text": 0,
+      "no_vietocr_line": 0,
+      "ocr_ms": {
+        "p50": 41012.71,
+        "p95": 64159.43
+      },
+      "oriented": 21,
+      "output_bytes": 19954525,
+      "preparation_ms": {
+        "p50": 360.9,
+        "p95": 573.4
+      },
+      "soft_skips": 15,
+      "total": 5406,
+      "coverage_pct": 57.33,
+      "coverage_marked_pct": 57.23,
+      "unscored_views": 6
+    },
+    "digital": {
+      "views": 15,
+      "emitted": 3719,
+      "hard_stops": 0,
+      "input_bytes": 8095759,
+      "marked": 1790,
+      "matched": 1670,
+      "matched_marked": 1658,
+      "no_text": 0,
+      "no_vietocr_line": 0,
+      "ocr_ms": {
+        "p50": 42536.97,
+        "p95": 79327.36
+      },
+      "oriented": 0,
+      "output_bytes": 4113030,
+      "preparation_ms": {
+        "p50": 298.3,
+        "p95": 349.9
+      },
+      "soft_skips": 5,
+      "total": 1802,
+      "coverage_pct": 92.67,
+      "coverage_marked_pct": 92.63,
+      "unscored_views": 2
+    }
+  }
+}

@@ -1,43 +1,62 @@
 import type { MessageTree } from "@/lib/i18n/types";
 
 export const scanInstantVi = {
+  preparing: "ViRead đang chuẩn bị trang mới cho con.",
+  reviewing: "Đang kiểm tra chính tả, nội dung và hình ảnh…",
+  stopWaiting: "Dừng chờ",
+  stopped: "ViRead chưa có kết quả cho bản sửa. Con chọn bài đã duyệt nhé.",
+  continueLast: "Đọc tiếp bài đã duyệt gần nhất",
+  chooseApproved: "Chọn bài đã duyệt",
+  held: "Trang này chưa mở cho bé",
+  unavailable:
+    "ViRead chưa kiểm tra được đầy đủ. Con có thể đọc bài khác trong lúc chờ.",
+  holdHelp:
+    "Trang này cần được rà soát thêm. Con hãy chọn một bài đã kiểm tra nhé.",
+  retakeMargin:
+    "Chữ sát mép ảnh có thể bị cắt. Ba mẹ chụp lại cả trang, chừa một khoảng trống quanh chữ nhé.",
+  retakeClear:
+    "ViRead chưa đọc rõ một số chữ hoặc dấu. Ba mẹ đặt sách ở chỗ đủ sáng, giữ máy thẳng và chạm vào chữ để lấy nét nhé.",
+  retakePage: "Chụp lại cả trang",
+  checkPrint:
+    "Ba mẹ hãy đối chiếu từng chữ và dấu với trang sách, rồi gửi lại cho AI kiểm tra.",
+  parentReview: "Ba mẹ kiểm tra chữ",
+  parentDraft:
+    "Bản nháp dành cho ba mẹ. Mọi thay đổi cần được AI kiểm tra lại trước khi bé đọc.",
+  recheck: "Kiểm tra lại với AI",
+  retry: "Thử kiểm tra lại",
+  approved: "Đã kiểm tra chính tả, nội dung và hình ảnh",
   readNowCta: "Đọc ngay cùng AI",
   saveToMyBooksCta: "Lưu vào Sách của tôi",
   autoOcrCalmNotice:
-    "Văn bản được nhận diện tự động từ ảnh chụp — ba mẹ có thể bấm sửa nhanh nếu có dấu thanh hoặc chữ chưa chuẩn.",
-  quickEditToggle: "Sửa nhanh văn bản",
-  quickEditDone: "Xong chỉnh sửa",
-  quickEditReset: "Khôi phục văn bản gốc",
-  quickEditLabel: "Nội dung trang sách để đọc cùng AI",
-  quickEditPlaceholder:
-    "Nhập hoặc chỉnh sửa văn bản tiếng Việt trên trang sách vừa chụp...",
-  editedBadge: "Đã chỉnh sửa",
+    "Ba mẹ có thể đề nghị sửa chữ. ViRead sẽ kiểm tra lại trước khi mở bản sửa cho bé.",
+  compareAccent:
+    "Ba mẹ so dấu với chữ trên ảnh nhé. Có thể bỏ qua nếu chưa rõ.",
+  printedWord: "Chữ trên ảnh vừa quét",
+  keepAccent: "Giữ",
+  changeAccent: "Đổi thành",
   panel: {
     regionAria: "Bảng đọc ngay cùng AI trên trang vừa chụp",
-    badge: "Chụp là đọc ngay",
-    heading: "Đọc cùng AI ngay trên trang vừa chụp",
-    wordTapHint:
-      "Chạm vào bất kỳ từ nào bên dưới để nghe phát âm và xem hướng dẫn đánh vần từng bước.",
-    listenPassage: "Nghe AI đọc mẫu",
+    heading: "Mình cùng đọc nhé!",
+    wordTapHint: "Chạm vào từ để nghe hoặc đánh vần.",
+    listenPassage: "Nghe đọc mẫu",
     pausePassage: "Tạm dừng nghe",
     resumePassage: "Tiếp tục nghe",
     stopPassage: "Dừng đọc mẫu",
-    startMic: "Bắt đầu đọc cùng AI",
-    stopMic: "Dừng & chấm đọc",
-    transcribing: "AI đang lắng nghe và căn chỉnh từng từ...",
+    startMic: "Con đọc",
+    resumeMic: "Đọc tiếp",
+    stopMic: "Tạm dừng đọc",
+    starting: "Đang mở mic…",
+    transcribing: "ViRead đang nghe lại…",
     resetAlignment: "Đọc lại từ đầu",
     closePanel: "Thu gọn",
-    liveListeningHint:
-      "Con hãy đọc to, rõ từng từ theo thứ tự trên trang nhé...",
-    summaryProgress: "Đã đọc khớp {matched}/{total} từ ({accuracy}%)",
-    summaryGreat: "Tuyệt vời! Con đã đọc rất tốt đoạn văn vừa chụp.",
-    summaryKeepGoing:
-      "Cố lên nhé! Chạm vào các từ tô vàng để nghe AI hướng dẫn đánh vần.",
+    liveListeningHint: "Con cứ đọc theo nhịp của mình nhé.",
+    summaryProgress: "ViRead nghe được {matched}/{total} từ",
+    summaryGreat: "Mình đã đọc hết trang rồi!",
+    summaryKeepGoing: "Con có thể chạm vào từ để nghe lại.",
     ttsError: "Chưa phát được giọng đọc mẫu lúc này. Vui lòng thử lại.",
     micPermissionError:
       "Chưa được cấp quyền micro. Vui lòng cho phép micro trên trình duyệt để luyện đọc.",
-    sttEmptyNotice:
-      "Chưa nghe rõ giọng đọc. Con hãy đưa thiết bị lại gần hơn và thử đọc lại nhé.",
+    sttEmptyNotice: "ViRead chưa nghe rõ. Con cứ đọc tiếp từ chỗ vừa dừng nhé.",
     sttError: "Không thể nhận diện giọng đọc lúc này. Vui lòng thử lại.",
   },
   saveModal: {
@@ -76,42 +95,63 @@ export const scanInstantVi = {
 } as const satisfies MessageTree;
 
 export const scanInstantEn = {
+  preparing: "ViRead is getting your new page ready.",
+  reviewing: "Checking spelling, content and images…",
+  stopWaiting: "Stop waiting",
+  stopped: "The edit has no confirmed result yet. Choose an approved book.",
+  continueLast: "Continue your last approved reading",
+  chooseApproved: "Choose an approved book",
+  held: "This page is not ready to read",
+  unavailable:
+    "ViRead could not complete all checks. You can read another book while you wait.",
+  holdHelp:
+    "This page needs further review. Choose a book that has passed all checks.",
+  retakeMargin:
+    "Some letters may be cut off. Take a new photo of the whole page with a little space around the text.",
+  retakeClear:
+    "Some letters or accents are unclear. Place the page in good light, hold the camera level and tap the text to focus.",
+  retakePage: "Retake the whole page",
+  checkPrint:
+    "Parents can compare the words and accents with the printed page and submit the text again for review.",
+  parentReview: "Review text as a parent",
+  parentDraft:
+    "Parent draft. All changes must pass a new AI review before reading.",
+  recheck: "Check again with AI",
+  retry: "Try the checks again",
+  approved: "Spelling, content and images checked",
   readNowCta: "Read along with AI now",
   saveToMyBooksCta: "Save to My Books",
   autoOcrCalmNotice:
-    "Text was automatically recognized from your photo — you can quickly edit minor diacritic typos if needed.",
-  quickEditToggle: "Quick-edit text",
-  quickEditDone: "Done editing",
-  quickEditReset: "Restore original OCR",
-  quickEditLabel: "Scanned page text for AI Read-Along",
-  quickEditPlaceholder:
-    "Enter or edit the Vietnamese text from the scanned page...",
-  editedBadge: "Edited",
+    "Parents can suggest corrections. Each change needs a new review before reading.",
+  compareAccent:
+    "Compare the accent marks with the photo. Skip this if you are unsure.",
+  printedWord: "Word on the scanned page",
+  keepAccent: "Keep",
+  changeAccent: "Change to",
   panel: {
     regionAria: "Instant AI Read-Along panel for scanned page",
-    badge: "Instant Read-Along",
-    heading: "Read along with AI right on this scanned page",
-    wordTapHint:
-      "Tap any word below to hear pronunciation and view step-by-step Vietnamese phonics.",
-    listenPassage: "Listen to AI model",
+    heading: "Let’s read together!",
+    wordTapHint: "Tap a word to hear it or sound it out.",
+    listenPassage: "Listen to the page",
     pausePassage: "Pause audio",
     resumePassage: "Resume audio",
     stopPassage: "Stop audio",
-    startMic: "Start reading aloud",
-    stopMic: "Stop & check reading",
-    transcribing: "AI is transcribing and aligning each word...",
-    resetAlignment: "Read again from start",
+    startMic: "My turn",
+    resumeMic: "Keep reading",
+    stopMic: "Pause reading",
+    starting: "Opening the mic…",
+    transcribing: "ViRead is listening back…",
+    resetAlignment: "Read again from the start",
     closePanel: "Collapse",
-    liveListeningHint: "Read each word aloud clearly in order on the page...",
-    summaryProgress: "Matched {matched}/{total} words ({accuracy}%)",
-    summaryGreat: "Wonderful! You read the scanned passage smoothly.",
-    summaryKeepGoing:
-      "Nice effort! Tap any highlighted word to practice its phonics breakdown.",
+    liveListeningHint: "Read at your own pace.",
+    summaryProgress: "ViRead heard {matched}/{total} words",
+    summaryGreat: "We reached the end of the page!",
+    summaryKeepGoing: "Tap a word to hear it again.",
     ttsError: "Unable to play AI model voice right now. Please try again.",
     micPermissionError:
       "Microphone permission was denied. Please allow microphone access to read aloud.",
     sttEmptyNotice:
-      "Could not hear clear speech. Please hold the device closer and try again.",
+      "ViRead couldn’t hear clearly. Keep reading where you left off.",
     sttError: "Unable to recognize speech right now. Please try again.",
   },
   saveModal: {

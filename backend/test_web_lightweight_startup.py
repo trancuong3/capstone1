@@ -74,7 +74,7 @@ from app.jobs import parent_book_submission_worker  # noqa: F401
 forbidden = [
     name for name in (
         "torch", "torchvision", "paddle", "paddleocr", "vietocr",
-        "pytesseract", "jiwer",
+        "pytesseract", "tesserocr", "jiwer",
         "app.services.ocr_engine", "app.services.parent_private_book_pipeline",
     )
     if name in sys.modules

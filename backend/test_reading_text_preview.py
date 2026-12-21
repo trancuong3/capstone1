@@ -16,7 +16,7 @@ from fastapi import HTTPException, Response
 from sqlalchemy.dialects import postgresql
 
 from app.api.routes.reading import get_book_offline_reading_pack, open_quiet_book
-from app.repositories.reading_content_repository import VerifiedTextPreview
+from app.repositories.reading_content_repository import ReadingContentRepository, VerifiedTextPreview
 from app.services.offline_reading_service import OfflineReadingService
 
 
@@ -64,7 +64,7 @@ class TextPreviewTests(unittest.IsolatedAsyncioTestCase):
         refs = [[str(self.page_id), 123, str(self.revision_id)], following]
         self.db.execute.return_value = result(self.row._replace(page_refs=refs))
         with (
-            patch("app.services.offline_reading_service.private_page_image_url") as image,
+            patch("app.services.offline_reading_service.reviewed_page_image_url") as image,
             patch("app.services.offline_reading_service.resolve_verified_catalog_tts_url") as audio,
         ):
             start = await self.open_cover()
@@ -97,7 +97,7 @@ class TextPreviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_exact_private_page_does_not_sign_media_or_record_activity(self):
         with (
-            patch("app.services.offline_reading_service.private_page_image_url") as image,
+            patch("app.services.offline_reading_service.reviewed_page_image_url") as image,
             patch("app.services.offline_reading_service.resolve_verified_catalog_tts_url") as audio,
             patch("app.services.offline_reading_service.build_duet_segments_for_page") as duet,
         ):
@@ -122,18 +122,62 @@ class TextPreviewTests(unittest.IsolatedAsyncioTestCase):
         self.db.execute.assert_awaited_once()
         self.assertEqual(page.words[0].bbox, (0, 0, 0, 0))
         self.assertEqual(page.words[1].bbox, (0.2, 0.2, 0.18, 0.06))
-        query = self.db.execute.await_args_list[0].args[0].compile(dialect=postgresql.dialect())
-        for value in [self.parent, self.book_id, self.page_id, self.revision_id, "ACTIVE", 1,
+        statement, bound = self.db.execute.await_args_list[0].args
+        query = statement.compile(dialect=postgresql.dialect())
+        for value in [self.parent, self.book_id, self.page_id, self.revision_id]:
+            self.assertIn(value, bound.values())
+        for value in ["ACTIVE", 1,
                       "parent", "VERIFIED", "paragraph_start_line_indices", "indented_line_indices"]:
             self.assertIn(value, query.params.values())
         self.assertIn("pagerevisionwords.pagerevisionid = pagerevisions.id", str(query))
         self.assertIn("ORDER BY pagerevisionwords.wordindex", str(query))
         self.assertIn("preview_parent.active", str(query))
         self.assertNotIn("pagerevisionwords.normalizedtext", str(query))
-        self.assertNotIn("pagerevisions.processingmeta,", str(query))
+        # Review predicates need the receipt in WHERE/ON, never the raw JSON
+        # in the returned columns. Check the projection, not function arguments.
+        projection = str(query).split("FROM profiles AS preview_parent", 1)[0]
+        self.assertNotIn("pagerevisions.processingmeta,", projection)
+        self.assertNotIn("pagerevisions.processingmeta AS", projection)
+        self.assertIn("page_review", query.params.values())
         self.assertIn("pagerevisions.id = bookpages.currentverifiedrevisionid", str(query))
         self.assertNotIn("pagerevisions.originalocrtext", str(query))
         self.assertNotIn("pagerevisions.drafttext", str(query))
+
+    async def test_only_sql_structure_is_reused_across_families_and_images(self):
+        repo = ReadingContentRepository(self.db)
+        self.db.execute.side_effect = [result(self.row), result(None)] * 3
+        statements = []
+        for selected, pinned in ((False, False), (True, False), (True, True)):
+            first = None
+            for attempt in range(2):
+                owner, book, page, revision = (uuid4() for _ in range(4))
+                image = ("a" if attempt else "b") * 64
+                received = await repo.verified_text_preview(
+                    owner, book, requested=(page, revision) if selected else None,
+                    expected_image_sha256=image if pinned else None,
+                )
+                self.assertEqual(received, self.row if attempt == 0 else None)
+                statement, values = self.db.execute.await_args.args
+                expected = {"preview_actor": owner, "preview_book": book}
+                if selected:
+                    expected.update(preview_page=page, preview_revision=revision)
+                if pinned:
+                    expected["preview_image"] = image
+                self.assertEqual(values, expected)
+                compiled = statement.compile(dialect=postgresql.dialect())
+                for key in expected:
+                    self.assertIn(key, compiled.params)
+                    self.assertIsNone(compiled.params[key])
+                    self.assertTrue(compiled.binds[key].required)
+                self.assertIn("page_review", compiled.params.values())
+                self.assertIn("ADMIN_FLAGGED_UNSAFE", compiled.params.values())
+                if first is None:
+                    first = statement
+                    statements.append(statement)
+                else:
+                    self.assertIs(statement, first)
+        self.assertEqual(len({id(q) for q in statements}), 3)
+        self.assertEqual(self.db.execute.await_count, 6)
 
     async def test_stale_page_does_not_fall_back_to_an_unrelated_page(self):
         self.db.execute.return_value = result(self.row._replace(revision_id=None))
@@ -141,6 +185,29 @@ class TextPreviewTests(unittest.IsolatedAsyncioTestCase):
             await self.preview()
         self.assertEqual(error.exception.status_code, 409)
         self.db.execute.assert_awaited_once()
+
+    async def test_camera_rechecks_authorization_exact_revision_and_word_accents(self):
+        service = OfflineReadingService(self.db)
+        for row, expected in (
+            (None, 403),
+            (self.row._replace(book_id=None), 404),
+            (self.row._replace(revision_id=None), 409),
+            (self.row._replace(revision_id=uuid4()), 409),
+            (self.row._replace(words=self.row.words[:1]), 409),
+            (self.row._replace(text="Bé ngu."), 409),
+        ):
+            self.db.execute.return_value = result(row)
+            with self.subTest(expected=expected), self.assertRaises(HTTPException) as error:
+                await service.reviewed_camera_page(
+                    self.parent, self.book_id, self.page_id, self.revision_id, image_sha256="c" * 64,
+                )
+            self.assertEqual(error.exception.status_code, expected)
+        self.assertEqual(self.db.rollback.await_count, 6)
+        with self.assertRaises(HTTPException):
+            await service.reviewed_camera_page(
+                self.parent, self.book_id, self.page_id, self.revision_id, image_sha256="",
+            )
+        self.assertEqual(self.db.execute.await_count, 6)
 
     async def test_incomplete_preview_never_widens_to_a_pack(self):
         for options in [

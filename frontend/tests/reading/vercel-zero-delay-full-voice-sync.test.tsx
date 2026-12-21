@@ -554,25 +554,28 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
       cachedImagesByPageId: {},
       cachedAudioByPageId: { p1: "data:audio/wav;base64,UklGRg==" },
       pack: {
-        schema_version: 1,
+        pack_version: 2,
         generated_at: "2026-11-29T00:00:00Z",
         book: {
-          id: "b1",
+          book_id: "b1",
           title: "Sách mẫu",
           author: "Tác giả",
           grade: 1,
           source_type: "CATALOG",
+          visibility_scope: "CATALOG",
           total_pages: 1,
           cover_image_url: null,
         },
         pages: [
           {
             page_id: "p1",
+            page_revision_id: "r1",
             page_number: 1,
             text: "Bé đọc sách",
             words: [
               { word_id: "w1", word_index: 0, text: "Bé" },
               { word_id: "w2", word_index: 1, text: "đọc" },
+              { word_id: "w3", word_index: 2, text: "sách" },
             ],
             tts_audio_url: null,
             illustration_url: null,
@@ -586,6 +589,13 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
     render(
       <I18nProvider loadMessages={async () => viMessages}>
         <OfflinePackAndQrPanel
+          pages={[
+            {
+              page_id: "p1",
+              current_verified_revision_id: "r1",
+              lifecycle_status: "ACTIVE",
+            },
+          ]}
           book={{
             id: "b1",
             title: "Sách mẫu",

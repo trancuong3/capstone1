@@ -44,10 +44,21 @@ type TrainingTabKey = "overview" | "drive" | "flow1" | "flow2";
 
 function formatTrainingStatusLabel(status: string): string {
   const map: Record<string, string> = {
-    WAITING_FOR_COLAB_WORKER: "Đang chờ hệ thống huấn luyện",
-    FALLBACK_QUEUED_COLAB: "Đang chờ hệ thống huấn luyện từ xa",
+    WAITING_FOR_COLAB_WORKER: "Đang chờ Colab nhận tác vụ",
+    FALLBACK_QUEUED_COLAB: "Đang chờ Colab nhận tác vụ",
+    WAITING_FOR_DATA: "Đang chờ dữ liệu",
+    COLAB_SUBMITTING: "Đang gửi yêu cầu đến Colab",
     COLAB_SUBMITTED: "Đã gửi yêu cầu huấn luyện",
-    COLAB_EXECUTING: "Đang huấn luyện",
+    COLAB_EXECUTING: "Đang chạy trên Colab",
+    COLAB_RUNNING: "Đang chạy trên Colab",
+    LOCAL_RUNNING: "Đang chạy trên máy cục bộ",
+    CLAIMED: "Đã nhận tác vụ",
+    RESTORING_RESUME_STATE: "Đang kiểm tra bản lưu để tiếp tục",
+    DOWNLOADING_DATASET: "Đang tải dữ liệu huấn luyện",
+    DOWNLOADING_CANDIDATE_ARTIFACT: "Đang tải mô hình ứng viên",
+    UPLOADING_CANDIDATE: "Đang tải mô hình ứng viên lên",
+    BENCHMARKING: "Đang kiểm định mô hình",
+    REGISTERING_BENCHMARK: "Đang lưu kết quả kiểm định",
     RUNNING: "Đang chạy",
     COMPLETED: "Hoàn tất",
     SUCCEEDED: "Hoàn tất",
@@ -67,7 +78,7 @@ function formatTrainingStatusLabel(status: string): string {
     EVALUATING: "Đang kiểm định",
     PREPARING: "Đang chuẩn bị",
   };
-  return map[status] ?? status.replaceAll("_", " ").toLowerCase();
+  return map[status.toUpperCase()] ?? status.replaceAll("_", " ").toLowerCase();
 }
 
 function trainingProfileName(profile: string, t: TranslateFn) {
@@ -80,15 +91,9 @@ function trainingProfileName(profile: string, t: TranslateFn) {
   return profile;
 }
 
-const ACTIVE_TRAINING_JOB_STATUSES = new Set([
-  "QUEUED",
+const RUNNING_TRAINING_JOB_STATUSES = new Set([
   "LOCAL_RUNNING",
-  "FALLBACK_QUEUED_COLAB",
   "COLAB_RUNNING",
-  "WAITING_FOR_DATA",
-  "WAITING_FOR_COLAB_WORKER",
-  "COLAB_SUBMITTING",
-  "COLAB_SUBMITTED",
   "COLAB_EXECUTING",
   "RUNNING",
   "EVALUATING",
@@ -99,75 +104,44 @@ const WAITING_TRAINING_JOB_STATUSES = new Set([
   "FALLBACK_QUEUED_COLAB",
   "WAITING_FOR_DATA",
   "WAITING_FOR_COLAB_WORKER",
+  "COLAB_SUBMITTING",
+  "COLAB_SUBMITTED",
 ]);
 
 const COLAB_WORKER_NOTEBOOK_URL =
   "https://colab.research.google.com/github/trancuong3/capstone1/blob/main/ai/vietocr_v2/viread_vietocr_v2_colab_worker.ipynb";
 
-function TrainingJobProgressBar({
-  job,
-  formatNumber,
-}: {
-  readonly job: VireadTrainingOverview["jobs"][number];
-  readonly formatNumber: (value: number) => string;
-}) {
-  const tCommon = useTranslations("common");
-  const isActive = ACTIVE_TRAINING_JOB_STATUSES.has(job.status);
-  const isWaiting = WAITING_TRAINING_JOB_STATUSES.has(job.status);
-  const rawProgressPct = job.progress.progress_pct;
-  const completedSteps = job.progress.completed_steps;
-  const totalSteps = job.progress.total_steps;
-  const hasBackendPct =
-    typeof rawProgressPct === "number" && Number.isFinite(rawProgressPct);
-  const hasSteps =
-    typeof completedSteps === "number" &&
-    typeof totalSteps === "number" &&
-    totalSteps > 0;
-  const realPercent = hasBackendPct
-    ? rawProgressPct
-    : hasSteps
-      ? (completedSteps / totalSteps) * 100
-      : isWaiting
-        ? 10
-        : null;
-  const progress = useAiProgress({
-    active: isActive,
-    realPercent,
-    progressMode: hasBackendPct || hasSteps ? "measured" : "staged",
-    expectedDurationMs: 60_000,
-    stages: [
-      { atPct: 0, label: tCommon("aiProgress.preparing") },
-      { atPct: 20, label: tCommon("aiProgress.trainingModel") },
-      { atPct: 85, label: tCommon("aiProgress.finalizing") },
-    ],
-  });
-
-  if (!isActive) return null;
-
-  const stageText =
-    typeof job.progress.stage === "string" && job.progress.stage.trim()
-      ? job.progress.stage
-      : isWaiting
-        ? tCommon("aiProgress.waitingWorker")
-        : (progress.stageLabel ?? tCommon("aiProgress.trainingModel"));
-  const detail = hasSteps
-    ? `${formatNumber(completedSteps)}/${formatNumber(totalSteps)}`
-    : undefined;
-
-  return (
-    <div className="mt-2.5">
-      <AiProgressBar
-        active
-        detail={detail}
-        elapsedSeconds={progress.elapsedSeconds}
-        label={stageText}
-        percent={progress.percent}
-        size="sm"
-        testId={`training-job-progress-${job.job_id}`}
-        tone={isWaiting ? "warning" : "primary"}
-      />
-    </div>
-  );
+function trainingProgress(job: VireadTrainingOverview["jobs"][number]) {
+  // A requeued job can retain counters from its previous worker.
+  if (WAITING_TRAINING_JOB_STATUSES.has(job.status)) return null;
+  // The worker changes stage after training but retains the last training counts.
+  if (
+    job.progress.stage === "uploading_candidate" ||
+    job.progress.stage === "benchmarking"
+  )
+    return null;
+  const {
+    completed_steps: done,
+    total_steps: total,
+    progress_pct: pct,
+  } = job.progress;
+  const steps =
+    typeof done === "number" &&
+    Number.isSafeInteger(done) &&
+    typeof total === "number" &&
+    Number.isSafeInteger(total) &&
+    total > 0 &&
+    done >= 0 &&
+    done <= total
+      ? { done, total }
+      : null;
+  // The overview's top-level percentage can be a status estimate.
+  const percent = steps
+    ? (steps.done / steps.total) * 100
+    : typeof pct === "number" && Number.isFinite(pct) && pct >= 0 && pct <= 100
+      ? pct
+      : null;
+  return { steps, percent };
 }
 
 export function AdminVireadTrainingScreen() {
@@ -1357,7 +1331,16 @@ export function AdminVireadTrainingScreen() {
                       safeJobsPage * TRAINING_LIST_PAGE_SIZE,
                     )
                     .map((job) => {
-                      const stage = job.progress.stage;
+                      const progress = trainingProgress(job);
+                      const stage = WAITING_TRAINING_JOB_STATUSES.has(
+                        job.status,
+                      )
+                        ? null
+                        : job.progress.stage;
+                      const stageLabel =
+                        typeof stage === "string" && stage.trim()
+                          ? formatTrainingStatusLabel(stage)
+                          : formatTrainingStatusLabel(job.status);
                       const waitingReason = job.metadata.waiting_reason;
                       const localUnavailable = job.metadata.local_unavailable;
                       const workerStatusValue =
@@ -1451,24 +1434,32 @@ export function AdminVireadTrainingScreen() {
                           </div>
 
                           <p className="mt-2.5 text-sm text-ink tabular-nums">
-                            {t("training.stageLabel")}{" "}
-                            {typeof stage === "string"
-                              ? formatTrainingStatusLabel(stage)
-                              : t("training.stageWaiting")}
-                            {typeof job.progress.completed_steps === "number" &&
-                            typeof job.progress.total_steps === "number"
+                            {t("training.stageLabel")} {stageLabel}
+                            {progress?.steps
                               ? t("training.stepsProgress", {
-                                  completed: formatNumber(
-                                    job.progress.completed_steps,
-                                  ),
-                                  total: formatNumber(job.progress.total_steps),
+                                  completed: formatNumber(progress.steps.done),
+                                  total: formatNumber(progress.steps.total),
                                 })
                               : ""}
                           </p>
-                          <TrainingJobProgressBar
-                            formatNumber={formatNumber}
-                            job={job}
-                          />
+                          {RUNNING_TRAINING_JOB_STATUSES.has(job.status) ? (
+                            <p className="mt-1 text-xs text-muted tabular-nums">
+                              {t("training.flow1.updatedAt", {
+                                time: formatDateTime(job.updated_at),
+                              })}
+                            </p>
+                          ) : null}
+                          {RUNNING_TRAINING_JOB_STATUSES.has(job.status) &&
+                          progress?.percent != null ? (
+                            <AiProgressBar
+                              active
+                              className="mt-2.5"
+                              label={stageLabel}
+                              percent={progress.percent}
+                              size="sm"
+                              testId={`training-job-progress-${job.job_id}`}
+                            />
+                          ) : null}
                           {busy &&
                           busyAction === "evaluate" &&
                           evaluatingJobId === job.job_id ? (

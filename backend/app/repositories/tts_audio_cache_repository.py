@@ -12,6 +12,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.repositories.book_repository import CatalogRepository
 from app.models import (
     Book,
     BookPage,
@@ -80,7 +81,7 @@ class TtsAudioCacheRepository:
             else_=len(order_map),
         )
 
-    async def get_book_scope_info(self, book_id: UUID) -> dict[str, Any] | None:
+    async def get_book_scope_info(self, book_id: UUID, *, actor_id: UUID | None = None) -> dict[str, Any] | None:
         row = (
             await self.db.execute(
                 select(
@@ -90,7 +91,7 @@ class TtsAudioCacheRepository:
                     Book.LifecycleStatus,
                     Book.ModerationStatus,
                     Book.IsDeleted,
-                ).where(Book.Id == book_id)
+                ).where(Book.Id == book_id, CatalogRepository.readable_book(actor_id))
             )
         ).first()
         if row is None:
@@ -104,11 +105,12 @@ class TtsAudioCacheRepository:
             "is_deleted": bool(row.IsDeleted),
         }
 
-    async def get_page_book_scope_info(self, page_id: UUID) -> dict[str, Any] | None:
+    async def get_page_book_scope_info(self, page_id: UUID, *, actor_id: UUID | None = None) -> dict[str, Any] | None:
         row = (
             await self.db.execute(
                 select(
                     BookPage.Id.label("page_id"),
+                    PageRevision.Id.label("revision_id"),
                     BookPage.BookId.label("book_id"),
                     BookPage.LifecycleStatus.label("page_lifecycle_status"),
                     Book.VisibilityScope,
@@ -118,13 +120,18 @@ class TtsAudioCacheRepository:
                     Book.IsDeleted,
                 )
                 .join(Book, Book.Id == BookPage.BookId)
-                .where(BookPage.Id == page_id)
+                .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+                .where(
+                    BookPage.Id == page_id, CatalogRepository.readable_book(actor_id),
+                    CatalogRepository.eligible_page(),
+                )
             )
         ).first()
         if row is None:
             return None
         return {
             "page_id": row.page_id,
+            "revision_id": row.revision_id,
             "book_id": row.book_id,
             "page_lifecycle_status": str(row.page_lifecycle_status or "ACTIVE"),
             "visibility_scope": str(row.VisibilityScope or "CATALOG"),
@@ -138,6 +145,7 @@ class TtsAudioCacheRepository:
         self,
         *,
         page_revision_id: UUID,
+        actor_id: UUID | None = None,
         page_id: UUID | None = None,
         book_id: UUID | None = None,
     ) -> dict[str, Any] | None:
@@ -155,7 +163,10 @@ class TtsAudioCacheRepository:
             )
             .join(BookPage, BookPage.Id == PageRevision.PageId)
             .join(Book, Book.Id == BookPage.BookId)
-            .where(PageRevision.Id == page_revision_id)
+            .where(
+                PageRevision.Id == page_revision_id, CatalogRepository.readable_book(actor_id),
+                CatalogRepository.eligible_page(),
+            )
         )
         if page_id is not None:
             query = query.where(PageRevision.PageId == page_id)
@@ -183,39 +194,22 @@ class TtsAudioCacheRepository:
         page_id: UUID | None = None,
         page_revision_id: UUID | None = None,
     ) -> list[tuple[str | None, list[tuple[str | None, str | None]]]]:
+        # Neither an old VERIFIED flag nor a known revision ID is a reading grant.
+        rev_query = (
+            select(PageRevision.Id, PageRevision.VerifiedText)
+            .select_from(BookPage)
+            .join(Book, Book.Id == BookPage.BookId)
+            .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+            .where(
+                Book.Id == book_id,
+                CatalogRepository.eligible_book(),
+                CatalogRepository.eligible_page(),
+            )
+        )
+        if page_id is not None:
+            rev_query = rev_query.where(BookPage.Id == page_id)
         if page_revision_id is not None:
-            rev_query = (
-                select(PageRevision.Id, PageRevision.VerifiedText)
-                .join(BookPage, BookPage.Id == PageRevision.PageId)
-                .where(
-                    PageRevision.Id == page_revision_id,
-                    BookPage.BookId == book_id,
-                    PageRevision.VerificationStatus == "VERIFIED",
-                )
-            )
-            if page_id is not None:
-                rev_query = rev_query.where(PageRevision.PageId == page_id)
-        elif page_id is not None:
-            rev_query = (
-                select(PageRevision.Id, PageRevision.VerifiedText)
-                .join(BookPage, BookPage.CurrentVerifiedRevisionId == PageRevision.Id)
-                .where(
-                    BookPage.Id == page_id,
-                    BookPage.BookId == book_id,
-                    BookPage.LifecycleStatus == "ACTIVE",
-                    PageRevision.VerificationStatus == "VERIFIED",
-                )
-            )
-        else:
-            rev_query = (
-                select(PageRevision.Id, PageRevision.VerifiedText)
-                .join(BookPage, BookPage.CurrentVerifiedRevisionId == PageRevision.Id)
-                .where(
-                    BookPage.BookId == book_id,
-                    BookPage.LifecycleStatus == "ACTIVE",
-                    PageRevision.VerificationStatus == "VERIFIED",
-                )
-            )
+            rev_query = rev_query.where(PageRevision.Id == page_revision_id)
 
         rev_rows = (await self.db.execute(rev_query)).all()
         if not rev_rows:

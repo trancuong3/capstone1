@@ -96,6 +96,8 @@ function aiWorkflowResponse(candidateText = aiCorrectionResult) {
       processing_time_ms: 1,
     },
     safety_metadata: { prompt_version: "test-safety-v1" },
+    page_review_complete: !aiSafetyFailed && aiSafetyFindings.length === 0,
+    all_chunks_completed: !aiSafetyFailed,
     candidate_history: [],
     safety_history: [],
     review_history: [],
@@ -306,6 +308,9 @@ beforeEach(() => {
           stage: "READY_FOR_ADMIN_REVIEW",
           progress: { completed_chunks: 1, total_chunks: 1 },
           safety_input_hash: latestAiWorkflow.candidate_hash,
+          page_review_complete:
+            !aiSafetyFailed && aiSafetyFindings.length === 0,
+          all_chunks_completed: !aiSafetyFailed,
           hash_match: true,
           suitability: "SUITABLE",
           safety_status: "PROVISIONAL",
@@ -327,6 +332,9 @@ beforeEach(() => {
           stage: "READY_FOR_ADMIN_REVIEW",
           progress: { completed_chunks: 1, total_chunks: 1 },
           safety_input_hash: latestAiWorkflow.candidate_hash,
+          page_review_complete:
+            !aiSafetyFailed && aiSafetyFindings.length === 0,
+          all_chunks_completed: !aiSafetyFailed,
           hash_match: true,
           suitability: "SUITABLE",
           safety_status: "PROVISIONAL",
@@ -351,6 +359,8 @@ beforeEach(() => {
             stage: "CHILD_SAFETY_SCANNING",
             progress: { completed_chunks: 0, total_chunks: 1 },
             candidate_version: 2,
+            page_review_complete: false,
+            all_chunks_completed: false,
             safety_input_hash: null,
             hash_match: false,
             suitability: null,
@@ -752,17 +762,15 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       safetyReason,
       "Admin đã xem ngữ cảnh và giữ trạng thái chặn.",
     );
-    expect(safetyConfirm).toBeEnabled();
+    expect(safetyConfirm).toBeDisabled();
     await user.click(safetyConfirm);
-    await waitFor(() => {
-      const decisionCall = fetchMock.mock.calls.find(([url]) =>
-        String(url).endsWith("/safety-decision"),
-      );
-      expect(decisionCall).toBeDefined();
-      expect(
-        JSON.parse(String((decisionCall?.[1] as RequestInit).body)).reason,
-      ).toBe("Admin đã xem ngữ cảnh và giữ trạng thái chặn.");
-    });
+    expect(
+      fetchMock.mock.calls.some(
+        ([url]) =>
+          String(url).endsWith("/safety-decision") ||
+          String(url).endsWith("/verify"),
+      ),
+    ).toBe(false);
     expect(
       screen.getByRole("button", {
         name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
@@ -862,7 +870,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     ).toBe(false);
   });
 
-  it("does not claim a clean result when AI is unavailable and audits manual fallback", async () => {
+  it("keeps a draft private when AI is unavailable and offers no manual bypass", async () => {
     aiReviewDraftEnabled = true;
     aiCorrectionUnavailable = true;
     const user = userEvent.setup();
@@ -881,32 +889,24 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     await user.click(
       screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
     );
-    await user.click(
-      await screen.findByRole("button", { name: "Tiếp tục xác minh thủ công" }),
-    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+      ).toBeEnabled();
+    });
     expect(
-      await screen.findByText(
-        /AI không khả dụng\. Bạn đang tiếp tục xác minh thủ công/,
-      ),
-    ).toBeInTheDocument();
-    await user.click(
-      screen.getByRole("button", {
+      screen.queryByRole("button", { name: "Tiếp tục xác minh thủ công" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", {
         name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
       }),
-    );
-    await waitFor(() => {
-      const verifyCall = fetchMock.mock.calls.find(
-        ([url, init]) =>
-          String(url).endsWith(`/admin/pages/${pageId}/verify`) &&
-          (init as RequestInit | undefined)?.method === "POST",
-      );
-      expect(verifyCall).toBeDefined();
-      const body = JSON.parse(String((verifyCall?.[1] as RequestInit).body));
-      expect(body.proofread_audit).toMatchObject({
-        mode: "MANUAL_FALLBACK",
-        reason_code: "AI_CHECK_UNAVAILABLE",
-      });
-    });
+    ).toBeNull();
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).endsWith(`/admin/pages/${pageId}/verify`),
+      ),
+    ).toBe(false);
   });
 
   it("shows true empty pages with the upload workflow available", async () => {

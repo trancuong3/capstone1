@@ -52,6 +52,7 @@ export type CameraSpotlightLineDTO = z.infer<typeof cameraSpotlightLineSchema>;
 export const cameraPageMatchSchema = z.object({
   framing_valid: z.boolean(),
   matched: z.boolean(),
+  review_status: z.literal("VERIFIED_LIBRARY_PAGE").nullish(),
   book_id: z.string().optional().nullable(), // Hỗ trợ book_id trả về khi quét tổng quát
   status_code: z.enum([
     "INVALID_IMAGE",
@@ -83,6 +84,7 @@ export const localOcrWordSchema = z.object({
   normalized_text: z.string(),
   bbox: z.tuple([z.number(), z.number(), z.number(), z.number()]),
   ocr_confidence: z.number().min(0).max(1).nullable().optional(),
+  accent_alternative: z.string().min(1).max(12).nullish(),
 });
 
 export const localOcrProvenanceSchema = z.object({
@@ -105,6 +107,14 @@ export const localOcrPageScanSchema = z.object({
   word_count: z.number().int().nonnegative(),
   words: z.array(localOcrWordSchema),
   provenance: localOcrProvenanceSchema,
+  // Older servers provide no review evidence. Treat their result as a draft.
+  review_status: z
+    .enum(["APPROVED", "VERIFIED_IMAGE", "REVIEW_REQUIRED", "UNAVAILABLE"])
+    .optional(),
+  review_hint: z.enum(["RETAKE_WITH_MARGIN", "RETAKE_CLEAR_PRINT"]).nullish(),
+  parent_draft: z
+    .object({ text: z.string(), words: z.array(localOcrWordSchema) })
+    .nullish(),
   matched: z.boolean(),
   matched_book_id: z.string().nullable().optional(),
   matched_book_title: z.string().nullable().optional(),
@@ -129,6 +139,8 @@ export type LocalOcrScanJobStatus = z.infer<typeof localOcrScanJobStatusSchema>;
 
 export const localOcrPageScanJobSchema = z.object({
   job_id: z.string(),
+  child_id: z.string().nullish(),
+  book_id: z.string().nullish(),
   status: localOcrScanJobStatusSchema,
   worker_online: z.boolean(),
   progress_pct: z.number().min(0).max(100).nullable().optional(),
@@ -272,6 +284,13 @@ export async function fetchOcrWorkerHealth(
   }
 }
 
+// A local enqueue can include up to 120 s of OCR before a job ID exists.
+// A synchronous review also checks the whole page and overlapping details.
+// Allow the same bounded wait as the job screen, with the caller's abort
+// signal still active. Neither a timeout nor a missed response retries a POST.
+const SCAN_ENQUEUE_MS = 150_000;
+const SCAN_REVIEW_MS = 12 * 60_000;
+
 export async function enqueueScanPageOcrJob(
   file: Blob,
   options: {
@@ -296,12 +315,54 @@ export async function enqueueScanPageOcrJob(
     {
       method: "POST",
       body: formData,
+      timeoutMs: SCAN_ENQUEUE_MS,
     },
+  );
+}
+
+export async function lastReviewedScanPage(
+  childId: string,
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ child_id: childId });
+  return requestApi(
+    `/reading/scan-page-ocr/last-reviewed?${params.toString()}`,
+    z
+      .object({
+        child_id: z.string().min(1),
+        page_id: z.string().min(1),
+        book_id: z.string().min(1),
+        page_revision_id: z.guid(),
+        page_number: z.number().int().positive(),
+        visibility_scope: z.enum(["CATALOG", "PARENT_PRIVATE"]),
+      })
+      .nullable(),
+    signal,
+    { method: "GET", bypassCache: true },
+  );
+}
+
+export async function reviewEditedScan(
+  jobId: string,
+  file: File,
+  text: string,
+  signal: AbortSignal,
+): Promise<LocalOcrPageScanDTO> {
+  const body = new FormData();
+  body.append("file", file, file.name);
+  body.append("text", text);
+  return requestApi(
+    `/reading/scan-page-ocr/jobs/${encodeURIComponent(jobId)}/review`,
+    localOcrPageScanSchema,
+    signal,
+    { method: "POST", body, timeoutMs: SCAN_REVIEW_MS },
   );
 }
 
 export async function listScanPageOcrJobs(
   options: {
+    readonly childId?: string;
+    readonly bookId?: string;
     readonly activeOnly?: boolean;
     readonly limit?: number;
     readonly signal?: AbortSignal;
@@ -309,6 +370,8 @@ export async function listScanPageOcrJobs(
 ): Promise<LocalOcrPageScanJobListDTO> {
   const params = new URLSearchParams();
   params.set("active_only", options.activeOnly === false ? "false" : "true");
+  if (options.childId) params.set("child_id", options.childId);
+  if (options.bookId) params.set("book_id", options.bookId);
   if (typeof options.limit === "number" && Number.isFinite(options.limit)) {
     params.set(
       "limit",
@@ -371,6 +434,7 @@ export async function scanPageImageWithLocalOcr(
     {
       method: "POST",
       body: formData,
+      timeoutMs: SCAN_REVIEW_MS,
     },
   );
 }

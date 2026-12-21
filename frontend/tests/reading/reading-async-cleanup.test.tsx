@@ -406,6 +406,13 @@ describe("Reading action cleanup with a typed service boundary", () => {
         />,
       );
 
+      // Do not download the settings panel on a child's first paint.
+      const voiceTrigger = await screen.findByRole("button", {
+        name: "Giọng đọc",
+      });
+      expect(screen.queryByTestId("dynamic-panel-fallback-compact")).toBeNull();
+      fireEvent.click(voiceTrigger);
+
       // Active reading session shell remains mounted despite ReadingVoiceSettings + TutorMessage failing
       await waitFor(
         () => {

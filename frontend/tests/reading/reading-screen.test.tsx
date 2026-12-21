@@ -9,6 +9,12 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
+import * as offlineBridge from "@/lib/offline/offline-reading-bridge";
+import {
+  currentEdition,
+  forgetEditions,
+  withholdEdition,
+} from "@/lib/offline/reviewed-edition";
 import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import {
   clearUserCache,
@@ -1000,8 +1006,15 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       await user.click(
         await screen.findByRole("button", { name: "Giọng đọc" }),
       );
+      // The trigger is ready before the on-demand voice dialog. Isolate
+      // microphone release by the preview from any cleanup during opening.
+      const preview = await screen.findByRole(
+        "button",
+        { name: "Nghe thử" },
+        { timeout: 5_000 },
+      );
       speechRecorderMock.cancel.mockClear();
-      await user.click(screen.getByRole("button", { name: "Nghe thử" }));
+      await user.click(preview);
       await waitFor(() =>
         expect(speechPlayerMock.playWithWordTimings).toHaveBeenCalledOnce(),
       );
@@ -3748,6 +3761,97 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     ).toBeInTheDocument();
   });
 
+  it.each(["parallel withdrawal", "page refusal", "book refusal"])(
+    "keeps an online session closed on %s during its first page request",
+    async (reason) => {
+      const owner = childFixture.parent_id;
+      const page = Promise.withResolvers<ReadingPageDTO>();
+      const book = Promise.withResolvers<typeof bookFixture>();
+      services.readingService.getCurrentPage.mockReturnValueOnce(page.promise);
+      services.bookService.get.mockReturnValueOnce(book.promise);
+      const denial = new ServiceError({
+        code: "RESOURCE_NOT_FOUND",
+        status: 404,
+        message: "Private refusal",
+        request_id: "test",
+        retryable: false,
+      });
+      const reader = render(
+        <AuthRuntimeContext.Provider
+          value={{
+            initialUserId: owner,
+            initializationFailure: null,
+            isPasswordRecovery: false,
+            lastEvent: null,
+            mode: "supabase",
+            session: null,
+            status: "ready",
+          }}
+        >
+          <ReadingScreen
+            initialUiState="reading"
+            reconnectMode="recover"
+            sessionId={TEST_SESSION_ID}
+          />
+        </AuthRuntimeContext.Provider>,
+      );
+      try {
+        await waitFor(() =>
+          expect(services.readingService.getCurrentPage).toHaveBeenCalled(),
+        );
+        await act(async () => {
+          if (reason === "parallel withdrawal") {
+            withholdEdition(owner, bookFixture.id);
+          }
+          if (reason === "page refusal") page.reject(denial);
+          else page.resolve(pageFour);
+          if (reason === "book refusal") book.reject(denial);
+          else book.resolve(bookFixture);
+          await Promise.allSettled([page.promise, book.promise]);
+        });
+        expect(currentEdition(owner, bookFixture.id)).toMatch(/^held:/);
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Chưa mở được trang này",
+        );
+        expect(
+          reader.container.querySelector("article[data-page-id]"),
+        ).toBeNull();
+        expect(screen.queryByText("Private refusal")).not.toBeInTheDocument();
+      } finally {
+        reader.unmount();
+        forgetEditions(owner);
+      }
+    },
+  );
+
+  it.each([0, 200, 410, 503])(
+    "only tries the saved session after genuine network loss (status %i)",
+    async (status) => {
+      const connection = vi
+        .spyOn(navigator, "onLine", "get")
+        .mockReturnValue(true);
+      const fallback = vi
+        .spyOn(offlineBridge, "resolveOfflineReadingSessionFallback")
+        .mockResolvedValue(null);
+      services.readingService.get.mockImplementationOnce(async () => {
+        connection.mockReturnValue(false);
+        throw new ServiceError({
+          code: "NETWORK_ERROR",
+          status,
+          message: "Unavailable",
+          request_id: "test",
+          retryable: status === 0,
+        });
+      });
+      renderReading("ready");
+      expect(
+        await screen.findByRole("heading", { name: "Chưa mở được buổi đọc" }),
+      ).toBeInTheDocument();
+      expect(fallback).toHaveBeenCalledTimes(status === 0 ? 1 : 0);
+      expect(services.readingService.getCurrentPage).not.toHaveBeenCalled();
+    },
+  );
+
   it("renders safe not-found when the service rejects an inaccessible session", async () => {
     services.readingService.get.mockRejectedValueOnce(
       new ServiceError({
@@ -3838,11 +3942,15 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       .mockResolvedValueOnce({
         ...pageFour,
         image_url: "https://example.test/page-4.png",
+        // A text-free flag alone cannot authorize a legacy illustration URL.
+        illustration_url: "https://example.test/page-4-art.webp",
+        illustration_text_free: true,
       })
       .mockResolvedValue({
         ...pageFive,
         image_url: "https://example.test/page-5.png",
-        illustration_url: "https://example.test/page-5-art.webp",
+        illustration_url:
+          "/studio/assets/55555555-5555-4555-8555-555555555555/media",
         illustration_text_free: true,
       });
     services.readingService.navigateToPage.mockResolvedValue({
@@ -3858,6 +3966,9 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     await screen.findByLabelText("Trang sách 4");
     const switcher = screen.getByTestId("reading-mode-switcher");
     expect(switcher).toBeInTheDocument();
+    expect(
+      screen.queryByRole("tab", { name: "Đọc có tranh" }),
+    ).not.toBeInTheDocument();
 
     // Start phonics playback -> MUST NOT show the full-page "Đọc mẫu" banner!
     await user.click(screen.getByRole("button", { name: "Nghe đánh vần" }));

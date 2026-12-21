@@ -93,6 +93,7 @@ export function prepareBatchPage(
     throw new Error(t("books.aiBatch.errors.workflowIncomplete"));
   }
   if (
+    workflow.page_review_complete !== true ||
     workflow.suitability !== "SUITABLE" ||
     workflow.findings.length ||
     !workflow.source_image_sha256 ||

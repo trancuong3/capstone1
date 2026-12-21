@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import os
 import sys
 import unittest
+from tests.page_review_fixtures import checked_artwork, simulate_artwork_model
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -27,6 +29,7 @@ from app.api.deps import get_current_parent_id, get_db
 from app.api.routes import book as book_route
 from app.api.routes import book_assets as book_assets_route
 from app.api.routes import reading as reading_route
+from app.database.config import SUPABASE_STORAGE_BUCKET
 from app.database.session import Base
 from app.models import AdminAiWorkflow, AuditLog, Book, BookPage, BookPresentationAsset, PageRevision
 from app.repositories.book_assets_repository import BookAssetsRepository
@@ -72,7 +75,7 @@ class M2SignedUrlCachingTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         clear_signed_url_cache()
 
-    async def test_book_pages_catalog_previews_and_admin_image_reuse_signed_url_cache(self) -> None:
+    async def test_only_admin_review_mints_a_signed_url_for_original_pages(self) -> None:
         book_id = uuid4()
         page_id = uuid4()
         rev_id = uuid4()
@@ -114,13 +117,12 @@ class M2SignedUrlCachingTests(unittest.IsolatedAsyncioTestCase):
                 r2 = await client.get(f"/books/{book_id}/pages", headers={"Authorization": "Bearer t1"})
         self.assertEqual(r1.status_code, 200)
         self.assertEqual(r2.status_code, 200)
-        self.assertEqual(r1.json()[0]["ImagePath"], "https://cdn.example.com/books/b1/p1.png?sig=1")
-        self.assertEqual(r2.json()[0]["ImagePath"], "https://cdn.example.com/books/b1/p1.png?sig=1")
-        sign_mock.assert_called_once_with(["books/b1/p1.png"], bucket_name=None, max_workers=8, ttl_seconds=3600)
+        route = f"/books/catalog/{book_id}/pages/{page_id}/image?revision_id={rev_id}"
+        for response in (r1, r2):
+            self.assertTrue(response.json()[0]["ImagePath"].endswith(route))
+        sign_mock.assert_not_called()
 
-        clear_signed_url_cache()
-
-        # 2. CatalogService.previews + AdminCatalogService.image share cached URL
+        # Only admin review can sign an original. The child preview is revocable.
         repo = MagicMock()
         repo.db = MagicMock()
         repo.db.rollback = AsyncMock()
@@ -146,7 +148,7 @@ class M2SignedUrlCachingTests(unittest.IsolatedAsyncioTestCase):
         ) as sign_mock2:
             previews_res = await CatalogService(repository=repo).previews(book_id)
             admin_img = await AdminCatalogService(repository=repo).image(page_id)
-        self.assertEqual(previews_res[0].preview_url, "https://cdn.example.com/books/b1/p1.png?sig=2")
+        self.assertTrue(previews_res[0].preview_url.endswith(route))
         self.assertEqual(admin_img.preview_url, "https://cdn.example.com/books/b1/p1.png?sig=2")
         sign_mock2.assert_called_once()
 
@@ -166,6 +168,7 @@ class M2SignedUrlCachingTests(unittest.IsolatedAsyncioTestCase):
         ill_asset = SimpleNamespace(
             Id=ill_id,
             StoragePath="studio/illustrations/catalog/ill-1.webp",
+            **checked_artwork(role="PAGE_ILLUSTRATION"),
         )
         db = MagicMock()
         db.begin_nested = MagicMock(return_value=_NestedCtx())
@@ -191,24 +194,15 @@ class M2SignedUrlCachingTests(unittest.IsolatedAsyncioTestCase):
         revision = SimpleNamespace(Id=rev_id, VerificationStatus="VERIFIED", VerifiedText="Bé", ProcessingMeta={})
         svc = ReadingContentService(repo)
 
-        # Catalog book: single batched call for [page_image, illustration], then cache hit on 2nd call
-        with (
-            patch("app.services.reading_content_service.is_local_storage_enabled", return_value=False),
-            patch(
-                "app.services.storage_service.create_signed_image_urls",
-                side_effect=lambda paths, **_kw: [f"https://cdn.example.com/{p}?sig=cat" for p in paths],
-            ) as sign_mock,
-        ):
+        # Both originals and illustrations must be revocable at GET time.
+        with patch("app.services.storage_service.create_signed_image_urls") as sign_mock:
             dto1 = await svc._build_page_dto(page, revision, book_is_private=False)
             dto2 = await svc._build_page_dto(page, revision, book_is_private=False)
-        self.assertEqual(dto1.image_url, "https://cdn.example.com/books/cat/p1.png?sig=cat")
-        self.assertEqual(dto1.illustration_url, "https://cdn.example.com/studio/illustrations/catalog/ill-1.webp?sig=cat")
+        self.assertTrue(dto1.image_url.endswith(f"/books/catalog/{book_id}/pages/{page_id}/image?revision_id={rev_id}"))
+        self.assertEqual(dto1.illustration_url, f"/studio/assets/{ill_id}/media")
         self.assertEqual(dto2.illustration_url, dto1.illustration_url)
-        sign_mock.assert_called_once()
+        sign_mock.assert_not_called()
 
-        clear_signed_url_cache()
-
-        # Private book: ALWAYS keeps /studio/assets/{id}/media and private_page_image_url, ZERO catalog signing
         priv_owner_id = uuid4()
         priv_page = SimpleNamespace(
             Id=page_id,
@@ -220,29 +214,31 @@ class M2SignedUrlCachingTests(unittest.IsolatedAsyncioTestCase):
             CurrentVerifiedRevisionId=rev_id,
         )
         with (
-            patch("app.services.reading_content_service.is_local_storage_enabled", return_value=False),
+            patch("app.policies.book_access.is_local_storage_enabled", return_value=True),
             patch("app.services.storage_service.create_signed_image_urls") as sign_never,
         ):
             priv_dto = await svc._build_page_dto(
                 priv_page, revision, book_is_private=True, owner_parent_id=priv_owner_id,
             )
         self.assertEqual(priv_dto.illustration_url, f"/studio/assets/{ill_id}/media")
-        self.assertIn(f"/books/my-books/{book_id}/pages/{page_id}/image", priv_dto.image_url or "")
+        self.assertIn(f"/books/catalog/{book_id}/pages/{page_id}/image", priv_dto.image_url or "")
         sign_never.assert_not_called()
 
         # Independent fallback: if illustration path fails validation/signing, image_url still succeeds
         clear_signed_url_cache()
-        bad_ill = SimpleNamespace(Id=ill_id, StoragePath="https://user:pass@bad.example/x.webp")
+        bad_ill = SimpleNamespace(
+            Id=ill_id, StoragePath="https://user:pass@bad.example/x.webp",
+            **checked_artwork(role="PAGE_ILLUSTRATION"),
+        )
         db.scalar = AsyncMock(return_value=bad_ill)
         with (
-            patch("app.services.reading_content_service.is_local_storage_enabled", return_value=False),
             patch(
                 "app.services.storage_service.create_signed_image_urls",
                 side_effect=lambda paths, **_kw: [f"https://cdn.example.com/{p}?sig=ok" for p in paths],
             ),
         ):
             partial_dto = await svc._build_page_dto(page, revision, book_is_private=False)
-        self.assertEqual(partial_dto.image_url, "https://cdn.example.com/books/cat/p1.png?sig=ok")
+        self.assertEqual(partial_dto.image_url, dto1.image_url)
         self.assertEqual(partial_dto.illustration_url, f"/studio/assets/{ill_id}/media")
 
 
@@ -253,7 +249,7 @@ class M2CatalogCoversAndStudioMediaTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         clear_signed_url_cache()
 
-    async def test_catalog_list_signs_catalog_only_normalizes_crops_and_protects_private(self) -> None:
+    async def test_both_cover_scopes_stay_revocable_and_crops_are_normalized(self) -> None:
         cat_book_id = uuid4()
         priv_book_id = uuid4()
         cat_crop_id = uuid4()
@@ -285,18 +281,21 @@ class M2CatalogCoversAndStudioMediaTests(unittest.IsolatedAsyncioTestCase):
                 Id=cat_ai_id,
                 BookId=cat_book_id,
                 SourceType="AI_GENERATED",
+                **checked_artwork(),
                 StoragePath="studio/covers/catalog/ai.webp",
             ),
             SimpleNamespace(
                 Id=cat_crop_id,
                 BookId=cat_book_id,
                 SourceType="ENHANCED_CROP",
+                **checked_artwork(),
                 StoragePath="studio/covers/catalog/crop.webp",
             ),
             SimpleNamespace(
                 Id=priv_cover_id,
                 BookId=priv_book_id,
                 SourceType="USER_UPLOAD",
+                **checked_artwork(),
                 StoragePath="studio/covers/private/owner/secret.webp",
             ),
         ]
@@ -326,7 +325,6 @@ class M2CatalogCoversAndStudioMediaTests(unittest.IsolatedAsyncioTestCase):
         repo.list = AsyncMock(return_value=[cat_book, priv_book])
 
         with (
-            patch("app.services.book_service.is_local_storage_enabled", return_value=False),
             patch(
                 "app.services.storage_service.create_signed_image_urls",
                 side_effect=lambda paths, **_kw: [f"https://cdn.example.com/{p}?sig=1" for p in paths],
@@ -337,31 +335,19 @@ class M2CatalogCoversAndStudioMediaTests(unittest.IsolatedAsyncioTestCase):
             )
 
         by_id = {item.id: item for item in items}
-        # Catalog ENHANCED_CROP beats AI_GENERATED, normalizes to USER_UPLOAD, and uses direct signed URL
-        self.assertEqual(by_id[cat_book_id].cover_url, "https://cdn.example.com/studio/covers/catalog/crop.webp?sig=1")
+        # Catalog ENHANCED_CROP beats AI_GENERATED, normalizes to USER_UPLOAD, and uses an authenticated media route
+        self.assertEqual(by_id[cat_book_id].cover_url, f"/studio/assets/{cat_crop_id}/media")
         self.assertEqual(by_id[cat_book_id].cover_source_type, "USER_UPLOAD")
         # PARENT_PRIVATE NEVER gets a direct signed URL
         self.assertEqual(by_id[priv_book_id].cover_url, f"/studio/assets/{priv_cover_id}/media")
         self.assertEqual(by_id[priv_book_id].cover_source_type, "USER_UPLOAD")
-        sign_mock.assert_called_once_with(
-            ["studio/covers/catalog/crop.webp"], bucket_name=None, max_workers=8, ttl_seconds=3600
-        )
-
-        # When local storage is enabled, catalog falls back gracefully to /studio/assets/{id}/media
-        cat_book2 = SimpleNamespace(
-            Id=cat_book_id, Title="Sách", Author=None, MinGrade=1, MaxGrade=2,
-            LifecycleStatus="ACTIVE", VisibilityScope="CATALOG", OwnerParentId=None,
-        )
-        repo.list = AsyncMock(return_value=[cat_book2])
-        with patch("app.services.book_service.is_local_storage_enabled", return_value=True):
-            local_items = await CatalogService(repository=repo).list(None, None, None)
-        self.assertEqual(local_items[0].cover_url, f"/studio/assets/{cat_crop_id}/media")
+        sign_mock.assert_not_called()
 
     async def test_stream_studio_asset_media_304_etag_joined_query_and_auth_before_304(self) -> None:
         actor_id = uuid4()
         asset_id = uuid4()
         book_id = uuid4()
-        etag_hash = "ab" * 32
+        etag_hash = checked_artwork(b"WEBP_BYTES")["AssetHash"]
 
         cat_book = SimpleNamespace(
             Id=book_id,
@@ -380,7 +366,7 @@ class M2CatalogCoversAndStudioMediaTests(unittest.IsolatedAsyncioTestCase):
             TextFreeVerified=True,
             StoragePath="studio/covers/catalog/c.webp",
             MimeType="image/webp",
-            AssetHash=etag_hash,
+            **checked_artwork(b"WEBP_BYTES", complete=False),
         )
 
         class _NestedCtx:
@@ -399,7 +385,7 @@ class M2CatalogCoversAndStudioMediaTests(unittest.IsolatedAsyncioTestCase):
 
         db = MagicMock()
         db.begin_nested = MagicMock(return_value=_NestedCtx())
-        db.scalar = AsyncMock(side_effect=["parent", book_id])
+        db.scalar = AsyncMock(side_effect=["parent", book_id, "parent", book_id])
         db.execute = AsyncMock(return_value=_ExecResult((cat_asset, cat_book)))
         db.rollback = AsyncMock()
 
@@ -420,15 +406,15 @@ class M2CatalogCoversAndStudioMediaTests(unittest.IsolatedAsyncioTestCase):
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
             ) as client:
-                # 1. Cache miss -> 200 with ETag & private max-age=1200
+                # 1. A browser may not reuse a catalog image after its withdrawal.
                 r200 = await client.get(f"/studio/assets/{asset_id}/media")
                 self.assertEqual(r200.status_code, 200)
                 self.assertEqual(r200.content, b"WEBP_BYTES")
                 self.assertEqual(r200.headers.get("etag"), f'"{etag_hash}"')
-                self.assertIn("max-age=1200", r200.headers.get("cache-control", ""))
+                self.assertIn("no-store", r200.headers.get("cache-control", ""))
                 dl_async.assert_awaited_once()
-                # Joined asset+book query ran via single execute
-                db.execute.assert_awaited_once()
+                # One joined asset+book query on each side of Storage I/O.
+                self.assertEqual(db.execute.await_count, 2)
 
                 # 2. Matching If-None-Match (with W/ prefix in list) -> 304 and ZERO Storage download
                 db.scalar = AsyncMock(side_effect=["parent", book_id])
@@ -525,6 +511,7 @@ class M2CatalogCoversAndStudioMediaTests(unittest.IsolatedAsyncioTestCase):
             CreatedAt=now,
             UpdatedAt=now,
         )
+        simulate_artwork_model(self)
         svc.repo.create_cover_asset = AsyncMock(return_value=created_asset)
 
         with (
@@ -577,11 +564,13 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
         stmt_book = db.execute.await_args.args[0]
         self.assertEqual(stmt_book._limit_clause.value, MAX_BOOK_OCR_SCAN_CANDIDATES)
 
-    async def test_local_ocr_scan_service_forwards_ocr_tokens_when_book_id_none(self) -> None:
+    async def test_local_ocr_never_searches_by_shared_tokens_or_exposes_unreviewed_text(self) -> None:
         repo = MagicMock()
         repo.eligible_verified_pages = AsyncMock(return_value=[])
         svc = LocalOcrScanService(repo)
         res = await svc._build_scan_response(
+            actor_id=uuid4(),
+            child_id=uuid4(),
             ocr_result={
                 "text": "Con mèo trèo cây cau!",
                 "words": [
@@ -596,10 +585,9 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
             elapsed_ms=15,
         )
         self.assertFalse(res.matched)
-        repo.eligible_verified_pages.assert_awaited_once_with(
-            book_id=None,
-            ocr_tokens=["con", "mèo", "trèo", "cây", "cau"],
-        )
+        repo.eligible_verified_pages.assert_not_called()
+        self.assertEqual(res.review_status, "REVIEW_REQUIRED")
+        self.assertEqual((res.ocr_text, res.words), ("", []))
 
     async def test_reading_camera_match_async_download_and_drops_unextractable_bytes(self) -> None:
         with patch(
@@ -610,7 +598,10 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
         self.assertEqual(out, b"ASYNC_IMG")
         dl_async.assert_awaited_once_with("books/b1/p1.png", bucket_name=None)
 
-        page_bad = SimpleNamespace(Id=uuid4(), ImagePath="books/b1/bad.png")
+        page_bad = SimpleNamespace(
+            Id=uuid4(), ImagePath="books/b1/bad.png", CurrentVerifiedRevisionId=uuid4(),
+            SourceImageSha256=hashlib.sha256(b"RAW_BYTES").hexdigest(),
+        )
         book_cat = SimpleNamespace(VisibilityScope="CATALOG")
         fake_matcher = MagicMock()
         fake_matcher.get_cached_features.return_value = None
@@ -622,6 +613,7 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
         ):
             cands = await reading_route._build_match_candidates([(page_bad, book_cat)])
         self.assertEqual(cands, [])
+        fake_matcher.compute_and_cache_features.assert_called_once()
 
     def test_catalog_eligible_book_sqlite_execution_semantics(self) -> None:
         compiled = str(
@@ -633,8 +625,12 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
         self.assertEqual(compiled.count("from pagerevisions"), 0)
         self.assertTrue(callable(CatalogRepository.current_page_revision_verified))
 
+        import json
+        from tests.page_review_fixtures import admin_report, receipt_for, register_review_sqlite_functions
+
         engine = create_engine("sqlite:///:memory:")
         with engine.begin() as conn:
+            register_review_sqlite_functions(conn.connection.driver_connection)
             conn.execute(text("""
                 CREATE TABLE books (
                     id TEXT PRIMARY KEY,
@@ -693,6 +689,8 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                     pagerevisionid TEXT NOT NULL,
                     status TEXT NOT NULL,
                     stage TEXT NOT NULL DEFAULT 'READY_FOR_ADMIN_REVIEW',
+                    errorcode TEXT,
+                    candidatetext TEXT,
                     totalchunks INTEGER NOT NULL DEFAULT 1,
                     completedchunks INTEGER NOT NULL DEFAULT 1,
                     candidatehash TEXT NOT NULL,
@@ -714,6 +712,11 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                     safetyconfirmedby TEXT,
                     finalapprovedtexthash TEXT,
                     imagesafetystatus TEXT,
+                    imagesafetyimagesha256 TEXT,
+                    sourceimagesha256 TEXT,
+                    imagepath TEXT,
+                    uncertainwordindices JSON DEFAULT '[]',
+                    safetymetadata JSON,
                     imagesafetysummary TEXT,
                     imagesafetycheckedat TEXT,
                     imagesafetyflaggedby TEXT,
@@ -767,7 +770,9 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                 )
             for bid, ver in [(b_ok, "VERIFIED"), (b_rej, "VERIFIED"), (b_rec, "VERIFIED"), (b_unverified, "NEEDS_REVIEW"), (b_private, "VERIFIED")]:
                 pid, rid, wf_id = str(uuid4()), str(uuid4()), str(uuid4())
-                chash = "h" * 64
+                title = session.scalar(text("SELECT title FROM books WHERE id=:id"), {"id": bid})
+                receipt = receipt_for("Xin chào", "b" * 64, title)
+                chash = receipt["text_sha256"]
                 session.execute(
                     text("""
                         INSERT INTO bookpages (id, bookid, pagenumber, imagepath, width, height, lifecyclestatus, currentverifiedrevisionid, createdat)
@@ -785,7 +790,9 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                         "pid": pid,
                         "ver": ver,
                         "chash": chash,
-                        "meta": f'{{"admin_ai_workflow": {{"workflow_id": "{wf_id}", "candidate_hash": "{chash}", "safety_input_hash": "{chash}"}}}}',
+                        "meta": json.dumps({"admin_ai_workflow": {"workflow_id": wf_id, "candidate_hash": chash,
+                                            "safety_input_hash": chash}, "page_review": receipt,
+                                            "source_image_path":"books/p1.png", "source_image_sha256": "b" * 64}),
                         "now_iso": now_iso,
                     },
                 )
@@ -796,6 +803,11 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                     """),
                     {"wf_id": wf_id, "bid": bid, "pid": pid, "rid": rid, "chash": chash, "admin_id": admin_id, "now_iso": now_iso},
                 )
+
+                session.execute(text("""
+                    UPDATE adminaiworkflows SET imagesafetystatus = 'UNASSESSED_NO_VISION_MODEL', candidatetext='Xin chào',
+                        sourceimagesha256 = :sha, imagepath='books/p1.png', safetymetadata = :meta WHERE id=:id
+                """), {"id": wf_id, "sha": "b" * 64, "meta": json.dumps(admin_report(receipt))})
 
             for aid, act, rid, ts in [
                 (str(uuid4()), "book.children.rejected", b_rej, "2026-11-20T10:00:00+00:00"),
@@ -816,5 +828,15 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                 for row_id in session.scalars(select(Book.Id).where(CatalogRepository.eligible_book())).all()
             }
             self.assertEqual(eligible_ids, {b_ok, b_rec})
+
+            # The same book becomes unavailable as soon as the live report
+            # loses a required field, even with the original receipt intact.
+            session.execute(text("""
+                UPDATE adminaiworkflows
+                SET safetymetadata = json_remove(safetymetadata, '$.image_safety_status')
+                WHERE bookid = :book
+            """), {"book": b_ok})
+            remaining = session.scalars(select(Book.Id).where(CatalogRepository.eligible_book())).all()
+            self.assertEqual({str(book_id) for book_id in remaining}, {b_rec})
 
         engine.dispose()

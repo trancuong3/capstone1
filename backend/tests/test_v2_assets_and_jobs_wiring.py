@@ -429,6 +429,8 @@ class BookAssetsV2WiringAndTextFreeGateTests(unittest.IsolatedAsyncioTestCase):
     """G-05 & G-06: Router/Scheduler wiring, Dual Text-Free Gate on covers, OCR gate mode, extract_cover_from_page."""
 
     async def asyncSetUp(self) -> None:
+        from tests.page_review_fixtures import simulate_artwork_model
+        simulate_artwork_model(self)
         reset_default_ai_router()
         reset_default_gpu_scheduler()
         self._tmp_dir = tempfile.TemporaryDirectory()
@@ -974,6 +976,8 @@ class GlobalTasksV2WorkersAndZeroDuplicateJobsTests(unittest.IsolatedAsyncioTest
     async def test_worker_cover_and_illustration_do_not_spawn_duplicate_smart_studio_jobs(
         self,
     ) -> None:
+        from tests.page_review_fixtures import simulate_artwork_model
+        simulate_artwork_model(self)
         clean_png = _make_image_bytes("PNG", (512, 768), color=(90, 180, 140))
         router_env = {
             "SMART_AI_IMAGE_GEN_ENABLED": "true",

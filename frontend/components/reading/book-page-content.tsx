@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslations } from "@/hooks/use-i18n";
+import type { TranslateFn } from "@/lib/i18n/types";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import {
   FOCUS_SIZES,
@@ -82,8 +83,10 @@ interface WordTokenProps {
   readonly breakCount: number;
   readonly isIndented: boolean;
   readonly presentationState: WordPresentationState;
-  readonly stateLabel: string;
-  readonly titleText?: string;
+  readonly t: TranslateFn;
+  readonly isMalePersona: boolean;
+  readonly quiet: boolean;
+  readonly actionLabel?: string;
   readonly isCurrent: boolean;
   readonly readOnly: boolean;
   readonly reportFluency?: WordFluency;
@@ -101,8 +104,10 @@ const MemoWordToken = memo(function WordToken({
   breakCount,
   isIndented,
   presentationState,
-  stateLabel,
-  titleText,
+  t,
+  isMalePersona,
+  quiet,
+  actionLabel,
   isCurrent,
   readOnly,
   reportFluency,
@@ -113,6 +118,23 @@ const MemoWordToken = memo(function WordToken({
   onRender,
 }: WordTokenProps) {
   onRender?.(word.word_id);
+  // The recognition cursor usually changes two tokens. Format their labels
+  // here so a provisional update does not retranslate the entire page.
+  const stateLabel =
+    presentationState === "assisted" && isMalePersona
+      ? t("wordStates.assistedMale")
+      : t(`wordStates.${presentationState}`);
+  const titleText = readOnly
+    ? [
+        stateLabel,
+        reportFluency?.includes("repeated") && t("wordStates.repeated"),
+        reportFluency?.includes("hesitation") && t("wordStates.hesitation"),
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : isCurrent && presentationState === "incorrect"
+      ? t("pageContent.incorrectWordAria", { word: word.text })
+      : (actionLabel ?? t("pageContent.tapToListenAria", { word: word.text }));
   const handleRef = useCallback(
     (node: HTMLSpanElement | null) => registerNode(word.word_id, node),
     [registerNode, word.word_id],
@@ -190,7 +212,7 @@ const MemoWordToken = memo(function WordToken({
         {word.text}
         {!readOnly ? (
           <span hidden id={`text-word-state-${pageRevisionId}-${word.word_id}`}>
-            {stateLabel}
+            {quiet && titleText ? titleText : stateLabel}
           </span>
         ) : null}
         {presentationState === "preview-correct" ? (
@@ -210,7 +232,7 @@ const MemoWordToken = memo(function WordToken({
         {presentationState === "unresolved" ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute -top-2 -right-1 rounded-full bg-white/95 px-1 text-[10px] leading-tight text-red-900 shadow-2xs"
+            className="pointer-events-none absolute -top-2 -right-1 rounded-full bg-white/95 px-1 text-[10px] leading-tight text-sky-900 shadow-2xs"
           >
             ◇
           </span>
@@ -424,23 +446,7 @@ export function BookPageContent(props: BookPageContentProps) {
               (props.quietNavigation
                 ? props.quietGuideWordId
                 : activeWordId) === entry.word.word_id;
-            const stateLabel =
-              pState === "assisted" && isMalePersona
-                ? t("wordStates.assistedMale")
-                : t(`wordStates.${pState}`);
             const fluency = reportFluencyFor(entry.index, entry.word.word_id);
-            const titleText = readOnly
-              ? [
-                  stateLabel,
-                  fluency?.includes("repeated") && t("wordStates.repeated"),
-                  fluency?.includes("hesitation") && t("wordStates.hesitation"),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")
-              : isCurr && pState === "incorrect"
-                ? t("pageContent.incorrectWordAria", { word: entry.word.text })
-                : (props.wordActionLabel?.(entry.word.text) ??
-                  t("pageContent.tapToListenAria", { word: entry.word.text }));
             const lb = lucBatAnnotations?.get(entry.word.word_id);
             return (
               <MemoWordToken
@@ -451,10 +457,14 @@ export function BookPageContent(props: BookPageContentProps) {
                 breakCount={focus ? 0 : entry.breakCount}
                 isIndented={!focus && entry.isIndented}
                 presentationState={pState}
-                stateLabel={
-                  props.quietNavigation && titleText ? titleText : stateLabel
+                t={t}
+                isMalePersona={isMalePersona}
+                quiet={Boolean(props.quietNavigation)}
+                actionLabel={
+                  readOnly || (isCurr && pState === "incorrect")
+                    ? undefined
+                    : props.wordActionLabel?.(entry.word.text)
                 }
-                titleText={titleText}
                 isCurrent={isCurr}
                 readOnly={readOnly}
                 reportFluency={fluency}

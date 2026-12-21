@@ -483,7 +483,7 @@ class RateLimiterActiveAccountAndOpenApiTests(unittest.TestCase):
 
 
 class ProxylessPrivateSignedUrlTests(unittest.TestCase):
-    def test_owner_scoped_signed_url_used_when_non_local_and_blocks_cross_owner(self):
+    def test_committed_page_always_requires_authorization_even_with_remote_storage(self):
         owner_id = ACTOR_ID
         other_id = OTHER_ACTOR_ID
         page_id = uuid4()
@@ -507,21 +507,21 @@ class ProxylessPrivateSignedUrlTests(unittest.TestCase):
                 return_value="https://example.supabase.co/storage/v1/object/sign/viread-private-books/tok",
             ) as sign_mock,
         ):
-            signed = book_access.private_page_image_url(
+            revision_id = uuid4()
+            authorized = book_access.private_page_image_url(
                 BOOK_ID,
                 page_id,
+                revision_id=revision_id,
                 storage_path=valid_path,
                 owner_id=owner_id,
             )
-            self.assertTrue(signed.startswith("https://example.supabase.co/storage/v1/object/sign/"))
-            sign_mock.assert_called_once()
-            self.assertEqual(
-                sign_mock.call_args.kwargs["ttl_seconds"],
-                book_access.PRIVATE_SIGNED_URL_TTL_SECONDS,
-            )
+            self.assertTrue(authorized.endswith(
+                f"/books/my-books/{BOOK_ID}/pages/{page_id}/image?revision_id={revision_id}"
+            ))
+            self.assertNotIn(valid_path, authorized)
+            sign_mock.assert_not_called()
 
-            # Cross-owner path must fall back / refuse signing the foreign object path
-            sign_mock.reset_mock()
+            # The endpoint rechecks the actor. No locator conveys storage access.
             cross = book_access.private_page_image_url(
                 BOOK_ID,
                 page_id,

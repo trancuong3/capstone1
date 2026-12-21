@@ -15,6 +15,7 @@ Compatible with both `pytest` and `python -m unittest`.
 """
 from __future__ import annotations
 
+import hashlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import os
@@ -50,9 +51,12 @@ from app.api.deps import get_current_parent_id, get_db
 from app.api.router import api_router
 from app.database.session import Base
 from app.models import (
+    AdminAiWorkflow,
+    AuditLog,
     Book,
     BookPage,
     ChildProfile,
+    ComprehensionQuestion,
     FluencyAssessment,
     OfflineSyncEvent,
     PageRevision,
@@ -66,6 +70,8 @@ from app.models import (
     TtsAudioCacheEntry,
 )
 from app.models.smart_book_studio import BookPresentationAsset
+from app.services.ocr_ai.page_review import book_context
+from tests.page_review_fixtures import admin_report, receipt_for, register_review_sqlite_functions
 from app.services.tts_audio_cache_service import (
     CachedTtsHit,
     canonical_tts_sha256,
@@ -79,8 +85,11 @@ def _compile_jsonb_sqlite(_type: Any, _compiler: Any, **_kw: Any) -> str:
 
 
 _REQUIRED_TABLES = (
+    AdminAiWorkflow.__table__,
+    AuditLog.__table__,
     Profile.__table__,
     ChildProfile.__table__,
+    ComprehensionQuestion.__table__,
     Book.__table__,
     BookPage.__table__,
     PageRevision.__table__,
@@ -152,6 +161,7 @@ def _build_sqlite_engine():
     @event.listens_for(engine, "connect")
     def _register_pg_functions(dbapi_conn: Any, _record: Any) -> None:
         dbapi_conn.create_function("gen_random_uuid", 0, lambda: str(uuid4()))
+        register_review_sqlite_functions(dbapi_conn)
 
     # Strip Postgres-only `::jsonb` / `interval` server_defaults before DDL on SQLite
     saved_defaults: list[tuple[Any, Any]] = []
@@ -173,6 +183,8 @@ def _build_sqlite_engine():
 
 class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        # Exercise the authenticated private media proxy without contacting Storage.
+        self.enterContext(patch("app.policies.book_access.is_local_storage_enabled", return_value=True))
         self.engine = _build_sqlite_engine()
         self.SessionFactory = sessionmaker(bind=self.engine, expire_on_commit=False)
         self.sync_db = self.SessionFactory()
@@ -241,6 +253,25 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
         self.catalog_word_1 = uuid4()
         self.catalog_word_2 = uuid4()
         self.catalog_text = "Con thuyền nhỏ"
+        catalog_path = "catalog/books/thuyen-p1.webp"
+        catalog_review = receipt_for(
+            self.catalog_text, "a" * 64, book_context("Truyện Con Thuyền Nhỏ", "Nguyễn Văn A")
+        )
+        workflow_id, digest = uuid4(), catalog_review["text_sha256"]
+        self.sync_db.add(AdminAiWorkflow(
+            Id=workflow_id, PageId=self.catalog_page_id, BookId=self.catalog_book_id,
+            PageRevisionId=self.catalog_rev_v1, ActorId=self.staff_user, IdempotencyKey=uuid4(),
+            OriginalText=self.catalog_text, InputText=self.catalog_text, InputWords=[],
+            ImagePath=catalog_path, SourceImageSha256=catalog_review["image_sha256"],
+            OriginalOcrHash=digest, AdminInputHash=digest, CandidateText=self.catalog_text,
+            CandidateHash=digest, CandidateHistory=[], SafetyInputHash=digest, SafetyHistory=[],
+            Suitability="SUITABLE", SafetyStatus="AUTO_CONFIRMED", SafetyConfirmedAt=now,
+            Findings=[], CorrectionSuggestions=[], UncertainWordIndices=[], ProviderEvents=[],
+            ProofreadMetadata={}, SafetyMetadata=admin_report(catalog_review), ReviewEvents=[],
+            Status="READY_FOR_ADMIN_REVIEW", Stage="READY_FOR_ADMIN_REVIEW",
+            CompletedChunks=1, TotalChunks=1, OcrApprovedAt=now, OcrApprovedBy=self.staff_user,
+            FinalApprovedTextHash=digest, CreatedAt=now, UpdatedAt=now,
+        ))
 
         self.sync_db.add(
             Book(
@@ -261,7 +292,7 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
                 Id=self.catalog_page_id,
                 BookId=self.catalog_book_id,
                 PageNumber=1,
-                ImagePath="catalog/books/thuyen-p1.webp",
+                ImagePath=catalog_path,
                 Width=800,
                 Height=1000,
                 ContentType="CONTENT",
@@ -278,8 +309,16 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
                 RevisionNo="1",
                 VerificationStatus="VERIFIED",
                 VerifiedText=self.catalog_text,
-                ContentHash="hash-cat-v1",
-                ProcessingMeta={},
+                ContentHash=digest,
+                ProcessingMeta={
+                    "source_image_path": catalog_path,
+                    "source_image_sha256": catalog_review["image_sha256"],
+                    "page_review": catalog_review,
+                    "admin_ai_workflow": {
+                        # SQLite stores UUIDs as 32 hex characters without separators.
+                        "workflow_id": workflow_id.hex, "candidate_hash": digest, "safety_input_hash": digest,
+                    },
+                },
                 CreatedAt=now,
             )
         )
@@ -354,6 +393,10 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
         self.private_rev_v1 = uuid4()
         self.private_word_1 = uuid4()
         self.private_text = "Bông sen hồng"
+        private_path = f"private-books/{self.parent_a}/{self.private_book_id}/p1.webp"
+        private_review = receipt_for(
+            self.private_text, "b" * 64, book_context("Sách Gia Đình Của An", "Mẹ An")
+        )
 
         self.sync_db.add(
             Book(
@@ -375,7 +418,7 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
                 Id=self.private_page_id,
                 BookId=self.private_book_id,
                 PageNumber=1,
-                ImagePath=f"private-books/{self.parent_a}/{self.private_book_id}/p1.webp",
+                ImagePath=private_path,
                 Width=900,
                 Height=1200,
                 ContentType="CONTENT",
@@ -392,8 +435,11 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
                 RevisionNo="1",
                 VerificationStatus="VERIFIED",
                 VerifiedText=self.private_text,
-                ContentHash="hash-priv-v1",
-                ProcessingMeta={},
+                ContentHash=private_review["text_sha256"],
+                ProcessingMeta={
+                    "source_image_path": private_path, "source_image_sha256": private_review["image_sha256"],
+                    "page_review": private_review,
+                },
                 CreatedAt=now,
             )
         )
@@ -488,14 +534,29 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("parent_id = (select auth.uid())", sql)
         self.assertIn("revoke all privileges on table public.offline_sync_events from anon", sql)
 
+    def test_live_review_must_still_match_its_receipt_before_offline_or_audio_access(self) -> None:
+        row = self.sync_db.scalar(select(AdminAiWorkflow).where(AdminAiWorkflow.BookId == self.catalog_book_id))
+        complete = row.SafetyMetadata
+        root = f"/offline/children/{self.child_a}/books/{self.catalog_book_id}"
+        self.assertEqual(self.client.get(f"{root}/pack-manifest").status_code, 200)
+        for change in (
+            {"page_review_status": "REVIEW_REQUIRED"}, {"image_safety_status": "UNASSESSED_NO_VISION_MODEL"},
+            {"page_review_status": None}, {"image_safety_status": None}, {"all_chunks_completed": False},
+            {"chunks_completed": 0}, {"chunks_total": 2}, {"chunks_completed": "1"}, {"content_hash": "f" * 64},
+        ):
+            with self.subTest(change=change), patch(
+                "app.services.offline_reading_pack_service.TtsAudioCacheService.lookup_cached_audio"
+            ) as lookup:
+                row.SafetyMetadata = {**complete, **change}
+                self.sync_db.commit()
+                for path in ("pack-manifest", f"pages/{self.catalog_page_id}/tts-audio?page_revision_id={self.catalog_rev_v1}"):
+                    self.assertIn(self.client.get(f"{root}/{path}").status_code, (404, 409))
+                lookup.assert_not_awaited()
+
     def test_pack_manifest_catalog_and_parent_private_with_bounded_tts(self) -> None:
         with (
             patch(
-                "app.services.offline_reading_pack_service.CatalogRepository.is_eligible",
-                return_value=True,
-            ),
-            patch(
-                "app.services.offline_reading_pack_service.create_cached_signed_image_urls",
+                "app.services.storage_service.create_cached_signed_image_urls",
                 return_value=["https://cdn.example.test/signed/thuyen-p1.webp"],
             ),
         ):
@@ -514,13 +575,14 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
             page_cat = body_cat["pages"][0]
             self.assertEqual(page_cat["page_id"], str(self.catalog_page_id))
             self.assertEqual(page_cat["page_revision_id"], str(self.catalog_rev_v1))
+            self.assertEqual(page_cat["image_sha256"], "a" * 64)
+            self.assertEqual(page_cat["text_sha256"], hashlib.sha256(self.catalog_text.encode()).hexdigest())
             self.assertEqual(page_cat["verified_text"], self.catalog_text)
             self.assertEqual(len(page_cat["words"]), 3)
             self.assertIn("thuyền", page_cat["phonics_keyterms"])
-            self.assertEqual(
-                page_cat["image_url"],
-                "https://cdn.example.test/signed/thuyen-p1.webp",
-            )
+            self.assertTrue(page_cat["image_url"].endswith(
+                f"/books/catalog/{self.catalog_book_id}/pages/{self.catalog_page_id}/image?revision_id={self.catalog_rev_v1}"
+            ))
             self.assertTrue(page_cat["tts_audio"]["cached"])
             self.assertEqual(page_cat["tts_audio"]["cache_scope"], "CATALOG")
             self.assertEqual(page_cat["tts_audio"]["byte_size"], 24_576)
@@ -547,6 +609,7 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
             duration_seconds=1.6,
             word_timings_json=None,
             scope="PRIVATE",
+            normalized_text=canonical_tts_text(self.private_text),
             storage_bucket="viread-test-private",
             storage_path=f"private-books/{self.parent_a}/{self.private_book_id}/tts-cache/clip.mp3",
         )
@@ -562,7 +625,9 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
             body_priv = res_priv.json()
             self.assertEqual(body_priv["visibility_scope"], "PARENT_PRIVATE")
             priv_page = body_priv["pages"][0]
-            self.assertIn(f"/books/my-books/{self.private_book_id}/pages/", priv_page["image_url"])
+            self.assertEqual(priv_page["image_sha256"], "b" * 64)
+            self.assertEqual(priv_page["text_sha256"], hashlib.sha256(self.private_text.encode()).hexdigest())
+            self.assertIn(f"/books/catalog/{self.private_book_id}/pages/", priv_page["image_url"])
             self.assertNotIn("/storage/v1/object/public/", priv_page["image_url"])
             self.assertTrue(priv_page["tts_audio"]["cached"])
             self.assertEqual(priv_page["tts_audio"]["cache_scope"], "PRIVATE")
@@ -571,14 +636,296 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
                 priv_page["tts_audio"]["audio_url"] or "",
             )
             self.assertIsNotNone(priv_page["tts_audio"]["inline_audio_base64"])
+            self.assertEqual(priv_page["tts_audio"]["audio_sha256"], hashlib.sha256(fake_mp3).hexdigest())
+            self.assertIn(f"page_revision_id={self.private_rev_v1}", priv_page["tts_audio"]["audio_url"])
 
             # Owner can fetch private TTS audio endpoint with private, no-store
-            res_audio = self.client.get(
-                f"/offline/children/{self.child_a}/books/{self.private_book_id}/pages/{self.private_page_id}/tts-audio"
-            )
+            res_audio = self.client.get(priv_page["tts_audio"]["audio_url"])
             self.assertEqual(res_audio.status_code, 200)
             self.assertEqual(res_audio.headers.get("cache-control"), "private, no-store")
             self.assertEqual(res_audio.content, fake_mp3)
+            self.assertEqual(res_audio.headers["X-ViRead-Audio-SHA256"], hashlib.sha256(fake_mp3).hexdigest())
+            self.assertEqual(res_audio.headers["X-ViRead-Page-Revision"], str(self.private_rev_v1))
+
+    def test_offline_audio_metadata_requires_exact_text_and_page_binding(self) -> None:
+        root = f"/offline/children/{self.child_a}/books/{self.catalog_book_id}"
+        entry = self.sync_db.query(TtsAudioCacheEntry).filter_by(BookId=self.catalog_book_id).one()
+        with patch("app.services.storage_service.create_cached_signed_image_urls",
+                   return_value=["https://cdn.example.test/page.webp"]), patch.dict(
+                       os.environ, {"VIREAD_CATALOG_TTS_PUBLIC_ENABLED": "true"}):
+            for field, value in (
+                ("ContentSha256", canonical_tts_sha256(self.catalog_text.lower())),
+                ("NormalizedText", self.catalog_text + "!"),
+                ("PageRevisionId", uuid4()), ("PageId", uuid4()), ("BookId", uuid4()),
+            ):
+                original = getattr(entry, field)
+                with self.subTest(field=field):
+                    try:
+                        setattr(entry, field, value)
+                        self.sync_db.commit()
+                        response = self.client.get(f"{root}/pack-manifest")
+                        self.assertEqual(response.status_code, 200, response.text)
+                        audio = response.json()["pages"][0]["tts_audio"]
+                        self.assertFalse(audio["cached"])
+                        self.assertIsNone(audio["audio_url"])
+                        self.assertIsNone(audio["word_timings"])
+                    finally:
+                        setattr(entry, field, original)
+                        self.sync_db.commit()
+
+    def test_page_audio_revalidates_lookup_and_permission_after_storage(self) -> None:
+        root = f"/offline/children/{self.child_a}/books/{self.private_book_id}"
+        url = f"{root}/pages/{self.private_page_id}/tts-audio?page_revision_id={self.private_rev_v1}"
+        for issue in ("wrong_text", "wrong_scope", "no_text", "revoked"):
+            async def lookup(**kwargs):
+                if issue == "revoked":
+                    book = self.sync_db.get(Book, self.private_book_id)
+                    book.ModerationStatus = "SUSPENDED"
+                    self.sync_db.commit()
+                return CachedTtsHit(
+                    content=b"ID3-example", content_type="audio/mpeg",
+                    resolved_voice_id=kwargs["voice_id"], model_version="vieneu-v3",
+                    duration_seconds=1.6, word_timings_json=None,
+                    scope="CATALOG" if issue == "wrong_scope" else "PRIVATE",
+                    storage_bucket="test", storage_path="clip.mp3",
+                    normalized_text=None if issue == "no_text" else (
+                        self.private_text + "!" if issue == "wrong_text" else self.private_text
+                    ),
+                )
+
+            with self.subTest(issue=issue), patch(
+                "app.services.offline_reading_pack_service.TtsAudioCacheService.lookup_cached_audio",
+                side_effect=lookup,
+            ) as cache:
+                response = self.client.get(url)
+                self.assertIn(response.status_code, (404, 409))
+                self.assertTrue(cache.await_args.kwargs["exact_page"])
+                if issue != "revoked":
+                    manifest = self.client.get(f"{root}/pack-manifest?include_inline_tts=true")
+                    self.assertEqual(manifest.status_code, 200, manifest.text)
+                    audio = manifest.json()["pages"][0]["tts_audio"]
+                    self.assertIsNone(audio["inline_audio_base64"])
+                    self.assertIsNone(audio.get("audio_sha256"))
+
+    def test_manifest_never_presents_a_truncated_book_as_complete(self) -> None:
+        now = datetime.now(timezone.utc)
+        page_id, revision_id = uuid4(), uuid4()
+        image = f"private-books/{self.parent_a}/{self.private_book_id}/p2.webp"
+        review = receipt_for("Hồ.", "c" * 64, book_context("Sách Gia Đình Của An", "Mẹ An"))
+        self.sync_db.add_all([
+            BookPage(
+                Id=page_id, BookId=self.private_book_id, PageNumber=2, ImagePath=image,
+                Width=900, Height=1200, ContentType="CONTENT", ProcessingMeta={},
+                CurrentVerifiedRevisionId=revision_id, LifecycleStatus="ACTIVE", CreatedAt=now,
+            ),
+            PageRevision(
+                Id=revision_id, PageId=page_id, RevisionNo="1", VerificationStatus="VERIFIED",
+                VerifiedText="Hồ.", ContentHash=review["text_sha256"], CreatedAt=now,
+                ProcessingMeta={"source_image_path": image, "source_image_sha256": "c" * 64,
+                                "page_review": review},
+            ),
+            PageRevisionWord(
+                Id=uuid4(), PageRevisionId=revision_id, WordIndex=0, LineIndex=0, Text="Hồ.",
+                NormalizedText="hồ", BoundingBox=[0.1, 0.2, 0.15, 0.06],
+            ),
+        ])
+        self.sync_db.commit()
+        url = f"/offline/children/{self.child_a}/books/{self.private_book_id}/pack-manifest"
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()["pages"]), 2)
+        with patch("app.services.offline_reading_pack_service.MAX_OFFLINE_PACK_PAGES", 1):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 422, response.text)
+            self.assertNotIn(self.private_text, response.text)
+
+    def test_manifest_rechecks_page_order_after_cover_lookup(self) -> None:
+        def reorder(*args, **kwargs):
+            self.sync_db.get(BookPage, self.catalog_page_id).PageNumber = 2
+            self.sync_db.commit()
+            return {}
+
+        with patch("app.services.offline_reading_pack_service._resolve_cover_map",
+                   side_effect=reorder):
+            response = self.client.get(
+                f"/offline/children/{self.child_a}/books/{self.catalog_book_id}/pack-manifest"
+            )
+            self.assertEqual(response.status_code, 409)
+            self.assertNotIn(self.catalog_text, response.text)
+
+    def test_manifest_rechecks_after_cover_lookup_even_without_audio(self) -> None:
+        def revoke_during_cover_lookup(*args, **kwargs):
+            revision = self.sync_db.get(PageRevision, self.catalog_rev_v1)
+            revision.ProcessingMeta = {}
+            self.sync_db.commit()
+            return {}
+
+        with patch("app.services.offline_reading_pack_service._resolve_cover_map",
+                   side_effect=revoke_during_cover_lookup):
+            response = self.client.get(
+                f"/offline/children/{self.child_a}/books/{self.catalog_book_id}/pack-manifest"
+            )
+            self.assertIn(response.status_code, (404, 409))
+            self.assertNotIn(self.catalog_text, response.text)
+
+    def test_pack_audio_never_resolves_an_unpinned_or_replaced_revision(self) -> None:
+        for book_id, page_id in (
+            (self.catalog_book_id, self.catalog_page_id),
+            (self.private_book_id, self.private_page_id),
+        ):
+            url = f"/offline/children/{self.child_a}/books/{book_id}/pages/{page_id}/tts-audio"
+            with patch("app.services.offline_reading_pack_service.TtsAudioCacheService.lookup_cached_audio",
+                       return_value=None) as lookup:
+                for query in ({}, {"page_revision_id": str(uuid4())}):
+                    with self.subTest(book=book_id, query=query):
+                        response = self.client.get(url, params=query)
+                        self.assertIn(response.status_code, (404, 409))
+                        lookup.assert_not_awaited()
+
+    def test_public_audio_metadata_must_match_the_reviewed_text_and_file(self) -> None:
+        from app.services.catalog_tts_cache import compute_catalog_tts_text_hash, resolve_verified_catalog_tts_url
+
+        sha = compute_catalog_tts_text_hash(self.catalog_text)
+        good = {"text_sha256": sha, "object_path": f"voice/1.0/{sha}.mp3"}
+        with patch.dict(os.environ, {"SUPABASE_URL": "https://demo.supabase.test",
+                                     "VIREAD_CATALOG_TTS_PUBLIC_ENABLED": "true"}):
+            def resolve(meta):
+                return resolve_verified_catalog_tts_url(
+                    is_public_catalog=True, is_verified=True, text=self.catalog_text,
+                    processing_meta={"catalog_tts": meta},
+                )
+            self.assertIn(sha, resolve(good))
+            for bad in (
+                {"object_path": good["object_path"]}, {**good, "text_sha256": "0" * 64},
+                {**good, "object_path": f"voice/1.0/{'b' * 64}.mp3"},
+            ):
+                with self.subTest(meta=bad):
+                    self.assertIsNone(resolve(bad))
+
+    def test_stale_reviews_block_the_manifest_and_previously_cached_audio(self) -> None:
+        for book_id, page_id, revision_id in (
+            (self.catalog_book_id, self.catalog_page_id, self.catalog_rev_v1),
+            (self.private_book_id, self.private_page_id, self.private_rev_v1),
+        ):
+            root = f"/offline/children/{self.child_a}/books/{book_id}"
+            revision = self.sync_db.get(PageRevision, revision_id)
+            page = self.sync_db.get(BookPage, page_id)
+            book = self.sync_db.get(Book, book_id)
+            for target, field, new_value in (
+                (revision, "VerifiedText", "Nội dung khác."),
+                (revision, "ProcessingMeta", {}),
+                (page, "ImagePath", "replacement/unreviewed.png"),
+                (book, "Title", "Tên mới chưa được kiểm tra"),
+            ):
+                with self.subTest(scope=book.VisibilityScope, change=field), patch(
+                    "app.services.offline_reading_pack_service.TtsAudioCacheService.lookup_cached_audio",
+                ) as lookup:
+                    original = getattr(target, field)
+                    setattr(target, field, new_value)
+                    self.sync_db.commit()
+                    try:
+                        for path in ("pack-manifest", f"pages/{page_id}/tts-audio?page_revision_id={revision_id}"):
+                            response = self.client.get(f"{root}/{path}")
+                            self.assertIn(response.status_code, (404, 409))
+                        lookup.assert_not_awaited()
+                    finally:
+                        setattr(target, field, original)
+                        self.sync_db.commit()
+
+    def test_native_story_receipt_only_works_for_matching_private_story_layers(self) -> None:
+        from app.services.ocr_ai.page_review import ILLUSTRATED_POLICY
+        from app.services.ocr_ai.printed_text import ARTWORK_READER
+
+        for book_id, page_id, revision_id in (
+            (self.private_book_id, self.private_page_id, self.private_rev_v1),
+            (self.catalog_book_id, self.catalog_page_id, self.catalog_rev_v1),
+        ):
+            revision = self.sync_db.get(PageRevision, revision_id)
+            page = self.sync_db.get(BookPage, page_id)
+            receipt = {**revision.ProcessingMeta["page_review"], "policy": ILLUSTRATED_POLICY,
+                       "source": "micro_story", "illustration_text": "NONE", "complete_story_checked": True, "artwork_print_reader": ARTWORK_READER,
+                       "story_sha256": "d" * 64}
+            receipt.pop("transcription_matches")
+            revision.ProcessingMeta = {**revision.ProcessingMeta, "micro_story": True, "page_review": receipt}
+            path = f"/offline/children/{self.child_a}/books/{book_id}/pack-manifest"
+            self.sync_db.commit()
+            self.assertIn(self.client.get(path).status_code, (404, 409))
+            page.ProcessingMeta = {"micro_story": True}
+            self.sync_db.commit()
+            result = self.client.get(path)
+            if book_id == self.private_book_id:
+                self.assertEqual(result.status_code, 200, result.text)
+            else:
+                self.assertIn(result.status_code, (404, 409))
+
+    async def test_seeded_quiz_and_hint_require_current_approved_page_and_unchanged_choices(self) -> None:
+        from app.repositories.tutor_question_repository import TutorQuestionRepository
+        from app.services.ocr_ai.page_review import ILLUSTRATED_POLICY
+        from app.services.ocr_ai.printed_text import ARTWORK_READER
+        from app.services.ocr_ai.story_review import DraftComprehensionQuestion
+        from fastapi import HTTPException
+
+        repo = TutorQuestionRepository(self.async_db)
+        page = self.sync_db.get(BookPage, self.private_page_id)
+        revision = self.sync_db.get(PageRevision, self.private_rev_v1)
+        draft = DraftComprehensionQuestion(page.PageNumber, "Hoa màu gì?", ("Hồng", "Xanh"), "Hồng")
+        receipt = {**revision.ProcessingMeta["page_review"], "policy": ILLUSTRATED_POLICY,
+                   "source": "micro_story", "illustration_text": "NONE", "complete_story_checked": True, "artwork_print_reader": ARTWORK_READER,
+                   "story_sha256": "d" * 64, "question_sha256": [draft.digest()]}
+        receipt.pop("transcription_matches")
+        revision.ProcessingMeta = {**revision.ProcessingMeta, "micro_story": True, "page_review": receipt}
+        page.ProcessingMeta = {"micro_story": True}
+        session_id = uuid4()
+        now = datetime.now(timezone.utc)
+        session = ReadingSession(Id=session_id, BookId=self.private_book_id, ChildId=self.child_a,
+                                 Mode="MICRO_STORY_SEED", State="COMPLETED", StartedAt=now)
+        q = ComprehensionQuestion(
+            Id=uuid4(), SessionId=session_id, PageId=page.Id, PageRevisionId=revision.Id, Type="FACTUAL",
+            Prompt=draft.prompt, ExpectedAnswer=draft.correct_answer, AcceptedAnswers=["hồng"],
+            SourceSpan={"choices": list(draft.choices)}, Difficulty="EASY", CreatedAt=now,
+        )
+        self.sync_db.add_all([session, q])
+        self.sync_db.commit()
+        self.assertEqual(await repo.questions(session_id), [q])
+        self.assertIs(await repo.question_for_update(session_id, q.Id), q)
+        self.assertEqual(await repo.revision_word_texts(revision.Id), self.private_text.split())
+        for target, field, value in (
+            (q, "SourceSpan", {"choices": ["Hồng", "Tím"]}),
+            (q, "ExpectedAnswer", "Xanh"), (q, "AcceptedAnswers", ["xanh"]),
+            (q, "Prompt", "Hoa mau gì?"), (page, "PageNumber", page.PageNumber + 1),
+            (session, "BookId", self.catalog_book_id), (page, "CurrentVerifiedRevisionId", None),
+        ):
+            with self.subTest(field=field):
+                old = getattr(target, field)
+                try:
+                    setattr(target, field, value)
+                    self.sync_db.flush()
+                    self.assertEqual(await repo.questions(session_id), [])
+                    self.assertIsNone(await repo.question(session_id, q.Id))
+                    self.assertIsNone(await repo.question_for_update(session_id, q.Id))
+                finally:
+                    setattr(target, field, old)
+                    self.sync_db.flush()
+        self.sync_db.get(PageRevisionWord, self.private_word_1).Text = "Bỗng"
+        self.sync_db.flush()
+        with self.assertRaises(HTTPException) as held:
+            await repo.revision_word_texts(revision.Id)
+        self.assertEqual(held.exception.status_code, 409)
+        page.CurrentVerifiedRevisionId = None
+        self.sync_db.flush()
+        self.assertIsNone(await repo.verified_source_revision(self.private_book_id, page.Id, revision.Id))
+        self.assertIsNone(await repo.revision(revision.Id))
+        self.assertEqual(await repo.revision_word_texts(revision.Id), [])
+
+    def test_mismatched_words_cannot_enter_downloaded_pack(self) -> None:
+        word = self.sync_db.get(PageRevisionWord, self.private_word_1)
+        word.Text = "Bỗng"
+        self.sync_db.commit()
+        response = self.client.get(
+            f"/offline/children/{self.child_a}/books/{self.private_book_id}/pack-manifest"
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn("Bỗng", response.text)
 
     def test_cross_parent_and_non_parent_access_blocked_403_404(self) -> None:
         # 1. Parent B tries to read manifest for Parent A's child -> 404

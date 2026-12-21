@@ -184,7 +184,7 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
         webp_bytes = _render_storyweaver_page_webp(1, 3)
         with Image.open(BytesIO(webp_bytes)) as img:
             self.assertEqual(img.format, "WEBP")
-            self.assertEqual(img.size, (1200, 1600))
+            self.assertEqual(img.size, (960, 1280))
 
         title, pages = validate_story(
             {
@@ -218,6 +218,10 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_storyweaver_create_full_flow_persists_book_pages_and_v2_metadata(self) -> None:
         from contextlib import asynccontextmanager
+        from tests.page_review_fixtures import simulate_story_models
+        from app.services.ocr_ai.page_review import book_context, current_private_review
+
+        image_check = simulate_story_models(self)
 
         from app.models import Book, BookPage, PageRevision, PageRevisionWord
         from app.models.smart_book_studio import BookStyleBible, PageOcrExtraction
@@ -334,6 +338,13 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(next(row.Id for row in added_rows if isinstance(row, Book)), preview.draft.draft_id)
 
         self.assertEqual(len(uploaded), 3)
+        self.assertEqual(image_check.await_count, 3)
+        for row in (r for r in added_rows if isinstance(r, PageRevision)):
+            page = next(p for p in added_rows if isinstance(p, BookPage) and p.Id == row.PageId)
+            self.assertTrue(current_private_review(
+                page.ProcessingMeta, row.ProcessingMeta, text=row.VerifiedText,
+                context=book_context("Nụ hoa của Na", "Gia đình & Trạm Sáng Tạo ViRead"),
+            ))
         self.assertTrue(all(mime == "image/webp" for _, _, mime, _ in uploaded))
         self.assertEqual(fake_db.commits, 2)  # main book commit + optional V2 metadata commit
         self.assertEqual(len([r for r in added_rows if isinstance(r, Book)]), 1)

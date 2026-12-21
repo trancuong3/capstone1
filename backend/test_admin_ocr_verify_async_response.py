@@ -32,11 +32,13 @@ class AdminOcrVerifyAsyncResponseTests(unittest.IsolatedAsyncioTestCase):
             "BookId": UUID("55555555-5555-4555-8555-555555555555"),
             "LifecycleStatus": "ACTIVE",
             "CurrentVerifiedRevisionId": None,
+            "ImagePath": "books/fixture.jpg",
         }
         persisted_revision = {
             "Id": REVISION_ID,
+            "PageId": PAGE_ID,
             "VerificationStatus": "NEEDS_REVIEW",
-            "ProcessingMeta": {},
+            "ProcessingMeta": {"source_image_path": "books/fixture.jpg", "source_image_sha256": "f" * 64},
             "VerifiedText": None,
             "VerifiedBy": None,
             "VerifiedAt": None,
@@ -82,6 +84,9 @@ class AdminOcrVerifyAsyncResponseTests(unittest.IsolatedAsyncioTestCase):
         async def load_revision(_page_id, _revision_id, *, lock=False):
             return ExpiringRow(persisted_revision)
 
+        service.repo.book = AsyncMock(return_value=SimpleNamespace(
+            Id=persisted_page["BookId"], Title="Mẫu", Author=None, IsDeleted=False, LifecycleStatus="ACTIVE",
+        ))
         service.repo.page = AsyncMock(side_effect=load_page)
         service.repo.revision = AsyncMock(side_effect=load_revision)
         service.repo.words = AsyncMock(return_value=[])
@@ -121,11 +126,13 @@ class AdminOcrVerifyAsyncResponseTests(unittest.IsolatedAsyncioTestCase):
 
         workflow = SimpleNamespace(
             Id=WORKFLOW_ID,
+            BookId=persisted_page["BookId"], PageId=PAGE_ID,
             PageRevisionId=REVISION_ID,
             SafetyStatus="CONFIRMED",
             SafetyInputHash=safety_content_hash("Bé"),
             ImageSafetyStatus="ADMIN_CONFIRMED_SAFE",
-            SourceImageSha256=None,
+            SourceImageSha256="f" * 64,
+            ImagePath="books/fixture.jpg",
             OcrApprovedAt=None,
             OcrApprovedBy=None,
             FinalApprovedTextHash=None,
@@ -144,6 +151,8 @@ class AdminOcrVerifyAsyncResponseTests(unittest.IsolatedAsyncioTestCase):
 
         async def scalar_side_effect(query):
             sql = str(query).lower()
+            if "select exists" in sql and "adminaiworkflows" in sql:
+                return False
             if "adminaiworkflows" in sql:
                 return workflow
             if "bookrightsevidences" in sql and "pageid is null" in sql:
@@ -191,7 +200,7 @@ class AdminOcrVerifyAsyncResponseTests(unittest.IsolatedAsyncioTestCase):
             conflict.exception.detail,
             "Only a revision awaiting review can be verified",
         )
-        self.assertEqual(service.repo.page.await_count, 4)
+        self.assertEqual(service.repo.page.await_count, 7)
         self.assertEqual(service.repo.revision.await_count, 4)
         service.repo.sync_words.assert_awaited_once()
         service.repo.update_revision_verification.assert_called_once()

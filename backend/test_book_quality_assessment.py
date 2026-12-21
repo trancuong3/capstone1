@@ -36,6 +36,7 @@ def _row(page_number: int, *, finding: dict | None = None, suitability: str = "S
         PageId=page_id,
         PageRevisionId=revision_id,
         Status="READY_FOR_ADMIN_REVIEW",
+        ImageSafetyStatus="UNASSESSED_NO_VISION_MODEL",
         SafetyStatus="PROVISIONAL",
         CandidateHash=AdminAiWorkflowService._hash(f"candidate-{page_number}"),
         CandidateText=f"candidate-{page_number}",
@@ -66,6 +67,8 @@ def _row(page_number: int, *, finding: dict | None = None, suitability: str = "S
         VerifiedAt=datetime.now(timezone.utc),
         ProcessingMeta={},
     )
+    from tests.page_review_fixtures import bind_reviewed_fixture
+    bind_reviewed_fixture(SimpleNamespace(Title="", Author=None), page, revision, workflow, revision.VerifiedBy)
     return page, revision, workflow, f"findings-{page_number}", f"metadata-{page_number}"
 
 
@@ -77,6 +80,10 @@ class _DecisionRepository:
         self.book_row = SimpleNamespace(
             Id=uuid4(), Title="Sách Mẫu", Author="Tác giả Mẫu", LifecycleStatus="DRAFT"
         )
+        from tests.page_review_fixtures import bind_reviewed_fixture
+        page, revision, workflow, *_ = row
+        if workflow is not None:
+            bind_reviewed_fixture(self.book_row, page, revision, workflow, revision.VerifiedBy)
         self.rights_row = (
             SimpleNamespace(
                 Id=uuid4(),
@@ -141,6 +148,154 @@ class _DecisionRepository:
 
 
 class BookQualityAssessmentTests(unittest.TestCase):
+    def test_contradictory_live_decision_blocks_an_otherwise_complete_admin_receipt(self):
+        from app.services.ocr_ai.page_review import admin_page_review
+
+        _, revision, workflow, *_ = _row(1)
+        complete = {
+            **workflow.SafetyMetadata, "page_review_status": "APPROVED",
+            "image_safety_status": "AI_CONFIRMED_SAFE",
+        }
+        workflow.SafetyMetadata = complete
+        self.assertIsNotNone(admin_page_review(workflow, revision, context="", require_persisted=True))
+        for change in (
+            {"page_review_status": "REVIEW_REQUIRED"}, {"image_safety_status": "UNASSESSED_NO_VISION_MODEL"},
+            {"page_review_status": None}, {"image_safety_status": None}, {"all_chunks_completed": False},
+            {"chunks_completed": 0}, {"content_hash": "f" * 64},
+        ):
+            with self.subTest(change=change):
+                workflow.SafetyMetadata = {**complete, **change}
+                self.assertIsNone(admin_page_review(workflow, revision, context="", require_persisted=True))
+
+    def _review_hold(self, reason="CHECK_IMAGE"):
+        row = _row(1)
+        repository = _DecisionRepository(row)
+        repository.db = repository
+        workflow = row[2]
+        workflow.SafetyHistory = []
+        workflow.SafetyMetadata = {
+            "content_hash": workflow.CandidateHash,
+            "page_review_status": "REVIEW_REQUIRED",
+            "page_review_reason": reason,
+            "page_review_context_sha256": AdminAiWorkflowService._hash("Sách Mẫu\nTác giả Mẫu"),
+        }
+        workflow.OcrApprovedAt = workflow.OcrApprovedBy = None
+        workflow.FinalApprovedTextHash = None
+        return repository, workflow
+
+    def test_refreshing_quality_never_retries_an_unchanged_page_verdict(self):
+        for reason in ("CHECK_IMAGE", "CHECK_SPELLING", "CHECK_CONTENT", "READERS_DISAGREE"):
+            with self.subTest(reason=reason):
+                repo, workflow = self._review_hold(reason)
+                with patch("app.jobs.admin_ai_workflow_worker.schedule_admin_ai_workflow"):
+                    _run_async(BookContentQualityService(repo)._ensure_page_ai_workflows(
+                        uuid4(), repo.book_row.Id,
+                    ))
+                self.assertEqual(workflow.Status, "READY_FOR_ADMIN_REVIEW")
+                self.assertEqual(workflow.SafetyStatus, "PROVISIONAL")
+                self.assertEqual(workflow.SafetyHistory, [])
+                self.assertEqual(workflow.SafetyMetadata["page_review_reason"], reason)
+
+    def test_whole_book_rescan_retries_outage_but_preserves_review_and_human_holds(self):
+        repo, held = self._review_hold("CHECK_CONTENT")
+        blocked, retry = _row(2), _row(3)
+        repo.rows.extend((blocked, retry))
+        for workflow in (blocked[2], retry[2]):
+            workflow.SafetyHistory = []
+            workflow.SafetyMetadata = {}
+        blocked[2].HasUnsafeImageFlag = True
+        retry[2].Status = "FAILED"
+        retry[2].Stage = "CHILD_SAFETY_SCANNING"
+        retry[2].ErrorCode = "PROVIDER_TIMEOUT"
+        with patch("app.jobs.admin_ai_workflow_worker.schedule_admin_ai_workflow"):
+            _run_async(BookContentQualityService(repo).decide_book(
+                uuid4(), repo.book_row.Id,
+                BookQualityBookDecisionRequest(decision="REQUEST_RESCAN", reason="Kiểm tra lại sách."),
+            ))
+        self.assertEqual(retry[2].Status, "QUEUED")
+        self.assertEqual(held.Status, "READY_FOR_ADMIN_REVIEW")
+        self.assertEqual(blocked[2].Status, "READY_FOR_ADMIN_REVIEW")
+        self.assertEqual(held.SafetyHistory, [])
+
+    def test_fixing_metadata_can_recheck_spelling_but_never_clears_image_hold(self):
+        for reason, expected in (("CHECK_SPELLING", "QUEUED"), ("CHECK_IMAGE", "READY_FOR_ADMIN_REVIEW")):
+            with self.subTest(reason=reason):
+                repo, workflow = self._review_hold(reason)
+                repo.book_row.Title = "Tên sách đã sửa"
+                with patch("app.jobs.admin_ai_workflow_worker.schedule_admin_ai_workflow"):
+                    _run_async(BookContentQualityService(repo)._ensure_page_ai_workflows(
+                        uuid4(), repo.book_row.Id,
+                    ))
+                self.assertEqual(workflow.Status, expected)
+
+    def test_review_worker_binds_a_hold_to_the_title_and_author_without_copying_them(self):
+        from app.jobs.admin_ai_workflow_worker import _review_metadata
+        from app.services.ocr_ai.page_review import PageDecision
+
+        _, workflow = self._review_hold()
+        context = "Vườn nhỏ\nTác giả Mẫu"
+        recorded = _review_metadata(workflow, {
+            "image_sha256": workflow.SourceImageSha256, "image_path": workflow.ImagePath,
+            "book_context": context,
+        }, PageDecision("REVIEW_REQUIRED", "CHECK_SPELLING"))
+        self.assertEqual(recorded.get("page_review_context_sha256"), AdminAiWorkflowService._hash(context))
+        self.assertNotIn(context, str(recorded))
+
+    def test_editing_ocr_cannot_clear_an_image_decision_or_restore_an_earlier_held_text(self):
+        from unittest.mock import AsyncMock
+        from app.schemas.admin_ai_workflow import AdminAiCandidateUpdate
+
+        for historical in (False, True):
+            with self.subTest(historical=historical):
+                repo, workflow = self._review_hold("CHECK_CONTENT" if historical else "CHECK_IMAGE")
+                workflow.CandidateVersion = 2
+                workflow.CandidateHistory = []
+                if historical:
+                    workflow.SafetyHistory = [{"metadata": workflow.SafetyMetadata}]
+                    workflow.SafetyMetadata = {}
+                    workflow.CandidateText = "Bé đọc sách."
+                    workflow.CandidateHash = AdminAiWorkflowService._hash(workflow.CandidateText)
+                service = AdminAiWorkflowService(repo)
+                service.repo.get = AsyncMock(return_value=workflow)
+                repo.refresh = AsyncMock()
+                service._response = AsyncMock()
+                with (
+                    patch("app.services.admin_ai_workflow_service.AdminOcrService.require_admin", new_callable=AsyncMock),
+                    patch("app.jobs.admin_ai_workflow_worker.schedule_admin_ai_workflow"),
+                    self.assertRaises(HTTPException) as raised,
+                ):
+                    _run_async(service.update_candidate(uuid4(), workflow.PageId, workflow.Id, AdminAiCandidateUpdate(
+                        expected_candidate_version=2, candidate_text="candidate-1" if historical else "Bé đọc sách.",
+                    )))
+                self.assertEqual(raised.exception.status_code, 409)
+                self.assertFalse(repo.committed)
+                self.assertEqual(workflow.CandidateVersion, 2)
+
+    def test_a_corrected_ocr_proposal_still_queues_the_entire_new_check(self):
+        from unittest.mock import AsyncMock
+        from app.schemas.admin_ai_workflow import AdminAiCandidateUpdate
+
+        repo, workflow = self._review_hold("PRINT_DIFFERS")
+        workflow.CandidateVersion = 2
+        workflow.CandidateHistory = []
+        service = AdminAiWorkflowService(repo)
+        service.repo.get = AsyncMock(return_value=workflow)
+        repo.refresh = AsyncMock()
+        service._response = AsyncMock()
+        with (
+            patch("app.services.admin_ai_workflow_service.AdminOcrService.require_admin", new_callable=AsyncMock),
+            patch("app.jobs.admin_ai_workflow_worker.schedule_admin_ai_workflow") as schedule,
+        ):
+            _run_async(service.update_candidate(uuid4(), workflow.PageId, workflow.Id, AdminAiCandidateUpdate(
+                expected_candidate_version=2, candidate_text="Bé đọc sách.",
+            )))
+        self.assertEqual(workflow.Status, "QUEUED")
+        self.assertEqual(workflow.Stage, "CHILD_SAFETY_SCANNING")
+        self.assertIsNone(workflow.SafetyInputHash)
+        self.assertIsNone(workflow.OcrApprovedAt)
+        self.assertEqual(len(workflow.SafetyHistory), 1)
+        schedule.assert_called_once()
+
     def test_book_scan_queues_existing_durable_ai_workflow_for_verified_page(self):
         page_id = uuid4()
         revision_id = uuid4()
@@ -164,6 +319,8 @@ class BookQualityAssessmentTests(unittest.TestCase):
         async def assessment_rows(*_args, **_kwargs):
             return [(page, revision, None, None, None, None)]
 
+        from unittest.mock import AsyncMock
+        repository.book = AsyncMock(return_value=SimpleNamespace(Id=book_id, Title="Mẫu", Author=None))
         repository.book_assessment_rows = assessment_rows
         words = [
             SimpleNamespace(
@@ -366,7 +523,7 @@ class BookQualityAssessmentTests(unittest.TestCase):
             )
 
         self.assertEqual(raised.exception.status_code, 409)
-        self.assertIn("Resolve Child Safety findings", raised.exception.detail)
+        self.assertIn("chưa qua đủ kiểm tra", raised.exception.detail)
         self.assertFalse(repository.committed)
 
     def test_missing_workflow_is_processing_not_declared_safe_or_failed(self):

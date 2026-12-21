@@ -1,3 +1,4 @@
+import { createHash, webcrypto } from "node:crypto";
 import {
   fireEvent,
   render,
@@ -312,17 +313,50 @@ describe("BookCover V2 (Unified Cover & Metadata Fallback)", () => {
     }
   });
 
-  it("typesets text-free AI art, keeps uploads intact, and removes the AI mark when art fails", () => {
+  it.each([
+    "https://storage.example.test/cover.webp?token=old",
+    "blob:old",
+    "/unverified-asset.jpg",
+  ])("never displays a legacy cover from the library (%s)", (cover_url) => {
+    const { container } = render(
+      <BookCover book={{ ...sampleBook, cover_url }} />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.firstElementChild).toHaveAttribute(
+      "data-cover-source",
+      "METADATA_RENDER",
+    );
+  });
+
+  it("typesets text-free AI art, keeps uploads intact, and removes the AI mark when art fails", async () => {
+    const bytes = new TextEncoder().encode("approved webp");
+    vi.stubGlobal("crypto", webcrypto);
+    fetchMock.mockResolvedValueOnce(
+      new Response(bytes, {
+        headers: {
+          "Content-Type": "image/webp",
+          "X-ViRead-Image-SHA256": createHash("sha256")
+            .update(bytes)
+            .digest("hex"),
+        },
+      }),
+    );
     const book = {
       ...sampleBook,
-      cover_url: "https://example.test/kitten.webp",
+      cover_url: `/studio/assets/${ASSET_ID}/media`,
     };
     const { container, rerender } = render(
       <BookCover book={{ ...book, cover_source_type: "AI_GENERATED" }} />,
     );
-    expect(
-      container.querySelector('[data-cover-part="art"] img'),
-    ).toHaveAttribute("src", book.cover_url);
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-cover-part="art"] img'),
+      ).toHaveAttribute("src", "blob:studio-v2-cover"),
+    );
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      `http://127.0.0.1:8000/books/catalog/${BOOK_ID}/artwork/${ASSET_ID}`,
+      expect.objectContaining({ cache: "no-store", redirect: "error" }),
+    );
     expect(screen.getByTestId("book-cover-ai-badge")).toBeInTheDocument();
     expect(screen.getByText(book.title)).toBeInTheDocument();
     rerender(

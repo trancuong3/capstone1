@@ -2,6 +2,7 @@
 
 import { PHONE_ORIENTATION as photo } from "@/lib/reading-lab/noise-results";
 import { NoiseResults } from "./noise-results";
+import { EvidenceComparison } from "./evidence-comparison";
 import { OcrExamples } from "./ocr-examples";
 
 const measurements = [
@@ -32,7 +33,7 @@ const measurements = [
       "Tesseract tiếng Việt trên 63 ảnh tổng hợp, tổng cộng 5.752 ký tự tham chiếu. Bộ đọc chính dùng ba công cụ cho kết quả tương đương trước và sau sửa.",
   },
   {
-    name: "Nhận chữ khi ảnh nhiễu",
+    name: "Nhận chữ khi ảnh nhiễu · lần thử trước",
     unit: "lỗi ký tự",
     before: 389,
     after: 158,
@@ -55,8 +56,13 @@ export function LabResults() {
         Trước và sau khi chỉnh ViRead
       </h2>
       <p className="mt-2 max-w-3xl leading-relaxed text-muted">
-        Mỗi hàng có một thang đo riêng. Giá trị thấp hơn là tốt hơn. Các số đo
-        chưa cho biết khả năng đọc của trẻ có tiến bộ hay không.
+        Các phép thử này đo cách hệ thống xử lý hình và tiếng. Chưa có kết luận
+        về tiến bộ của trẻ.
+      </p>
+      <EvidenceComparison />
+      <h3 className="text-xl font-black">Các mốc thử trước đây</h3>
+      <p className="mt-2 text-sm leading-relaxed text-muted">
+        Mỗi hàng dùng bộ mẫu và thang đo riêng. Giá trị thấp hơn là tốt hơn.
       </p>
       <ul className="mt-6 grid gap-4">
         {measurements.map((m) => (

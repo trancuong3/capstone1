@@ -316,6 +316,12 @@ class TestAsyncScanPageOcrJobsAndMatchPageCache(unittest.TestCase):
             async def child_belongs_to_parent(self, child_id, actor_id):
                 return True
 
+            async def reviewed_image(self, actor_id, sha, *, book_id=None):
+                return None
+
+            async def image_is_held(self, normalized_sha, submitted_sha, **scope):
+                return False
+
             async def eligible_verified_pages(self, book_id=None, *, ocr_tokens=None, limit=None):
                 fake_book = SimpleNamespace(Id=book_id or uuid4(), Title="Chú mèo đi hia")
                 fake_page = SimpleNamespace(Id=page_id, PageNumber=3, Width=800, Height=1000)
@@ -414,14 +420,31 @@ class TestAsyncScanPageOcrJobsAndMatchPageCache(unittest.TestCase):
                     "no_text_detected": False,
                 }
 
+                from app.jobs.scan_page_review import scan_snapshot
+                from tests.page_review_fixtures import receipt_for
+
+                job = jobs_store[job_id]
+                job.CompletedAt = datetime.now(timezone.utc)
+                with patch("app.services.local_ocr_scan_service.schedule_scan_review"):
+                    waiting = client.get(f"/reading/scan-page-ocr/jobs/{job_id}").json()
+                self.assertEqual(waiting["worker_phase"], "PAGE_REVIEW")
+                self.assertEqual(waiting["status"], "RUNNING")
+                self.assertIsNone(waiting["result"])
+                self.assertNotIn(stored_path, deleted_objects)
+                job.ProcessingMeta["scan_review_state"] = "APPROVED"
+                job.ResultPayload["reading_review"] = {
+                    **scan_snapshot(job), "state": "APPROVED", "reason": "COMPLETE",
+                    "receipt": receipt_for(job.ResultPayload["full_text"], job.ImageSha256),
+                }
                 resp_done = client.get(f"/reading/scan-page-ocr/jobs/{job_id}")
                 self.assertEqual(resp_done.status_code, 200)
                 done_body = resp_done.json()
                 self.assertEqual(done_body["status"], "SUCCEEDED")
                 self.assertIsNotNone(done_body["result"])
                 self.assertEqual(done_body["result"]["ocr_text"], "Con mèo trèo cây cau")
-                self.assertTrue(done_body["result"]["matched"])
-                self.assertEqual(done_body["result"]["matched_book_title"], "Chú mèo đi hia")
+                self.assertEqual(done_body["result"]["review_status"], "APPROVED")
+                self.assertFalse(done_body["result"]["matched"])
+                self.assertIsNone(done_body["result"]["matched_book_title"])
                 self.assertIn(stored_path, deleted_objects)
 
     def test_match_page_uses_bounded_lru_descriptor_cache_and_avoids_repeat_downloads(self):
@@ -436,6 +459,9 @@ class TestAsyncScanPageOcrJobsAndMatchPageCache(unittest.TestCase):
         page1 = SimpleNamespace(Id=uuid4(), ImagePath="books/b/p1.jpg")
         page2 = SimpleNamespace(Id=uuid4(), ImagePath="books/b/p2.jpg")
         page3 = SimpleNamespace(Id=uuid4(), ImagePath="books/b/p3.jpg")
+        for page, image in ((page1, img1), (page2, img2), (page3, img3)):
+            page.CurrentVerifiedRevisionId = uuid4()
+            page.SourceImageSha256 = hashlib.sha256(image).hexdigest()
         book = SimpleNamespace(VisibilityScope="CATALOG")
 
         downloads: list[str] = []
@@ -468,6 +494,19 @@ class TestAsyncScanPageOcrJobsAndMatchPageCache(unittest.TestCase):
                 res = matcher.match_page(img1, cands2)
                 self.assertTrue(res["matched"])
                 self.assertEqual(res["page"]["page_orm"].Id, page1.Id)
+
+                # A replaced image at the same path cannot reuse the old features.
+                # If Storage still serves the old bytes, don't compute new features.
+                page1.SourceImageSha256 = hashlib.sha256(img2).hexdigest()
+                self.assertEqual(await reading_routes._build_match_candidates([(page1, book)]), [])
+                self.assertEqual(len(downloads), 3)
+                page1.SourceImageSha256 = hashlib.sha256(img1).hexdigest()
+                page1.CurrentVerifiedRevisionId = uuid4()
+                self.assertEqual(len(await reading_routes._build_match_candidates([(page1, book)])), 1)
+                self.assertEqual(len(downloads), 4)
+                page1.SourceImageSha256 = None
+                self.assertEqual(await reading_routes._build_match_candidates([(page1, book)]), [])
+                self.assertEqual(len(downloads), 4)
 
                 # Adding p3 evicts oldest beyond max_cache_entries=2
                 await reading_routes._build_match_candidates([(page3, book)])
@@ -552,12 +591,16 @@ class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
             async def correct(self, text, _img, _boxes, **_kw):
                 return "Con mèo nhỏ"
 
+        from tests.page_review_fixtures import checked_chunk, simulate_private_review, text_report
+        simulate_private_review(self)
+
         class _Safety:
             async def analyze(self, text):
                 return {
+                    **text_report(text),
                     "suitability": "SUITABLE",
                     "findings": [],
-                    "provider_events": [{"provider": "ollama", "chunk_id": 0, "availability": True}],
+                    "provider_events": [checked_chunk(provider="ollama")],
                 }
 
         async def _scenario():

@@ -17,6 +17,191 @@ from scripts.ocr_color_benchmark import _covers_text
 
 
 class FallbackPageTests(unittest.TestCase):
+    def test_localize_lines_and_adjudicate_crops_on_original_not_filtered_pixels(self):
+        image = np.full((220, 1500, 3), 250, np.uint8)
+        image[5::12, 7::13] = 0
+        source = image.copy()
+        corrected = ocr_engine._despeckle_printed_page(image)
+        self.assertFalse(np.array_equal(corrected, source))
+        quad = [[28, 30], [510, 30], [510, 90], [28, 90]]
+        paddle = Mock()
+        paddle.ocr.return_value = [[[quad, ("Co 9 ban", 0.94)]]]
+        viet = Mock()
+        viet.predict.return_value = "Có 9 bạn"
+        with (
+            patch.dict(os.environ, {"OCR_DEBUG_BOXES_PATH": "", "VIREAD_OCR_OVERLAP_TESSERACT": "0"}),
+            patch.object(ocr_engine, "_decode_image_bytes", return_value=image),
+            patch.object(ocr_engine, "_despeckle_printed_page", return_value=corrected) as repair,
+            patch.object(ocr_engine, "sort_reading_order_adaptive",
+                         wraps=ocr_engine.sort_reading_order_adaptive) as layout,
+            patch.object(ocr_engine, "_attach_tesseract_line_readings",
+                         return_value={"status": "not_run", "paired_words": 0, "elapsed_ms": 0}) as check,
+            patch.object(ocr_engine, "_recognize_uncertain_word_crops",
+                         wraps=ocr_engine._recognize_uncertain_word_crops) as crops,
+            patch.object(ocr_engine, "_adjudicate_disputed_words",
+                         return_value={"considered": 0, "resolved": 0, "elapsed_ms": 0}) as review,
+        ):
+            result = ocr_engine._extract_text_and_boxes_dual_engine(b"image", paddle, viet)
+        repair.assert_called_once()
+        self.assertIs(paddle.ocr.call_args_list[0].args[0], image)
+        self.assertIs(layout.call_args.kwargs["image"], corrected)
+        self.assertIs(check.call_args.args[0], corrected)
+        self.assertIs(crops.call_args.args[0], image)
+        self.assertIs(review.call_args.args[0], image)
+        np.testing.assert_array_equal(image, source)
+        self.assertIn("9", result["text"])
+
+    def test_no_second_filter_on_thick_ink_that_already_uses_a_median(self):
+        page = np.full((240, 260), 245, dtype=np.uint8)
+        for x in range(32, 208, 20):
+            page[50:200, x:x + 3] = 25
+        page[5::17, 9::19] = 0
+        with (
+            patch.object(ocr_engine, "_despeckle_printed_page",
+                         wraps=ocr_engine._despeckle_printed_page) as repair,
+            patch.object(cv2, "medianBlur", wraps=cv2.medianBlur) as median,
+        ):
+            ocr_engine._prepare_tesseract_fallback(page)
+        repair.assert_not_called()
+        median.assert_called_once()
+
+    def test_scattered_impulses_only_change_outliers_before_page_enlargement(self):
+        source = np.full((240, 360), 240, dtype=np.uint8)
+        for left in range(50, 305, 30):
+            source[70:140, left:left + 5] = 25
+        source[48, 90:116] = 0  # fine stroke
+        source[44:46, 220:222] = 0  # small dot on a vowel
+        source[145:147, 51:53] = 15  # dot below the line
+        source[110:113, 200:202] = 176  # faint ink
+        speckled = source.copy()
+        speckled[7::13, 8::17] = 0
+        speckled[92, 52] = 255
+        speckled[185, 95:97] = 0
+        speckled[157, 56] = 125  # low-contrast isolated detail
+        saved = speckled.copy()
+        for color in (False, True):
+            with self.subTest(color=color):
+                page = cv2.cvtColor(speckled, cv2.COLOR_GRAY2BGR) if color else speckled
+                if color:
+                    page[165:180, 60:85] = (27, 87, 157)
+                original = page.copy()
+                clean = ocr_engine._despeckle_printed_page(page)
+                self.assertEqual(clean.shape, page.shape)
+                self.assertEqual(clean.dtype, page.dtype)
+                np.testing.assert_array_equal(original, page)
+                self.assertTrue(np.all(clean[7, 8] == 240))
+                self.assertTrue(np.all(clean[185, 95:97] == 240))
+                self.assertTrue(np.all(clean[92, 52] == 25))
+                for region in (np.s_[48, 90:116], np.s_[44:46, 220:222],
+                               np.s_[145:147, 51:53], np.s_[110:113, 200:202],
+                               np.s_[157, 56]):
+                    np.testing.assert_array_equal(clean[region], original[region])
+                if color:
+                    np.testing.assert_array_equal(clean[165:180, 60:85], original[165:180, 60:85])
+        np.testing.assert_array_equal(saved, speckled)
+
+    def test_strip_boundaries_keep_connected_tips_and_repair_crossing_pairs(self):
+        # At width 1024, strips meet at rows 192 and 384. A single row
+        # of overlap would erase the last pixel of a stroke at either seam.
+        page = np.full((420, 1024), 241, dtype=np.uint8)
+        page[8::13, 8::17] = 0
+        for edge in (192, 384):
+            page[edge - 6:edge + 6, 50:100] = 241
+            page[edge - 1:edge + 2, 60] = 0
+            page[edge - 2:edge + 1, 70] = 0
+            page[edge - 1:edge + 1, 80] = 0
+            page[edge - 5:edge + 5, 86:98] = 15
+            page[edge - 1:edge + 1, 92] = 255
+        for source in (page, cv2.cvtColor(page, cv2.COLOR_GRAY2BGR)):
+            result = ocr_engine._despeckle_printed_page(source)
+            for edge in (192, 384):
+                with self.subTest(edge=edge, channels=source.ndim):
+                    np.testing.assert_array_equal(
+                        result[edge - 2:edge + 2, 56:75], source[edge - 2:edge + 2, 56:75]
+                    )
+                    self.assertTrue(np.all(result[edge - 1:edge + 1, 80] == 241))
+                    self.assertTrue(np.all(result[edge - 1:edge + 1, 92] == 15))
+
+    def test_no_impulse_repair_for_local_dots_tiny_dense_or_clean_pages(self):
+        clean = np.full((240, 360), 242, dtype=np.uint8)
+        clean[50:150:4, 90:200] = 20
+        patch_only = clean.copy()
+        patch_only[4:54:3, 2:58:3] = 0
+        tiny = np.full((76, 160), 255, dtype=np.uint8)
+        tiny[5::10, 4::10] = 0
+        mesh = np.full_like(clean, 255)
+        mesh[::3, ::3] = 0
+        soft = np.full_like(clean, 225)
+        soft[9::10, 8::10] = 92
+        with patch.object(cv2, "medianBlur", wraps=cv2.medianBlur) as median:
+            for image in (clean, patch_only, tiny, mesh, soft):
+                self.assertIs(ocr_engine._despeckle_printed_page(image), image)
+            median.assert_not_called()
+
+    @staticmethod
+    def _shaded_sheet(thickness=2):
+        # A page lit unevenly from one edge. Keep some thin ascenders and
+        # a separate, faint mark over a stroke near the centre.
+        page = np.tile(np.linspace(110, 216, 1200, dtype=np.uint8), (1600, 1))
+        for y in range(65, 1540, 56):
+            cv2.putText(page, "Chu Viet 123 456   abc   Chu Viet 123 456",
+                        (70, y), cv2.FONT_HERSHEY_SIMPLEX, 1.25, 28, thickness, cv2.LINE_AA)
+        page[754:760, 561:565] = 98
+        page[766:783, 561:565] = 33
+        return page
+
+    def test_shaded_book_preserves_gray_marks_without_changing_coordinate_space(self):
+        page = self._shaded_sheet()
+        original = page.copy()
+        prepared = ocr_engine._prepare_shaded_book_photo(page)
+        self.assertIsNotNone(prepared)
+        self.assertEqual(prepared.shape, page.shape)
+        self.assertEqual(prepared.dtype, np.uint8)
+        self.assertTrue(np.array_equal(original, page))
+        self.assertTrue(np.array_equal(prepared, ocr_engine._prepare_tesseract_fallback(page)))
+        self.assertGreater(int(prepared[756, 563]), int(prepared[773, 563]))
+        self.assertLess(int(prepared[756, 563]), int(prepared[756, 572]))
+        self.assertGreater(len(np.unique(prepared)), 128)
+        self.assertLess(abs(int(prepared[10, 80]) - int(prepared[10, 1120])), 24)
+
+    def test_shaded_book_declines_small_uniform_inverted_bright_and_oversize_images(self):
+        page = self._shaded_sheet()
+        white = np.where(page < 90, 30, 255).astype(np.uint8)
+        pages = (page[:600], page[:, :350], 255 - page, white, self._shaded_sheet(3),
+                 np.full_like(page, 165), np.zeros_like(page),
+                 np.tile(np.linspace(110, 216, 1200, dtype=np.uint8), (1600, 1)),
+                 np.zeros((2049, 2049), dtype=np.uint8))
+        for probe in pages:
+            with self.subTest(shape=probe.shape, mean=int(probe.mean())):
+                self.assertIsNone(ocr_engine._prepare_shaded_book_photo(probe))
+
+    def test_short_passage_on_a_large_sheet_keeps_the_original_filter(self):
+        page = self._shaded_sheet()
+        background = np.linspace(110, 216, 1200, dtype=np.uint8)
+        page[:480] = background
+        page[1120:] = background
+        self.assertIsNone(ocr_engine._prepare_shaded_book_photo(page))
+
+    def test_shaded_book_runs_one_recognizer_and_keeps_the_raw_review_gate(self):
+        encoded = cv2.imencode(".jpg", self._shaded_sheet())[1].tobytes()
+        pt = Mock()
+        pt.image_to_data.return_value = {
+            "text": ["nghỉ"], "left": [120], "top": [160], "width": [240],
+            "height": [80], "line_num": [1], "conf": ["99.0"],
+        }
+        with (
+            patch.object(ocr_engine, "_resolve_tesseract_command", return_value=None),
+            patch.object(ocr_engine, "_ensure_pytesseract", return_value=(pt, None)),
+            patch.object(ocr_engine, "_normalize_text_background", side_effect=AssertionError("double preprocessing")),
+        ):
+            result = ocr_engine._extract_text_and_boxes_tesseract(encoded)
+        pt.image_to_data.assert_called_once()
+        word = result["words"][0]
+        self.assertEqual(word["text"], "nghỉ")
+        self.assertIsNone(word["ocr_evidence"]["calibrated_word_accuracy"])
+        self.assertIsNone(word["ocr_evidence"]["verification_source"])
+        np.testing.assert_allclose(word["bbox"], [0.1, 0.1, 0.2, 0.05])
+
     def test_faint_mark_is_not_erased_and_input_geometry_is_unchanged(self):
         image = np.full((240, 600), 240, dtype=np.uint8)
         image[100:130, 120:122] = 25

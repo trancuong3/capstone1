@@ -85,16 +85,12 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("VERIFIED", query.params.values())
         self.assertIn("CONFIRMED", query.params.values())
         self.assertIn("AUTO_CONFIRMED", query.params.values())
-        suitability_allowlist = next(
-            (
-                value
-                for value in query.params.values()
-                if isinstance(value, list) and "SUITABLE" in value
-            ),
-            None,
-        )
-        self.assertEqual(suitability_allowlist, ["SUITABLE", "SUITABLE_WITH_GUIDANCE"])
-        self.assertNotIn("NOT_RECOMMENDED", suitability_allowlist)
+        self.assertIn("adminaiworkflows.suitability =", sql)
+        self.assertIn("SUITABLE", query.params.values())
+        for held in ("SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED", "NOT_RECOMMENDED"):
+            self.assertNotIn(held, str(query.params))
+        self.assertIn("page_review", query.params.values())
+        self.assertIn("transcription_matches", query.params.values())
         self.assertIn("%mèo\\_\\%%", query.params.values())
 
     async def test_missing_book_returns_404(self):
@@ -124,16 +120,16 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             CurrentVerifiedRevisionId=REVISION, ImagePath="bucket/page.png",
         )])
         repository.db.rollback = AsyncMock()
-        with self.assertRaises(HTTPException) as caught:
-            await CatalogService(repository=repository).previews(BOOK)
-        self.assertEqual(caught.exception.status_code, 503)
+        rows = await CatalogService(repository=repository).previews(BOOK)
+        self.assertTrue(rows[0].preview_url.endswith(f"/books/catalog/{BOOK}/pages/{PAGE}/image?revision_id={REVISION}"))
+        self.assertNotIn("bucket/page.png", rows[0].preview_url)
 
-    async def test_absolute_preview_maps_actual_verified_revision(self):
+    async def test_preview_maps_actual_verified_revision(self):
         repository = MagicMock()
         repository.get = AsyncMock(return_value=book_row())
         repository.is_eligible = AsyncMock(return_value=True)
         repository.previews = AsyncMock(return_value=[SimpleNamespace(
-            Id=PAGE, PageNumber=2, ImagePath="https://example.test/page.png",
+            Id=PAGE, PageNumber=2, ImagePath="books/verified/page.png",
             LifecycleStatus="ACTIVE", CurrentVerifiedRevisionId=REVISION,
         )])
         repository.db.rollback = AsyncMock()
@@ -142,7 +138,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[0].page_number, 2)
 
     async def test_malformed_and_credentialed_urls_are_safely_unavailable(self):
-        for image_path in ("https://[bad/page.png", "https://example.test:bad/page.png", "https://user:password@example.test/page.png", "javascript:alert(1)"):
+        for image_path in ("https://example.test/page.png", "https://[bad/page.png", "https://example.test:bad/page.png", "https://user:password@example.test/page.png", "javascript:alert(1)"):
             with self.subTest(image_path=image_path):
                 repository = MagicMock()
                 repository.get = AsyncMock(return_value=book_row())

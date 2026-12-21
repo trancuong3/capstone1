@@ -1085,9 +1085,11 @@ class VoiceOrchestrator:
         *,
         normalized_text: str | None = None,
     ) -> tuple[TtsAudioCacheService | None, ResolvedCacheTarget | None]:
-        if db is None or not is_tts_cache_enabled():
-            return None, None
         page_uuid = self._parse_optional_uuid(ctx.page_id)
+        scoped = bool(ctx.book_id or page_uuid or ctx.page_revision_id)
+        cache_enabled = is_tts_cache_enabled()
+        if db is None or (not scoped and not cache_enabled):
+            return None, None
         if not (ctx.book_id or page_uuid or ctx.page_revision_id or ctx.cache_scope):
             return None, None
         svc = TtsAudioCacheService(db)
@@ -1101,7 +1103,7 @@ class VoiceOrchestrator:
             allow_cache_write=False,
             defer_allowlist_check=True,
         )
-        return svc, target
+        return (svc, target) if cache_enabled else (None, None)
 
     def _resolve_elevenlabs_tts_voice(
         self, policy: VoicePolicyContext, requested_voice_id: str
@@ -1277,18 +1279,19 @@ class VoiceOrchestrator:
             self._validate_google_tts_allowed(ctx)
 
         normalized_text = canonical_tts_text(text)
-        cache_svc, cache_target = (
-            (None, None)
-            if phonics_step
-            else await self._resolve_cache_target(
-                db, ctx, normalized_text=normalized_text
-            )
+        cache_svc, cache_target = await self._resolve_cache_target(
+            db, ctx, normalized_text=normalized_text
         )
+        if phonics_step:
+            # Individual sounds are never shared or cached. The page grant
+            # above is still required, even when audio caching is disabled.
+            cache_svc, cache_target = None, None
 
         scope_key = (
-            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"))
+            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"),
+             str(cache_target.page_revision_id or "-"))
             if cache_target is not None
-            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"))
+            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"))
         )
         sf_key = (
             "tts",
@@ -1633,9 +1636,10 @@ class VoiceOrchestrator:
         )
 
         scope_key = (
-            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"))
+            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"),
+             str(cache_target.page_revision_id or "-"))
             if cache_target is not None
-            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"))
+            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"))
         )
         sf_key = (
             "tts_timed",
@@ -1995,9 +1999,10 @@ class VoiceOrchestrator:
         )
 
         scope_key = (
-            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"))
+            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"),
+             str(cache_target.page_revision_id or "-"))
             if cache_target is not None
-            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"))
+            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"))
         )
         sf_key = (
             "tts_phonics",

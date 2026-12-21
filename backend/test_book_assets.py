@@ -777,6 +777,8 @@ class BookAssetsHttpApiAndSecurityTests(unittest.IsolatedAsyncioTestCase):
     """Full FastAPI route tests for Cover Studio, Anti-Overwrite, 3-Actor IDOR, Illustrations & Unmigrated Fallback."""
 
     async def asyncSetUp(self) -> None:
+        from tests.page_review_fixtures import simulate_artwork_model
+        simulate_artwork_model(self)
         self._tmp_dir = tempfile.TemporaryDirectory()
         self._env_patch = patch.dict(
             os.environ,
@@ -870,6 +872,17 @@ class BookAssetsHttpApiAndSecurityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(summary.json()["effective_cover_source"], "METADATA_RENDER")
 
     async def test_three_actor_idor_and_private_media_isolation(self):
+        async def readable_book_id(query):
+            # The media route resolves the live book predicate on both sides
+            # of an object download. Only the first household owns this page.
+            parameters = list(query.compile().params.values())
+            if PRIVATE_BOOK_A_ID in parameters and PARENT_A_ID in parameters:
+                return PRIVATE_BOOK_A_ID
+            if CATALOG_BOOK_ID in parameters:
+                return CATALOG_BOOK_ID
+            return None
+
+        self.db.scalar = AsyncMock(side_effect=readable_book_id)
         async with self._client() as client:
             # Parent A uploads a private cover
             self.current_actor = PARENT_A_ID
@@ -885,6 +898,7 @@ class BookAssetsHttpApiAndSecurityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(media_a.status_code, 200)
             self.assertEqual(detect_magic_image_format(media_a.content), "WEBP")
             self.assertIn("no-store", media_a.headers.get("cache-control", ""))
+            self.assertEqual(self.db.scalar.await_count, 2)
 
             # Parent B tries to read Parent A's private cover media -> 404 (blocked!)
             self.current_actor = PARENT_B_ID
@@ -1159,6 +1173,10 @@ class BookAssetsHttpApiAndSecurityTests(unittest.IsolatedAsyncioTestCase):
             ModerationStatus="APPROVED", IsActive=True, AssetVersion=2,
             MetadataJson=dict(seed.MetadataJson),
         )
+        from tests.page_review_fixtures import checked_artwork
+        approved = checked_artwork()
+        upload.AssetHash = approved["AssetHash"]
+        upload.MetadataJson = {**upload.MetadataJson, **approved["MetadataJson"]}
         self.store.assets[upload.Id] = upload
         self.db.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: [seed, upload]))
         self.assertTrue(await svc.repo.has_active_user_uploaded_cover(book_id))
@@ -1195,8 +1213,16 @@ class BookAssetsHttpApiAndSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s0.effective_cover_source, "METADATA_RENDER")
         self.assertIsNone(s0.active_cover)
 
-        # APPROVED AI cover -> takes priority over METADATA_RENDER
+        # A metadata flag alone cannot publish an unchecked cover.
         pending_ai.ModerationStatus = "APPROVED"
+        without_review = await svc.get_book_assets_summary(ADMIN_ID, CATALOG_BOOK_ID)
+        self.assertEqual(without_review.effective_cover_source, "METADATA_RENDER")
+        self.assertIsNone(without_review.active_cover)
+
+        from tests.page_review_fixtures import checked_artwork
+        reviewed_ai = checked_artwork(b"ai cover")
+        pending_ai.AssetHash = reviewed_ai["AssetHash"]
+        pending_ai.MetadataJson = reviewed_ai["MetadataJson"]
         s1 = await svc.get_book_assets_summary(ADMIN_ID, CATALOG_BOOK_ID)
         self.assertEqual(s1.effective_cover_source, "AI_GENERATED")
         self.assertEqual(s1.active_cover.id, pending_ai.Id)  # type: ignore[union-attr]
@@ -1223,6 +1249,11 @@ class BookAssetsHttpApiAndSecurityTests(unittest.IsolatedAsyncioTestCase):
             UpdatedAt=now,
         )
         self.store.assets[user_cover.Id] = user_cover
+        unchecked_user = await svc.get_book_assets_summary(ADMIN_ID, CATALOG_BOOK_ID)
+        self.assertEqual(unchecked_user.effective_cover_source, "AI_GENERATED")
+        reviewed_user = checked_artwork(b"user cover")
+        user_cover.AssetHash = reviewed_user["AssetHash"]
+        user_cover.MetadataJson = reviewed_user["MetadataJson"]
         s2 = await svc.get_book_assets_summary(ADMIN_ID, CATALOG_BOOK_ID)
         self.assertEqual(s2.effective_cover_source, "USER_UPLOAD")
         self.assertEqual(s2.active_cover.id, user_cover.Id)  # type: ignore[union-attr]

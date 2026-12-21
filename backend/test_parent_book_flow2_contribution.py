@@ -250,8 +250,19 @@ class ParentPrivateBookFlow2ContributionTests(unittest.IsolatedAsyncioTestCase):
         # Simulate completed OCR + Proofreading + clean Tool Check on this submission
         full_text = f"{line0}\n{line1}" if line1 else line0
         words = _make_two_line_words(line0, line1)
-        cand_hash = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
+        from app.services.ocr_ai.page_review import book_context, reviewed_scope
+        from app.services.parent_private_book_post_ocr import compute_candidate_hash
+        from tests.page_review_fixtures import receipt_for
+
         async with self.fixture.sessions() as db:
+            sha = await db.scalar(text(
+                "SELECT source_sha256 FROM public.parent_book_page_submissions WHERE id = CAST(:id AS uuid)"
+            ), {"id": sub_id})
+            cand_hash = compute_candidate_hash(full_text, source_sha256=sha)
+            scope = reviewed_scope(
+                receipt_for(full_text, sha, book_context(title, "Gia đình thử nghiệm")),
+                local_ai_enforced=True,
+            )
             await db.execute(
                 text(
                     """
@@ -270,6 +281,7 @@ class ParentPrivateBookFlow2ContributionTests(unittest.IsolatedAsyncioTestCase):
                         tool_check_status = 'PASSED',
                         tool_check_input_hash = :h,
                         tool_check_suitability = 'SUITABLE',
+                        tool_check_scope_json = CAST(:scope AS jsonb),
                         tool_check_findings_json = '[]'::jsonb,
                         tool_check_policy_blocked = FALSE
                     WHERE id = CAST(:sub_id AS uuid)
@@ -278,6 +290,7 @@ class ParentPrivateBookFlow2ContributionTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "txt": full_text,
                     "words": json.dumps(words, ensure_ascii=False),
+                    "scope": json.dumps(scope),
                     "h": cand_hash,
                     "sub_id": sub_id,
                 },

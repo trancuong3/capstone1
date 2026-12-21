@@ -13,9 +13,14 @@ import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { getApiActorGeneration } from "@/lib/api/read-cache";
 import {
+  currentEdition,
+  watchOpenedEdition,
+} from "@/lib/offline/reviewed-edition";
+import {
   createQuietPageReader,
   type QuietReadingSelection,
 } from "@/lib/reading/quiet-reading";
+import { watchReadingReturn } from "@/lib/reading/recheck-open-book";
 import type { ReadingPageDTO } from "@/types/reading";
 
 interface QuietReadingPreviewProps extends QuietReadingSelection {
@@ -23,9 +28,60 @@ interface QuietReadingPreviewProps extends QuietReadingSelection {
   onExit: () => void;
   micDialogPending?: boolean;
   initialPages?: ReadonlyMap<string, ReadingPageDTO>;
+  openedEdition?: string | null;
 }
 
-export function QuietReadingPreview({
+export function QuietReadingPreview(props: QuietReadingPreviewProps) {
+  return (
+    <QuietEdition
+      key={JSON.stringify([
+        props.ownerId,
+        props.book.id,
+        props.actorGeneration,
+      ])}
+      {...props}
+    />
+  );
+}
+
+function QuietEdition(props: QuietReadingPreviewProps) {
+  const t = useTranslations("reading");
+  const { ownerId, book, range, childId } = props;
+  const [opened] = useState(() => {
+    if (props.openedEdition !== undefined) return props.openedEdition;
+    return ownerId ? currentEdition(ownerId, book.id) : null;
+  });
+  // The code chunk and the first approved page may arrive in either order.
+  const [withdrawn, setWithdrawn] = useState(() =>
+    Boolean(ownerId && currentEdition(ownerId, book.id) !== opened),
+  );
+  useEffect(() => {
+    if (!ownerId || withdrawn) return;
+    return watchOpenedEdition(
+      ownerId,
+      book.id,
+      () => setWithdrawn(true),
+      opened,
+    );
+  }, [ownerId, book.id, opened, withdrawn]);
+  useEffect(() => {
+    if (!ownerId || withdrawn) return;
+    return watchReadingReturn(ownerId, book.id, () => range, childId);
+  }, [ownerId, book.id, range, childId, withdrawn]);
+  // Unmount the whole page, including its voice, camera and prepared text.
+  if (withdrawn)
+    return (
+      <div className="flex flex-col gap-4 p-4">
+        <p role="alert">{t("preparation.quietUnavailable")}</p>
+        <Button size="touch" onClick={props.onExit}>
+          {t("layout.back")}
+        </Button>
+      </div>
+    );
+  return <QuietReadingBody {...props} />;
+}
+
+function QuietReadingBody({
   book,
   range,
   ownerId,
@@ -194,21 +250,31 @@ export function QuietReadingPreview({
           </span>
         )}
       </header>
-      <div className="flex items-center justify-between gap-1.5">
-        <p className="flex min-w-0 items-start gap-2 text-sm font-medium leading-relaxed text-primary-hover">
-          <MicOff aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-          {t("preparation.quietPrivacy")}
-        </p>
+      <div className="flex min-h-14 items-center justify-between gap-1.5">
+        {/* Reuse the status line. A passive hint should not push the
+            phrase or its buttons away. Longer translations may still wrap. */}
+        <div className="min-w-0 flex-1">
+          <div
+            ref={comfortOutlet}
+            className="peer empty:hidden max-sm:[&>div>svg]:hidden max-sm:[&_[role=status]]:basis-24"
+          />
+          <p className="flex min-w-0 items-start gap-2 text-sm font-medium leading-relaxed text-primary-hover peer-[:not(:empty)]:sr-only">
+            <MicOff aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            {t("preparation.quietPrivacy")}
+          </p>
+        </div>
         {ownerId && childId && !micDialogPending ? (
           <ReadingComfort
             scope={{ ownerId, childId }}
             outlet={comfortOutlet}
             canEnlarge={size < 2}
-            enlarge={() => setSize(2)}
+            enlarge={() => {
+              setSize(2);
+              return () => setSize(size);
+            }}
           />
         ) : null}
       </div>
-      <div ref={comfortOutlet} className="empty:hidden" />
       {micDialogPending ? (
         <p
           role="status"

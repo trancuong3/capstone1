@@ -1,3 +1,5 @@
+import { scanWords } from "@/test/fixtures/scan-words";
+import { withSignedInParent } from "@/test/fixtures/auth-service-fixture";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,23 +53,17 @@ const JOB_ID = "55555555-5555-4555-8555-555555555555";
 const SUB_ID = "66666666-6666-4666-8666-666666666666";
 const NOW = "2026-11-25T10:00:00Z";
 
+const scanText = "Cánh đồng lúa chín vàng.";
+const scanTokens = scanWords(scanText);
 const ocrResult = {
   scan_job_id: JOB_ID,
   request_id: "req-async-01",
   idempotency_key: "idem-01",
   status: "SUCCEEDED",
-  ocr_text: "Cánh đồng lúa chín vàng.",
-  word_count: 5,
-  words: [
-    {
-      word_index: 0,
-      line_index: 0,
-      text: "Cánh",
-      normalized_text: "cánh",
-      bbox: [0.1, 0.1, 0.1, 0.05],
-      ocr_confidence: 0.99,
-    },
-  ],
+  review_status: "APPROVED",
+  ocr_text: scanText,
+  word_count: scanTokens.length,
+  words: scanTokens,
   provenance: {
     engine: "paddleocr_vietocr_dual",
     device: "cuda",
@@ -107,6 +103,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
         return Response.json(
           {
             job_id: JOB_ID,
+            child_id: TEST_CHILD_ID,
             status: "QUEUED",
             worker_online: false,
             created_at: NOW,
@@ -125,6 +122,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
         cancelCalled = true;
         return Response.json({
           job_id: JOB_ID,
+          child_id: TEST_CHILD_ID,
           status: "CANCELLED",
           worker_online: false,
           created_at: NOW,
@@ -138,7 +136,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
     render(
       <WithSelectedChild childId={TEST_CHILD_ID}>
         <AppServicesProvider>
-          <BookScannerScreen />
+          {withSignedInParent(<BookScannerScreen />)}
         </AppServicesProvider>
       </WithSelectedChild>,
     );
@@ -168,7 +166,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
     expect(screen.queryByTestId("async-ocr-job-card")).not.toBeInTheDocument();
   });
 
-  it("polls RUNNING -> SUCCEEDED on /reading/scan-page-ocr/jobs/{id} and renders OCR text", async () => {
+  it("waits for a completed review before displaying the approved scan", async () => {
     const user = userEvent.setup();
     let polls = 0;
     apiFetchFixture.mockImplementation(async (input, init) => {
@@ -180,6 +178,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
         return Response.json(
           {
             job_id: JOB_ID,
+            child_id: TEST_CHILD_ID,
             status: "RUNNING",
             worker_online: true,
             created_at: NOW,
@@ -193,6 +192,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
         polls += 1;
         return Response.json({
           job_id: JOB_ID,
+          child_id: TEST_CHILD_ID,
           status: "SUCCEEDED",
           worker_online: true,
           created_at: NOW,
@@ -206,7 +206,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
     render(
       <WithSelectedChild childId={TEST_CHILD_ID}>
         <AppServicesProvider>
-          <BookScannerScreen />
+          {withSignedInParent(<BookScannerScreen />)}
         </AppServicesProvider>
       </WithSelectedChild>,
     );

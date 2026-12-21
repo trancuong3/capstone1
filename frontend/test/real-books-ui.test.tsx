@@ -1,3 +1,4 @@
+import { createHash, webcrypto } from "node:crypto";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -222,10 +223,30 @@ describe("Books UI with real service HTTP test doubles", () => {
     expect(screen.getByRole("button", { name: "Chuẩn bị đọc" })).toBeDisabled();
   });
 
-  it("retries an unavailable preview and renders the real image URL without sample text", async () => {
+  it("retries a preview through the authenticated revision without loading the legacy URL or sample text", async () => {
     const user = userEvent.setup();
+    const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+    const imagePath = `/books/catalog/${bookId}/pages/${page.page_id}/image?revision_id=${page.current_verified_revision_id}`;
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static createObjectURL = vi.fn(() => "blob:checked-preview");
+        static revokeObjectURL = vi.fn();
+      },
+    );
     let previewUnavailable = true;
     fetchMock.mockImplementation(async (url: string) => {
+      if (url === `http://127.0.0.1:8000${imagePath}`)
+        return new Response(bytes, {
+          headers: {
+            "Content-Type": "image/png",
+            "X-ViRead-Page-Revision": page.current_verified_revision_id,
+            "X-ViRead-Image-SHA256": createHash("sha256")
+              .update(bytes)
+              .digest("hex"),
+          },
+        });
       const pathname = new URL(url).pathname;
       if (pathname === `/profiles/children/${childId}`)
         return Response.json(child);
@@ -243,9 +264,20 @@ describe("Books UI with real service HTTP test doubles", () => {
     const image = await screen.findByRole("img", {
       name: "Ảnh xem trước trang 4",
     });
-    expect(image).toHaveAttribute(
-      "src",
-      "https://example.test/actual-page.png",
+    await waitFor(() =>
+      expect(image).toHaveAttribute("src", "blob:checked-preview"),
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      `http://127.0.0.1:8000${imagePath}`,
+      expect.objectContaining({
+        cache: "no-store",
+        headers: expect.objectContaining({
+          Authorization: "Bearer test-token",
+        }),
+      }),
+    );
+    expect(fetchMock.mock.calls.some(([url]) => url === page.preview_url)).toBe(
+      false,
     );
     expect(
       screen.queryByText("Một buổi sáng yên bình"),

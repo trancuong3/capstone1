@@ -14,6 +14,7 @@ os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 from app.jobs import admin_ai_workflow_worker as worker
+from tests.page_review_fixtures import text_report
 
 
 class _Session:
@@ -154,9 +155,9 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 safety_started.set()
                 await proofreading_waited_for_safety.wait()
                 return {
+                    **text_report(value),
                     "suitability": "REVIEW_REQUIRED",
                     "findings": [{"evidence_text": "original text"}],
-                    "provider_events": [],
                 }
 
         snapshot = {
@@ -263,6 +264,49 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row.ErrorCode, "ALL_PROVIDERS_FAILED")
         self.assertEqual(row.ReviewEvents[-1]["stage"], "CHILD_SAFETY_SCANNING")
 
+    async def test_safety_hold_survives_a_simultaneous_proofreading_timeout_or_a_separate_scan(self):
+        from app.services.admin_ai_workflow_service import AdminAiWorkflowService
+
+        for stage in ("PROOFREADING", "CHILD_SAFETY_SCANNING"):
+            with self.subTest(stage=stage):
+                source = "Bé học đọc."
+                digest = worker.content_hash(source)
+                row = SimpleNamespace(
+                    Id=uuid4(), WorkerId="worker-hold", Stage=stage, Status=stage,
+                    LeaseExpiresAt=datetime.now(timezone.utc) + timedelta(minutes=20),
+                    ProviderEvents=[], ReviewEvents=[], ProofreadMetadata={}, SafetyMetadata={},
+                    SafetyStatus="PENDING", Attempts=1, CandidateHash=digest,
+                )
+                _Repository.row = row
+                snapshot = {
+                    "id": row.Id, "worker_id": row.WorkerId, "stage": stage,
+                    "input_text": source, "input_words": [{"bbox": [0, 0, 1, 1]}],
+                    "image_path": "books/test/page.png", "total_chunks": 1,
+                    "candidate_text": source, "candidate_hash": digest,
+                }
+                safety = AsyncMock()
+                safety.analyze.side_effect = worker.ChildSafetyError("PROVIDER_SAFETY_HOLD", [])
+                with (
+                    patch.object(worker, "_load", new=AsyncMock(return_value=snapshot)),
+                    patch.object(worker, "AsyncSessionLocal", _Session),
+                    patch.object(worker, "AdminAiWorkflowRepository", _Repository),
+                    patch.object(worker, "_progress_loop", new=AsyncMockProgress()),
+                    patch.object(worker.OcrCorrectionConfig, "from_environment", return_value=object()),
+                    patch.object(worker.AdminOcrService, "run_prepared_ai_correction", side_effect=TimeoutError()),
+                    patch.object(worker, "build_child_safety_orchestrator", return_value=safety),
+                    patch.object(worker, "_schedule_delayed_admin_ai_wakeup") as retry,
+                ):
+                    await worker._process(row.Id, row.WorkerId)
+                safety.analyze.assert_awaited_once_with(source)
+                retry.assert_not_called()
+                self.assertEqual((row.Status, row.SafetyStatus), ("FAILED", "FAILED"))
+                self.assertEqual((row.Stage, row.ErrorCode), ("CHILD_SAFETY_SCANNING", "PROVIDER_SAFETY_HOLD"))
+                self.assertIsNone(row.RetryAfter)
+                self.assertEqual(row.SafetyInputHash, digest)
+                self.assertTrue(AdminAiWorkflowService.has_review_hold(row))
+                self.assertFalse(AdminAiWorkflowService.has_review_hold(row, candidate_hash="f" * 64))
+                self.assertNotIn(source, repr(row.SafetyMetadata))
+
     async def test_proofreading_retry_does_not_call_child_safety_when_text_is_unchanged(self):
         workflow_id = uuid4()
         row = SimpleNamespace(
@@ -320,7 +364,7 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(worker.OcrCorrectionConfig, "from_environment", return_value=object()),
             patch.object(worker.AdminOcrService, "run_prepared_ai_correction", side_effect=correct),
             patch.object(worker, "build_child_safety_orchestrator") as safety_builder,
-            patch.object(worker, "_try_auto_publish", new=AsyncMock()),
+            patch.object(worker, "_promote_reviewed", new=AsyncMock()),
         ):
             await worker._run_proofreading(snapshot, "worker-proofread-retry")
 
@@ -360,9 +404,9 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
         class _Safety:
             async def analyze(self, _value):
                 return {
+                    **text_report(_value),
                     "suitability": "SUITABLE",
                     "findings": [],
-                    "provider_events": [],
                 }
 
         snapshot = {
@@ -376,7 +420,7 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
             patch.object(worker, "_progress_loop", new=AsyncMockProgress()),
             patch.object(worker, "build_child_safety_orchestrator", return_value=_Safety()),
             patch.object(worker.AdminOcrService, "run_prepared_ai_correction", new=AsyncMock()) as proofreader,
-            patch.object(worker, "_try_auto_publish", new=AsyncMock()),
+            patch.object(worker, "_promote_reviewed", new=AsyncMock()),
         ):
             await worker._run_safety(snapshot, "worker-safety-retry")
 
@@ -418,9 +462,9 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
         class _Safety:
             async def analyze(self, _value):
                 return {
+                    **text_report(_value),
                     "suitability": "SUITABLE",
                     "findings": [],
-                    "provider_events": [],
                     "chunks_total": 1,
                     "chunks_completed": 1,
                     "all_chunks_completed": True,
@@ -444,7 +488,7 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(row.SafetyInputHash)
         self.assertEqual(row.WorkerId, "worker-new")
 
-    async def test_worker_never_auto_publishes_books(self):
+    async def test_worker_never_publishes_without_image_evidence(self):
         workflow_id = uuid4()
         candidate = "Nội dung sạch đã kiểm tra"
         row = SimpleNamespace(
@@ -474,9 +518,9 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
         class _Safety:
             async def analyze(self, _value):
                 return {
+                    **text_report(_value),
                     "suitability": "SUITABLE",
                     "findings": [],
-                    "provider_events": [],
                     "chunks_total": 1,
                     "chunks_completed": 1,
                     "all_chunks_completed": True,
@@ -503,6 +547,7 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
             await worker._run_safety(snapshot, "worker-clean")
 
         auto_pub.assert_not_called()
+        self.assertNotIn("page_review", row.SafetyMetadata)
         self.assertEqual(row.Status, "READY_FOR_ADMIN_REVIEW")
         self.assertEqual(row.SafetyStatus, "PROVISIONAL")
 

@@ -43,7 +43,7 @@
     "textSafetyIncompleteChunks": "Die Sicherheitsprüfung hat nicht die ganze Seite abgedeckt. Bitte erneut prüfen.",
     "textSafetyNotReady": "Sicherheitsprüfung ist unvollständig oder veraltet. Bitte erneut prüfen.",
     "textSafetyHighRiskBlocked": "Inhalt enthält Warnungen zur Kindersicherheit und kann nicht bestätigt werden.",
-    "imageSafetyUnassessed": "Seitenbilder müssen vor Freigabe auf Kindersicherheit geprüft werden.",
+    "imageSafetyUnassessed": "Die Seite bleibt gesperrt, bis Bild und Text vollständig geprüft sind.",
     "imageSafetyFlaggedUnsafe": "Das Seitenbild wurde als für Kinder ungeeignet markiert und kann nicht bestätigt werden.",
     "imageSafetyStale": "Die frühere Bildprüfung gehört zu einem alten Bild; bitte aktuelles Bild prüfen.",
     "imageSafetyReasonRequired": "Bitte Grund angeben, wenn ein Bild als ungeeignet markiert wird.",

@@ -92,6 +92,72 @@ class TestTtsHitLookupCache(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         clear_tts_cache_runtime_metrics()
 
+    async def test_exact_page_never_reuses_folded_or_other_revision_hits(self) -> None:
+        service = TtsAudioCacheService(_make_fake_session(self._shared_bind))
+        target = ResolvedCacheTarget("CATALOG", None, uuid4(), uuid4(), uuid4(), False)
+        text = "-5 độ."
+        clip = _make_mp3_bytes()
+        def entry_for(value: str, revision: UUID) -> SimpleNamespace:
+            row = _make_entry(
+                normalized_text=value, book_id=target.book_id, page_id=target.page_id,
+                byte_size=len(clip),
+            )
+            row.PageRevisionId = revision
+            return row
+
+        wrong = [
+            entry_for("5 độ", target.page_revision_id),
+            entry_for(text, uuid4()),
+            entry_for(text, target.page_revision_id),
+        ]
+        wrong[-1].NormalizedText = "5 độ."
+        correct = entry_for(text, target.page_revision_id)
+        with (
+            patch.object(cache_mod, "is_local_storage_enabled", return_value=False),
+            patch.object(cache_mod, "download_object_async", return_value=clip) as download,
+            patch.object(cache_mod.TtsAudioCacheRepository, "get_daily_usage", return_value={"bytes_served": 0}),
+            patch.object(cache_mod.TtsAudioCacheRepository, "get_best_active_entries",
+                         side_effect=[wrong, [*wrong, correct], wrong]) as lookup,
+        ):
+            async def read():
+                return await service.lookup_cached_audio(
+                    target=target, normalized_text=text, voice_id=correct.VoiceId,
+                    exact_page=True, allow_speed_fallback=False, background_tasks=BackgroundTasks(),
+                )
+            self.assertIsNone(await read())
+            download.assert_not_awaited()
+            self.assertEqual((await read()).normalized_text, text)
+            self.assertIsNone(await read())
+            self.assertEqual(lookup.await_count, 3)
+            self.assertIsNone(lookup.await_args.kwargs["folded_sha256"])
+            self.assertFalse(lookup.await_args.kwargs["allow_page_timed_fallback"])
+            self.assertFalse(lookup.await_args.kwargs["include_coaching_fallback"])
+
+    async def test_online_reading_pins_page_only_requests_and_skips_loose_audio_matches(self) -> None:
+        service = TtsAudioCacheService(_make_fake_session(self._shared_bind))
+        book, page, revision = uuid4(), uuid4(), uuid4()
+        info = dict(book_id=book, page_id=page, revision_id=revision, visibility_scope="CATALOG",
+                    is_deleted=False, lifecycle_status="ACTIVE", page_lifecycle_status="ACTIVE")
+        wrong = _make_entry(book_id=book, page_id=page, normalized_text="5 độ")
+        wrong.PageRevisionId = revision
+        with (
+            patch.object(cache_mod.TtsAudioCacheRepository, "get_page_book_scope_info", return_value=info),
+            patch.object(cache_mod.TtsAudioCacheRepository, "get_daily_usage", return_value={"bytes_served": 0}),
+            patch.object(cache_mod.TtsAudioCacheRepository, "get_best_active_entries", return_value=[wrong]) as lookup,
+            patch.object(cache_mod, "download_object_async", return_value=_make_mp3_bytes()) as download,
+            patch.object(cache_mod, "is_local_storage_enabled", return_value=False),
+        ):
+            target = await service.resolve_target(
+                actor_id=uuid4(), page_id=page, normalized_text="-5 độ.", defer_allowlist_check=True,
+            )
+            self.assertEqual(target.page_revision_id, revision)
+            hit = await service.lookup_cached_audio(
+                target=target, normalized_text="-5 độ.", voice_id=wrong.VoiceId, background_tasks=BackgroundTasks(),
+            )
+            self.assertIsNone(hit)
+            self.assertIsNone(lookup.await_args.kwargs["folded_sha256"])
+            download.assert_not_awaited()
+
     async def test_catalog_and_coaching_warm_hits_skip_db_under_5ms_and_record_bg_hit(
         self,
     ) -> None:

@@ -84,7 +84,7 @@ class OcrInferenceJobRepository:
     async def get(self, job_id: UUID, *, lock: bool = False) -> OcrInferenceJob | None:
         query = select(OcrInferenceJob).where(OcrInferenceJob.Id == job_id)
         if lock:
-            query = query.with_for_update()
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self.db.scalar(query)
 
     async def expired_scan_images(
@@ -97,6 +97,7 @@ class OcrInferenceJobRepository:
             .options(
                 load_only(
                     OcrInferenceJob.Id,
+                    OcrInferenceJob.OwnerUserId,
                     OcrInferenceJob.ImageBucket,
                     OcrInferenceJob.ImagePath,
                     OcrInferenceJob.ProcessingMeta,
@@ -107,6 +108,7 @@ class OcrInferenceJobRepository:
                 OcrInferenceJob.JobKind == job_kind,
                 OcrInferenceJob.Status.in_(("SUCCEEDED", "DEAD_LETTER", "CANCELLED")),
                 OcrInferenceJob.CreatedAt <= cutoff,
+                or_(OcrInferenceJob.CompletedAt.is_(None), OcrInferenceJob.CompletedAt <= cutoff),
                 OcrInferenceJob.ImagePath.startswith("local-scans/"),
                 OcrInferenceJob.ProcessingMeta["temp_image_cleaned"].astext.is_distinct_from("true"),
             )
@@ -286,14 +288,34 @@ class OcrInferenceJobRepository:
         *,
         active_only: bool = True,
         limit: int = 10,
+        child_id: UUID | None = None,
+        book_id: UUID | None = None,
     ) -> list[OcrInferenceJob]:
         """List owner-scoped parent quick-scan OCR jobs (active queue or recent history)."""
         filters: list[Any] = [
             OcrInferenceJob.JobKind == "LOCAL_PAGE_SCAN",
             OcrInferenceJob.OwnerUserId == owner_user_id,
         ]
+        # Scope the scanner before applying the limit. The parent's task
+        # history may still request all children by omitting the child.
+        if child_id is not None:
+            filters.append(OcrInferenceJob.ProcessingMeta["child_id"].as_string() == str(child_id))
+            filters.append(OcrInferenceJob.BookId == book_id)
+        elif book_id is not None:
+            filters.append(OcrInferenceJob.BookId == book_id)
         if active_only:
-            filters.append(OcrInferenceJob.Status.in_(ACTIVE_JOB_STATUSES))
+            from app.services.ocr_ai.page_review import POLICY
+
+            filters.append(or_(
+                OcrInferenceJob.Status.in_(ACTIVE_JOB_STATUSES),
+                and_(
+                    OcrInferenceJob.Status == "SUCCEEDED",
+                    OcrInferenceJob.CompletedAt > datetime.now(timezone.utc) - timedelta(hours=1),
+                    OcrInferenceJob.ProcessingMeta["review_policy"].as_string() == POLICY,
+                    func.coalesce(OcrInferenceJob.ResultPayload["reading_review"]["state"].as_string(), "").in_(("", "CHECKING")),
+                    OcrInferenceJob.ResultPayload["full_text"].as_string() != "",
+                ),
+            ))
         else:
             filters.append(OcrInferenceJob.Status != "CANCELLED")
         query = (

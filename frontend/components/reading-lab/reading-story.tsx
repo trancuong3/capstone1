@@ -163,7 +163,7 @@ export function ReadingStory({
       aria-labelledby="story-name"
     >
       <div className="grid sm:grid-cols-[minmax(0,1fr)_minmax(240px,36%)]">
-        <div className="relative order-first flex min-h-[139px] items-end justify-start overflow-hidden bg-[#d6eee5] sm:order-last sm:min-h-[clamp(386px,61dvh,515px)] sm:items-center sm:justify-center [@media(max-height:720px)_and_(max-width:639px)]:min-h-[118px]">
+        <div className="relative order-first flex min-h-[96px] items-center justify-end overflow-hidden bg-[#d6eee5] py-2 pe-3 sm:order-last sm:min-h-[clamp(386px,61dvh,515px)] sm:justify-center sm:p-0">
           <div className="absolute inset-0 bg-linear-to-b from-[#c9e9e6] to-[#e6f2d0]" />
           <div className="absolute inset-0 sm:top-[22%]">
             <Hills />
@@ -175,11 +175,11 @@ export function ReadingStory({
             height={480}
             unoptimized
             loading="eager"
-            className="absolute bottom-2 left-[10%] w-[124px] drop-shadow-[0_8px_8px_#25493824] sm:bottom-[6%] sm:left-[8%] sm:w-[min(77%,39dvh)] [@media(max-height:720px)_and_(max-width:639px)]:w-[104px]"
+            className="absolute bottom-1.5 left-[5%] w-[min(29%,88px)] drop-shadow-[0_8px_8px_#25493824] sm:bottom-[6%] sm:left-[8%] sm:w-[min(77%,39dvh)]"
           />
           <div
             role="status"
-            className="absolute end-[6%] top-[14%] w-[49%] rounded-[22px] rounded-bl-md bg-white px-3.5 py-3 text-sm font-extrabold text-primary-hover shadow-xs sm:inset-x-[8%] sm:top-[8%] sm:w-auto sm:px-5 sm:py-4 sm:text-lg"
+            className="relative w-[62%] rounded-[18px] rounded-bl-md bg-white px-3 py-2 text-sm font-extrabold text-primary-hover shadow-xs sm:absolute sm:inset-x-[8%] sm:top-[8%] sm:w-auto sm:rounded-[22px] sm:rounded-bl-md sm:px-5 sm:py-4 sm:text-lg"
           >
             {last
               ? "Con thử kể lại câu chuyện cho người bên cạnh nhé."
@@ -188,8 +188,8 @@ export function ReadingStory({
                 : "Con chạm vào một tiếng để cùng Cú đánh vần nhé."}
           </div>
         </div>
-        <div className="flex min-w-0 flex-col p-5 sm:p-7 lg:p-10 [@media(max-height:720px)]:py-4">
-          <div className="mb-2 flex items-center gap-2 text-xs font-black tracking-widest text-primary uppercase">
+        <div className="flex min-w-0 flex-col p-3 min-[360px]:p-4 sm:p-7 lg:p-10 [@media(max-height:720px)_and_(min-width:640px)]:py-4">
+          <div className="mb-2 hidden items-center gap-2 text-xs font-black tracking-widest text-primary uppercase sm:flex">
             <span className="h-0.5 w-7 bg-primary" />
             Truyện ngắn
           </div>
@@ -200,7 +200,7 @@ export function ReadingStory({
             Cuốn sách trên đồi
           </h2>
           <div
-            className="my-4 flex gap-2 [@media(max-height:720px)]:my-2"
+            className="my-2 flex gap-2 [@media(min-height:721px)_and_(min-width:640px)]:my-4"
             aria-hidden="true"
           >
             {groups.map((phrase, i) => (
@@ -210,7 +210,7 @@ export function ReadingStory({
               />
             ))}
           </div>
-          <div className="mb-3 min-w-0">
+          <div data-lab-phrase="" className="mb-1 min-w-0 sm:mb-3">
             <BookPageContent
               page={page}
               currentWordId={guideId}
@@ -226,15 +226,15 @@ export function ReadingStory({
             />
           </div>
           <div
-            className="mt-auto rounded-[18px] border border-[#eddfbb] bg-[#fff9e9] px-4 py-3 text-[16px]"
+            className="mt-auto rounded-[18px] border border-[#eddfbb] bg-[#fff9e9] px-2.5 py-2 text-[16px] sm:px-4 sm:py-3"
             aria-live="polite"
           >
-            <div className="mb-1 flex items-center gap-1.5 text-[13px] font-bold text-[#775c26]">
+            <div className="mb-1 flex items-center gap-1.5 text-[13px] font-bold text-[#775c26] max-sm:sr-only">
               <Sparkles className="size-4" aria-hidden="true" />
               Ghép âm cùng Cú
             </div>
             {lesson.supported ? (
-              <p className="flex flex-wrap items-baseline gap-x-2 text-[19px] font-bold">
+              <p className="flex flex-wrap items-baseline gap-x-1.5 text-lg font-bold sm:gap-x-2 sm:text-[19px]">
                 {lesson.onset && (
                   <>
                     <span>{lesson.onset.spoken}</span>
@@ -257,7 +257,7 @@ export function ReadingStory({
               <p>Con thử chạm vào một tiếng khác nhé.</p>
             )}
           </div>
-          <div className="mt-4 flex flex-wrap items-center gap-2 sm:mt-5">
+          <div className="mt-3 flex flex-wrap items-center gap-2 sm:mt-5">
             <button
               type="button"
               className="grid size-12 place-items-center rounded-2xl border border-border bg-white text-primary-hover enabled:hover:bg-sky disabled:opacity-40"

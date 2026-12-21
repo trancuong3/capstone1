@@ -8,7 +8,12 @@ import {
   revokePrivateBlobUrl,
 } from "@/lib/api/api-client";
 import { isStudioAuthenticatedMediaUrl } from "@/lib/api/book-assets-service";
+import {
+  reviewedArtworkPath,
+  reviewedBookMedia,
+} from "@/lib/api/reviewed-page-image";
 import { invalidateBrowserTokenCache } from "@/lib/api/browser-auth";
+import { isServiceError } from "@/lib/api/service-error";
 import { coverPalette, selectCoverScene } from "@/lib/books/cover-scene";
 import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
@@ -75,7 +80,12 @@ export function BookCover({
   grade,
   coverSourceType,
 }: BookCoverProps) {
-  const requestedUrl = isSafeImageSrc(coverUrl ?? book.cover_url);
+  // Editing tools pass an explicit draft preview. Catalog cards and the
+  // child reader only receive a verified asset through their own book.
+  const requestedUrl =
+    coverUrl === undefined
+      ? reviewedArtworkPath(book.id, book.cover_url)
+      : isSafeImageSrc(coverUrl);
   const needsAuth = isStudioAuthenticatedMediaUrl(requestedUrl);
 
   const retriedSrcRef = useRef<string | null>(null);
@@ -105,9 +115,14 @@ export function BookCover({
         createdBlob = blobUrl;
         setAuthState({ src: requestedUrl, blobUrl, failed: false });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!active || controller.signal.aborted) return;
-        if (retriedSrcRef.current !== requestedUrl) {
+        if (
+          isServiceError(error) &&
+          error.status === 401 &&
+          !reviewedBookMedia(requestedUrl) &&
+          retriedSrcRef.current !== requestedUrl
+        ) {
           retriedSrcRef.current = requestedUrl;
           invalidateBrowserTokenCache();
           setRetryNonce((value) => value + 1);
@@ -159,7 +174,7 @@ export function BookCover({
   const handleImageError = () => {
     if (!requestedUrl) return;
     if (needsAuth) {
-      if (retriedSrcRef.current !== requestedUrl) {
+      if (coverUrl !== undefined && retriedSrcRef.current !== requestedUrl) {
         retriedSrcRef.current = requestedUrl;
         invalidateBrowserTokenCache();
         setRetryNonce((value) => value + 1);

@@ -10,10 +10,11 @@ const origin = new URL(process.env.VIREAD_LAB_ORIGIN || "http://localhost:3000")
   .origin;
 assert(["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname));
 const root = "/reading-comfort/v1/";
+const workerUrl = new URL(root + "comfort-vision-worker.mjs?v=17", origin);
 const expected = [
   "comfort-vision-worker.mjs",
   "vision_bundle.mjs",
-  "face_landmarker.task",
+  "face_landmarker_reader.task",
   "wasm/vision_wasm_module_internal.js",
   "wasm/vision_wasm_module_internal.wasm",
 ].sort();
@@ -26,8 +27,8 @@ try {
   // A stale install, an offline miss or a damaged model must fail before
   // the host can ask for a camera. Exercise the real browser integrity checks.
   const failureCases = [
-    { file: "face_landmarker.task", status: 404 },
-    { file: "face_landmarker.task", status: 200 },
+    { file: "face_landmarker_reader.task", status: 404 },
+    { file: "face_landmarker_reader.task", status: 200 },
     { file: "wasm/vision_wasm_module_internal.wasm", status: 200 },
   ];
   for (let i = 0; i < repeats + failureCases.length; i++) {
@@ -53,7 +54,8 @@ try {
         url.origin !== origin ||
         !url.pathname.startsWith(root) ||
         !expected.includes(file) ||
-        url.search ||
+        url.search !==
+          (file === "comfort-vision-worker.mjs" ? workerUrl.search : "") ||
         req.method() !== "GET" ||
         req.postData() !== null
       ) {
@@ -77,12 +79,10 @@ try {
       if (/content security policy/i.test(msg.text())) errors.push("CSP");
     });
     await page.goto(origin + "/worker-test");
-    const response = page.waitForResponse(
-      origin + root + "comfort-vision-worker.mjs",
-    );
-    const result = await page.evaluate(async (root) => {
+    const response = page.waitForResponse(workerUrl.href);
+    const result = await page.evaluate(async (url) => {
       const start = performance.now();
-      const worker = new Worker(root + "comfort-vision-worker.mjs", {
+      const worker = new Worker(url, {
         credentials: "omit",
         type: "module",
       });
@@ -118,7 +118,7 @@ try {
         };
         worker.onerror = () => done("worker error");
       });
-    }, root);
+    }, workerUrl.href);
     const headers = (await response).headers();
     assert.equal(headers["cross-origin-resource-policy"], "same-origin");
     assert.match(

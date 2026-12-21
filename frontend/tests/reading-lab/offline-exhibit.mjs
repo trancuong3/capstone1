@@ -117,6 +117,8 @@ try {
       "near",
       "narrow",
       "blink",
+      "down",
+      "partial",
       "tilted",
       "multiple",
       "lighting",
@@ -126,12 +128,47 @@ try {
         await page.locator('[data-repeat="' + repeat + '"]').click();
         assert.equal(
           await page.locator("#noteTitle").innerText(),
-          ["near", "narrow"].includes(mode) && repeat === "0"
+          ["near", "partial", "narrow"].includes(mode) && repeat === "0"
             ? "Có lời nhắn cho ba mẹ"
             : "Chưa tạo lời nhắn",
         );
       }
     }
+    await page.locator('[data-section="evidence"]').click();
+    assert.equal(await page.locator("#singleCount").innerText(), "26 / 128");
+    assert.equal(await page.locator("#phraseCount").innerText(), "106 / 128");
+    assert.equal(
+      await page.locator("#otherPhraseCount").innerText(),
+      "50 / 128",
+    );
+    await check("evidence");
+    await page.locator('[data-place="edges"]').click();
+    assert.equal(
+      await page.locator("#otherPhraseCount").innerText(),
+      "62 / 128",
+    );
+    for (const noise of ["clean", "cafeteria10", "hum0", "cafeteria0"]) {
+      await page.locator("#sceneNoise").selectOption(noise);
+      assert.equal(
+        await page.locator("#missingSyllable").innerText(),
+        "0 / 32",
+      );
+      assert.ok(
+        (await page.locator("#otherPhraseBar").boundingBox()).width > 0,
+      );
+    }
+    assert.equal(await page.locator("#phraseCount").innerText(), "19 / 32");
+    assert.equal(
+      await page.locator("#otherPhraseCount").innerText(),
+      "13 / 32",
+    );
+    for (const el of await page.locator("#evidencePanel summary").all())
+      await el.click();
+    const text = await page.locator("#evidencePanel").innerText();
+    assert.match(text, /650 lên 1\.051/);
+    assert.match(text, /291 xuống 172/);
+    assert.match(text, /5\.713\/5\.930/);
+    await check("evidence-expanded");
     await page.locator('[data-section="paper"]').click();
     assert.equal(await page.locator("#position").innerText(), "Dòng 8 / 8");
     assert.deepEqual(faulty, []);

@@ -209,7 +209,10 @@ def test_create_new_private_book_from_scan_persists_private_book_words_and_no_st
         {"word_index": 1, "line_index": 0, "text": "mèo", "bbox": [0.24, 0.12, 0.12, 0.05], "ocr_confidence": 0.95},
     ]
 
+    from tests.page_review_fixtures import approve_fixture
+
     with (
+        patch("app.services.parent_private_book_service.review_page", side_effect=approve_fixture),
         patch("app.services.parent_private_book_service.ParentPrivateBookRepository", return_value=repo),
         patch("app.services.parent_private_book_service.upload_object", side_effect=fake_upload),
         patch("app.services.parent_private_book_service.delete_object", side_effect=fake_delete),
@@ -257,6 +260,8 @@ def test_create_new_private_book_from_scan_persists_private_book_words_and_no_st
 
     saved_rev = repo.revisions[saved_page.CurrentVerifiedRevisionId]
     assert saved_rev.VerificationStatus == "VERIFIED"
+    assert saved_rev.ProcessingMeta["page_review"]["spelling"] == "CORRECT"
+    assert saved_rev.ProcessingMeta["page_review"]["image_safety"] == "SAFE"
     assert saved_rev.VerifiedBy == PARENT_A
     saved_words = repo.words_by_revision[saved_rev.Id]
     assert [w.Text for w in saved_words[:4]] == ["Chú", "mèo", "nhỏ", "ngồi"]
@@ -267,7 +272,10 @@ def test_create_new_private_book_from_scan_persists_private_book_words_and_no_st
 def test_append_page_to_existing_private_book_increments_page_number():
     test_app, _state, repo, storage_objects, fake_upload, fake_delete = _build_test_harness(PARENT_A)
 
+    from tests.page_review_fixtures import approve_fixture
+
     with (
+        patch("app.services.parent_private_book_service.review_page", side_effect=approve_fixture),
         patch("app.services.parent_private_book_service.ParentPrivateBookRepository", return_value=repo),
         patch("app.services.parent_private_book_service.upload_object", side_effect=fake_upload),
         patch("app.services.parent_private_book_service.delete_object", side_effect=fake_delete),
@@ -312,7 +320,10 @@ def test_append_page_to_existing_private_book_increments_page_number():
 def test_rejects_cross_parent_target_book_and_non_parent_or_unauthenticated():
     test_app, state, repo, storage_objects, fake_upload, fake_delete = _build_test_harness(PARENT_A)
 
+    from tests.page_review_fixtures import approve_fixture
+
     with (
+        patch("app.services.parent_private_book_service.review_page", side_effect=approve_fixture),
         patch("app.services.parent_private_book_service.ParentPrivateBookRepository", return_value=repo),
         patch("app.services.parent_private_book_service.upload_object", side_effect=fake_upload),
         patch("app.services.parent_private_book_service.delete_object", side_effect=fake_delete),
@@ -369,10 +380,42 @@ def test_rejects_cross_parent_target_book_and_non_parent_or_unauthenticated():
         assert unauth_res.status_code == 401
 
 
+def test_incomplete_and_inconsistent_checks_never_create_a_book_or_upload_an_image():
+    from app.services.ocr_ai.page_review import PageDecision
+    from tests.page_review_fixtures import receipt_for
+
+    test_app, _, repo, storage, upload, _ = _build_test_harness(PARENT_A)
+    with (
+        patch("app.services.parent_private_book_service.ParentPrivateBookRepository", return_value=repo),
+        patch("app.services.parent_private_book_service.upload_object", side_effect=upload) as writer,
+        patch("app.services.parent_private_book_service.review_page") as reviewer,
+        TestClient(test_app) as client,
+    ):
+        for decision in (
+            PageDecision("UNAVAILABLE", "AI_UNAVAILABLE"),
+            PageDecision("REVIEW_REQUIRED", "CHECK_SPELLING"),
+            PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE"),
+            PageDecision("REVIEW_REQUIRED", "CHECK_CONTENT"),
+            PageDecision("APPROVED", "COMPLETE", receipt_for("Nội dung khác", "f" * 64)),
+        ):
+            reviewer.return_value = decision
+            response = client.post(
+                "/books/my-books/from-scan",
+                files={"image": ("page.png", _make_png_bytes(), "image/png")},
+                data={"ocr_text": "Con mèo nhỏ.", "mode": "create_book", "title": "Sách mới"},
+            )
+            assert response.status_code in (409, 422, 503), response.text
+            assert not storage and not repo.pages and not repo.books
+        writer.assert_not_called()
+
+
 def test_rejects_empty_payload_blank_text_and_invalid_image_files():
     test_app, _state, repo, storage_objects, fake_upload, fake_delete = _build_test_harness(PARENT_A)
 
+    from tests.page_review_fixtures import approve_fixture
+
     with (
+        patch("app.services.parent_private_book_service.review_page", side_effect=approve_fixture),
         patch("app.services.parent_private_book_service.ParentPrivateBookRepository", return_value=repo),
         patch("app.services.parent_private_book_service.upload_object", side_effect=fake_upload),
         patch("app.services.parent_private_book_service.delete_object", side_effect=fake_delete),
@@ -442,6 +485,9 @@ class Feat1ScanToReadAndSaveTestSuite(unittest.TestCase):
 
     def test_03_rejects_cross_parent_and_unauthorized_roles(self) -> None:
         test_rejects_cross_parent_target_book_and_non_parent_or_unauthenticated()
+
+    def test_05_incomplete_checks_never_persist(self) -> None:
+        test_incomplete_and_inconsistent_checks_never_create_a_book_or_upload_an_image()
 
     def test_04_rejects_empty_payload_blank_text_and_invalid_files(self) -> None:
         test_rejects_empty_payload_blank_text_and_invalid_image_files()

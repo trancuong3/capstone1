@@ -1,10 +1,17 @@
 "use client";
 
-import { ArrowLeft, BookOpen, CircleHelp, Volume2 } from "lucide-react";
+import {
+  ArrowLeft,
+  BookOpen,
+  CircleHelp,
+  LoaderCircle,
+  Volume2,
+} from "lucide-react";
 import Link from "next/link";
-import { useState, type ReactNode, type RefObject } from "react";
+import { useMemo, useState, type ReactNode, type RefObject } from "react";
 
 import type { BookDetailDTO } from "@/types/book";
+import { reviewedArtworkPath } from "@/lib/api/reviewed-page-image";
 import type { ReadingViewMode } from "@/lib/reading/reading-focus";
 import type { ChildProfileDTO } from "@/types/child";
 import { BookCover } from "@/components/books/book-cover";
@@ -212,6 +219,18 @@ export function ReadingLayout({
             ? t("layout.retryInputMissing")
             : null;
   const isMobile = useIsMobileViewport();
+  // Microphone levels can change several times a second on a long page.
+  const readCount = useMemo(() => {
+    let count = 0;
+    for (const word of page.words) {
+      if (
+        correctWordIds?.has(word.word_id) ||
+        mispronouncedWordIds?.has(word.word_id)
+      )
+        count++;
+    }
+    return count;
+  }, [page.words, correctWordIds, mispronouncedWordIds]);
   const [internalReadingMode, setInternalReadingMode] =
     useState<ReadingViewMode | null>(null);
   const activeReadingMode =
@@ -220,7 +239,12 @@ export function ReadingLayout({
   const focused =
     activeReadingMode === "FOCUS" && page.words.length > 0 && !retryMode;
   const pageHasVerifiedIllustration =
-    Boolean(page.illustration_url) && page.illustration_text_free === true;
+    page.illustration_text_free === true &&
+    Boolean(
+      book
+        ? reviewedArtworkPath(book.id, page.illustration_url, page)
+        : page.illustration_url,
+    );
   const resolvedInitialReadingMode: ReadingViewMode | undefined =
     activeReadingMode ??
     (pageHasVerifiedIllustration ? "ILLUSTRATED" : undefined);
@@ -405,13 +429,15 @@ export function ReadingLayout({
         </>
       )}
 
-      <div className="shrink-0 empty:hidden" ref={comfortOutlet} />
       <section
         aria-label={t("layout.bookPageAria")}
         className="flex min-h-0 min-w-0 flex-1 flex-col"
       >
         <BookPageViewer
           title={bookTitle}
+          bookId={book?.id}
+          ownerId={child?.parent_id}
+          childId={child?.id}
           illustrationUrl={page.illustration_url ?? null}
           illustrationTextFree={pageHasVerifiedIllustration}
           initialReadingMode={resolvedInitialReadingMode}
@@ -477,6 +503,9 @@ export function ReadingLayout({
         />
       </section>
 
+      {/* Keep the top of the page still when a camera message appears.
+          The reading pane already follows its active word on resize. */}
+      <div className="shrink-0 empty:hidden" ref={comfortOutlet} />
       <div
         data-reading-dock="true"
         className="reading-dock relative -mx-2.5 px-2.5 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5 sm:pt-2 sm:pb-1.5"
@@ -644,17 +673,24 @@ export function ReadingLayout({
                 {retryRecording}
               </div>
             ) : countdown !== null ? (
-              <div className="mx-auto flex w-full max-w-[1008px] items-center justify-center gap-3 rounded-card border border-border bg-white px-4 py-2.5">
-                <span className="text-sm font-semibold text-primary">
-                  {t("layout.preparingRead")}
+              <div
+                role="status"
+                className="mx-auto flex w-full max-w-[1008px] items-center justify-center gap-2 rounded-card bg-sky px-3 py-1.5"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex size-9 shrink-0 items-center justify-center rounded-control bg-white text-lg font-extrabold text-primary-hover"
+                >
+                  {countdown > 0 ? (
+                    countdown
+                  ) : (
+                    <LoaderCircle className="size-5 motion-safe:animate-spin" />
+                  )}
                 </span>
-                <span className="flex size-9 items-center justify-center rounded-control bg-sky text-lg font-semibold text-primary">
-                  {countdown > 0 ? countdown : "✓"}
-                </span>
-                <span className="text-base font-medium text-ink">
+                <span className="text-base font-bold text-primary-hover">
                   {countdown > 0
                     ? t("layout.countdownReady")
-                    : t("layout.countdownStart")}
+                    : t("layout.retryStatusPreparingMic")}
                 </span>
               </div>
             ) : isPlayingSample ? (
@@ -779,6 +815,7 @@ export function ReadingLayout({
 
         <ReadingControls
           focused={focused}
+          openingMic={countdown === 0}
           audioLevel={audioLevel}
           pauseDisabled={controlsDisabled}
           disabled={controlsDisabled}
@@ -807,13 +844,7 @@ export function ReadingLayout({
             isListening={isListening}
             pageNumber={page.page_number}
             wordCount={page.words.length}
-            readCount={
-              page.words.filter(
-                (word) =>
-                  correctWordIds?.has(word.word_id) ||
-                  mispronouncedWordIds?.has(word.word_id),
-              ).length
-            }
+            readCount={readCount}
             currentWord={currentWordText}
             latestTranscript={
               !retryMode && !suppressSecondaryBanners && !isReadingWord

@@ -946,7 +946,6 @@ export function AdminOcrReviewScreen({
   const [proofreadAudit, setProofreadAudit] = useState<
     AdminRevisionVerifyRequestDTO["proofread_audit"] | null
   >(null);
-  const [aiCheckUnavailable, setAiCheckUnavailable] = useState(false);
   const [aiAcceptedChanges, setAiAcceptedChanges] = useState<Set<number>>(
     () => new Set(),
   );
@@ -1063,7 +1062,6 @@ export function AdminOcrReviewScreen({
     setWordSyncError(null);
     setAiSuggestion(null);
     setProofreadAudit(null);
-    setAiCheckUnavailable(false);
     setAiAcceptedChanges(new Set());
     setAiDiffPage(0);
     setWordFilter("all");
@@ -1531,7 +1529,6 @@ export function AdminOcrReviewScreen({
     setAiAcceptedChanges(new Set());
     if (!preserveProofread) {
       setProofreadAudit(null);
-      setAiCheckUnavailable(false);
     }
     setAiDiffPage(0);
     const normalizedText = value.normalize("NFC");
@@ -1556,7 +1553,6 @@ export function AdminOcrReviewScreen({
     setAiSuggestion(null);
     setAiAcceptedChanges(new Set());
     setProofreadAudit(null);
-    setAiCheckUnavailable(false);
     const nextWords = words.map((word) => {
       if (word.word_index !== index) return word;
       const nextText =
@@ -1607,7 +1603,6 @@ export function AdminOcrReviewScreen({
     setAiSuggestion(null);
     setAiAcceptedChanges(new Set());
     setProofreadAudit(null);
-    setAiCheckUnavailable(false);
     setWords((current) =>
       current.map((word) => {
         if (word.word_index !== index) return word;
@@ -1623,7 +1618,6 @@ export function AdminOcrReviewScreen({
     setAiSuggestion(null);
     setAiAcceptedChanges(new Set());
     setProofreadAudit(null);
-    setAiCheckUnavailable(false);
     const nextText = words
       .map((word) => word.text.trim())
       .filter(Boolean)
@@ -1645,7 +1639,6 @@ export function AdminOcrReviewScreen({
     setAiSuggestion(null);
     setAiAcceptedChanges(new Set());
     setProofreadAudit(null);
-    setAiCheckUnavailable(false);
     const result = syncPageTextToWords(draftText, words);
     if (result.status === "synchronized") {
       setWords([...result.words]);
@@ -1682,7 +1675,6 @@ export function AdminOcrReviewScreen({
     setAiProgress(null);
     setAiSuggestion(null);
     setProofreadAudit(null);
-    setAiCheckUnavailable(false);
     setAiAcceptedChanges(new Set());
     setAiDiffPage(0);
     setNotice(null);
@@ -1728,7 +1720,6 @@ export function AdminOcrReviewScreen({
       emitStudioTasksChanged({ portal: "admin" });
       const correctedText = workflow.proofread_text?.normalize("NFC");
       if (!correctedText) {
-        setAiCheckUnavailable(true);
         setNotice(t("ocrReview.notices.proofreadInvalid"), "error");
         return;
       }
@@ -1738,7 +1729,6 @@ export function AdminOcrReviewScreen({
         result.tokens.length !== expectedTokenCount ||
         result.tokens.length !== words.length
       ) {
-        setAiCheckUnavailable(true);
         setNotice(t("ocrReview.notices.proofreadUnaligned"), "error");
         return;
       }
@@ -1783,7 +1773,6 @@ export function AdminOcrReviewScreen({
       ) {
         setNotice(t("ocrReview.notices.stoppedTracking"));
       } else {
-        setAiCheckUnavailable(true);
         const safeMessage = isServiceError(cause)
           ? cause.message
           : cause instanceof Error
@@ -1990,24 +1979,12 @@ export function AdminOcrReviewScreen({
       checked_text: checkedText,
       suggestions,
     });
-    setAiCheckUnavailable(false);
     setNotice(
       t("ocrReview.notices.aiConfirmedCount", {
         accepted: formatNumber(selected.length),
         rejected: formatNumber(suggestions.length - selected.length),
       }),
     );
-  }
-
-  function continueManualVerification() {
-    setProofreadAudit({
-      mode: "MANUAL_FALLBACK",
-      checked_text: draftText,
-      suggestions: [],
-      reason_code: "AI_CHECK_UNAVAILABLE",
-    });
-    setAiCheckUnavailable(false);
-    setNotice(t("ocrReview.notices.manualContinueAudit"));
   }
 
   async function resumePendingDraft(
@@ -2229,8 +2206,15 @@ export function AdminOcrReviewScreen({
         suggestions: [],
       };
     }
-    if (finalProofreadAudit === null) {
+    if (finalProofreadAudit === null || !aiWorkflow?.proofread_text) {
       await correctWithAi();
+      return;
+    }
+    if (
+      workflowFinalApprovalBlocked ||
+      aiWorkflow.page_revision_id !== detail.page_revision_id
+    ) {
+      setNotice(t("ocrReview.draft.blockedIncompleteSafety"), "error");
       return;
     }
     if (candidateEditPending && aiWorkflow?.proofread_text) {
@@ -2715,14 +2699,48 @@ export function AdminOcrReviewScreen({
     aiWorkflow?.image_safety_status ?? "UNASSESSED_NO_VISION_MODEL";
   const workflowImageFlaggedUnsafe =
     workflowImageSafetyStatus === "ADMIN_FLAGGED_UNSAFE";
-  const workflowImageUnassessed =
-    Boolean(aiWorkflow?.image_safety_status) &&
-    workflowImageSafetyStatus !== "ADMIN_CONFIRMED_SAFE";
+  const workflowImageUnassessed = aiWorkflow?.page_review_complete !== true;
+  function reviewHoldMessage() {
+    const metadata = aiWorkflow?.safety_metadata;
+    const reason =
+      aiWorkflow?.status === "READY_FOR_ADMIN_REVIEW" &&
+      aiWorkflow.hash_match &&
+      aiWorkflow.candidate_hash &&
+      !candidateEditPending &&
+      metadata?.page_review_status === "REVIEW_REQUIRED" &&
+      metadata.content_hash === aiWorkflow.candidate_hash
+        ? metadata.page_review_reason
+        : null;
+    switch (reason) {
+      case "CHECK_IMAGE":
+      case "IMAGE_CHANGED":
+      case "INVALID_IMAGE":
+        return t("ocrReview.draft.reviewImage");
+      case "READERS_DISAGREE":
+        return t("ocrReview.draft.reviewPhoto");
+      case "PRINT_DIFFERS":
+      case "CHECK_DETAIL_TEXT":
+        return t("ocrReview.draft.reviewPrint");
+      case "CHECK_SPELLING":
+        return t("ocrReview.draft.reviewSpelling");
+      case "CHECK_TEXT":
+      case "CHECK_CONTENT":
+        return t("ocrReview.draft.reviewContent");
+      default:
+        return t("ocrReview.draft.blockedUnassessedImage");
+    }
+  }
   const workflowFinalApprovalBlocked = Boolean(
     aiWorkflow?.proofread_text &&
     (!(workflowSafetyConfirmed || workflowCanAutoConfirmSafety) ||
+      aiWorkflow.status !== "READY_FOR_ADMIN_REVIEW" ||
+      aiWorkflow.stage !== "READY_FOR_ADMIN_REVIEW" ||
+      aiWorkflow.error_code ||
       !aiWorkflow.hash_match ||
-      workflowHasHighRisk ||
+      aiWorkflow.all_chunks_completed !== true ||
+      aiWorkflow.suitability !== "SUITABLE" ||
+      aiWorkflow.findings.length ||
+      aiWorkflow.uncertain_word_indices.length ||
       workflowImageFlaggedUnsafe ||
       workflowImageUnassessed),
   );
@@ -3084,11 +3102,11 @@ export function AdminOcrReviewScreen({
             className="mt-0.5 break-words text-sm font-extrabold text-ink"
             data-testid="image-safety-status"
           >
-            {workflowImageSafetyStatus === "ADMIN_CONFIRMED_SAFE"
-              ? t("ocrReview.safetyPanel.imageSafeLabel")
-              : workflowImageSafetyStatus === "ADMIN_FLAGGED_UNSAFE"
-                ? t("ocrReview.safetyPanel.imageUnsafeLabel")
-                : t("ocrReview.safetyPanel.imageUnassessedLabel")}
+            {workflowImageFlaggedUnsafe
+              ? t("ocrReview.safetyPanel.imageUnsafeLabel")
+              : workflowImageUnassessed
+                ? t("ocrReview.safetyPanel.imageUnassessedLabel")
+                : t("ocrReview.safetyPanel.imageSafeLabel")}
           </p>
         </div>
         <div className="min-w-0 rounded-lg border border-border bg-surface-subtle/60 p-2.5">
@@ -3137,7 +3155,12 @@ export function AdminOcrReviewScreen({
           </label>
           <div className="flex flex-wrap gap-2">
             <Button
-              disabled={busy !== null}
+              disabled={
+                busy !== null ||
+                candidateEditPending ||
+                workflowImageUnassessed ||
+                workflowImageFlaggedUnsafe
+              }
               isLoading={busy === "workflow"}
               onClick={() => void decideImageSafety("ADMIN_CONFIRMED_SAFE")}
               size="admin"
@@ -3291,9 +3314,7 @@ export function AdminOcrReviewScreen({
             disabled={
               busy !== null ||
               candidateEditPending ||
-              ((Boolean(aiWorkflow.findings.length) ||
-                aiWorkflow.suitability !== "SUITABLE") &&
-                !safetyDecisionReason.trim())
+              workflowFinalApprovalBlocked
             }
             isLoading={busy === "workflow"}
             onClick={() => void decideSafety(true)}
@@ -5016,18 +5037,6 @@ export function AdminOcrReviewScreen({
                         : t("ocrReview.draft.confirmRunAiBtn")}
                   </Button>
 
-                  {aiCheckUnavailable && proofreadAudit === null ? (
-                    <Button
-                      disabled={busy !== null}
-                      onClick={continueManualVerification}
-                      size="admin"
-                      type="button"
-                      variant="outline"
-                    >
-                      {t("ocrReview.draft.continueManualVerify")}
-                    </Button>
-                  ) : null}
-
                   {aiWorkflow?.proofread_text &&
                   workflowFinalApprovalBlocked ? (
                     <p
@@ -5039,7 +5048,7 @@ export function AdminOcrReviewScreen({
                         : workflowImageFlaggedUnsafe
                           ? t("ocrReview.draft.blockedUnsafeImage")
                           : workflowImageUnassessed
-                            ? t("ocrReview.draft.blockedUnassessedImage")
+                            ? reviewHoldMessage()
                             : aiWorkflow.safety_status !== "CONFIRMED" &&
                                 !workflowCanAutoConfirmSafety
                               ? t("ocrReview.draft.blockedIncompleteSafety")

@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass
+from hashlib import sha256
 import inspect
 from io import BytesIO
 import logging
@@ -70,9 +71,8 @@ class _CameraCandidatePage:
     BookId: UUID
     PageNumber: int
     ImagePath: str | None
-    CurrentVerifiedRevisionId: UUID | None
-    Width: int | None
-    Height: int | None
+    CurrentVerifiedRevisionId: UUID
+    SourceImageSha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +83,9 @@ class _CameraCandidateBook:
 def _snapshot_camera_candidates(rows) -> list[tuple[_CameraCandidatePage, _CameraCandidateBook]]:
     """Snapshot ORM scalars before db.rollback() so Storage/OpenCV never hits expired attributes."""
     snapshots: list[tuple[_CameraCandidatePage, _CameraCandidateBook]] = []
-    for page_orm, book_row in rows:
+    for page_orm, book_row, source_sha in rows:
+        if not page_orm.CurrentVerifiedRevisionId or not source_sha:
+            continue
         snapshots.append(
             (
                 _CameraCandidatePage(
@@ -92,8 +94,7 @@ def _snapshot_camera_candidates(rows) -> list[tuple[_CameraCandidatePage, _Camer
                     PageNumber=page_orm.PageNumber,
                     ImagePath=page_orm.ImagePath,
                     CurrentVerifiedRevisionId=page_orm.CurrentVerifiedRevisionId,
-                    Width=getattr(page_orm, "Width", None),
-                    Height=getattr(page_orm, "Height", None),
+                    SourceImageSha256=source_sha,
                 ),
                 _CameraCandidateBook(
                     VisibilityScope=getattr(book_row, "VisibilityScope", "CATALOG"),
@@ -833,8 +834,7 @@ async def delete_reading_report(
 #Kadepham
 from fastapi import UploadFile, File
 from sqlalchemy.orm import load_only
-from app.models.book import PageRevisionWord
-from app.schemas.reading import CameraPageMatchRead, ReadingPageRead, ReadingPageWordRead
+from app.schemas.reading import CameraPageMatchRead, ReviewedCameraPageRead, ReadingPageWordRead
 from app.services.storage_service import download_object, download_object_async
 from app.services.vision_page_matcher import vision_page_matcher
 
@@ -943,25 +943,6 @@ async def _fetch_candidate_pages(rows) -> list[dict]:
     return [item for item in loaded if item is not None]
 
 
-def _normalize_bbox_tuple(raw_bbox: object) -> tuple[float, float, float, float]:
-    """Đảm bảo bbox luôn là tuple 4 số [x, y, width, height] trong đoạn [0, 1]."""
-    if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4:
-        return (
-            float(raw_bbox[0]),
-            float(raw_bbox[1]),
-            float(raw_bbox[2]),
-            float(raw_bbox[3]),
-        )
-    if isinstance(raw_bbox, dict):
-        return (
-            float(raw_bbox.get("x", 0.0)),
-            float(raw_bbox.get("y", 0.0)),
-            float(raw_bbox.get("w", raw_bbox.get("width", 0.1))),
-            float(raw_bbox.get("h", raw_bbox.get("height", 0.05))),
-        )
-    return (0.0, 0.0, 0.1, 0.05)
-
-
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 MAX_MATCH_PAGE_BOOK_CANDIDATES = 120
 MAX_MATCH_PAGE_GLOBAL_CANDIDATES = 60
@@ -1008,7 +989,7 @@ async def _read_upload_bounded(
 
 
 async def _build_match_candidates(
-    rows: list[tuple[BookPage, Book]],
+    rows: list[tuple[_CameraCandidatePage, _CameraCandidateBook]],
 ) -> list[dict[str, object]]:
     """Resolve candidate page ORB descriptors using the bounded LRU cache before hitting Storage."""
     import asyncio
@@ -1017,9 +998,11 @@ async def _build_match_candidates(
     from app.policies.book_access import is_book_private
 
     candidates: list[dict[str, object]] = []
-    missing: list[tuple[BookPage, str | None, tuple[str, str]]] = []
+    missing: list[tuple[_CameraCandidatePage, str | None, tuple[str, str]]] = []
     for p, book_row in rows:
-        cache_key = (str(p.Id), str(p.ImagePath or ""))
+        if not p.CurrentVerifiedRevisionId or not p.SourceImageSha256:
+            continue
+        cache_key = (f"{p.Id}:{p.CurrentVerifiedRevisionId}:{p.SourceImageSha256}", str(p.ImagePath or ""))
         cached = vision_page_matcher.get_cached_features(cache_key)
         if cached is not None:
             candidates.append(
@@ -1037,13 +1020,13 @@ async def _build_match_candidates(
         sem = asyncio.Semaphore(4)
 
         async def _load_one(
-            page_orm: BookPage, bucket_name: str | None, key: tuple[str, str]
+            page_orm: _CameraCandidatePage, bucket_name: str | None, key: tuple[str, str]
         ) -> dict[str, object] | None:
             async with sem:
                 img_bytes = await _fetch_stored_page_bytes(
                     page_orm.ImagePath, bucket_name=bucket_name
                 )
-                if not img_bytes:
+                if not img_bytes or sha256(img_bytes).hexdigest() != page_orm.SourceImageSha256:
                     return None
                 features = await asyncio.to_thread(
                     vision_page_matcher.compute_and_cache_features, key, img_bytes
@@ -1065,6 +1048,48 @@ async def _build_match_candidates(
                 candidates.append(item)
 
     return candidates
+
+
+async def _reviewed_camera_match(
+    db: AsyncSession, actor_id: UUID, match_res: dict,
+) -> CameraPageMatchRead:
+    """Recheck the match after Storage/OpenCV. Send only the current reviewed words."""
+    from app.services.vision_page_matcher import project_page_lines_to_camera
+
+    candidate: _CameraCandidatePage = match_res["page"]["page_orm"]
+    page = await OfflineReadingService(db).reviewed_camera_page(
+        actor_id, candidate.BookId, candidate.Id, candidate.CurrentVerifiedRevisionId,
+        image_sha256=candidate.SourceImageSha256,
+    )
+    words = [word.model_dump() for word in page.words]
+    projection = project_page_lines_to_camera(
+        match_res.get("homography_cam_to_db"),
+        cam_size=match_res.get("cam_resized_size"),
+        db_size=match_res.get("db_resized_size"),
+        words=words,
+    )
+    return CameraPageMatchRead(
+        framing_valid=True,
+        matched=True,
+        book_id=candidate.BookId,
+        status_code="MATCHED",
+        message=f"ViRead đã tìm thấy trang {page.page_number} trong thư viện.",
+        confidence=match_res["confidence"],
+        review_status="VERIFIED_LIBRARY_PAGE",
+        matched_page=ReviewedCameraPageRead(
+            text=page.text,
+            page_id=page.page_id,
+            page_revision_id=page.page_revision_id,
+            page_number=page.page_number,
+            confidence=match_res["confidence"],
+            width=page.width,
+            height=page.height,
+            words=[ReadingPageWordRead(**word) for word in words],
+        ),
+        homography_matrix=projection["homography_matrix"],
+        page_quad=projection["page_quad"],
+        spotlight_lines=projection["spotlight_lines"],
+    )
 
 
 @router.post("/books/{book_id}/match-page", response_model=CameraPageMatchRead)
@@ -1107,7 +1132,7 @@ async def match_book_page_from_camera(
 
     max_candidates = _bounded_match_limit(MAX_MATCH_PAGE_BOOK_CANDIDATES)
     pages_result = await db.execute(
-        select(BookPage, Book)
+        select(BookPage, Book, PageRevision.ProcessingMeta["source_image_sha256"].as_string())
         .options(
             load_only(
                 BookPage.Id,
@@ -1115,8 +1140,6 @@ async def match_book_page_from_camera(
                 BookPage.PageNumber,
                 BookPage.ImagePath,
                 BookPage.CurrentVerifiedRevisionId,
-                BookPage.Width,
-                BookPage.Height,
             ),
             load_only(Book.Id, Book.VisibilityScope),
         )
@@ -1124,7 +1147,7 @@ async def match_book_page_from_camera(
         .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
         .where(
             BookPage.BookId == book_id,
-            BookPage.LifecycleStatus == "ACTIVE",
+            CatalogRepository.eligible_page(),
             BookPage.CurrentVerifiedRevisionId.is_not(None),
             CatalogRepository.readable_book(actor_id),
             or_(
@@ -1164,61 +1187,8 @@ async def match_book_page_from_camera(
             matched_page=None,
         )
 
-    matched_orm: BookPage = match_res["page"]["page_orm"]
-    revision_id = matched_orm.CurrentVerifiedRevisionId
+    return await _reviewed_camera_match(db, actor_id, match_res)
 
-    if revision_id is None:
-        raise HTTPException(status_code=404, detail="Resource not found")
-
-    words_result = await db.execute(
-        select(PageRevisionWord)
-        .where(PageRevisionWord.PageRevisionId == revision_id)
-        .order_by(PageRevisionWord.WordIndex)
-    )
-    words_orm = words_result.scalars().all()
-
-    words_dto = [
-        ReadingPageWordRead(
-            word_id=w.Id,
-            word_index=w.WordIndex,
-            text=w.Text,
-            bbox=_normalize_bbox_tuple(w.BoundingBox),
-            line_index=max(0, int(getattr(w, "LineIndex", 0) or 0)),
-        )
-        for w in words_orm
-    ]
-
-    from app.services.vision_page_matcher import project_page_lines_to_camera
-
-    spotlight_proj = project_page_lines_to_camera(
-        match_res.get("homography_cam_to_db"),
-        cam_size=match_res.get("cam_resized_size"),
-        db_size=match_res.get("db_resized_size"),
-        words=[w.model_dump() for w in words_dto],
-    )
-
-    page_dto = ReadingPageRead(
-        page_id=matched_orm.Id,
-        page_revision_id=revision_id,
-        page_number=matched_orm.PageNumber,
-        confidence=match_res["confidence"],
-        width=max(1, int(matched_orm.Width or 1000)),
-        height=max(1, int(matched_orm.Height or 1400)),
-        words=words_dto,
-    )
-
-    return CameraPageMatchRead(
-        framing_valid=True,
-        matched=True,
-        book_id=book_id,  # Gán thêm book_id
-        status_code="MATCHED",
-        message=f"Tuyệt vời! ViRead Vision đã nhận ra Trang {matched_orm.PageNumber}.",
-        confidence=match_res["confidence"],
-        matched_page=page_dto,
-        homography_matrix=spotlight_proj["homography_matrix"],
-        page_quad=spotlight_proj["page_quad"],
-        spotlight_lines=spotlight_proj["spotlight_lines"],
-    )
 
 @router.post("/match-page", response_model=CameraPageMatchRead)
 async def match_page_global_from_camera(
@@ -1260,7 +1230,7 @@ async def match_page_global_from_camera(
 
     max_candidates = _bounded_match_limit(MAX_MATCH_PAGE_GLOBAL_CANDIDATES)
     pages_result = await db.execute(
-        select(BookPage, Book)
+        select(BookPage, Book, PageRevision.ProcessingMeta["source_image_sha256"].as_string())
         .options(
             load_only(
                 BookPage.Id,
@@ -1268,15 +1238,13 @@ async def match_page_global_from_camera(
                 BookPage.PageNumber,
                 BookPage.ImagePath,
                 BookPage.CurrentVerifiedRevisionId,
-                BookPage.Width,
-                BookPage.Height,
             ),
             load_only(Book.Id, Book.VisibilityScope),
         )
         .join(Book, Book.Id == BookPage.BookId)
         .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
         .where(
-            BookPage.LifecycleStatus == "ACTIVE",
+            CatalogRepository.eligible_page(),
             BookPage.CurrentVerifiedRevisionId.is_not(None),
             CatalogRepository.readable_book(actor_id),
             or_(
@@ -1317,61 +1285,7 @@ async def match_page_global_from_camera(
             matched_page=None,
         )
 
-    matched_orm: BookPage = match_res["page"]["page_orm"]
-    revision_id = matched_orm.CurrentVerifiedRevisionId
-
-    if revision_id is None:
-        raise HTTPException(status_code=404, detail="Resource not found")
-
-    words_result = await db.execute(
-        select(PageRevisionWord)
-        .where(PageRevisionWord.PageRevisionId == revision_id)
-        .order_by(PageRevisionWord.WordIndex)
-    )
-    words_orm = words_result.scalars().all()
-
-    words_dto = [
-        ReadingPageWordRead(
-            word_id=w.Id,
-            word_index=w.WordIndex,
-            text=w.Text,
-            bbox=_normalize_bbox_tuple(w.BoundingBox),
-            line_index=max(0, int(getattr(w, "LineIndex", 0) or 0)),
-        )
-        for w in words_orm
-    ]
-
-    from app.services.vision_page_matcher import project_page_lines_to_camera
-
-    spotlight_proj = project_page_lines_to_camera(
-        match_res.get("homography_cam_to_db"),
-        cam_size=match_res.get("cam_resized_size"),
-        db_size=match_res.get("db_resized_size"),
-        words=[w.model_dump() for w in words_dto],
-    )
-
-    page_dto = ReadingPageRead(
-        page_id=matched_orm.Id,
-        page_revision_id=revision_id,
-        page_number=matched_orm.PageNumber,
-        confidence=match_res["confidence"],
-        width=max(1, int(matched_orm.Width or 1000)),
-        height=max(1, int(matched_orm.Height or 1400)),
-        words=words_dto,
-    )
-
-    return CameraPageMatchRead(
-        framing_valid=True,
-        matched=True,
-        book_id=matched_orm.BookId,
-        status_code="MATCHED",
-        message=f"Tuyệt vời! ViRead Vision đã nhận ra Trang {matched_orm.PageNumber}.",
-        confidence=match_res["confidence"],
-        matched_page=page_dto,
-        homography_matrix=spotlight_proj["homography_matrix"],
-        page_quad=spotlight_proj["page_quad"],
-        spotlight_lines=spotlight_proj["spotlight_lines"],
-    )
+    return await _reviewed_camera_match(db, actor_id, match_res)
 
 
 from app.schemas.reading import (
@@ -1412,6 +1326,7 @@ async def get_book_offline_reading_pack(
     text_only: bool = False,
     page_id: UUID | None = None,
     page_revision_id: UUID | None = None,
+    include_media: bool = True,
 ):
     """Return the offline pack, or one verified page without media for quiet reading."""
     response.headers["Cache-Control"] = "private, no-store, max-age=0"
@@ -1419,7 +1334,7 @@ async def get_book_offline_reading_pack(
     base_url = str(getattr(request, "base_url", "") or "") or None
     return await OfflineReadingService(db).build_offline_pack(
         actor_id, book_id, base_url=base_url, text_only=text_only,
-        page_id=page_id, page_revision_id=page_revision_id,
+        page_id=page_id, page_revision_id=page_revision_id, include_media=include_media,
     )
 
 
@@ -1445,11 +1360,26 @@ async def sync_offline_reading_session(
 from fastapi import Form, Header, Request
 from app.repositories.local_ocr_scan_repository import LocalOcrScanRepository
 from app.schemas.reading import (
+    LastReviewedPageRead,
     LocalOcrPageScanJobListRead,
     LocalOcrPageScanJobRead,
     LocalOcrPageScanRead,
 )
 from app.services.local_ocr_scan_service import LocalOcrScanService
+
+
+@router.get("/scan-page-ocr/last-reviewed", response_model=LastReviewedPageRead | None)
+async def last_reviewed_page(
+    child_id: UUID,
+    response: Response,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Vary"] = "Authorization"
+    return await LocalOcrScanService(LocalOcrScanRepository(db)).last_reviewed_page(
+        actor_id, child_id,
+    )
 
 
 @router.post("/scan-page-ocr", response_model=LocalOcrPageScanRead)
@@ -1529,6 +1459,8 @@ async def list_scan_page_ocr_jobs(
     request: Request,
     active_only: bool = Query(default=True),
     limit: int = Query(default=10, ge=1, le=20),
+    child_id: UUID | None = None,
+    book_id: UUID | None = None,
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1541,7 +1473,29 @@ async def list_scan_page_ocr_jobs(
         request_id=request_id,
         active_only=active_only,
         limit=limit,
+        child_id=child_id,
+        book_id=book_id,
     )
+
+
+@router.post("/scan-page-ocr/jobs/{job_id}/review", response_model=LocalOcrPageScanRead)
+async def review_edited_scan_page(
+    request: Request,
+    job_id: UUID,
+    file: UploadFile = File(...),
+    text: str = Form(..., min_length=1, max_length=5000),
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("reading_ocr", default_max=20, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await LocalOcrScanService(LocalOcrScanRepository(db)).review_edited_scan(
+            actor_id, job_id, file, text, request_id=str(getattr(request.state, "request_id", "")),
+        )
+    finally:
+        await file.close()
 
 
 @router.get(

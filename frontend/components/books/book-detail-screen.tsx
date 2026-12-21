@@ -35,6 +35,11 @@ import { useBookService } from "@/hooks/use-book-service";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
+import { invalidatesOfflineCopy } from "@/lib/offline/review-proof";
+import {
+  watchCatalogAccess,
+  withholdEdition,
+} from "@/lib/offline/reviewed-edition";
 import { verifiedReadingRange } from "@/lib/reading/quiet-reading";
 import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
@@ -115,6 +120,16 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
 
   useEffect(() => {
     let isActive = true;
+    const unsubscribe = watchCatalogAccess(currentUserId, bookId, () => {
+      if (!isActive) return;
+      isActive = false;
+      setState({ status: "unavailable" });
+      setOfflineSession(null);
+      setQuietKey(null);
+      setSelectedPage(null);
+      setSelectedEndPageId(null);
+      setReportTarget(null);
+    });
 
     // Tải metadata và trang xem trước song song. Khi ảnh xem trước tạm thời chưa sẵn, giữ thông tin
     // sách để phụ huynh biết mình đang mở cuốn nào.
@@ -192,6 +207,13 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           return;
         }
 
+        if (currentUserId && invalidatesOfflineCopy(error)) {
+          withholdEdition(currentUserId, bookId);
+          if (isServiceError(error) && error.code === "RESOURCE_NOT_FOUND")
+            setState({ status: "not-found" });
+          return;
+        }
+
         if (isServiceError(error) && error.code === "RESOURCE_NOT_FOUND") {
           setState({ status: "not-found" });
           return;
@@ -209,6 +231,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     void loadDetail();
     return () => {
       isActive = false;
+      unsubscribe();
     };
   }, [
     actorGeneration,
@@ -340,7 +363,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     return (
       <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-6 px-4 py-4 sm:px-8 sm:py-8">
         <BookChildHeader child={null} mobileLabel={t("detail.pageTitle")} />
-        <div className="mx-auto w-full max-w-[720px]">
+        <div role="alert" className="mx-auto w-full max-w-[720px]">
           <EmptyState
             headingLevel={1}
             action={
@@ -543,6 +566,19 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           title: book.title.toLocaleLowerCase("vi"),
         });
 
+  const offlineControls = (
+    <OfflinePackControls
+      key={JSON.stringify([actorGeneration, currentUserId, child.id, book.id])}
+      onOpenOffline={setOfflineSession}
+      bookId={book.id}
+      bookTitle={book.title}
+      estimatedPageCount={pages.length || 4}
+      parentAccountId={currentUserId || null}
+      childProfileId={child.id}
+      child={child}
+    />
+  );
+
   const printableQr = (
     <PrintableBookQr
       book={book}
@@ -743,6 +779,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
               )
               .map((page) => (
                 <BookPageThumbnail
+                  bookId={book.id}
+                  ownerId={currentUserId}
                   isSelected={selectedPage?.page_id === page.page_id}
                   key={page.page_id}
                   onSelect={(nextPage) => {
@@ -775,6 +813,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             />
           ) : null}
         </div>
+
+        {offlineControls}
 
         <div className="rounded-card border border-border bg-white p-4 shadow-xs">
           {printableQr}
@@ -962,15 +1002,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             {readingActions}
           </div>
 
-          <OfflinePackControls
-            onOpenOffline={setOfflineSession}
-            bookId={book.id}
-            bookTitle={book.title}
-            estimatedPageCount={pages.length || 4}
-            parentAccountId={currentUserId || null}
-            childProfileId={child.id}
-            child={child}
-          />
+          {offlineControls}
 
           {targetPageId && !selectedPage ? (
             <StatusMessage
@@ -1060,8 +1092,15 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
 
           {pages.length > 0 && child ? (
             <OfflinePackAndQrPanel
+              key={JSON.stringify([
+                currentUserId,
+                child.id,
+                book.id,
+                ...pages.map((page) => page.current_verified_revision_id),
+              ])}
               book={book}
               child={child}
+              pages={pages}
               startPageId={selectedPage?.page_id ?? null}
               userId={currentUserId}
             />
@@ -1108,6 +1147,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                       )
                       .map((page) => (
                         <BookPageThumbnail
+                          bookId={book.id}
+                          ownerId={currentUserId}
                           isSelected={selectedPage?.page_id === page.page_id}
                           key={page.page_id}
                           onSelect={(nextPage) => {

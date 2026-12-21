@@ -140,6 +140,9 @@ interface ReadingVoiceSettingsProps {
   onPreview: (sample: string) => void | Promise<void>;
   onStopPreview: () => void;
   onOpen?: () => void;
+  /** An external, always-mounted trigger requested just the dialog. */
+  onDialogClose?: () => void;
+  onDialogReady?: () => void;
   triggerClassName?: string;
   triggerIconClassName?: string;
   triggerFullWidth?: boolean;
@@ -215,6 +218,8 @@ export function ReadingVoiceSettings({
   onPreview,
   onStopPreview,
   onOpen,
+  onDialogClose,
+  onDialogReady,
   triggerClassName,
   triggerIconClassName,
   triggerFullWidth,
@@ -283,8 +288,11 @@ export function ReadingVoiceSettings({
     getBrowserOnlineStatus,
     () => true,
   );
-  const [isOpen, setIsOpen] = useState(false);
-  const [loadState, setLoadState] = useState<LoadState>({ status: "idle" });
+  const dialogOnly = Boolean(onDialogClose);
+  const [isOpen, setIsOpen] = useState(dialogOnly);
+  const [loadState, setLoadState] = useState<LoadState>({
+    status: dialogOnly ? "loading" : "idle",
+  });
   const [showOptimisticStaticVoices, setShowOptimisticStaticVoices] =
     useState(false);
   const [regionTab, setRegionTab] = useState<"all" | VoiceRegion>("all");
@@ -353,13 +361,11 @@ export function ReadingVoiceSettings({
     [],
   );
 
-  const loadVoices = useCallback(() => {
+  const requestVoices = useCallback(() => {
     loadControllerRef.current?.abort();
     const controller = new AbortController();
     loadControllerRef.current = controller;
     const contextKey = buildVoiceContextKey();
-    setShowOptimisticStaticVoices(false);
-    setLoadState({ status: "loading" });
     voiceStudio
       .listVoices(controller.signal)
       .then((data) => {
@@ -678,6 +684,19 @@ export function ReadingVoiceSettings({
     }
   }
 
+  function loadVoices() {
+    setShowOptimisticStaticVoices(false);
+    setLoadState({ status: "loading" });
+    requestVoices();
+  }
+
+  useEffect(() => {
+    if (!dialogOnly) return;
+    onDialogReady?.();
+    loadVoiceHealth();
+    requestVoices();
+  }, [dialogOnly, loadVoiceHealth, requestVoices, onDialogReady]);
+
   function open() {
     onOpen?.();
     setIsOpen(true);
@@ -701,6 +720,7 @@ export function ReadingVoiceSettings({
     healthControllerRef.current?.abort();
     if (loadState.status === "loading") setLoadState({ status: "idle" });
     setIsOpen(false);
+    onDialogClose?.();
   }
 
   const hasOnDeviceOfflineTts =
@@ -819,44 +839,46 @@ export function ReadingVoiceSettings({
 
   return (
     <>
-      <Button
-        aria-haspopup="dialog"
-        className={
-          triggerClassName
-            ? cn(
-                "w-auto! min-h-11 min-w-0 flex-col gap-0.5 px-1.5 py-1 text-xs leading-snug lg:min-h-11 lg:flex-row lg:gap-1.5 lg:px-2.5 lg:py-1.5 lg:text-sm",
-                triggerClassName,
-              )
-            : (buttonClassName ?? READING_DOCK_BUTTON_CLASS)
-        }
-        disabled={disabled}
-        fullWidth={triggerFullWidth}
-        onClick={open}
-        size="compact"
-        variant="quiet"
-      >
-        <SlidersHorizontal
-          aria-hidden="true"
-          className={cn(
+      {!dialogOnly ? (
+        <Button
+          aria-haspopup="dialog"
+          className={
             triggerClassName
-              ? "size-5 shrink-0 lg:size-6"
-              : "size-4.5 shrink-0 sm:size-5 @4xl:size-6",
-            triggerIconClassName,
-          )}
-        />
-        <span
-          className={cn(
-            "max-w-full text-center",
-            triggerFullWidth === false
-              ? "whitespace-nowrap"
-              : triggerClassName
-                ? "whitespace-normal break-words"
-                : "whitespace-normal break-words [overflow-wrap:anywhere] [@media(max-height:520px)]:whitespace-normal! [@media(max-height:520px)]:overflow-visible! [@media(max-height:520px)]:[text-overflow:clip]!",
-          )}
+              ? cn(
+                  "w-auto! min-h-11 min-w-0 flex-col gap-0.5 px-1.5 py-1 text-xs leading-snug lg:min-h-11 lg:flex-row lg:gap-1.5 lg:px-2.5 lg:py-1.5 lg:text-sm",
+                  triggerClassName,
+                )
+              : (buttonClassName ?? READING_DOCK_BUTTON_CLASS)
+          }
+          disabled={disabled}
+          fullWidth={triggerFullWidth}
+          onClick={open}
+          size="compact"
+          variant="quiet"
         >
-          {t("settings.buttonLabel")}
-        </span>
-      </Button>
+          <SlidersHorizontal
+            aria-hidden="true"
+            className={cn(
+              triggerClassName
+                ? "size-5 shrink-0 lg:size-6"
+                : "size-4.5 shrink-0 sm:size-5 @4xl:size-6",
+              triggerIconClassName,
+            )}
+          />
+          <span
+            className={cn(
+              "max-w-full text-center",
+              triggerFullWidth === false
+                ? "whitespace-nowrap"
+                : triggerClassName
+                  ? "whitespace-normal break-words"
+                  : "whitespace-normal break-words [overflow-wrap:anywhere] [@media(max-height:520px)]:whitespace-normal! [@media(max-height:520px)]:overflow-visible! [@media(max-height:520px)]:[text-overflow:clip]!",
+            )}
+          >
+            {t("settings.buttonLabel")}
+          </span>
+        </Button>
+      ) : null}
 
       <Modal
         footer={

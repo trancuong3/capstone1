@@ -1162,12 +1162,16 @@ class TestHfZeroCostOcrAndConcurrency(unittest.TestCase):
                     finally:
                         in_flight -= 1
 
+            from tests.page_review_fixtures import checked_chunk, simulate_private_review, text_report
+            simulate_private_review(self)
+
             class _CloudSafetyRunner:
                 async def analyze(self, _text: str) -> dict[str, object]:
                     return {
+                        **text_report(_text),
                         "suitability": "SUITABLE",
                         "findings": [],
-                        "provider_events": [{"chunk_id": 0, "availability": True, "provider": "gemini"}],
+                        "provider_events": [checked_chunk(provider="gemini")],
                     }
 
             class _SessionCtx:

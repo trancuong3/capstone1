@@ -42,11 +42,6 @@ _PRIVATE_NO_STORE_HEADERS = {
     "X-Content-Type-Options": "nosniff",
 }
 
-_CATALOG_MEDIA_HEADERS = {
-    "Cache-Control": "private, max-age=1200",
-    "Vary": "Authorization",
-    "X-Content-Type-Options": "nosniff",
-}
 
 
 def _apply_headers(response: Response, headers: dict[str, str]) -> None:
@@ -273,14 +268,14 @@ async def stream_studio_asset_media(
     db: AsyncSession = Depends(get_db),
     _rate_limited: None = Depends(rate_limit("studio_assets_read", default_max=180, default_window=60.0)),
 ) -> Response:
-    content, mime_type, is_private, etag = await BookCoverService(
+    content, mime_type, _is_private, etag = await BookCoverService(
         db
     ).get_authorized_asset_media_response(
         actor_id,
         asset_id,
         if_none_match=request.headers.get("if-none-match"),
     )
-    headers = dict(_PRIVATE_NO_STORE_HEADERS if is_private else _CATALOG_MEDIA_HEADERS)
+    headers = dict(_PRIVATE_NO_STORE_HEADERS)
     if etag is not None:
         headers["ETag"] = etag
     if content is None:

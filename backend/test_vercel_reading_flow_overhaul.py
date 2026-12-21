@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -289,6 +289,9 @@ class VercelReadingFlowOverhaulBackendTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(priv_hit2)
 
     async def test_reading_page_dto_precomputed_word_timings_public_only(self) -> None:
+        from app.services.catalog_tts_cache import compute_catalog_tts_text_hash
+
+        text_sha = compute_catalog_tts_text_hash("Xin chào")
         page_id = uuid4()
         rev_id = uuid4()
         w1_id = uuid4()
@@ -324,7 +327,8 @@ class VercelReadingFlowOverhaulBackendTests(unittest.IsolatedAsyncioTestCase):
             VerificationStatus="VERIFIED",
             ProcessingMeta={
                 "catalog_tts": {
-                    "object_path": f"{DEFAULT_LOCAL_VOICE_ID}/0.9/abc123.mp3",
+                    "object_path": f"{DEFAULT_LOCAL_VOICE_ID}/0.9/{text_sha}.mp3",
+                    "text_sha256": text_sha,
                     "voice_id": DEFAULT_LOCAL_VOICE_ID,
                     "speed": 0.9,
                     "word_timings": [
@@ -374,7 +378,8 @@ class VercelReadingFlowOverhaulBackendTests(unittest.IsolatedAsyncioTestCase):
             VerificationStatus="VERIFIED",
             ProcessingMeta={
                 "catalog_tts": {
-                    "object_path": f"{DEFAULT_LOCAL_VOICE_ID}/0.9/abc123.mp3",
+                    "object_path": f"{DEFAULT_LOCAL_VOICE_ID}/0.9/{text_sha}.mp3",
+                    "text_sha256": text_sha,
                     "voice_id": DEFAULT_LOCAL_VOICE_ID,
                     "speed": 0.9,
                     "word_timings": [
@@ -787,7 +792,7 @@ class VercelReadingFlowOverhaulBackendTests(unittest.IsolatedAsyncioTestCase):
         # Background store task queued off hot path
         self.assertEqual(len(bg.tasks), 1)
 
-        # Resolve target TTL cache skips duplicate DB roundtrip on immutable CATALOG book
+        # Reading authorization is revocable even while synthesized audio is cached.
         book_id = uuid4()
         info_row = SimpleNamespace(
             Id=book_id,
@@ -810,7 +815,11 @@ class VercelReadingFlowOverhaulBackendTests(unittest.IsolatedAsyncioTestCase):
             defer_allowlist_check=True,
         )
         self.assertEqual(t1, t2)
-        self.assertEqual(fake_db.execute.await_count, 1)
+        self.assertEqual(fake_db.execute.await_count, 2)
+        fake_db.execute.return_value.first = lambda: None
+        with self.assertRaises(HTTPException) as revoked:
+            await svc.resolve_target(actor_id=actor_id, book_id=book_id, defer_allowlist_check=True)
+        self.assertEqual(revoked.exception.status_code, 404)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,11 @@ import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import * as covers from "@/components/books/book-cover";
 import * as quietDialog from "@/components/books/quiet-book-dialog";
 import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
+import * as runtime from "@/hooks/use-auth-runtime";
+import {
+  forgetEditions,
+  withholdEdition,
+} from "@/lib/offline/reviewed-edition";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookLibraryScreen } from "@/components/books/book-library-screen";
@@ -79,6 +84,69 @@ function renderLibrary() {
   );
 }
 describe("BookLibraryScreen with real API adapters", () => {
+  it.each(["before", "after"])(
+    "removes only the family's withdrawn book %s the catalog responds",
+    async (when) => {
+      const owner = childFixture.parent_id;
+      const other = {
+        ...bookFixture,
+        id: outOfGradeBookFixture.id,
+        title: "Sân trường",
+      };
+      const auth = vi.spyOn(runtime, "useAuthRuntime").mockReturnValue({
+        status: "ready",
+        mode: "supabase",
+        initializationFailure: null,
+        isPasswordRecovery: false,
+        lastEvent: null,
+        session: {
+          user: { id: owner, email: null, display_name: null },
+          expires_at: null,
+        },
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const requested = vi.fn();
+      apiFetchFixture.mockImplementation(async (input) => {
+        if (new URL(String(input)).pathname === "/books/catalog") {
+          requested();
+          await gate;
+        }
+        return catalogResponse(input, false, [bookFixture, other]);
+      });
+      const view = renderLibrary();
+      try {
+        await waitFor(() => expect(requested).toHaveBeenCalled());
+        act(() => withholdEdition("different-household", other.id));
+        if (when === "before") act(() => withholdEdition(owner, TEST_BOOK_ID));
+        await act(async () => release());
+        await screen.findByRole("heading", { level: 2, name: other.title });
+        if (when === "after") {
+          expect(
+            screen.getByRole("heading", { level: 2, name: bookFixture.title }),
+          ).toBeInTheDocument();
+          act(() => withholdEdition(owner, TEST_BOOK_ID));
+        }
+        expect(
+          screen.queryByRole("heading", { level: 2, name: bookFixture.title }),
+        ).toBeNull();
+        expect(
+          screen.queryByRole("link", { name: `Đọc sách ${bookFixture.title}` }),
+        ).toBeNull();
+        expect(
+          screen.getByRole("heading", { level: 2, name: other.title }),
+        ).toBeInTheDocument();
+        expect(requested).toHaveBeenCalledOnce();
+      } finally {
+        view.unmount();
+        auth.mockRestore();
+        forgetEditions(null);
+      }
+    },
+  );
+
   it("renders the selected child's catalog returned by the backend", async () => {
     apiFetchFixture.mockImplementation(async (input) =>
       catalogResponse(input, false, [bookFixture, outOfGradeBookFixture]),

@@ -1,19 +1,19 @@
 # Thước đọc sách giấy
 
-**Một em vừa chụp trang sách. Trong lúc máy tìm chữ, em có thể bắt đầu đọc từ đâu?** ViRead mở một dải phóng to từ chính ảnh, đánh dấu dòng trên trang và cho em chạm vào chỗ muốn đọc. Nếu máy đoán sai thứ tự dòng, em có thể chuyển sang **Tự chọn chỗ**. Ảnh vẫn là căn cứ để kiểm tra một dấu thanh hoặc con số gây nghi ngờ.
+Thước phóng to từng dòng trên ảnh trùng khớp với trang đã được duyệt và được phép đọc. ViRead giữ nguyên nét chữ và dấu trên ảnh. Nếu thứ tự dòng chưa đúng, em có thể chuyển sang **Tự chọn chỗ**.
 
 ## Cách thử trong một phút
 
 1. Ở [Góc thử nghiệm](http://localhost:3000/reading-lab), mở **Sách giấy → Thử trang mẫu**. Chọn dòng giữa trang, nhấn phóng to hoặc vuốt ngang trên dải chữ rồi quay lại. Hai phím lên, xuống và hai nút mũi tên vẫn dùng được. Không cần tài khoản hay camera để mở mẫu trên bản phát triển.
 2. Đổi sang **Trang hai cột**. Chạm vào cột bên phải rồi chuyển xuống. Ứng dụng giữ vị trí ngang và cố gắng nới mép dải đến khoảng trống gần đó. Nó không ghép cột trái với cột phải thành một câu.
-3. Trong ứng dụng, mở **Quét**. **Thước đọc sách giấy → Chọn ảnh** hoặc **Chụp trang** chỉ xử lý ảnh tại máy. Để đối chiếu bằng OCR, dùng riêng các nút quét bên dưới. Khi đã chủ động gửi ảnh để nhận chữ, có thể mở **Đọc từng dòng** trong lúc chờ. Kết quả đến không kéo em khỏi vị trí đang xem. Chọn **Xem kết quả** khi em muốn.
+3. Trong ứng dụng, mở **Quét** và chọn ảnh. ViRead đối chiếu ảnh với thư viện được phép đọc. Nếu trùng đúng phiên bản đã duyệt, có thể mở **Đọc từng dòng**. Ảnh khác cần hoàn tất kiểm tra chính tả, nội dung và hình ảnh. Trong lúc chờ, em có thể quay lại bài đã duyệt gần nhất.
 4. Đóng thước hoặc chuyển ứng dụng để dừng phân tích. Thử cả ảnh một cột và ảnh hai cột không chứa thông tin cá nhân. Trong lớp không cần chụp mặt hay thu tiếng của em để dùng tính năng này.
 
 ## Cơ sở lựa chọn
 
 - [Nghiên cứu về độ dài dòng trên máy đọc sách](https://journals.plos.org/plosone/article?id=10.1371%2Fjournal.pone.0075634) ghi nhận lợi ích ở một số học sinh khó đọc, với khác biệt giữa người đọc. Bài đó không đánh giá trẻ Việt Nam hay ảnh chụp qua ViRead. Vì vậy, người đọc có thể đổi cỡ, chọn lại vị trí hoặc xem ảnh toàn trang.
 - [Hướng dẫn W3C về khả năng tiếp cận nhận thức](https://www.w3.org/TR/coga-usable/design_guide.html) đề cập đến việc giúp người dùng tập trung và nhận biết vị trí. [WCAG 2.2 về cử chỉ](https://www.w3.org/WAI/WCAG22/Understanding/pointer-gestures.html) yêu cầu có cách thao tác bằng một điểm chạm cho các cử chỉ theo quỹ đạo khi chúng không thiết yếu. Vì vậy, vuốt luôn đi kèm mũi tên. Thả ngón, cuộn dọc, thu phóng bằng hai ngón và chọn chữ không được coi là yêu cầu lật trang.
-- [Lookout](https://support.google.com/accessibility/android/answer/9031274) hỗ trợ đọc tài liệu qua camera. [Kính phóng đại Juno](https://media.aph.org/app/uploads/2021/05/Juno-User-Guide.pdf#page=29) có hướng dẫn đọc. Điểm nhóm muốn kiểm tra ở ViRead là dùng ảnh tiếng Việt trước khi có bản chép, giữ dấu, giữ chỗ và biết khi nào nên để em tự chọn. Không tuyên bố phát minh ra kính phóng đại hoặc thước đọc.
+- [Lookout](https://support.google.com/accessibility/android/answer/9031274) hỗ trợ đọc tài liệu qua camera. [Kính phóng đại Juno](https://media.aph.org/app/uploads/2021/05/Juno-User-Guide.pdf#page=29) có hướng dẫn đọc. Điểm nhóm muốn kiểm tra ở ViRead là phóng ảnh tiếng Việt sau khi kiểm duyệt, giữ dấu, giữ chỗ và biết khi nào nên để em tự chọn. Không tuyên bố phát minh ra kính phóng đại hoặc thước đọc.
 
 ## Cách giữ chữ và dấu
 
@@ -48,6 +48,8 @@ Hai câu hỏi được tách riêng. Với trang một cột, có đủ dòng t
 
 ## Từ lúc chọn xong ảnh tới dòng đầu tiên
 
+Đây là phép đo riêng giao diện ở bản thử cũ, trước khi áp dụng kiểm duyệt bắt buộc. Không dùng mốc này để ước lượng thời gian từ khi tải một trang mới đến khi được phép đọc.
+
 Ảnh JPEG 2.520 × 2.700 px, 316.645 byte, gồm tám dòng nghiêng 3,5°. Ở mỗi khổ màn hình, tải lại trang quét năm lần và chọn cùng ảnh ba lần mỗi lượt. Bảng ghi trung vị của năm lần đầu và mười lần tiếp theo, đơn vị mili giây. Chromium chạy trên Windows, bản phát triển, mạng ứng dụng giả lập, không dùng bộ nhớ đệm HTTP. Khổ hẹp mô phỏng thao tác chạm trên cùng máy tính.
 
 | Khổ màn hình | Cách chọn | Hộp mở lần đầu | Dòng đầu lần đầu | Dòng đầu các lần sau |
@@ -59,7 +61,7 @@ Hai câu hỏi được tách riêng. Với trang một cột, có đủ dòng t
 | 1.440 × 1.000, giảm tốc CPU ×4 | Bấm Chọn ảnh | 161 | 994 | 869 |
 | 390 × 844, giảm tốc CPU ×4 | Bấm Chọn ảnh | 166 | 959 | 848 |
 
-Cả hai đường đo từ sự kiện trình duyệt giao tệp. Đường bấm nút có 550 ms giả lập trong bộ chọn trước sự kiện này. Trong thời gian đó ViRead có thể nạp mã tìm dòng, chưa đọc ảnh. ViRead dừng phần chờ khi hủy, vào nền, rời trang hoặc sau 12 giây. Nếu mạng mất sau khi đã mở trang, chế độ tự chọn vẫn dùng được kể cả khi mã tìm dòng chưa tải xong. Đây không phải khả năng tải mới toàn bộ ứng dụng khi ngoại tuyến.
+Cả hai đường đo từ sự kiện trình duyệt giao tệp. Đường bấm nút có 550 ms giả lập trong bộ chọn trước sự kiện này. Trong thời gian đó ViRead có thể nạp mã tìm dòng, chưa đọc ảnh. ViRead dừng phần chờ khi hủy, vào nền, rời trang hoặc sau 12 giây. Việc mở thước trong luồng quét hiện cần kết quả xác minh từ máy chủ.
 
 Mốc hộp mở dựa trên khung hình đầu quan sát thấy hộp thoại. Mốc đọc dựa trên dải ảnh đã được vẽ và một nhịp hiển thị tiếp theo. Từng lượt đều kiểm tra đúng tám dòng và không phát sinh yêu cầu gửi ảnh. Đây là hai loạt riêng, thứ tự cố định và có thể chịu ảnh hưởng của tải máy. Không cộng 550 ms vào mức tiết kiệm và không coi chênh lệch là hiệu quả học tập. [Dữ liệu từng lượt](paper-time.json) có cả phép thử chuyển trang.
 
@@ -75,7 +77,7 @@ Với cùng ảnh và khoảng chọn tệp, trung vị lần đầu ở khổ h
 
 Ảnh không cung cấp chữ cho công cụ đọc màn hình. Muốn nghe giọng đọc hoặc đánh vần cần có văn bản riêng được kiểm tra. Cách này không cải thiện số lỗi của bộ nhận chữ và không chứng minh trẻ đọc nhanh, hiểu hơn hoặc kiên nhẫn hơn. Điểm cần đo riêng là thời gian tới nội dung đọc được, số lần phải tìm lại dòng, số lần chuyển nhầm và mức độ hiểu bài.
 
-Xem [bản máy tính](paper-desktop-first.png) và [màn hình chọn ảnh trên điện thoại](paper-mobile-entry.png). Ở đường đọc ảnh tại máy, ViRead không tải ảnh lên, không tạo mục sách, không gọi dịch vụ chấm giọng và không ghi ảnh vào kho trình duyệt. Bộ chọn ảnh của hệ điều hành có quy tắc lưu ảnh riêng. Ảnh đã chủ động gửi qua đường OCR vẫn theo quy trình đó. Đóng thước không hủy tác vụ OCR.
+[Ảnh máy tính](paper-desktop-first.png) và [ảnh điện thoại](paper-mobile-entry.png) ghi lại giao diện thử cũ. Hiện tại, việc chọn tệp để quét gửi ảnh tới dịch vụ kiểm duyệt. Chỉ trang được phép đọc mới mở được thước. Mẫu có sẵn ở Góc thử nghiệm không dùng ảnh gia đình.
 
 ## Trình diễn khi không có mạng
 

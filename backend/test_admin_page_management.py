@@ -43,7 +43,7 @@ def make_service(page, role="admin"):
     db.rollback = AsyncMock()
     service = AdminOcrService(db)
     service.repo.role = AsyncMock(return_value=role)
-    service.repo.book = AsyncMock(return_value=SimpleNamespace(Id=BOOK, LifecycleStatus="ACTIVE"))
+    service.repo.book = AsyncMock(return_value=SimpleNamespace(Id=BOOK, LifecycleStatus="ACTIVE", IsDeleted=False))
     service.repo.page = AsyncMock(return_value=page)
     service.repo.active_pages_for_renumber = AsyncMock(return_value=[])
     service.repo.flush = AsyncMock()

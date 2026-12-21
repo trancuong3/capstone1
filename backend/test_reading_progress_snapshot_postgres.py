@@ -14,9 +14,11 @@ os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 from sqlalchemy import func, select, text
 
 from app.models import OfflineSyncEvent, PageRevision, PageRevisionWord, ProgressReport, ReadingSession
+from app.models.reading import ReadingSessionPage
+from app.repositories.local_ocr_scan_repository import LocalOcrScanRepository
 from app.repositories.reading_content_repository import ReadingContentRepository
 from parent_private_book_pg_fixture import (
-    CHILD_A, CHILD_B, LEGACY_CATALOG_BOOK_ADMIN_CREATED as BOOK,
+    CHILD_A, CHILD_B, PARENT_A, LEGACY_CATALOG_BOOK_ADMIN_CREATED as BOOK,
     LEGACY_CATALOG_PAGE_ID as PAGE, LEGACY_CATALOG_REV_ID as REVISION, DisposablePrivateBookDatabase,
 )
 
@@ -31,6 +33,61 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.app = self.fixture.build_app()
         self.path = f"/system/progress/{CHILD_A}"
 
+    async def test_review_delivery_checks_live_family_book_and_current_revision_together(self):
+        async with self.fixture.sessions() as db:
+            repo = LocalOcrScanRepository(db)
+            source = await db.get(PageRevision, REVISION)
+            image = source.ProcessingMeta["source_image_sha256"]
+            async def blocked(**changes):
+                scope = dict(actor_id=PARENT_A, child_id=CHILD_A, book_id=BOOK)
+                return await repo.image_is_held(image, image, **{**scope, **changes})
+            self.assertFalse(await blocked())
+            self.assertFalse(await blocked(book_id=None))
+            self.assertFalse(await blocked(page_id=PAGE, revision_id=REVISION))
+            self.assertTrue(await blocked(page_id=PAGE, revision_id=uuid4()))
+            self.assertTrue(await blocked(page_id=uuid4(), revision_id=REVISION))
+            self.assertTrue(await blocked(page_id=PAGE))
+            self.assertTrue(await blocked(revision_id=REVISION))
+            self.assertTrue(await blocked(actor_id=uuid4(), child_id=None))
+            self.assertTrue(await blocked(child_id=CHILD_B))
+            self.assertTrue(await blocked(book_id=uuid4()))
+            source.VerificationStatus = "DRAFT"
+            await db.flush()
+            self.assertTrue(await blocked())
+            self.assertTrue(await blocked(page_id=PAGE, revision_id=REVISION))
+
+    async def test_scanner_only_resumes_the_edition_this_child_actually_opened(self):
+        async with self.fixture.sessions() as db:
+            repo = LocalOcrScanRepository(db)
+            previous = PageRevision(
+                Id=uuid4(), PageId=PAGE, RevisionNo="previous", VerificationStatus="VERIFIED",
+                VerifiedText="Bài đọc cũ.", ContentHash="0" * 64,
+            )
+            db.add(previous)
+            await db.flush()
+            session = ReadingSession(
+                Id=uuid4(), ChildId=CHILD_A, BookId=BOOK, State="IN_PROGRESS", Mode="realtime",
+                SelectedPageId=PAGE, SelectedPageRevisionId=previous.Id, CurrentPageId=PAGE,
+            )
+            db.add(session)
+            await db.flush()
+            self.assertIsNone(await repo.last_reviewed_page(PARENT_A, CHILD_A))
+            session.SelectedPageRevisionId = REVISION
+            await db.flush()
+            expected = (BOOK, PAGE, REVISION, 1, "CATALOG")
+            self.assertEqual(await repo.last_reviewed_page(PARENT_A, CHILD_A), expected)
+            snapshot = ReadingSessionPage(
+                SessionId=session.Id, PageId=PAGE, PageRevisionId=previous.Id,
+                PageNumber=1, PageOrder=0, Status="IN_PROGRESS",
+            )
+            db.add(snapshot)
+            await db.flush()
+            self.assertIsNone(await repo.last_reviewed_page(PARENT_A, CHILD_A))
+            snapshot.PageRevisionId = REVISION
+            await db.flush()
+            self.assertEqual(await repo.last_reviewed_page(PARENT_A, CHILD_A), expected)
+            self.assertIsNone(await repo.last_reviewed_page(PARENT_A, CHILD_B))
+
     async def test_reader_omits_ocr_evidence_but_preserves_layout_and_source_snapshot(self):
         async with self.fixture.client(self.app, "token-parent-a") as parent:
             created = await parent.post("/reading/sessions", json={
@@ -43,7 +100,6 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
             "indented_line_indices": [2],
             "word_box_geometry": {"version": 1},
             "catalog_tts": {"voice_id": "test", "word_timings": [{"start": 0}]},
-            "source_image_path": None,
         }
         evidence = {
             "word_evidence_v2": ["x" * 100_000],
@@ -53,6 +109,7 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
         }
         async with self.fixture.sessions() as db:
             revision = await db.get(PageRevision, REVISION)
+            layout = {**revision.ProcessingMeta, **layout}
             revision.ProcessingMeta = {**layout, **evidence}
             await db.commit()
         async with self.fixture.sessions() as db:
@@ -69,7 +126,7 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("ProcessingMeta", vars(revision))
         async with self.fixture.sessions() as db:
             repo = ReadingContentRepository(db)
-            revisions = await repo.revision_snapshots([(PAGE, REVISION)])
+            revisions = await repo.revision_snapshots([(PAGE, REVISION)], book_id=BOOK, actor_id=PARENT_A)
             self.assertNotIn("ProcessingMeta", vars(revisions[PAGE, REVISION]))
         async with self.fixture.sessions() as db:
             original = await db.get(PageRevision, REVISION)
@@ -256,17 +313,18 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 .where(PageRevisionWord.PageRevisionId == REVISION)
                 .order_by(PageRevisionWord.WordIndex)
             )).all()
-        self.assertEqual(len(words), 2)
+        self.assertEqual([word.Text for word in words], ["Chú", "mèo", "nhỏ", "đi", "học."])
         first_pass = [
             {"word_id": str(words[0].Id), "status": "CORRECT", "repeated": True},
             {"word_id": str(words[1].Id), "status": "MISPRONUNCIATION"},
+            *({"word_id": str(word.Id), "status": "CORRECT"} for word in words[2:]),
         ]
         base = {
             "client_session_id": str(uuid4()), "book_id": str(BOOK), "page_id": str(PAGE),
             "page_revision_id": str(REVISION), "event_kind": "PAGE_READ",
         }
         progress = {**base, "client_event_id": str(uuid4()), "transcript": "Chú"}
-        final = {**base, "client_event_id": str(uuid4()), "transcript": "Chú méo",
+        final = {**base, "client_event_id": str(uuid4()), "transcript": "Chú méo nhỏ đi học.",
                  "initial_assessment": first_pass}
         finish = {**base, "client_event_id": str(uuid4()), "event_kind": "SESSION_FINISH"}
         endpoint = f"/offline/children/{CHILD_A}/sync-outbox"
@@ -283,14 +341,14 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
             reopened = (await parent.get(reports_url)).json()
             self.assertEqual(reopened["total"], 1)
             saved = reopened["reports"][0]
-            self.assertEqual(saved["transcript"], "Chú méo")
+            self.assertEqual(saved["transcript"], "Chú méo nhỏ đi học.")
             self.assertEqual(saved["page_revision_id"], str(REVISION))
             self.assertEqual(saved["summary"]["initial_assessment"][1]["text"], "mèo")
             self.assertTrue(saved["summary"]["initial_assessment"][0]["repeated"])
             self.assertEqual(reopened["assessment"]["first_pass_incorrect"], 1)
             current = (await parent.get(self.path)).json()
             self.assertEqual(current["completed_sessions"], 1)
-            self.assertEqual(current["assessment"]["first_pass_correct"], 1)
+            self.assertEqual(current["assessment"]["first_pass_correct"], len(words) - 1)
             self.assertFalse((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
             # A new event ID for the same page must not replace the first pass either.
             again = await parent.post(endpoint, json={"events": [

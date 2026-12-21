@@ -47,6 +47,7 @@ from app.providers import reading_presence_email_provider as presence_email
 from app.providers.elevenlabs_voice_provider import Transcription
 from app.repositories.child_progress_repository import ChildProgressRepository
 from app.repositories.karaoke_processing_repository import KaraokeProcessingRepository
+from app.repositories.reading_content_repository import VerifiedTextPreview
 from app.repositories.picture_description_repository import PictureDescriptionRepository
 from app.repositories.sentence_shooter_repository import SentenceShooterRepository
 from app.schemas.admin_book import AdminBookWriteRequest
@@ -291,10 +292,13 @@ class Item3ReadingRoutesTests(unittest.IsolatedAsyncioTestCase):
             events.clear()
             loaded_orms: list[object] = []
             words_result = MagicMock()
-            words_result.scalars.return_value.all.return_value = []
+            words_result.one_or_none.return_value = VerifiedTextPreview(
+                BOOK_ID, "Bé đọc", None, None, 1, 3, "CATALOG", PAGE_ID, 1,
+                800, 1200, REV_ID, "Mèo.", [], [], [[str(uuid4()), 0, "Mèo.", None, 0]],
+            )
             execute_calls = 0
 
-            async def fake_execute(_stmt):
+            async def fake_execute(_stmt, params=None):
                 nonlocal execute_calls
                 execute_calls += 1
                 if execute_calls == 1:
@@ -302,8 +306,16 @@ class Item3ReadingRoutesTests(unittest.IsolatedAsyncioTestCase):
                     book_orm = ExpiringBook()
                     loaded_orms.extend([page_orm, book_orm])
                     pages_result = MagicMock()
-                    pages_result.all.return_value = [(page_orm, book_orm)]
+                    pages_result.all.return_value = [(page_orm, book_orm, "a" * 64)]
                     return pages_result
+                events.append("recheck")
+                query = _stmt.compile(dialect=postgresql.dialect())
+                self.assertIn("page_review", query.params.values())
+                self.assertEqual(params, {
+                    "preview_actor": ACTOR_ID, "preview_book": BOOK_ID, "preview_page": PAGE_ID,
+                    "preview_revision": REV_ID, "preview_image": "a" * 64,
+                })
+                self.assertTrue(params.keys() <= query.params.keys())
                 return words_result
 
             db = MagicMock()
@@ -339,10 +351,11 @@ class Item3ReadingRoutesTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertTrue(res.matched)
             self.assertEqual(res.matched_page.page_id, PAGE_ID)
-            # Rollback must happen both before check_framing and before Storage/match_page
+            self.assertEqual([w.text for w in res.matched_page.words], ["Mèo."])
             self.assertEqual(
                 events,
-                ["rollback", "check_framing", "rollback", "build_candidates", "match_page"],
+                ["rollback", "check_framing", "rollback", "build_candidates", "match_page",
+                 "recheck", "rollback"],
             )
 
     async def test_fluency_rejects_non_finite_score(self):

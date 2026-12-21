@@ -1,0 +1,1259 @@
+{
+  "source": "backend/scripts/benchmark_ocr_impulses.py",
+  "description": "Authored synthetic pages. Development and evaluation influenced the filter. Confirmation was created after selection. Controls compare pixel inputs only.",
+  "baseline": "b87bfc2acf9ca68d2b1c275f3a739e31b770efd1",
+  "controls": {
+    "fixtures": {
+      "pages": 63,
+      "changed": [
+        "noise",
+        "noise",
+        "noise"
+      ],
+      "fallback_changed": [],
+      "filter_p50_ms": 0.335
+    },
+    "clean_fonts": {
+      "pages": 48,
+      "changed": [],
+      "fallback_changed": [],
+      "filter_p50_ms": 0.215
+    },
+    "phone": {
+      "pages": 36,
+      "changed": [],
+      "fallback_changed": [],
+      "filter_p50_ms": 0.207
+    },
+    "numbers": {
+      "pages": 30,
+      "changed": [],
+      "fallback_changed": [],
+      "filter_p50_ms": 0.28
+    }
+  },
+  "hybrid": {
+    "legacy": {
+      "input_sha256": "3344b5aea7513b1a8b47c6baadfd497822ab531df2cfb6df7946c2aa80eda514",
+      "all": {
+        "pages": 3,
+        "activated": 3,
+        "before": {
+          "box_pages": 3,
+          "char_errors": 8,
+          "chars": 225,
+          "cross_check_no_result": 0,
+          "empty": 0,
+          "endings": 8,
+          "endings_exact": 2,
+          "exact": 53,
+          "exact_boxes": 46,
+          "extra_numbers": 0,
+          "marked": 48,
+          "marked_exact": 47,
+          "missing_numbers": 0,
+          "number_pages": 0,
+          "numbers_exact": 0,
+          "predicted_boxes": 55,
+          "reference_boxes": 54,
+          "tones": 41,
+          "tones_exact": 40,
+          "words": 54,
+          "p50_ms": 3406.08,
+          "p95_ms": 4561.31
+        },
+        "after": {
+          "box_pages": 3,
+          "char_errors": 7,
+          "chars": 225,
+          "cross_check_no_result": 0,
+          "empty": 0,
+          "endings": 8,
+          "endings_exact": 1,
+          "exact": 54,
+          "exact_boxes": 47,
+          "extra_numbers": 0,
+          "marked": 48,
+          "marked_exact": 48,
+          "missing_numbers": 0,
+          "number_pages": 0,
+          "numbers_exact": 0,
+          "predicted_boxes": 54,
+          "reference_boxes": 54,
+          "tones": 41,
+          "tones_exact": 41,
+          "words": 54,
+          "p50_ms": 3054.24,
+          "p95_ms": 4512.18
+        },
+        "char_errors_pages": {
+          "increased": 0,
+          "unchanged": 2,
+          "decreased": 1
+        },
+        "exact_pages": {
+          "increased": 1,
+          "unchanged": 2,
+          "decreased": 0
+        },
+        "marked_exact_pages": {
+          "increased": 1,
+          "unchanged": 2,
+          "decreased": 0
+        },
+        "exact_boxes_pages": {
+          "increased": 2,
+          "unchanged": 0,
+          "decreased": 1
+        },
+        "numbers_exact_pages": {
+          "increased": 0,
+          "unchanged": 3,
+          "decreased": 0
+        }
+      }
+    },
+    "development": {
+      "input_sha256": "4d7e66d1a853d94241c06475cc489babc965f8e66eef7c21fa0958635c80075a",
+      "all": {
+        "pages": 48,
+        "activated": 48,
+        "before": {
+          "box_pages": 40,
+          "char_errors": 194,
+          "chars": 3600,
+          "cross_check_no_result": 3,
+          "empty": 0,
+          "endings": 144,
+          "endings_exact": 64,
+          "exact": 750,
+          "exact_boxes": 523,
+          "extra_numbers": 1,
+          "marked": 768,
+          "marked_exact": 703,
+          "missing_numbers": 0,
+          "number_pages": 0,
+          "numbers_exact": 0,
+          "predicted_boxes": 689,
+          "reference_boxes": 688,
+          "tones": 664,
+          "tones_exact": 617,
+          "words": 816,
+          "p50_ms": 3758.04,
+          "p95_ms": 5112.29
+        },
+        "after": {
+          "box_pages": 40,
+          "char_errors": 79,
+          "chars": 3600,
+          "cross_check_no_result": 0,
+          "empty": 0,
+          "endings": 144,
+          "endings_exact": 88,
+          "exact": 789,
+          "exact_boxes": 618,
+          "extra_numbers": 0,
+          "marked": 768,
+          "marked_exact": 741,
+          "missing_numbers": 0,
+          "number_pages": 0,
+          "numbers_exact": 0,
+          "predicted_boxes": 688,
+          "reference_boxes": 688,
+          "tones": 664,
+          "tones_exact": 645,
+          "words": 816,
+          "p50_ms": 3231.76,
+          "p95_ms": 4497.67
+        },
+        "char_errors_pages": {
+          "increased": 1,
+          "unchanged": 15,
+          "decreased": 32
+        },
+        "exact_pages": {
+          "increased": 21,
+          "unchanged": 26,
+          "decreased": 1
+        },
+        "marked_exact_pages": {
+          "increased": 20,
+          "unchanged": 27,
+          "decreased": 1
+        },
+        "exact_boxes_pages": {
+          "increased": 29,
+          "unchanged": 11,
+          "decreased": 0
+        },
+        "numbers_exact_pages": {
+          "increased": 0,
+          "unchanged": 48,
+          "decreased": 0
+        }
+      }
+    },
+    "evaluation": {
+      "input_sha256": "e5b7cc027cbec16920f09d1aa7e6c237fc272a380b735581b1381ff28402dea0",
+      "all": {
+        "pages": 48,
+        "activated": 48,
+        "before": {
+          "box_pages": 48,
+          "char_errors": 187,
+          "chars": 3176,
+          "cross_check_no_result": 0,
+          "empty": 0,
+          "endings": 144,
+          "endings_exact": 83,
+          "exact": 682,
+          "exact_boxes": 594,
+          "extra_numbers": 0,
+          "marked": 664,
+          "marked_exact": 587,
+          "missing_numbers": 0,
+          "number_pages": 48,
+          "numbers_exact": 48,
+          "predicted_boxes": 767,
+          "reference_boxes": 760,
+          "tones": 616,
+          "tones_exact": 541,
+          "words": 760,
+          "p50_ms": 3503.65,
+          "p95_ms": 4378
+        },
+        "after": {
+          "box_pages": 48,
+          "char_errors": 154,
+          "chars": 3176,
+          "cross_check_no_result": 0,
+          "empty": 0,
+          "endings": 144,
+          "endings_exact": 104,
+          "exact": 695,
+          "exact_boxes": 651,
+          "extra_numbers": 0,
+          "marked": 664,
+          "marked_exact": 599,
+          "missing_numbers": 0,
+          "number_pages": 48,
+          "numbers_exact": 48,
+          "predicted_boxes": 768,
+          "reference_boxes": 760,
+          "tones": 616,
+          "tones_exact": 555,
+          "words": 760,
+          "p50_ms": 3063.6,
+          "p95_ms": 4112.67
+        },
+        "char_errors_pages": {
+          "increased": 5,
+          "unchanged": 19,
+          "decreased": 24
+        },
+        "exact_pages": {
+          "increased": 15,
+          "unchanged": 29,
+          "decreased": 4
+        },
+        "marked_exact_pages": {
+          "increased": 15,
+          "unchanged": 29,
+          "decreased": 4
+        },
+        "exact_boxes_pages": {
+          "increased": 29,
+          "unchanged": 16,
+          "decreased": 3
+        },
+        "numbers_exact_pages": {
+          "increased": 0,
+          "unchanged": 48,
+          "decreased": 0
+        }
+      },
+      "paired_story": {
+        "clusters": 6,
+        "resamples": 10000,
+        "char_errors": {
+          "change_pp": -1.039,
+          "interval_pp": [
+            -1.594,
+            -0.499
+          ]
+        },
+        "exact": {
+          "change_pp": 1.711,
+          "interval_pp": [
+            1.042,
+            2.652
+          ]
+        },
+        "exact_boxes": {
+          "change_pp": 7.5,
+          "interval_pp": [
+            6.378,
+            9.342
+          ]
+        },
+        "numbers_exact": {
+          "change_pp": 0,
+          "interval_pp": [
+            0,
+            0
+          ]
+        }
+      }
+    },
+    "confirmation": {
+      "input_sha256": "c00de3b58ec0b67f043c4a7cdc3f14bec37b87233e1b76e5a11eb054033681ff",
+      "all": {
+        "pages": 96,
+        "activated": 96,
+        "before": {
+          "box_pages": 96,
+          "char_errors": 328,
+          "chars": 5940,
+          "cross_check_no_result": 0,
+          "empty": 0,
+          "endings": 288,
+          "endings_exact": 132,
+          "exact": 1362,
+          "exact_boxes": 1086,
+          "extra_numbers": 1,
+          "marked": 1152,
+          "marked_exact": 1046,
+          "missing_numbers": 0,
+          "number_pages": 96,
+          "numbers_exact": 95,
+          "predicted_boxes": 1475,
+          "reference_boxes": 1470,
+          "tones": 978,
+          "tones_exact": 897,
+          "words": 1470,
+          "p50_ms": 3367.13,
+          "p95_ms": 4446.35
+        },
+        "after": {
+          "box_pages": 96,
+          "char_errors": 271,
+          "chars": 5940,
+          "cross_check_no_result": 0,
+          "empty": 0,
+          "endings": 288,
+          "endings_exact": 154,
+          "exact": 1389,
+          "exact_boxes": 1237,
+          "extra_numbers": 0,
+          "marked": 1152,
+          "marked_exact": 1072,
+          "missing_numbers": 0,
+          "number_pages": 96,
+          "numbers_exact": 96,
+          "predicted_boxes": 1477,
+          "reference_boxes": 1470,
+          "tones": 978,
+          "tones_exact": 918,
+          "words": 1470,
+          "p50_ms": 2816.16,
+          "p95_ms": 4011.59
+        },
+        "char_errors_pages": {
+          "increased": 7,
+          "unchanged": 43,
+          "decreased": 46
+        },
+        "exact_pages": {
+          "increased": 30,
+          "unchanged": 61,
+          "decreased": 5
+        },
+        "marked_exact_pages": {
+          "increased": 30,
+          "unchanged": 61,
+          "decreased": 5
+        },
+        "exact_boxes_pages": {
+          "increased": 69,
+          "unchanged": 22,
+          "decreased": 5
+        },
+        "numbers_exact_pages": {
+          "increased": 1,
+          "unchanged": 95,
+          "decreased": 0
+        }
+      },
+      "paired_story": {
+        "clusters": 16,
+        "resamples": 10000,
+        "char_errors": {
+          "change_pp": -0.96,
+          "interval_pp": [
+            -1.314,
+            -0.609
+          ]
+        },
+        "exact": {
+          "change_pp": 1.837,
+          "interval_pp": [
+            1.075,
+            2.617
+          ]
+        },
+        "exact_boxes": {
+          "change_pp": 10.272,
+          "interval_pp": [
+            8.127,
+            12.395
+          ]
+        },
+        "numbers_exact": {
+          "change_pp": 1.042,
+          "interval_pp": [
+            0,
+            3.125
+          ]
+        }
+      },
+      "by_condition": {
+        "faint": {
+          "pages": 32,
+          "activated": 32,
+          "before": {
+            "box_pages": 32,
+            "char_errors": 104,
+            "chars": 1980,
+            "cross_check_no_result": 0,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 44,
+            "exact": 457,
+            "exact_boxes": 371,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 352,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 32,
+            "predicted_boxes": 492,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 302,
+            "words": 490,
+            "p50_ms": 3277.14,
+            "p95_ms": 4231.55
+          },
+          "after": {
+            "box_pages": 32,
+            "char_errors": 95,
+            "chars": 1980,
+            "cross_check_no_result": 0,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 43,
+            "exact": 464,
+            "exact_boxes": 403,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 359,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 32,
+            "predicted_boxes": 493,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 308,
+            "words": 490,
+            "p50_ms": 2394.09,
+            "p95_ms": 3904.08
+          },
+          "char_errors_pages": {
+            "increased": 2,
+            "unchanged": 21,
+            "decreased": 9
+          },
+          "exact_pages": {
+            "increased": 7,
+            "unchanged": 24,
+            "decreased": 1
+          },
+          "marked_exact_pages": {
+            "increased": 7,
+            "unchanged": 24,
+            "decreased": 1
+          },
+          "exact_boxes_pages": {
+            "increased": 20,
+            "unchanged": 10,
+            "decreased": 2
+          },
+          "numbers_exact_pages": {
+            "increased": 0,
+            "unchanged": 32,
+            "decreased": 0
+          }
+        },
+        "fold": {
+          "pages": 32,
+          "activated": 32,
+          "before": {
+            "box_pages": 32,
+            "char_errors": 127,
+            "chars": 1980,
+            "cross_check_no_result": 0,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 43,
+            "exact": 442,
+            "exact_boxes": 351,
+            "extra_numbers": 1,
+            "marked": 384,
+            "marked_exact": 336,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 31,
+            "predicted_boxes": 494,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 287,
+            "words": 490,
+            "p50_ms": 3408.33,
+            "p95_ms": 4589.36
+          },
+          "after": {
+            "box_pages": 32,
+            "char_errors": 98,
+            "chars": 1980,
+            "cross_check_no_result": 0,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 56,
+            "exact": 454,
+            "exact_boxes": 407,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 348,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 32,
+            "predicted_boxes": 494,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 297,
+            "words": 490,
+            "p50_ms": 3018.25,
+            "p95_ms": 3810.63
+          },
+          "char_errors_pages": {
+            "increased": 3,
+            "unchanged": 7,
+            "decreased": 22
+          },
+          "exact_pages": {
+            "increased": 15,
+            "unchanged": 14,
+            "decreased": 3
+          },
+          "marked_exact_pages": {
+            "increased": 15,
+            "unchanged": 14,
+            "decreased": 3
+          },
+          "exact_boxes_pages": {
+            "increased": 27,
+            "unchanged": 3,
+            "decreased": 2
+          },
+          "numbers_exact_pages": {
+            "increased": 1,
+            "unchanged": 31,
+            "decreased": 0
+          }
+        },
+        "oblique": {
+          "pages": 32,
+          "activated": 32,
+          "before": {
+            "box_pages": 32,
+            "char_errors": 97,
+            "chars": 1980,
+            "cross_check_no_result": 0,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 45,
+            "exact": 463,
+            "exact_boxes": 364,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 358,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 32,
+            "predicted_boxes": 489,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 308,
+            "words": 490,
+            "p50_ms": 3357.67,
+            "p95_ms": 4580.86
+          },
+          "after": {
+            "box_pages": 32,
+            "char_errors": 78,
+            "chars": 1980,
+            "cross_check_no_result": 0,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 55,
+            "exact": 471,
+            "exact_boxes": 427,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 365,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 32,
+            "predicted_boxes": 490,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 313,
+            "words": 490,
+            "p50_ms": 3123.71,
+            "p95_ms": 4394.88
+          },
+          "char_errors_pages": {
+            "increased": 2,
+            "unchanged": 15,
+            "decreased": 15
+          },
+          "exact_pages": {
+            "increased": 8,
+            "unchanged": 23,
+            "decreased": 1
+          },
+          "marked_exact_pages": {
+            "increased": 8,
+            "unchanged": 23,
+            "decreased": 1
+          },
+          "exact_boxes_pages": {
+            "increased": 22,
+            "unchanged": 9,
+            "decreased": 1
+          },
+          "numbers_exact_pages": {
+            "increased": 0,
+            "unchanged": 32,
+            "decreased": 0
+          }
+        }
+      }
+    }
+  },
+  "fallback": {
+    "legacy": {
+      "input_sha256": "3344b5aea7513b1a8b47c6baadfd497822ab531df2cfb6df7946c2aa80eda514",
+      "all": {
+        "pages": 3,
+        "activated": 0,
+        "before": {
+          "box_pages": 3,
+          "char_errors": 0,
+          "chars": 225,
+          "empty": 0,
+          "endings": 8,
+          "endings_exact": 8,
+          "exact": 54,
+          "exact_boxes": 54,
+          "extra_numbers": 0,
+          "marked": 48,
+          "marked_exact": 48,
+          "missing_numbers": 0,
+          "number_pages": 0,
+          "numbers_exact": 0,
+          "predicted_boxes": 54,
+          "reference_boxes": 54,
+          "tones": 41,
+          "tones_exact": 41,
+          "words": 54,
+          "p50_ms": 298.7,
+          "p95_ms": 300.08
+        },
+        "after": {
+          "box_pages": 3,
+          "char_errors": 0,
+          "chars": 225,
+          "empty": 0,
+          "endings": 8,
+          "endings_exact": 8,
+          "exact": 54,
+          "exact_boxes": 54,
+          "extra_numbers": 0,
+          "marked": 48,
+          "marked_exact": 48,
+          "missing_numbers": 0,
+          "number_pages": 0,
+          "numbers_exact": 0,
+          "predicted_boxes": 54,
+          "reference_boxes": 54,
+          "tones": 41,
+          "tones_exact": 41,
+          "words": 54,
+          "p50_ms": 297.15,
+          "p95_ms": 302.66
+        },
+        "char_errors_pages": {
+          "increased": 0,
+          "unchanged": 3,
+          "decreased": 0
+        },
+        "exact_pages": {
+          "increased": 0,
+          "unchanged": 3,
+          "decreased": 0
+        },
+        "marked_exact_pages": {
+          "increased": 0,
+          "unchanged": 3,
+          "decreased": 0
+        },
+        "exact_boxes_pages": {
+          "increased": 0,
+          "unchanged": 3,
+          "decreased": 0
+        },
+        "numbers_exact_pages": {
+          "increased": 0,
+          "unchanged": 3,
+          "decreased": 0
+        }
+      }
+    },
+    "development": {
+      "input_sha256": "4d7e66d1a853d94241c06475cc489babc965f8e66eef7c21fa0958635c80075a",
+      "all": {
+        "pages": 48,
+        "activated": 36,
+        "before": {
+          "box_pages": 40,
+          "char_errors": 158,
+          "chars": 3600,
+          "empty": 0,
+          "endings": 144,
+          "endings_exact": 105,
+          "exact": 732,
+          "exact_boxes": 564,
+          "extra_numbers": 0,
+          "marked": 768,
+          "marked_exact": 695,
+          "missing_numbers": 0,
+          "number_pages": 0,
+          "numbers_exact": 0,
+          "predicted_boxes": 679,
+          "reference_boxes": 688,
+          "tones": 664,
+          "tones_exact": 635,
+          "words": 816,
+          "p50_ms": 288.38,
+          "p95_ms": 308.21
+        },
+        "after": {
+          "box_pages": 40,
+          "char_errors": 30,
+          "chars": 3600,
+          "empty": 0,
+          "endings": 144,
+          "endings_exact": 138,
+          "exact": 797,
+          "exact_boxes": 665,
+          "extra_numbers": 1,
+          "marked": 768,
+          "marked_exact": 750,
+          "missing_numbers": 0,
+          "number_pages": 0,
+          "numbers_exact": 0,
+          "predicted_boxes": 688,
+          "reference_boxes": 688,
+          "tones": 664,
+          "tones_exact": 655,
+          "words": 816,
+          "p50_ms": 290.16,
+          "p95_ms": 309.42
+        },
+        "char_errors_pages": {
+          "increased": 0,
+          "unchanged": 15,
+          "decreased": 33
+        },
+        "exact_pages": {
+          "increased": 28,
+          "unchanged": 19,
+          "decreased": 1
+        },
+        "marked_exact_pages": {
+          "increased": 26,
+          "unchanged": 21,
+          "decreased": 1
+        },
+        "exact_boxes_pages": {
+          "increased": 28,
+          "unchanged": 12,
+          "decreased": 0
+        },
+        "numbers_exact_pages": {
+          "increased": 0,
+          "unchanged": 48,
+          "decreased": 0
+        }
+      }
+    },
+    "evaluation": {
+      "input_sha256": "e5b7cc027cbec16920f09d1aa7e6c237fc272a380b735581b1381ff28402dea0",
+      "all": {
+        "pages": 48,
+        "activated": 48,
+        "before": {
+          "box_pages": 48,
+          "char_errors": 194,
+          "chars": 3176,
+          "empty": 0,
+          "endings": 144,
+          "endings_exact": 108,
+          "exact": 665,
+          "exact_boxes": 617,
+          "extra_numbers": 2,
+          "marked": 664,
+          "marked_exact": 587,
+          "missing_numbers": 0,
+          "number_pages": 48,
+          "numbers_exact": 46,
+          "predicted_boxes": 743,
+          "reference_boxes": 760,
+          "tones": 616,
+          "tones_exact": 565,
+          "words": 760,
+          "p50_ms": 286.42,
+          "p95_ms": 327.25
+        },
+        "after": {
+          "box_pages": 48,
+          "char_errors": 74,
+          "chars": 3176,
+          "empty": 0,
+          "endings": 144,
+          "endings_exact": 137,
+          "exact": 723,
+          "exact_boxes": 712,
+          "extra_numbers": 0,
+          "marked": 664,
+          "marked_exact": 628,
+          "missing_numbers": 0,
+          "number_pages": 48,
+          "numbers_exact": 47,
+          "predicted_boxes": 761,
+          "reference_boxes": 760,
+          "tones": 616,
+          "tones_exact": 586,
+          "words": 760,
+          "p50_ms": 285.17,
+          "p95_ms": 313.21
+        },
+        "char_errors_pages": {
+          "increased": 1,
+          "unchanged": 8,
+          "decreased": 39
+        },
+        "exact_pages": {
+          "increased": 29,
+          "unchanged": 16,
+          "decreased": 3
+        },
+        "marked_exact_pages": {
+          "increased": 27,
+          "unchanged": 18,
+          "decreased": 3
+        },
+        "exact_boxes_pages": {
+          "increased": 40,
+          "unchanged": 7,
+          "decreased": 1
+        },
+        "numbers_exact_pages": {
+          "increased": 2,
+          "unchanged": 45,
+          "decreased": 1
+        }
+      },
+      "paired_story": {
+        "clusters": 6,
+        "resamples": 10000,
+        "char_errors": {
+          "change_pp": -3.778,
+          "interval_pp": [
+            -4.246,
+            -3.337
+          ]
+        },
+        "exact": {
+          "change_pp": 7.632,
+          "interval_pp": [
+            6.505,
+            8.777
+          ]
+        },
+        "exact_boxes": {
+          "change_pp": 12.5,
+          "interval_pp": [
+            11.275,
+            13.75
+          ]
+        },
+        "numbers_exact": {
+          "change_pp": 2.083,
+          "interval_pp": [
+            0,
+            6.25
+          ]
+        }
+      }
+    },
+    "confirmation": {
+      "input_sha256": "c00de3b58ec0b67f043c4a7cdc3f14bec37b87233e1b76e5a11eb054033681ff",
+      "all": {
+        "pages": 96,
+        "activated": 96,
+        "before": {
+          "box_pages": 96,
+          "char_errors": 468,
+          "chars": 5940,
+          "empty": 0,
+          "endings": 288,
+          "endings_exact": 214,
+          "exact": 1196,
+          "exact_boxes": 1090,
+          "extra_numbers": 1,
+          "marked": 1152,
+          "marked_exact": 967,
+          "missing_numbers": 2,
+          "number_pages": 96,
+          "numbers_exact": 89,
+          "predicted_boxes": 1420,
+          "reference_boxes": 1470,
+          "tones": 978,
+          "tones_exact": 882,
+          "words": 1470,
+          "p50_ms": 288.67,
+          "p95_ms": 332
+        },
+        "after": {
+          "box_pages": 96,
+          "char_errors": 130,
+          "chars": 5940,
+          "empty": 0,
+          "endings": 288,
+          "endings_exact": 274,
+          "exact": 1403,
+          "exact_boxes": 1384,
+          "extra_numbers": 0,
+          "marked": 1152,
+          "marked_exact": 1100,
+          "missing_numbers": 1,
+          "number_pages": 96,
+          "numbers_exact": 93,
+          "predicted_boxes": 1470,
+          "reference_boxes": 1470,
+          "tones": 978,
+          "tones_exact": 941,
+          "words": 1470,
+          "p50_ms": 286.58,
+          "p95_ms": 343.35
+        },
+        "char_errors_pages": {
+          "increased": 1,
+          "unchanged": 6,
+          "decreased": 89
+        },
+        "exact_pages": {
+          "increased": 77,
+          "unchanged": 18,
+          "decreased": 1
+        },
+        "marked_exact_pages": {
+          "increased": 70,
+          "unchanged": 23,
+          "decreased": 3
+        },
+        "exact_boxes_pages": {
+          "increased": 89,
+          "unchanged": 5,
+          "decreased": 2
+        },
+        "numbers_exact_pages": {
+          "increased": 4,
+          "unchanged": 92,
+          "decreased": 0
+        }
+      },
+      "paired_story": {
+        "clusters": 16,
+        "resamples": 10000,
+        "char_errors": {
+          "change_pp": -5.69,
+          "interval_pp": [
+            -6.66,
+            -4.852
+          ]
+        },
+        "exact": {
+          "change_pp": 14.082,
+          "interval_pp": [
+            11.876,
+            16.463
+          ]
+        },
+        "exact_boxes": {
+          "change_pp": 20,
+          "interval_pp": [
+            17.791,
+            22.245
+          ]
+        },
+        "numbers_exact": {
+          "change_pp": 4.167,
+          "interval_pp": [
+            1.042,
+            8.333
+          ]
+        }
+      },
+      "by_condition": {
+        "faint": {
+          "pages": 32,
+          "activated": 32,
+          "before": {
+            "box_pages": 32,
+            "char_errors": 123,
+            "chars": 1980,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 80,
+            "exact": 398,
+            "exact_boxes": 378,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 325,
+            "missing_numbers": 2,
+            "number_pages": 32,
+            "numbers_exact": 29,
+            "predicted_boxes": 472,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 295,
+            "words": 490,
+            "p50_ms": 281.46,
+            "p95_ms": 312.26
+          },
+          "after": {
+            "box_pages": 32,
+            "char_errors": 39,
+            "chars": 1980,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 96,
+            "exact": 466,
+            "exact_boxes": 462,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 366,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 31,
+            "predicted_boxes": 490,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 312,
+            "words": 490,
+            "p50_ms": 284.18,
+            "p95_ms": 316.84
+          },
+          "char_errors_pages": {
+            "increased": 0,
+            "unchanged": 1,
+            "decreased": 31
+          },
+          "exact_pages": {
+            "increased": 28,
+            "unchanged": 4,
+            "decreased": 0
+          },
+          "marked_exact_pages": {
+            "increased": 23,
+            "unchanged": 9,
+            "decreased": 0
+          },
+          "exact_boxes_pages": {
+            "increased": 31,
+            "unchanged": 0,
+            "decreased": 1
+          },
+          "numbers_exact_pages": {
+            "increased": 2,
+            "unchanged": 30,
+            "decreased": 0
+          }
+        },
+        "fold": {
+          "pages": 32,
+          "activated": 32,
+          "before": {
+            "box_pages": 32,
+            "char_errors": 162,
+            "chars": 1980,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 72,
+            "exact": 406,
+            "exact_boxes": 375,
+            "extra_numbers": 1,
+            "marked": 384,
+            "marked_exact": 324,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 29,
+            "predicted_boxes": 482,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 297,
+            "words": 490,
+            "p50_ms": 286.41,
+            "p95_ms": 320.55
+          },
+          "after": {
+            "box_pages": 32,
+            "char_errors": 39,
+            "chars": 1980,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 93,
+            "exact": 469,
+            "exact_boxes": 469,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 368,
+            "missing_numbers": 1,
+            "number_pages": 32,
+            "numbers_exact": 31,
+            "predicted_boxes": 490,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 316,
+            "words": 490,
+            "p50_ms": 286.42,
+            "p95_ms": 342.81
+          },
+          "char_errors_pages": {
+            "increased": 1,
+            "unchanged": 2,
+            "decreased": 29
+          },
+          "exact_pages": {
+            "increased": 25,
+            "unchanged": 6,
+            "decreased": 1
+          },
+          "marked_exact_pages": {
+            "increased": 24,
+            "unchanged": 5,
+            "decreased": 3
+          },
+          "exact_boxes_pages": {
+            "increased": 29,
+            "unchanged": 2,
+            "decreased": 1
+          },
+          "numbers_exact_pages": {
+            "increased": 2,
+            "unchanged": 30,
+            "decreased": 0
+          }
+        },
+        "oblique": {
+          "pages": 32,
+          "activated": 32,
+          "before": {
+            "box_pages": 32,
+            "char_errors": 183,
+            "chars": 1980,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 62,
+            "exact": 392,
+            "exact_boxes": 337,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 318,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 31,
+            "predicted_boxes": 466,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 290,
+            "words": 490,
+            "p50_ms": 292.61,
+            "p95_ms": 358.43
+          },
+          "after": {
+            "box_pages": 32,
+            "char_errors": 52,
+            "chars": 1980,
+            "empty": 0,
+            "endings": 96,
+            "endings_exact": 85,
+            "exact": 468,
+            "exact_boxes": 453,
+            "extra_numbers": 0,
+            "marked": 384,
+            "marked_exact": 366,
+            "missing_numbers": 0,
+            "number_pages": 32,
+            "numbers_exact": 31,
+            "predicted_boxes": 490,
+            "reference_boxes": 490,
+            "tones": 326,
+            "tones_exact": 313,
+            "words": 490,
+            "p50_ms": 291.49,
+            "p95_ms": 344.06
+          },
+          "char_errors_pages": {
+            "increased": 0,
+            "unchanged": 3,
+            "decreased": 29
+          },
+          "exact_pages": {
+            "increased": 24,
+            "unchanged": 8,
+            "decreased": 0
+          },
+          "marked_exact_pages": {
+            "increased": 23,
+            "unchanged": 9,
+            "decreased": 0
+          },
+          "exact_boxes_pages": {
+            "increased": 29,
+            "unchanged": 3,
+            "decreased": 0
+          },
+          "numbers_exact_pages": {
+            "increased": 0,
+            "unchanged": 32,
+            "decreased": 0
+          }
+        }
+      }
+    }
+  }
+}

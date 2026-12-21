@@ -42,7 +42,7 @@ function snapshot(row: (typeof rows)[number]) {
   };
 }
 
-async function installReview(page: Page, flagged = false) {
+async function installReview(page: Page, issue?: "finding" | "missing-review") {
   const api = await installApiFixture(page);
   await setRole(page, "admin");
   const scans: number[] = [];
@@ -148,9 +148,13 @@ async function installReview(page: Page, flagged = false) {
         suitability: "SUITABLE",
         safety_status: "PROVISIONAL",
         all_chunks_completed: true,
+        ...(issue === "missing-review" && row.number === 2
+          ? {}
+          : { page_review_complete: true }),
         image_safety_status: "UNASSESSED_NO_VISION_MODEL",
         source_image_sha256: expected.expected_image_sha256,
-        findings: flagged && row.number === 2 ? [{ severity: "HIGH" }] : [],
+        findings:
+          issue === "finding" && row.number === 2 ? [{ severity: "HIGH" }] : [],
         provider_events: [],
         ocr_approved_at: null,
         final_approved_text_hash: null,
@@ -248,17 +252,21 @@ test("Admin reviews text and images, then confirms the whole book once", async (
   expect(api.unexpected).toEqual([]);
 });
 
-test("Admin cannot approve when another page has a safety finding", async ({
-  page,
-}) => {
-  const { scans, decisions } = await installReview(page, true);
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("Chưa thể duyệt hàng loạt")).toBeVisible();
-  await expect(
-    dialog.getByRole("link", { name: "Kiểm tra riêng" }),
-  ).toHaveAttribute("href", `/admin/books/${ids.book}/pages/${rows[1].page}`);
-  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: /Duyệt cả/ })).toHaveCount(0);
-  expect(scans).toEqual([1, 2]);
-  expect(decisions).toEqual([]);
-});
+for (const issue of ["finding", "missing-review"] as const) {
+  test(`Admin cannot approve a book with a page safety issue (${issue})`, async ({
+    page,
+  }) => {
+    const { scans, decisions } = await installReview(page, issue);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("Chưa thể duyệt hàng loạt")).toBeVisible();
+    await expect(
+      dialog.getByRole("link", { name: "Kiểm tra riêng" }),
+    ).toHaveAttribute("href", `/admin/books/${ids.book}/pages/${rows[1].page}`);
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: /Duyệt cả/ })).toHaveCount(
+      0,
+    );
+    expect(scans).toEqual([1, 2]);
+    expect(decisions).toEqual([]);
+  });
+}

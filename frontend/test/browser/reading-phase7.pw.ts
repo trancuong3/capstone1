@@ -203,6 +203,13 @@ test("Phase 7: keyboard dialog traps focus and returns it to the voice control",
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
+  // The first close must release the lazy dialog as well as restore focus.
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeFocused();
+  await expect(trigger).toHaveAttribute("aria-busy", "false");
+  await close.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
   expect((await probe(page)).microphoneRequests).toBe(0);
   expect(fixture.unexpected).toEqual([]);
 });
@@ -270,9 +277,11 @@ test("Phase 7: microphone indicator stays static and audio releases on pause", a
       name: style.animationName,
       duration: parseFloat(style.animationDuration),
       count: style.animationIterationCount,
+      transform: style.transform,
     };
   });
   expect(animation.name).toBe("none");
+  expect(animation.transform).toBe("none");
   expect(animation.duration).toBeLessThanOrEqual(0.001);
   expect(animation.count).toBe("1");
   await page.getByRole("button", { name: "Tạm dừng buổi đọc" }).click();

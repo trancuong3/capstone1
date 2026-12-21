@@ -13,6 +13,7 @@ from __future__ import annotations
 import inspect
 import os
 import unittest
+from tests.page_review_fixtures import checked_artwork
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
@@ -268,6 +269,7 @@ class FixABookCoverServiceIsolationTests(unittest.IsolatedAsyncioTestCase):
             ModerationStatus="APPROVED",
             TextFreeVerified=True,
             StoragePath="studio/covers/catalog/c.webp",
+            **checked_artwork(b"WEBPBYTES", complete=False),
             MimeType="image/webp",
         )
         # Ineligible (e.g., unverified/unapproved) catalog book -> db.scalar returns None -> 403 for parent
@@ -369,6 +371,7 @@ class FixABookCoverServiceIsolationTests(unittest.IsolatedAsyncioTestCase):
             ModerationStatus="APPROVED",
             TextFreeVerified=True,
             StoragePath="studio/covers/private/ok.webp",
+            **checked_artwork(b"OK_WEBP", complete=False),
             MimeType="image/webp",
         )
 
@@ -381,12 +384,18 @@ class FixABookCoverServiceIsolationTests(unittest.IsolatedAsyncioTestCase):
             events.append(f"download:{bucket_name}:{path}")
             return b"OK_WEBP"
 
-        db = SimpleNamespace(rollback=AsyncMock(side_effect=_rollback))
+        db = SimpleNamespace(
+            rollback=AsyncMock(side_effect=_rollback), scalar=AsyncMock(return_value=PRIVATE_BOOK_ID),
+        )
         svc = BookCoverService(db)  # type: ignore[arg-type]
+        # A second query after Storage returns fresh rows. Reading the first
+        # pair of expired ORM objects would still raise MissingGreenlet.
+        refreshed_book = _ExpiringOrmProxy(**priv_book._attrs)
+        refreshed_asset = _ExpiringOrmProxy(**asset._attrs)
         svc.repo = SimpleNamespace(
             get_actor_role=AsyncMock(return_value="parent"),
-            get_book=AsyncMock(return_value=priv_book),
-            get_asset_by_id=AsyncMock(return_value=(asset, False)),
+            get_book=AsyncMock(side_effect=[priv_book, refreshed_book]),
+            get_asset_by_id=AsyncMock(side_effect=[(asset, False), (refreshed_asset, False)]),
         )
         with patch("app.services.book_cover_service.download_object", side_effect=_download):
             content, mime, is_priv = await svc.get_authorized_asset_media(PARENT_A_ID, ASSET_ID)
@@ -396,6 +405,7 @@ class FixABookCoverServiceIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(is_priv)
         self.assertEqual(events[0], "rollback")
         self.assertTrue(events[1].startswith("download:"))
+        self.assertEqual(events[2], "rollback")
 
 
 class FixBBookStyleBibleIsolationTests(unittest.IsolatedAsyncioTestCase):

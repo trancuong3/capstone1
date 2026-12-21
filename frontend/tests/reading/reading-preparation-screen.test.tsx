@@ -5,6 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { ReadingPreparationScreen } from "@/components/reading/reading-preparation-screen";
+import * as runtime from "@/hooks/use-auth-runtime";
+import { ServiceError } from "@/lib/api/service-error";
+import {
+  currentEdition,
+  forgetEditions,
+  withholdEdition,
+} from "@/lib/offline/reviewed-edition";
 import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
 import { createDevicePermissionService } from "@/lib/api/device-permission-service";
 import * as voice from "@/lib/reading/voice-preloader";
@@ -114,10 +121,12 @@ function pageForTrial(meta = pagePreviewFixture, text = "Bé ngủ. Mẹ về.")
 }
 function quietResponse(...pages: ReturnType<typeof pageForTrial>[]) {
   return Response.json({
+    pack_version: 2,
     generated_at: "2026-12-01T00:00:00Z",
     book: {
       book_id: TEST_BOOK_ID,
       title: "Vườn nhà",
+      visibility_scope: "CATALOG",
       min_grade: 1,
       max_grade: 3,
       page_count: pages.length,
@@ -199,6 +208,107 @@ afterEach(() => {
 });
 
 describe("Shared reading preparation", () => {
+  describe("when the family loses access to the book", () => {
+    const owner = childFixture.parent_id;
+    beforeEach(() => {
+      vi.spyOn(runtime, "useAuthRuntime").mockReturnValue({
+        status: "ready",
+        mode: "supabase",
+        initializationFailure: null,
+        isPasswordRecovery: false,
+        lastEvent: null,
+        session: {
+          user: { id: owner, email: null, display_name: null },
+          expires_at: null,
+        },
+      });
+    });
+    afterEach(() => forgetEditions(owner));
+
+    it("ignores a late successful preview after another tab has retired this edition", async () => {
+      let release!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const requested = vi.fn();
+      apiFetchFixture.mockImplementation(async (input) => {
+        if (String(input).endsWith("/preview")) {
+          requested();
+          await waiting;
+        }
+        return dataResponse(input);
+      });
+      renderPreparation();
+      await waitFor(() => expect(requested).toHaveBeenCalled());
+      act(() => withholdEdition(owner, TEST_BOOK_ID));
+      await act(async () => release());
+      expect(screen.queryByText(bookFixture.title)).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Sách hiện chưa sẵn sàng",
+      );
+      expect(
+        screen.getByRole("link", { name: "Về thư viện sách" }),
+      ).toHaveAttribute("href", "/books");
+      expect(requestAccessMock).not.toHaveBeenCalled();
+    });
+
+    it("retires a saved edition when the preview is refused", async () => {
+      apiFetchFixture.mockImplementation(async (input) =>
+        String(input).endsWith("/preview")
+          ? Response.json({ detail: "Not found" }, { status: 404 })
+          : dataResponse(input),
+      );
+      renderPreparation();
+      await screen.findByRole("alert");
+      expect(currentEdition(owner, TEST_BOOK_ID)).toMatch(/^held:/);
+      expect(screen.queryByText(bookFixture.title)).toBeNull();
+    });
+
+    it.each(["withdrawal", "denial"])(
+      "does not follow a session after %s",
+      async (reason) => {
+        const user = userEvent.setup();
+        let release!: () => void;
+        const waiting = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        createSessionMock.mockImplementationOnce(async () => {
+          await waiting;
+          if (reason === "denial")
+            throw new ServiceError({
+              code: "CONTENT_INACTIVE",
+              message: "Book unavailable",
+              status: 409,
+              request_id: "test-session",
+              retryable: false,
+            });
+          return { session_id: "late-session" };
+        });
+        renderPreparation();
+        await user.click(
+          await screen.findByRole("button", {
+            name: "Kiểm tra và cấp quyền microphone",
+          }),
+        );
+        act(() => withholdEdition("different-household", TEST_BOOK_ID));
+        await user.click(screen.getByRole("button", { name: "Bắt đầu đọc" }));
+        await waitFor(() => expect(createSessionMock).toHaveBeenCalledOnce());
+        if (reason === "withdrawal")
+          act(() => withholdEdition(owner, TEST_BOOK_ID));
+        await act(async () => release());
+        expect(pushMock).not.toHaveBeenCalled();
+        expect(currentEdition(owner, TEST_BOOK_ID)).toMatch(/^held:/);
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          "Sách hiện chưa sẵn sàng",
+        );
+        expect(screen.queryByText(bookFixture.title)).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "Bắt đầu đọc" }),
+        ).toBeNull();
+      },
+    );
+  });
+
   it("never starts a device voice on mount, reconnect or preference changes in preparation or quiet reading", async () => {
     vi.stubGlobal("Worker", class {});
     const warm = vi.spyOn(voice, "warmWasmTtsIfNeeded").mockResolvedValue(true);

@@ -12,8 +12,31 @@
 
 import { z, type ZodType } from "zod";
 
-import { requestApi } from "@/lib/api/api-client";
+import { fetchReviewedPageBlob, requestApi } from "@/lib/api/api-client";
+import { isReviewedImageType } from "@/lib/api/reviewed-page-image";
+import {
+  registerOfflineOriginal,
+  releaseOfflineOriginal,
+} from "@/lib/offline/reviewed-page-blob";
 import { getBrowserAccessToken } from "@/lib/api/browser-auth";
+import {
+  deniesBookAccess,
+  invalidatesOfflineCopy,
+  matchesReviewedBook,
+  matchesReviewedBytes,
+  matchesReviewedText,
+} from "@/lib/offline/review-proof";
+import {
+  currentEdition,
+  forgetEditions,
+  hasCurrentEdition,
+  matchesEditionContents,
+  recordReviewedEdition,
+  subscribeToEditionChanges,
+  withholdEdition,
+} from "@/lib/offline/reviewed-edition";
+import { reviewedWordsMatch } from "@/lib/reading/scan-verdict";
+import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
 import { getApiBaseUrl } from "@/lib/supabase/config";
 import type { BookDetailDTO, BookVisibilityScope } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
@@ -52,6 +75,7 @@ export interface OfflinePackPageTtsManifest {
   readonly byte_size: number;
   readonly duration_seconds?: number | null;
   readonly audio_url?: string | null;
+  readonly audio_sha256?: string | null;
   readonly inline_audio_base64?: string | null;
   readonly word_timings?: readonly ReadingPageWordTimingDTO[] | null;
 }
@@ -63,14 +87,17 @@ export interface OfflinePackPageManifest {
   readonly width: number;
   readonly height: number;
   readonly verified_text: string;
+  readonly text_sha256: string;
   readonly words: readonly OfflinePackWordManifestItem[];
   readonly phonics_keyterms: readonly string[];
+  readonly image_sha256: string;
   readonly image_url?: string | null;
   readonly tts_audio?: OfflinePackPageTtsManifest | null;
 }
 
 export interface OfflineReadingPackManifestDTO {
   readonly manifest_version: number;
+  readonly context_sha256: string;
   readonly parent_account_id: string;
   readonly child_profile_id: string;
   readonly book_id: string;
@@ -106,6 +133,7 @@ export interface StoredOfflineBookPackSummary {
 }
 
 interface StoredPackRecord {
+  readonly edition: string;
   readonly partitionBookKey: string;
   readonly partitionKey: string;
   readonly parentAccountId: string;
@@ -128,7 +156,7 @@ interface StoredBlobRecord {
   readonly kind: "image" | "tts";
   readonly contentType: string;
   readonly byteSize: number;
-  readonly bytes: Uint8Array;
+  readonly bytes: Uint8Array<ArrayBuffer>;
 }
 
 export interface OfflineSessionDescriptor {
@@ -142,10 +170,16 @@ export interface OfflineSessionDescriptor {
   readonly startPageId: string | null;
   readonly endPageId: string | null;
   readonly currentPageId: string | null;
+  /** Exact server range at the time this online session was authorized. */
+  readonly pageRevisions?: readonly {
+    readonly page_id: string;
+    readonly page_revision_id: string;
+  }[];
   readonly updatedAt: number;
 }
 
 export interface LoadedOfflineBookPack {
+  readonly edition: string;
   readonly summary: StoredOfflineBookPackSummary;
   readonly manifest: OfflineReadingPackManifestDTO;
   readonly book: BookDetailDTO;
@@ -196,6 +230,22 @@ export interface DownloadWeeklyPlanPacksOptions {
 const memoryPacks = new Map<string, StoredPackRecord>();
 const memoryBlobs = new Map<string, StoredBlobRecord>();
 const memorySessions = new Map<string, OfflineSessionDescriptor>();
+// A response started before a revocation, replacement or sign-out cannot
+// restore the earlier edition after the newer operation has completed.
+const bookWrites = new Map<string, symbol>();
+const unavailableBooks = new Set<string>();
+
+function beginBookWrite(key: string) {
+  const ticket = Symbol();
+  bookWrites.set(key, ticket);
+  return ticket;
+}
+
+function requireCurrentWrite(key: string, ticket: symbol) {
+  if (bookWrites.get(key) !== ticket) {
+    throw new Error("This book download is no longer current.");
+  }
+}
 const storeListeners = new Set<() => void>();
 
 function notifyListeners(): void {
@@ -210,7 +260,9 @@ function notifyListeners(): void {
 
 export function subscribeOfflinePackStore(listener: () => void): () => void {
   storeListeners.add(listener);
+  const unsubscribe = subscribeToEditionChanges(listener);
   return () => {
+    unsubscribe();
     storeListeners.delete(listener);
   };
 }
@@ -247,10 +299,11 @@ function buildBlobKey(
   bookId: string,
   pageId: string,
   kind: "image" | "tts",
+  revisionId: string,
 ): string {
   const bid = requireValidScopeSegment(bookId, "bookId");
   const pgid = requireValidScopeSegment(pageId, "pageId");
-  return `${partitionKey}|b:${encodeURIComponent(bid)}|p:${encodeURIComponent(pgid)}|${kind}`;
+  return `${partitionKey}|b:${encodeURIComponent(bid)}|p:${encodeURIComponent(pgid)}|r:${encodeURIComponent(revisionId)}|${kind}`;
 }
 
 function buildCacheStorageName(
@@ -260,6 +313,27 @@ function buildCacheStorageName(
   const pid = requireValidScopeSegment(parentAccountId, "parentAccountId");
   const cid = requireValidScopeSegment(childProfileId, "childProfileId");
   return `${OFFLINE_CACHE_STORAGE_PREFIX}${encodeURIComponent(pid)}:${encodeURIComponent(cid)}`;
+}
+
+function cacheBookPrefix(parent: string, child: string, book: string) {
+  return `https://offline.viread.local/${[parent, child, book].map(encodeURIComponent).join("/")}/`;
+}
+
+async function clearBookMirror(parent: string, child: string, book: string) {
+  if (typeof caches === "undefined") return;
+  try {
+    const name = buildCacheStorageName(parent, child);
+    if (!(await caches.keys()).includes(name)) return;
+    const cache = await caches.open(name);
+    const prefix = cacheBookPrefix(parent, child, book);
+    await Promise.all(
+      (await cache.keys())
+        .filter((req) => req.url.startsWith(prefix))
+        .map((req) => cache.delete(req)),
+    );
+  } catch {
+    // Optional mirror. The reader only loads digest-checked IndexedDB bytes.
+  }
 }
 
 function decodeBase64ToBytes(b64: string): Uint8Array {
@@ -277,7 +351,9 @@ function decodeBase64ToBytes(b64: string): Uint8Array {
 async function normalizeBinaryInput(
   raw: Blob | Uint8Array | ArrayBuffer,
   fallbackType: string,
-): Promise<{ bytes: Uint8Array; contentType: string }> {
+): Promise<{ bytes: Uint8Array<ArrayBuffer>; contentType: string }> {
+  // Own the bytes at the API boundary. Web Crypto, Blob and Response each
+  // snapshot a supplied view, so later consumers do not need a second slice.
   if (raw instanceof Uint8Array) {
     return { bytes: new Uint8Array(raw), contentType: fallbackType };
   }
@@ -376,8 +452,93 @@ export function estimateOfflineBookPackBytes(pageCount = 4): number {
   return safePages * DEFAULT_ESTIMATED_BYTES_PER_PAGE;
 }
 
+async function reviewedManifest(
+  manifest: OfflineReadingPackManifestDTO,
+  parentId: string,
+  childId: string,
+  bookId: string,
+  storedEdition?: string,
+) {
+  const pages = new Set<string>();
+  const revisions = new Set<string>();
+  const numbers = new Set<number>();
+  const valid =
+    manifest?.manifest_version === 2 &&
+    manifest.book_id === bookId &&
+    manifest.parent_account_id === parentId &&
+    manifest.child_profile_id === childId &&
+    Array.isArray(manifest.pages) &&
+    manifest.pages.length > 0 &&
+    manifest.pages.length <= 40 &&
+    (manifest.visibility_scope === "CATALOG" ||
+      manifest.visibility_scope === "PARENT_PRIVATE") &&
+    manifest.pages.every((page) => {
+      if (
+        typeof page?.page_revision_id !== "string" ||
+        !page.page_revision_id.trim() ||
+        typeof page.page_id !== "string" ||
+        !page.page_id.trim() ||
+        typeof page.text_sha256 !== "string" ||
+        !/^[0-9a-f]{64}$/.test(page.text_sha256) ||
+        typeof page.image_sha256 !== "string" ||
+        !/^[0-9a-f]{64}$/.test(page.image_sha256) ||
+        !Number.isInteger(page.page_number) ||
+        page.page_number < 1 ||
+        pages.has(page.page_id) ||
+        revisions.has(page.page_revision_id) ||
+        numbers.has(page.page_number) ||
+        !reviewedWordsMatch(page.verified_text, page.words) ||
+        !page.words.every(
+          (word: OfflinePackWordManifestItem) =>
+            Array.isArray(word.bbox) &&
+            word.bbox.length === 4 &&
+            word.bbox.every(Number.isFinite),
+        ) ||
+        (page.tts_audio &&
+          page.tts_audio.cache_scope !==
+            (manifest.visibility_scope === "PARENT_PRIVATE"
+              ? "PRIVATE"
+              : "CATALOG"))
+      )
+        return false;
+      pages.add(page.page_id);
+      revisions.add(page.page_revision_id);
+      numbers.add(page.page_number);
+      return true;
+    });
+  if (!valid) return false;
+  // Words and text can be internally consistent yet refer to an earlier
+  // edition. The digest comes from the server's completed page review.
+  const checks = await Promise.all([
+    storedEdition === undefined ||
+      matchesEditionContents(
+        storedEdition,
+        manifest.context_sha256,
+        manifest.visibility_scope,
+        manifest.pages,
+      ),
+    matchesReviewedBook(
+      manifest.title,
+      manifest.author,
+      manifest.context_sha256,
+    ),
+    ...manifest.pages.map((page) =>
+      matchesReviewedText(page.verified_text, page.text_sha256),
+    ),
+  ]);
+  return checks.every(Boolean);
+}
+
 export async function saveOfflineBookPack(
   input: SaveOfflineBookPackInput,
+): Promise<StoredOfflineBookPackSummary> {
+  return writeOfflineBookPack(input);
+}
+
+async function writeOfflineBookPack(
+  input: SaveOfflineBookPackInput,
+  activeTicket?: symbol,
+  reviewedEdition?: string,
 ): Promise<StoredOfflineBookPackSummary> {
   const parentId = requireValidScopeSegment(
     input.parentAccountId,
@@ -387,8 +548,13 @@ export async function saveOfflineBookPack(
     input.childProfileId,
     "childProfileId",
   );
-  const manifest = input.manifest;
+  // Protect nested words and media metadata from caller changes during I/O.
+  const manifest = structuredClone(input.manifest);
   const bookId = requireValidScopeSegment(manifest.book_id, "bookId");
+  const partitionKey = buildOfflinePartitionKey(parentId, childId);
+  const partitionBookKey = buildPartitionBookKey(partitionKey, bookId);
+  const ticket = activeTicket ?? beginBookWrite(partitionBookKey);
+  const previous = currentEdition(parentId, bookId);
 
   // Strict household isolation guard: manifest must match the target (parent, child) partition.
   if (
@@ -408,22 +574,33 @@ export async function saveOfflineBookPack(
     );
   }
 
-  const partitionKey = buildOfflinePartitionKey(parentId, childId);
-  const partitionBookKey = buildPartitionBookKey(partitionKey, bookId);
+  if (!(await reviewedManifest(manifest, parentId, childId, bookId))) {
+    throw new Error("This offline book must be checked again.");
+  }
   const blobRecords: StoredBlobRecord[] = [];
-  let totalBytes = new TextEncoder().encode(
-    JSON.stringify(manifest),
-  ).byteLength;
-  let hasCachedTts = false;
+  let totalBytes = 0;
+  const audioSizes = new Map<string, number>();
+  let audioBytes = 0;
 
   for (const page of manifest.pages) {
     const rawImg = input.pageImages?.[page.page_id];
     if (rawImg) {
       const normalized = await normalizeBinaryInput(rawImg, "image/webp");
+      if (
+        !isReviewedImageType(normalized.contentType) ||
+        !(await matchesReviewedBytes(normalized.bytes, page.image_sha256))
+      )
+        throw new Error("This page image does not match its review.");
       if (normalized.bytes.byteLength > 0) {
         totalBytes += normalized.bytes.byteLength;
         blobRecords.push({
-          blobKey: buildBlobKey(partitionKey, bookId, page.page_id, "image"),
+          blobKey: buildBlobKey(
+            partitionKey,
+            bookId,
+            page.page_id,
+            "image",
+            page.page_revision_id,
+          ),
           partitionKey,
           parentAccountId: parentId,
           childProfileId: childId,
@@ -437,68 +614,95 @@ export async function saveOfflineBookPack(
       }
     }
 
-    const explicitTts = input.pageTtsClips?.[page.page_id];
-    if (explicitTts) {
-      const normalized = await normalizeBinaryInput(
-        explicitTts,
-        page.tts_audio?.audio_format || "audio/mpeg",
+    const audio = page.tts_audio;
+    if (audio?.cached !== true || !audio.audio_sha256) continue;
+    try {
+      const source =
+        input.pageTtsClips?.[page.page_id] ??
+        (audio.inline_audio_base64
+          ? decodeBase64ToBytes(audio.inline_audio_base64)
+          : null);
+      if (!source) continue;
+      const { bytes, contentType } = await normalizeBinaryInput(
+        source,
+        audio.audio_format || "audio/mpeg",
       );
-      if (normalized.bytes.byteLength > 0) {
-        hasCachedTts = true;
-        totalBytes += normalized.bytes.byteLength;
-        blobRecords.push({
-          blobKey: buildBlobKey(partitionKey, bookId, page.page_id, "tts"),
+      if (
+        !contentType.startsWith("audio/") ||
+        audioBytes + bytes.byteLength >
+          Math.min(manifest.tts_budget_bytes, 8 * 1024 * 1024) ||
+        !(await matchesReviewedBytes(bytes, audio.audio_sha256))
+      )
+        continue;
+      audioSizes.set(page.page_id, bytes.byteLength);
+      totalBytes += bytes.byteLength;
+      audioBytes += bytes.byteLength;
+      blobRecords.push({
+        blobKey: buildBlobKey(
           partitionKey,
-          parentAccountId: parentId,
-          childProfileId: childId,
           bookId,
-          pageId: page.page_id,
-          kind: "tts",
-          contentType: normalized.contentType,
-          byteSize: normalized.bytes.byteLength,
-          bytes: normalized.bytes,
-        });
-      }
-    } else if (page.tts_audio?.inline_audio_base64) {
-      const decoded = decodeBase64ToBytes(page.tts_audio.inline_audio_base64);
-      if (decoded.byteLength > 0) {
-        hasCachedTts = true;
-        totalBytes += decoded.byteLength;
-        blobRecords.push({
-          blobKey: buildBlobKey(partitionKey, bookId, page.page_id, "tts"),
-          partitionKey,
-          parentAccountId: parentId,
-          childProfileId: childId,
-          bookId,
-          pageId: page.page_id,
-          kind: "tts",
-          contentType: page.tts_audio.audio_format || "audio/mpeg",
-          byteSize: decoded.byteLength,
-          bytes: decoded,
-        });
-      }
+          page.page_id,
+          "tts",
+          page.page_revision_id,
+        ),
+        partitionKey,
+        parentAccountId: parentId,
+        childProfileId: childId,
+        bookId,
+        pageId: page.page_id,
+        kind: "tts",
+        contentType,
+        byteSize: bytes.byteLength,
+        bytes,
+      });
+    } catch {
+      // An unreadable optional recording must never replace the reviewed text.
     }
   }
 
-  // Strip inline base64 from persisted manifest JSON once extracted to binary blob store
+  // The URLs are temporary download capabilities. Offline reading may only
+  // display bytes bound to the reviewed page, never refetch an old link.
   const compactManifest: OfflineReadingPackManifestDTO = {
     ...manifest,
     parent_account_id: parentId,
     child_profile_id: childId,
-    pages: manifest.pages.map((p) =>
-      p.tts_audio?.inline_audio_base64
-        ? {
-            ...p,
-            tts_audio: {
+    cover_url: null,
+    pages: manifest.pages.map((p) => ({
+      ...p,
+      image_url: null,
+      tts_audio:
+        p.tts_audio && audioSizes.has(p.page_id)
+          ? {
               ...p.tts_audio,
+              byte_size: audioSizes.get(p.page_id)!,
               inline_audio_base64: null,
-            },
-          }
-        : p,
-    ),
+              audio_url: null,
+            }
+          : null,
+    })),
   };
 
+  totalBytes += new TextEncoder().encode(
+    JSON.stringify(compactManifest),
+  ).byteLength;
+  const edition =
+    reviewedEdition ??
+    (await recordReviewedEdition(
+      parentId,
+      bookId,
+      previous,
+      manifest.context_sha256,
+      manifest.visibility_scope,
+      manifest.pages,
+      () => bookWrites.get(partitionBookKey) === ticket,
+    ));
+  function requireAccess() {
+    requireCurrentWrite(partitionBookKey, ticket);
+    if (!hasCurrentEdition(parentId, bookId, edition))
+      throw new Error("This book download is no longer current.");
+  }
   const packRecord: StoredPackRecord = {
+    edition,
     partitionBookKey,
     partitionKey,
     parentAccountId: parentId,
@@ -507,11 +711,12 @@ export async function saveOfflineBookPack(
     visibilityScope: compactManifest.visibility_scope,
     manifest: compactManifest,
     storedBytes: totalBytes,
-    hasCachedTts,
+    hasCachedTts: audioSizes.size > 0,
     downloadedAt: Date.now(),
   };
 
-  // Update memory store synchronously
+  requireAccess();
+  unavailableBooks.delete(partitionBookKey);
   for (const key of Array.from(memoryBlobs.keys())) {
     if (key.startsWith(`${partitionBookKey}|`)) {
       memoryBlobs.delete(key);
@@ -522,6 +727,8 @@ export async function saveOfflineBookPack(
     memoryBlobs.set(blobRec.blobKey, blobRec);
   }
 
+  await clearBookMirror(parentId, childId, bookId);
+  requireAccess();
   // Mirror CATALOG media into strictly partitioned Cache Storage when available;
   // NEVER write PARENT_PRIVATE assets into Cache Storage (`no-store`IndexedDB only).
   if (
@@ -532,10 +739,17 @@ export async function saveOfflineBookPack(
     try {
       const cache = await caches.open(buildCacheStorageName(parentId, childId));
       for (const blobRec of blobRecords) {
-        const syntheticUrl = `https://offline.viread.local/${encodeURIComponent(parentId)}/${encodeURIComponent(childId)}/${encodeURIComponent(bookId)}/${encodeURIComponent(blobRec.pageId)}/${blobRec.kind}`;
+        if (
+          bookWrites.get(partitionBookKey) !== ticket ||
+          !hasCurrentEdition(parentId, bookId, edition)
+        )
+          break;
+        const syntheticUrl =
+          cacheBookPrefix(parentId, childId, bookId) +
+          encodeURIComponent(blobRec.blobKey);
         await cache.put(
           syntheticUrl,
-          new Response(blobRec.bytes.slice(0), {
+          new Response(blobRec.bytes, {
             headers: { "Content-Type": blobRec.contentType },
           }),
         );
@@ -546,6 +760,13 @@ export async function saveOfflineBookPack(
   }
 
   const db = await openOfflinePackDb();
+  if (
+    bookWrites.get(partitionBookKey) !== ticket ||
+    !hasCurrentEdition(parentId, bookId, edition)
+  ) {
+    safeCloseDb(db);
+    requireAccess();
+  }
   if (db) {
     await new Promise<void>((resolve) => {
       try {
@@ -564,9 +785,11 @@ export async function saveOfflineBookPack(
         };
         tx.objectStore(PACKS_STORE).put(packRecord);
         const blobStore = tx.objectStore(BLOBS_STORE);
-        for (const blobRec of blobRecords) {
-          blobStore.put(blobRec);
-        }
+        // Replace the book's blobs atomically, even for a text-only refresh of
+        // the same revision. A sibling's data and the progress outbox stay put.
+        const prefix = partitionBookKey + "|";
+        blobStore.delete(IDBKeyRange.bound(prefix, prefix + "\uffff"));
+        for (const blobRec of blobRecords) blobStore.put(blobRec);
       } catch {
         safeCloseDb(db);
         resolve();
@@ -574,6 +797,7 @@ export async function saveOfflineBookPack(
     });
   }
 
+  requireAccess();
   notifyListeners();
   return toSummary(packRecord);
 }
@@ -588,18 +812,32 @@ async function readPackRecord(
   const partitionKey = buildOfflinePartitionKey(parentId, childId);
   const partitionBookKey = buildPartitionBookKey(partitionKey, bookId);
 
+  if (unavailableBooks.has(partitionBookKey)) return null;
+  const version = bookWrites.get(partitionBookKey);
+  const isCurrent = (record: StoredPackRecord) =>
+    hasCurrentEdition(parentId, bookId, record.edition) &&
+    !unavailableBooks.has(partitionBookKey) &&
+    version === bookWrites.get(partitionBookKey);
   const mem = memoryPacks.get(partitionBookKey);
   if (
     mem &&
     mem.parentAccountId === parentId &&
-    mem.childProfileId === childId
+    mem.childProfileId === childId &&
+    isCurrent(mem) &&
+    (await reviewedManifest(
+      mem.manifest,
+      parentId,
+      childId,
+      bookId,
+      mem.edition,
+    ))
   ) {
-    return mem;
+    return isCurrent(mem) ? mem : null;
   }
 
   const db = await openOfflinePackDb();
   if (!db) return null;
-  return new Promise<StoredPackRecord | null>((resolve) => {
+  const stored = await new Promise<StoredPackRecord | null>((resolve) => {
     try {
       const tx = db.transaction(PACKS_STORE, "readonly");
       const req = tx.objectStore(PACKS_STORE).get(partitionBookKey);
@@ -609,9 +847,9 @@ async function readPackRecord(
         if (
           rec &&
           rec.parentAccountId === parentId &&
-          rec.childProfileId === childId
+          rec.childProfileId === childId &&
+          rec.bookId === bookId
         ) {
-          memoryPacks.set(partitionBookKey, rec);
           resolve(rec);
         } else {
           resolve(null);
@@ -626,6 +864,20 @@ async function readPackRecord(
       resolve(null);
     }
   });
+  if (
+    !stored ||
+    !(await reviewedManifest(
+      stored.manifest,
+      parentId,
+      childId,
+      bookId,
+      stored.edition,
+    )) ||
+    !isCurrent(stored)
+  )
+    return null;
+  memoryPacks.set(partitionBookKey, stored);
+  return stored;
 }
 
 export async function getOfflinePageMediaBlob(
@@ -634,19 +886,63 @@ export async function getOfflinePageMediaBlob(
   bookId: string,
   pageId: string,
   kind: "image" | "tts",
+  expectedRevision: string,
 ): Promise<Blob | null> {
   const parentId = requireValidScopeSegment(parentAccountId, "parentAccountId");
   const childId = requireValidScopeSegment(childProfileId, "childProfileId");
+  const pack = await readPackRecord(parentId, childId, bookId);
+  const page = pack?.manifest.pages.find((page) => page.page_id === pageId);
+  if (!pack || !page || page.page_revision_id !== expectedRevision) return null;
+  const blob = await readRevisionBlob(parentId, childId, bookId, page, kind);
+  return hasCurrentEdition(parentId, bookId, pack.edition) ? blob : null;
+}
+
+// Call only for a page from the already validated manifest. Loading a book
+// should not revalidate every word of every page for each image.
+async function readRevisionBlob(
+  parentId: string,
+  childId: string,
+  bookId: string,
+  page: OfflinePackPageManifest,
+  kind: "image" | "tts",
+): Promise<Blob | null> {
+  const { page_id: pageId, page_revision_id: revision } = page;
+  const digest =
+    kind === "image"
+      ? page.image_sha256
+      : page.tts_audio?.cached === true
+        ? page.tts_audio.audio_sha256
+        : null;
+  if (!digest) return null;
   const partitionKey = buildOfflinePartitionKey(parentId, childId);
-  const blobKey = buildBlobKey(partitionKey, bookId, pageId, kind);
+  const bookKey = buildPartitionBookKey(partitionKey, bookId);
+  const version = bookWrites.get(bookKey);
+  async function checkedBlob(entry: StoredBlobRecord) {
+    if (
+      (kind === "image"
+        ? !isReviewedImageType(entry.contentType)
+        : typeof entry.contentType !== "string" ||
+          !entry.contentType.startsWith("audio/")) ||
+      !(await matchesReviewedBytes(entry.bytes, digest!)) ||
+      version !== bookWrites.get(bookKey) ||
+      unavailableBooks.has(bookKey)
+    )
+      return null;
+    return new Blob([entry.bytes], { type: entry.contentType });
+  }
+  const blobKey = buildBlobKey(partitionKey, bookId, pageId, kind, revision);
+  const matches = (entry: StoredBlobRecord | undefined) =>
+    entry?.blobKey === blobKey &&
+    entry.partitionKey === partitionKey &&
+    entry.bookId === bookId &&
+    entry.pageId === pageId &&
+    entry.kind === kind &&
+    entry.parentAccountId === parentId &&
+    entry.childProfileId === childId;
 
   const mem = memoryBlobs.get(blobKey);
-  if (
-    mem &&
-    mem.parentAccountId === parentId &&
-    mem.childProfileId === childId
-  ) {
-    return new Blob([mem.bytes.slice(0)], { type: mem.contentType });
+  if (mem && matches(mem)) {
+    return checkedBlob(mem);
   }
 
   const db = await openOfflinePackDb();
@@ -660,9 +956,10 @@ export async function getOfflinePageMediaBlob(
         safeCloseDb(db);
         if (
           rec &&
-          rec.parentAccountId === parentId &&
-          rec.childProfileId === childId &&
-          rec.bytes
+          matches(rec) &&
+          rec.bytes &&
+          version === bookWrites.get(bookKey) &&
+          !unavailableBooks.has(bookKey)
         ) {
           const bytes =
             rec.bytes instanceof Uint8Array
@@ -670,7 +967,7 @@ export async function getOfflinePageMediaBlob(
               : new Uint8Array(rec.bytes as ArrayBuffer);
           const normalizedRec: StoredBlobRecord = { ...rec, bytes };
           memoryBlobs.set(blobKey, normalizedRec);
-          resolve(new Blob([bytes.slice(0)], { type: rec.contentType }));
+          resolve(checkedBlob(normalizedRec));
         } else {
           resolve(null);
         }
@@ -686,6 +983,10 @@ export async function getOfflinePageMediaBlob(
   });
 }
 
+export function releaseOfflineImages(pages: readonly ReadingPageDTO[]) {
+  for (const page of pages) releaseOfflineOriginal(page);
+}
+
 export async function getOfflineBookPack(
   parentAccountId: string,
   childProfileId: string,
@@ -694,7 +995,8 @@ export async function getOfflineBookPack(
   const record = await readPackRecord(parentAccountId, childProfileId, bookId);
   if (!record) return null;
 
-  const { manifest } = record;
+  const manifest = structuredClone(record.manifest);
+  const version = bookWrites.get(record.partitionBookKey);
   const book: BookDetailDTO = {
     id: manifest.book_id,
     title: manifest.title,
@@ -703,14 +1005,19 @@ export async function getOfflineBookPack(
     max_grade: manifest.max_grade,
     lifecycle_status: "ACTIVE",
     visibility_scope: manifest.visibility_scope,
-    cover_url: manifest.cover_url ?? null,
+    cover_url: null,
   };
 
   const phonicsKeytermsByPageId: Record<string, readonly string[]> = {};
   const pages: ReadingPageDTO[] = [];
 
   for (const page of manifest.pages) {
-    phonicsKeytermsByPageId[page.page_id] = page.phonics_keyterms;
+    const spokenWords = new Set(
+      page.words.map((word) => normalizeVietnameseWord(word.text)),
+    );
+    phonicsKeytermsByPageId[page.page_id] = Array.isArray(page.phonics_keyterms)
+      ? page.phonics_keyterms.filter((term) => term && spokenWords.has(term))
+      : [];
     const words: ReadingPageWordDTO[] = page.words.map((w) => ({
       word_id: w.word_id,
       word_index: w.word_index,
@@ -719,14 +1026,14 @@ export async function getOfflineBookPack(
       bbox: [w.bbox[0], w.bbox[1], w.bbox[2], w.bbox[3]],
     }));
 
-    const cachedImageBlob = await getOfflinePageMediaBlob(
+    const cachedImageBlob = await readRevisionBlob(
       record.parentAccountId,
       record.childProfileId,
       manifest.book_id,
-      page.page_id,
+      page,
       "image",
     );
-    let imageUrl = page.image_url ?? null;
+    let imageUrl: string | null = null;
     if (
       cachedImageBlob &&
       typeof URL !== "undefined" &&
@@ -735,7 +1042,7 @@ export async function getOfflineBookPack(
       try {
         imageUrl = URL.createObjectURL(cachedImageBlob);
       } catch {
-        // Keep manifest fallback URL if createObjectURL is unavailable
+        // The reviewed text remains usable without a picture.
       }
     }
 
@@ -748,9 +1055,12 @@ export async function getOfflineBookPack(
       height: page.height,
       image_url: imageUrl,
       tts_audio_url: null,
-      tts_word_timings: page.tts_audio?.word_timings
-        ? [...page.tts_audio.word_timings]
-        : null,
+      tts_word_timings:
+        page.tts_audio?.cached &&
+        page.tts_audio.audio_sha256 &&
+        page.tts_audio.word_timings
+          ? [...page.tts_audio.word_timings]
+          : null,
       tts_voice_id: page.tts_audio?.voice_id ?? manifest.voice_id,
       tts_cached_speed: page.tts_audio?.speed ?? 1.0,
       image_overlay_safe: false,
@@ -761,11 +1071,21 @@ export async function getOfflineBookPack(
       paragraph_start_line_indices: [],
       indented_line_indices: [],
     });
+    if (imageUrl) registerOfflineOriginal(pages[pages.length - 1], record);
   }
 
   pages.sort((a, b) => a.page_number - b.page_number);
 
+  if (
+    !hasCurrentEdition(record.parentAccountId, record.bookId, record.edition) ||
+    unavailableBooks.has(record.partitionBookKey) ||
+    version !== bookWrites.get(record.partitionBookKey)
+  ) {
+    releaseOfflineImages(pages);
+    return null;
+  }
   return {
+    edition: record.edition,
     summary: toSummary(record),
     manifest,
     book,
@@ -793,7 +1113,8 @@ export async function listOfflineBookPacks(
     if (
       rec.partitionKey === partitionKey &&
       rec.parentAccountId === parentId &&
-      rec.childProfileId === childId
+      rec.childProfileId === childId &&
+      hasCurrentEdition(parentId, rec.bookId, rec.edition)
     ) {
       byBookKey.set(k, rec);
     }
@@ -811,8 +1132,11 @@ export async function listOfflineBookPacks(
             if (
               rec &&
               rec.partitionKey === partitionKey &&
+              !unavailableBooks.has(rec.partitionBookKey) &&
+              !byBookKey.has(rec.partitionBookKey) &&
               rec.parentAccountId === parentId &&
-              rec.childProfileId === childId
+              rec.childProfileId === childId &&
+              hasCurrentEdition(parentId, rec.bookId, rec.edition)
             ) {
               memoryPacks.set(rec.partitionBookKey, rec);
               byBookKey.set(rec.partitionBookKey, rec);
@@ -832,9 +1156,27 @@ export async function listOfflineBookPacks(
     });
   }
 
-  return Array.from(byBookKey.values())
-    .sort((a, b) => b.downloadedAt - a.downloadedAt)
-    .map(toSummary);
+  const summaries = await Promise.all(
+    Array.from(byBookKey.values()).map(async (r) =>
+      (await reviewedManifest(
+        r.manifest,
+        parentId,
+        childId,
+        r.bookId,
+        r.edition,
+      )) &&
+      hasCurrentEdition(parentId, r.bookId, r.edition) &&
+      !unavailableBooks.has(r.partitionBookKey) &&
+      memoryPacks.get(r.partitionBookKey) === r
+        ? toSummary(r)
+        : null,
+    ),
+  );
+  return summaries
+    .filter(
+      (summary): summary is StoredOfflineBookPackSummary => summary !== null,
+    )
+    .sort((a, b) => b.downloadedAt - a.downloadedAt);
 }
 
 export async function deleteOfflineBookPack(
@@ -842,11 +1184,23 @@ export async function deleteOfflineBookPack(
   childProfileId: string,
   bookId: string,
 ): Promise<boolean> {
+  return removeBookCopy(parentAccountId, childProfileId, bookId);
+}
+
+async function removeBookCopy(
+  parentAccountId: string,
+  childProfileId: string,
+  bookId: string,
+  activeTicket?: symbol,
+): Promise<boolean> {
   const parentId = requireValidScopeSegment(parentAccountId, "parentAccountId");
   const childId = requireValidScopeSegment(childProfileId, "childProfileId");
   const partitionKey = buildOfflinePartitionKey(parentId, childId);
   const partitionBookKey = buildPartitionBookKey(partitionKey, bookId);
 
+  const ticket = activeTicket ?? beginBookWrite(partitionBookKey);
+  requireCurrentWrite(partitionBookKey, ticket);
+  unavailableBooks.add(partitionBookKey);
   let existed = memoryPacks.delete(partitionBookKey);
   for (const key of Array.from(memoryBlobs.keys())) {
     if (key.startsWith(`${partitionBookKey}|`)) {
@@ -854,23 +1208,13 @@ export async function deleteOfflineBookPack(
     }
   }
 
-  if (typeof caches !== "undefined") {
-    try {
-      const cacheName = buildCacheStorageName(parentId, childId);
-      const cache = await caches.open(cacheName);
-      const requests = await cache.keys();
-      const bookSegment = `/${encodeURIComponent(parentId)}/${encodeURIComponent(childId)}/${encodeURIComponent(bookId)}/`;
-      await Promise.all(
-        requests
-          .filter((req) => req.url.includes(bookSegment))
-          .map((req) => cache.delete(req)),
-      );
-    } catch {
-      // Ignore Cache Storage delete errors
-    }
-  }
+  await clearBookMirror(parentId, childId, bookId);
 
   const db = await openOfflinePackDb();
+  if (bookWrites.get(partitionBookKey) !== ticket) {
+    safeCloseDb(db);
+    return existed;
+  }
   if (db) {
     await new Promise<void>((resolve) => {
       try {
@@ -890,15 +1234,8 @@ export async function deleteOfflineBookPack(
           packsStore.delete(partitionBookKey);
         };
         const blobsStore = tx.objectStore(BLOBS_STORE);
-        const allBlobsReq = blobsStore.getAllKeys();
-        allBlobsReq.onsuccess = () => {
-          const keys = (allBlobsReq.result as IDBValidKey[] | undefined) ?? [];
-          for (const k of keys) {
-            if (typeof k === "string" && k.startsWith(`${partitionBookKey}|`)) {
-              blobsStore.delete(k);
-            }
-          }
-        };
+        const prefix = partitionBookKey + "|";
+        blobsStore.delete(IDBKeyRange.bound(prefix, prefix + "\uffff"));
       } catch {
         safeCloseDb(db);
         resolve();
@@ -1014,7 +1351,8 @@ export async function getOfflineSessionDescriptor(
 
 export const offlineReadingPackManifestSchema = z
   .object({
-    manifest_version: z.number(),
+    manifest_version: z.literal(2),
+    context_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     parent_account_id: z.string(),
     child_profile_id: z.string(),
     book_id: z.string(),
@@ -1046,37 +1384,89 @@ async function defaultFetchManifest(
   );
 }
 
-async function defaultFetchBinary(
+async function fetchPageAudio(
   url: string,
-  requiresAuth: boolean,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  proof: {
+    path: string;
+    revision: string;
+    acceptDigest: (digest: string) => void;
+  },
+  onDenied?: () => void,
 ): Promise<Blob | null> {
   try {
-    const resolvedUrl = url.startsWith("/")
-      ? `${getApiBaseUrl().replace(/\/+$/, "")}${url}`
-      : url;
-    const headers: Record<string, string> = {};
+    const api = new URL(getApiBaseUrl(), window.location.href);
+    const resolved = url.startsWith("/")
+      ? new URL(`${api.href.replace(/\/+$/, "")}${url}`)
+      : new URL(url);
     if (
-      requiresAuth ||
-      url.includes("/offline/") ||
-      url.includes("/books/my-books/")
-    ) {
-      const token = await getBrowserAccessToken({
-        onUnauthorized: () => new Error("AUTH_REQUIRED"),
-      });
-      headers.Authorization = `Bearer ${token}`;
-    }
-    const res = await fetch(resolvedUrl, {
+      resolved.username ||
+      resolved.password ||
+      (resolved.protocol !== "https:" &&
+        !(resolved.protocol === "http:" && resolved.origin === api.origin))
+    )
+      return null;
+    const headers: Record<string, string> = {};
+    const apiPath = api.pathname.replace(/\/+$/, "");
+    if (
+      resolved.origin !== api.origin ||
+      resolved.pathname !== apiPath + proof.path ||
+      resolved.searchParams.getAll("page_revision_id").length !== 1 ||
+      resolved.searchParams.get("page_revision_id") !== proof.revision
+    )
+      return null;
+    const token = await getBrowserAccessToken({
+      onUnauthorized: () => new Error("AUTH_REQUIRED"),
+    });
+    headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(resolved.href, {
       method: "GET",
       headers,
+      redirect: "error",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
       cache: "no-store",
       signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (headers.Authorization && deniesBookAccess(res.status)) onDenied?.();
+      return null;
+    }
+    const digest = res.headers.get("X-ViRead-Audio-SHA256");
+    if (
+      res.headers.get("X-ViRead-Page-Revision") !== proof.revision ||
+      !digest ||
+      !/^[0-9a-f]{64}$/.test(digest) ||
+      !res.headers.get("Content-Type")?.startsWith("audio/")
+    )
+      return null;
+    proof.acceptDigest(digest);
     return await res.blob();
   } catch {
     return null;
   }
+}
+
+function sameReviewedEdition(
+  left: OfflineReadingPackManifestDTO,
+  right: OfflineReadingPackManifestDTO,
+) {
+  return (
+    left.visibility_scope === right.visibility_scope &&
+    left.title === right.title &&
+    left.author === right.author &&
+    left.pages.length === right.pages.length &&
+    left.pages.every((page, i) => {
+      const next = right.pages[i];
+      return (
+        next?.page_id === page.page_id &&
+        next.page_number === page.page_number &&
+        next.page_revision_id === page.page_revision_id &&
+        next.text_sha256 === page.text_sha256 &&
+        next.image_sha256 === page.image_sha256
+      );
+    })
+  );
 }
 
 export async function downloadAndSaveOfflineBookPack(
@@ -1092,22 +1482,95 @@ export async function downloadAndSaveOfflineBookPack(
   );
   const bookId = requireValidScopeSegment(options.bookId, "bookId");
   const fetchManifestFn = options.fetchManifest ?? defaultFetchManifest;
-  const fetchBinaryFn = options.fetchBinary ?? defaultFetchBinary;
-
-  const manifest = await fetchManifestFn(childId, bookId, options.signal);
+  const key = buildPartitionBookKey(
+    buildOfflinePartitionKey(parentId, childId),
+    bookId,
+  );
+  const ticket = beginBookWrite(key);
+  const before = currentEdition(parentId, bookId);
+  const removeCurrentCopy = async (deny = false) => {
+    if (bookWrites.get(key) === ticket) {
+      if (deny) withholdEdition(parentId, bookId);
+      await removeBookCopy(parentId, childId, bookId, ticket);
+    }
+  };
+  const getReviewedManifest = async () => {
+    let fresh: OfflineReadingPackManifestDTO;
+    try {
+      fresh = structuredClone(
+        await fetchManifestFn(childId, bookId, options.signal),
+      );
+    } catch (error) {
+      // A rejected or malformed server response supersedes the old grant.
+      // A timeout or a network outage says nothing about it.
+      if (invalidatesOfflineCopy(error)) await removeCurrentCopy(true);
+      throw error;
+    }
+    requireCurrentWrite(key, ticket);
+    if (!(await reviewedManifest(fresh, parentId, childId, bookId))) {
+      await removeCurrentCopy(true);
+      throw new Error("This offline book must be checked again.");
+    }
+    return fresh;
+  };
+  const manifest = await getReviewedManifest();
+  const previous = await readPackRecord(parentId, childId, bookId);
+  requireCurrentWrite(key, ticket);
+  if (previous && !sameReviewedEdition(previous.manifest, manifest))
+    await removeCurrentCopy();
+  requireCurrentWrite(key, ticket);
+  options.signal?.throwIfAborted();
+  const edition = await recordReviewedEdition(
+    parentId,
+    bookId,
+    before,
+    manifest.context_sha256,
+    manifest.visibility_scope,
+    manifest.pages,
+    () => bookWrites.get(key) === ticket && !options.signal?.aborted,
+  );
   const isPrivate = manifest.visibility_scope === "PARENT_PRIVATE";
 
   const pageImages: Record<string, Blob> = {};
   const pageTtsClips: Record<string, Blob> = {};
+  const audioDigests = new Map<string, string>();
+  let recheckAccess = false;
+  const denied = () => {
+    recheckAccess = true;
+  };
 
-  await Promise.all(
-    manifest.pages.map(async (page) => {
+  // Leave capacity for the open page and its audio on a small phone.
+  // Never queue the remaining originals after cancellation or withdrawal.
+  let nextPage = 0;
+  const transfer = new AbortController();
+  const relayAbort = () => transfer.abort(options.signal?.reason);
+  options.signal?.addEventListener("abort", relayAbort, { once: true });
+  const checkTransfer = () => {
+    options.signal?.throwIfAborted();
+    transfer.signal.throwIfAborted();
+    requireCurrentWrite(key, ticket);
+    if (!hasCurrentEdition(parentId, bookId, edition))
+      throw new DOMException("Edition changed", "AbortError");
+  };
+  const downloadPages = async () => {
+    while (nextPage < manifest.pages.length) {
+      checkTransfer();
+      const page = manifest.pages[nextPage++];
       if (page.image_url) {
-        const imgBlob = await fetchBinaryFn(
-          page.image_url,
-          isPrivate,
-          options.signal,
-        );
+        const imgBlob = options.fetchBinary
+          ? await options.fetchBinary(
+              page.image_url,
+              isPrivate,
+              transfer.signal,
+            )
+          : await fetchReviewedPageBlob(
+              bookId,
+              page.page_id,
+              page.page_revision_id,
+              page.image_sha256,
+              transfer.signal,
+            );
+        checkTransfer();
         if (imgBlob && imgBlob.size > 0) {
           pageImages[page.page_id] = imgBlob;
         }
@@ -1117,25 +1580,82 @@ export async function downloadAndSaveOfflineBookPack(
         !page.tts_audio.inline_audio_base64 &&
         page.tts_audio.audio_url
       ) {
-        const ttsBlob = await fetchBinaryFn(
-          page.tts_audio.audio_url,
-          isPrivate || page.tts_audio.audio_url.includes("/offline/"),
-          options.signal,
-        );
+        checkTransfer();
+        const ttsBlob = options.fetchBinary
+          ? page.tts_audio.audio_sha256
+            ? await options.fetchBinary(
+                page.tts_audio.audio_url,
+                true,
+                transfer.signal,
+              )
+            : null
+          : await fetchPageAudio(
+              page.tts_audio.audio_url,
+              transfer.signal,
+              {
+                path: `/offline/children/${encodeURIComponent(childId)}/books/${encodeURIComponent(bookId)}/pages/${encodeURIComponent(page.page_id)}/tts-audio`,
+                revision: page.page_revision_id,
+                acceptDigest: (digest) =>
+                  audioDigests.set(page.page_id, digest),
+              },
+              denied,
+            );
         if (ttsBlob && ttsBlob.size > 0) {
           pageTtsClips[page.page_id] = ttsBlob;
         }
       }
-    }),
-  );
+    }
+  };
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(3, manifest.pages.length) }, downloadPages),
+    );
+    checkTransfer();
+  } catch (error) {
+    transfer.abort();
+    if (invalidatesOfflineCopy(error)) await removeCurrentCopy(true);
+    throw error;
+  } finally {
+    options.signal?.removeEventListener("abort", relayAbort);
+  }
 
-  return saveOfflineBookPack({
-    parentAccountId: parentId,
-    childProfileId: childId,
-    manifest,
-    pageImages,
-    pageTtsClips,
-  });
+  requireCurrentWrite(key, ticket);
+  if (recheckAccess) {
+    // A missing optional clip and a revoked page can both return 404. Only a
+    // fresh, matching manifest can authorize a text-only pack in that case.
+    await removeCurrentCopy();
+    if (!sameReviewedEdition(manifest, await getReviewedManifest())) {
+      await removeCurrentCopy(true);
+      throw new Error("This offline book must be checked again.");
+    }
+  }
+  options.signal?.throwIfAborted();
+  return writeOfflineBookPack(
+    {
+      parentAccountId: parentId,
+      childProfileId: childId,
+      manifest: {
+        ...manifest,
+        pages: manifest.pages.map((page) => {
+          const digest = audioDigests.get(page.page_id);
+          if (!digest || !page.tts_audio) return page;
+          if (
+            page.tts_audio.audio_sha256 &&
+            page.tts_audio.audio_sha256 !== digest
+          )
+            return { ...page, tts_audio: null };
+          return {
+            ...page,
+            tts_audio: { ...page.tts_audio, audio_sha256: digest },
+          };
+        }),
+      },
+      pageImages,
+      pageTtsClips,
+    },
+    ticket,
+    edition,
+  );
 }
 
 export async function downloadWeeklyReadingPlanPacks(
@@ -1171,6 +1691,8 @@ export async function deleteOfflinePacksForAccount(
 ): Promise<number> {
   const targetParent = parentAccountId?.trim() || null;
   const targetChild = childProfileId?.trim() || null;
+  // A single-child deletion never changes the sibling's permission.
+  if (!targetChild) forgetEditions(targetParent);
   const matchesKey = (key: string): boolean => {
     if (!targetParent) return true;
     const parentPrefix = `p:${encodeURIComponent(targetParent)}|`;
@@ -1182,6 +1704,12 @@ export async function deleteOfflinePacksForAccount(
   };
 
   let removedPacks = 0;
+  for (const key of bookWrites.keys()) {
+    if (matchesKey(key)) {
+      bookWrites.delete(key);
+      unavailableBooks.add(key);
+    }
+  }
   for (const key of Array.from(memoryPacks.keys())) {
     if (matchesKey(key)) {
       memoryPacks.delete(key);
@@ -1272,6 +1800,8 @@ export async function deleteOfflinePacksForAccount(
 }
 
 export function resetOfflinePackStoreForTests(): void {
+  bookWrites.clear();
+  unavailableBooks.clear();
   memoryPacks.clear();
   memoryBlobs.clear();
   memorySessions.clear();

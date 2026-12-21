@@ -48,6 +48,26 @@ class OwnershipRepository:
 
 
 class ReadingManagementTests(unittest.TestCase):
+    def test_an_unavailable_collection_cannot_reveal_an_unreviewed_title_or_author(self):
+        parent, child, book_id = (UUID(int=n) for n in (10, 11, 12))
+        class Withdrawn(OwnershipRepository):
+            async def collections(self, child_id):
+                return [(
+                    SimpleNamespace(Id=UUID(int=13), ChildId=child_id, BookId=book_id,
+                                    CollectionType="FAVORITE", CreatedAt=datetime.now(timezone.utc)),
+                    SimpleNamespace(Id=book_id, Title="Chưa duyệt", Author="Tên mới", MinGrade=1,
+                                    MaxGrade=2, LifecycleStatus="ACTIVE", VisibilityScope="CATALOG"),
+                )]
+
+            async def eligible_book(self, book_id):
+                return None
+
+        result = asyncio.run(ReadingManagementService(Withdrawn()).list_collections(parent, child))
+        self.assertEqual(len(result), 1)
+        self.assertFalse(result[0]["book"]["available_to_read"])
+        self.assertNotIn("Chưa duyệt", str(result))
+        self.assertIsNone(result[0]["book"]["author"])
+
     def test_goal_create_validates_dates_and_iana_timezone(self):
         values = dict(
             child_id="00000000-0000-4000-8000-000000000001",

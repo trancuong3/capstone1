@@ -20,7 +20,7 @@ vi.mock("@/lib/supabase/config", () => ({
 }));
 
 import { createAdaptiveLearningService } from "@/lib/api/adaptive-learning-service";
-import { requestApi } from "@/lib/api/api-client";
+import { fetchAuthenticatedBlobUrl, requestApi } from "@/lib/api/api-client";
 import { resetBrowserAuthCache } from "@/lib/api/browser-auth";
 import {
   clearApiReadCache,
@@ -28,6 +28,7 @@ import {
   setApiReadCacheEnabled,
 } from "@/lib/api/read-cache";
 import { ServiceError } from "@/lib/api/service-error";
+import { invalidatesOfflineCopy } from "@/lib/offline/review-proof";
 import {
   createSupportService,
   SupportFeedbackError,
@@ -100,6 +101,7 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
       setApiReadCacheActorScope("parent-after");
       finishInitialization();
       await expect(result).rejects.toMatchObject({ status: 401 });
+      await expect(result.catch(invalidatesOfflineCopy)).resolves.toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       setApiReadCacheActorScope(null);
@@ -249,17 +251,24 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     await requestApi("/learning/children/c1/recommendations", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(7);
 
-    // Mutate /reading/sessions/1 -> invalidates progress, difficult-words, dashboard-summary, learning; preserves books/catalog, voice/voices, profiles/me
+    // Even without a mutation a withdrawn catalog grant must never replay.
+    await requestApi("/books/catalog", anyObj);
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+
+    // A completed session invalidates progress and recommendations only.
     await requestApi("/reading/sessions/1/complete", anyObj, undefined, {
       method: "POST",
       body: {},
     });
     fetchMock.mockClear();
 
-    await requestApi("/books/catalog", anyObj);
     await requestApi("/voice/voices", anyObj);
     await requestApi("/profiles/me", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(0);
+    await requestApi("/books/catalog", anyObj);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/books\/catalog$/);
+    fetchMock.mockClear();
 
     await requestApi("/profiles/dashboard-summary", anyObj);
     await requestApi("/system/progress/c1", anyObj);
@@ -267,14 +276,18 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     await requestApi("/learning/children/c1/recommendations", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(4);
 
-    // Mutate /profiles/children/c1 -> invalidates /profiles/* without wiping /books/catalog
+    // Updating a child invalidates profiles, while voices stay reusable.
     fetchMock.mockClear();
     await requestApi("/profiles/children/c1", anyObj, undefined, {
       method: "PUT",
       body: { alias: "An" },
     });
+    fetchMock.mockClear();
+    await requestApi("/voice/voices", anyObj);
+    expect(fetchMock).toHaveBeenCalledTimes(0);
     await requestApi("/books/catalog", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toMatch(/\/books\/catalog$/);
     await requestApi("/profiles/me", anyObj);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -415,6 +428,213 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     });
   });
 
+  it("does not mistake a local session lookup failure for a server denial", async () => {
+    getSession.mockRejectedValueOnce(new TypeError("No connection"));
+    const result = requestApi("/profiles/me", okSchema);
+    await expect(result).rejects.toMatchObject({
+      status: 401,
+      code: "AUTH_REQUIRED",
+    });
+    await expect(result.catch(invalidatesOfflineCopy)).resolves.toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403, 404, 409, 410, 503])(
+    "preserves access decisions if the HTTP %i explanation stalls for a preview or image",
+    async (status) => {
+      vi.useFakeTimers();
+      const book = "33333333-3333-4333-8333-333333333333";
+      const page = "55555555-5555-4555-8555-555555555555";
+      const revision = "66666666-6666-4666-8666-666666666666";
+      fetchMock.mockImplementation(() => {
+        const response = new Response(null, {
+          status,
+          headers: { "x-request-id": "headers-received" },
+        });
+        const clone = response.clone();
+        vi.spyOn(clone, "json").mockReturnValue(
+          Promise.withResolvers<never>().promise,
+        );
+        vi.spyOn(response, "clone").mockReturnValue(clone);
+        return Promise.resolve(response);
+      });
+      const preview = requestApi(
+        `/books/catalog/${book}/preview`,
+        okSchema,
+        undefined,
+        {
+          timeoutMs: 500,
+          maxRetries: 0,
+        },
+      ).catch((error: unknown) => error);
+      const image = fetchAuthenticatedBlobUrl(
+        `/books/catalog/${book}/pages/${page}/image?revision_id=${revision}`,
+        undefined,
+        500,
+      ).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(501);
+      for (const error of await Promise.all([preview, image])) {
+        expect(invalidatesOfflineCopy(error)).toBe(status !== 503);
+        if (status === 410)
+          expect(error).toMatchObject({ code: "CONTENT_INACTIVE" });
+        if (status !== 503)
+          expect(error).toMatchObject({
+            status,
+            request_id: "headers-received",
+          });
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("keeps a book endpoint's HTTP 401 when token refresh outlasts the request", async () => {
+    vi.useFakeTimers();
+    refreshSession.mockReturnValueOnce(Promise.withResolvers<never>().promise);
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, {
+        status: 401,
+        headers: { "x-request-id": "book-denied" },
+      }),
+    );
+    const result = requestApi(
+      "/books/catalog/book/preview",
+      okSchema,
+      undefined,
+      {
+        timeoutMs: 12_000,
+        maxRetries: 0,
+        bypassCache: true,
+      },
+    ).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(12_001);
+    const error = await result;
+    expect(error).toMatchObject({
+      status: 401,
+      code: "AUTH_REQUIRED",
+      request_id: "book-denied",
+      retryable: false,
+    });
+    expect(invalidatesOfflineCopy(error)).toBe(true);
+    expect(refreshSession).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(["account", "abort"] as const)(
+    "ignores a stale 401 during a stalled refresh after %s changes",
+    async (reason) => {
+      vi.useFakeTimers();
+      const view = new AbortController();
+      refreshSession.mockReturnValueOnce(
+        Promise.withResolvers<never>().promise,
+      );
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+      const result = requestApi(
+        "/books/catalog/book/preview",
+        okSchema,
+        view.signal,
+        {
+          timeoutMs: 12_000,
+          bypassCache: true,
+        },
+      ).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refreshSession).toHaveBeenCalledOnce();
+      if (reason === "account") setApiReadCacheActorScope("parent-2");
+      else view.abort();
+      await vi.advanceTimersByTimeAsync(12_001);
+      const error = await result;
+      expect(invalidatesOfflineCopy(error)).toBe(false);
+      if (reason === "abort")
+        expect(error).toMatchObject({ name: "AbortError" });
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("discards a successful refresh arriving after another family signs in", async () => {
+    const refresh = Promise.withResolvers<unknown>();
+    refreshSession.mockReturnValueOnce(refresh.promise);
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    const result = requestApi(
+      "/books/catalog/book/preview",
+      okSchema,
+      undefined,
+      {
+        bypassCache: true,
+      },
+    ).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(refreshSession).toHaveBeenCalledOnce());
+    setApiReadCacheActorScope("parent-2");
+    refresh.resolve({
+      data: { session: { access_token: "late-token-parent-1" } },
+      error: null,
+    });
+    const error = await result;
+    expect(error).toMatchObject({ code: "AUTH_REQUIRED" });
+    expect(invalidatesOfflineCopy(error)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("rechecks access with the new token even if discarding the first 401 stalls", async () => {
+    vi.useFakeTimers();
+    refreshSession.mockResolvedValueOnce({
+      data: { session: { access_token: "refreshed-token-2" } },
+      error: null,
+    });
+    const expired = new Response("expired", { status: 401 });
+    const discard = vi
+      .spyOn(expired.body!, "cancel")
+      .mockReturnValue(Promise.withResolvers<void>().promise);
+    fetchMock
+      .mockResolvedValueOnce(expired)
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const result = requestApi(
+      "/books/catalog/book/preview",
+      okSchema,
+      undefined,
+      {
+        timeoutMs: 500,
+        bypassCache: true,
+      },
+    ).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(await result).toEqual({ ok: true });
+    expect(discard).toHaveBeenCalledOnce();
+    expect(refreshSession).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retains the denial when refresh completes after the deadline but before the timer runs", async () => {
+    vi.useFakeTimers();
+    refreshSession.mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() + 501);
+      return {
+        data: { session: { access_token: "refreshed-token-2" } },
+        error: null,
+      };
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(null, {
+        status: 401,
+        headers: { "x-request-id": "expired-before-replay" },
+      }),
+    );
+    const result = requestApi(
+      "/books/catalog/book/preview",
+      okSchema,
+      undefined,
+      {
+        timeoutMs: 500,
+        bypassCache: true,
+      },
+    );
+    await expect(result).rejects.toMatchObject({
+      status: 401,
+      request_id: "expired-before-replay",
+    });
+    await expect(result.catch(invalidatesOfflineCopy)).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("rejects after a single refresh attempt when the retried request also returns 401 (no loop)", async () => {
     refreshSession.mockResolvedValueOnce({
       data: { session: { access_token: "refreshed-token-2" } },
@@ -428,9 +648,14 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
         Response.json({ detail: "still-invalid" }, { status: 401 }),
       );
 
-    await expect(
-      requestApi("/profiles/me", okSchema, undefined, { bypassCache: true }),
-    ).rejects.toMatchObject({ status: 401, code: "AUTH_REQUIRED" });
+    const result = requestApi("/profiles/me", okSchema, undefined, {
+      bypassCache: true,
+    });
+    await expect(result).rejects.toMatchObject({
+      status: 401,
+      code: "AUTH_REQUIRED",
+    });
+    await expect(result.catch(invalidatesOfflineCopy)).resolves.toBe(true);
     expect(refreshSession).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

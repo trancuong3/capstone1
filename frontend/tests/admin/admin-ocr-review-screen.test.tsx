@@ -113,6 +113,8 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       uncertain_word_indices: [],
       proofread_metadata: {},
       safety_metadata: {},
+      page_review_complete: true,
+      all_chunks_completed: true,
       candidate_history: [],
       safety_history: [],
       review_history: [],
@@ -1406,6 +1408,10 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     services.ocr.runCombinedWorkflow.mockResolvedValue(
       makeReadyWorkflow(pending.draft_text ?? ""),
     );
+    services.ocr.decideWorkflowSafety.mockResolvedValue({
+      ...makeReadyWorkflow(pending.draft_text ?? ""),
+      safety_status: "CONFIRMED",
+    });
     services.revisions.verify.mockResolvedValue(verified);
     const user = userEvent.setup();
     render(
@@ -1525,7 +1531,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
 
     expect(
       await screen.findByText(
-        /AI trả về kết quả không thể ghép chắc chắn với các vùng chữ/,
+        /Chưa thể ghép chữ với ảnh. Hãy đối chiếu bản nháp và gửi lại để kiểm tra/,
       ),
     ).toBeInTheDocument();
     expect(textarea).toHaveValue(source.draft_text);
@@ -1752,11 +1758,83 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     expect(services.revisions.createDraft).not.toHaveBeenCalled();
   });
 
-  it("separates text safety from image safety and requires manual Admin image review when unassessed", async () => {
+  it.each([
+    ["CHECK_IMAGE", "Chưa xác nhận được toàn bộ hình ảnh"],
+    ["READERS_DISAGREE", "Hai lần đọc ảnh không khớp"],
+    ["PRINT_DIFFERS", "Chữ nhận dạng khác bản in"],
+    ["CHECK_SPELLING", "Kiểm tra chính tả trên trang"],
+    ["CHECK_CONTENT", "Cần xem lại nội dung"],
+    ["unknown response from model", "Chưa có kết quả đầy đủ"],
+  ])(
+    "explains the current hold %s without printing the raw reason or enabling approval",
+    async (reason, copy) => {
+      const services = createAdminServiceFixture();
+      const editable = makeEditableDetail();
+      const workflow = makeReadyWorkflow(editable.draft_text ?? "");
+      services.ocr.getRevision.mockResolvedValue(editable);
+      services.ocr.getLatestWorkflow.mockResolvedValue({
+        ...workflow,
+        page_review_complete: false,
+        safety_metadata: {
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: reason,
+          content_hash: workflow.candidate_hash,
+        },
+      });
+      render(
+        withAdminFixture(
+          <AdminOcrReviewScreen
+            bookId={ADMIN_BOOK_ID}
+            pageId={ADMIN_PAGE_ID}
+          />,
+          services,
+        ),
+      );
+      await screen.findByTestId("image-safety-status");
+      expect(screen.getByText(new RegExp(copy, "i"))).toBeInTheDocument();
+      expect(
+        screen.queryByText(reason, { exact: false }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", {
+          name: /XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG/i,
+        }),
+      ).toBeDisabled();
+    },
+  );
+
+  it("ignores obsolete image review guidance for an edited candidate", async () => {
+    const services = createAdminServiceFixture();
+    const editable = makeEditableDetail();
+    services.ocr.getRevision.mockResolvedValue(editable);
+    services.ocr.getLatestWorkflow.mockResolvedValue({
+      ...makeReadyWorkflow(editable.draft_text ?? ""),
+      page_review_complete: false,
+      safety_metadata: {
+        page_review_status: "REVIEW_REQUIRED",
+        page_review_reason: "CHECK_SPELLING",
+        content_hash: "e".repeat(64),
+      },
+    });
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await screen.findByTestId("image-safety-status");
+    expect(screen.getByText(/Chưa có kết quả đầy đủ/i)).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Kiểm tra chính tả trên trang/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("never lets manual confirmation stand in for an incomplete AI image review", async () => {
     const services = createAdminServiceFixture();
     const editable = makeEditableDetail();
     const unassessedWorkflow: AdminAiWorkflowDTO = {
       ...makeReadyWorkflow(editable.draft_text ?? ""),
+      page_review_complete: false,
       text_safety_status: "PROVISIONAL",
       image_safety_status: "UNASSESSED_NO_VISION_MODEL",
       source_image_sha256: "e".repeat(64),
@@ -1779,29 +1857,20 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     );
 
     expect(await screen.findByTestId("image-safety-status")).toHaveTextContent(
-      /Chưa đánh giá ảnh/i,
+      /Chưa xác nhận an toàn/i,
     );
     const verifyButton = screen.getByRole("button", {
       name: /XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG/i,
     });
     expect(verifyButton).toBeDisabled();
 
-    await user.click(
-      screen.getByRole("button", { name: /Xác nhận ảnh an toàn/i }),
-    );
-    await waitFor(() => {
-      expect(services.ocr.decideWorkflowImageSafety).toHaveBeenCalledWith(
-        ADMIN_PAGE_ID,
-        unassessedWorkflow.workflow_id,
-        "ADMIN_CONFIRMED_SAFE",
-        "e".repeat(64),
-        undefined,
-      );
+    const manual = screen.getByRole("button", {
+      name: /Xác nhận ảnh an toàn/i,
     });
-    expect(await screen.findByTestId("image-safety-status")).toHaveTextContent(
-      /Admin đã xác nhận ảnh an toàn/i,
-    );
-    expect(verifyButton).not.toBeDisabled();
+    expect(manual).toBeDisabled();
+    await user.click(manual);
+    expect(services.ocr.decideWorkflowImageSafety).not.toHaveBeenCalled();
+    expect(verifyButton).toBeDisabled();
   });
 
   it("shows pre-action OcrServiceStatusBanner when OCR worker is offline and supports Check Now + Cancel on queued banner", async () => {
@@ -2049,7 +2118,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     const combinedWorkflow: AdminAiWorkflowDTO = {
       ...makeReadyWorkflow(editable.draft_text ?? ""),
       workflow_id: WF_ID,
-      suitability: "SUITABLE_WITH_GUIDANCE",
+      suitability: "SUITABLE",
       text_safety_status: "PROVISIONAL",
       safety_status: "PROVISIONAL",
       image_safety_status: "UNASSESSED_NO_VISION_MODEL",
@@ -2162,14 +2231,12 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     );
     await waitFor(() => expect(trigger).toHaveTextContent("Cần xác minh (1)"));
 
-    // 2) Confirm text safety (requires reason because suitability is SUITABLE_WITH_GUIDANCE) ->
+    // 2) Acknowledge a complete, clean text and image check ->
     // bumps updated_at to T2; current page stays suppressed, otherPage remains 1!
     const safetyTab = screen.queryByRole("tab", { name: /An toàn/i });
     if (safetyTab) {
       await user.click(safetyTab);
     }
-    const reasonInput = screen.getByLabelText(/Lý do Admin xem xét Safety/i);
-    await user.type(reasonInput, "Đã rà soát thủ công phù hợp cho bé.");
     await user.click(
       screen.getByRole("button", { name: /Xác nhận kết quả Safety/i }),
     );

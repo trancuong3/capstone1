@@ -13,10 +13,10 @@ $FrontendDir = Join-Path $RepoRoot 'frontend'
 $VenvDir = Join-Path $BackendDir '.venv'
 $BackendRequirements = Join-Path $RepoRoot 'requirements.txt'
 $OllamaPinnedVersion = [version]'0.40.15'
-$OllamaMinimumVersion = [version]'0.12.7'
+$OllamaMinimumVersion = [version]'0.30.0'
 $OllamaInstallerUrl = 'https://github.com/ollama/ollama/releases/download/v0.40.15/OllamaSetup.exe'
 $OllamaInstallerSha256 = '106ef3d2a02437810fba6f574914b1413c512ea84ddd4f184c8e7f434b6f5564'
-$OllamaModel = 'qwen3-vl:4b-instruct-q4_K_M'
+$OllamaModels = @('qwen3-vl:4b-instruct-q4_K_M', 'qwen3.5:4b')
 $TessdataCommit = '87416418657359cb625c412a48b6e1d6d41c29bd'
 $TessdataHashes = @{
     'vie' = '79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1'
@@ -227,7 +227,7 @@ function Ensure-Ollama {
 
     Add-OllamaToSessionPath $executable
     if ($installedVersion -lt $OllamaMinimumVersion) {
-        Stop-Setup "Phiên bản Ollama $installedVersion không hỗ trợ model $OllamaModel."
+        Stop-Setup "Cần Ollama từ phiên bản $OllamaMinimumVersion để kiểm tra toàn bộ trang sách."
     }
 
     if (-not (Test-OllamaApi)) {
@@ -243,15 +243,15 @@ function Ensure-Ollama {
     }
 
     $models = (Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 5).models
-    $modelExists = @($models | Where-Object { $_.name -eq $OllamaModel }).Count -gt 0
-    if (-not $modelExists) {
-        if ($CheckOnly) { Stop-Setup "Chưa tải model $OllamaModel. Chạy requirements.ps1 để tải model cục bộ (~3.3 GB)." }
-        Write-Host "Đang tải model $OllamaModel (~3.3 GB) từ Ollama Library; không gửi nội dung OCR lên dịch vụ AI đám mây..."
-        & $executable pull $OllamaModel
-        if ($LASTEXITCODE -ne 0) { Stop-Setup "Không tải được model $OllamaModel." }
+    foreach ($model in $OllamaModels) {
+        if ($models.name -contains $model) { continue }
+        if ($CheckOnly) { Stop-Setup "Chưa có $model. Chạy requirements.ps1 để tải mô hình cục bộ." }
+        Write-Host "Đang tải $model để xử lý và kiểm tra trang sách trên máy..."
+        & $executable pull $model
+        if ($LASTEXITCODE -ne 0) { Stop-Setup "Không tải được mô hình $model." }
     }
 
-    Write-Host "Ollama $installedVersion và model $OllamaModel đã sẵn sàng trên máy này."
+    Write-Host "Ollama $installedVersion và hai mô hình OCR, kiểm duyệt đã sẵn sàng trên máy này."
 }
 
 try {
@@ -269,6 +269,8 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $VenvDir 'Scripts\python.exe'))) {
             Stop-Setup 'Chưa tạo môi trường Python backend. Bỏ -CheckOnly để cài dependencies.'
         }
+        & (Join-Path $VenvDir 'Scripts\python.exe') (Join-Path $BackendDir 'scripts\prepare_review_ocr.py') --check
+        if ($LASTEXITCODE -ne 0) { Stop-Setup 'Chưa sẵn sàng đối chiếu chữ in tiếng Việt. Chạy lại requirements.ps1.' }
         Write-Host 'Kiểm tra cài đặt thành công; không có package nào bị cài hoặc cập nhật.'
         exit 0
     }
@@ -285,6 +287,8 @@ try {
     if ($LASTEXITCODE -ne 0) { Stop-Setup 'Không cập nhật được pip trong backend\.venv.' }
     & $backendPython -m pip install --requirement $BackendRequirements
     if ($LASTEXITCODE -ne 0) { Stop-Setup 'Không cài được backend Python requirements.' }
+    & $backendPython (Join-Path $BackendDir 'scripts\prepare_review_ocr.py')
+    if ($LASTEXITCODE -ne 0) { Stop-Setup 'Không chuẩn bị được bộ đối chiếu chữ in tiếng Việt.' }
 
     Write-Host 'Đang cài đúng frontend packages từ package-lock.json...'
     Push-Location $FrontendDir

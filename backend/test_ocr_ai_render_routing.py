@@ -47,6 +47,7 @@ from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.exceptions import OcrConfigurationError
 from app.services.ocr_ai.orchestrator import OcrCorrectionOrchestrator
 from app.services.picture_description_ai import get_picture_ai_config
+from tests.page_review_fixtures import simulate_artwork_model
 
 
 def _make_png_bytes(width: int = 320, height: int = 240) -> bytes:
@@ -406,6 +407,9 @@ class CloudBookQualityTests(unittest.IsolatedAsyncioTestCase):
 
 class ImageRouterAndHealthAndCronTests(unittest.IsolatedAsyncioTestCase):
     async def test_image_provider_detection_and_router_dispatch(self) -> None:
+        # The routing test uses generated pixels and no live model. Keep
+        # decoding and both artwork checks in the actual publication path.
+        inspector = simulate_artwork_model(self)
         with patch.dict(
             os.environ,
             {
@@ -575,6 +579,8 @@ class ImageRouterAndHealthAndCronTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(ill_res.status, "SUCCEEDED")
         self.assertEqual(router_mock.generate_image.await_count, 2)
+        inspector.inspect_artwork.assert_awaited()
+        inspector.artwork_has_print.assert_awaited()
 
     async def test_health_local_ocr_label_uses_cloud_ai_and_difficult_word_forwards_policy(self) -> None:
         repo = AsyncMock()

@@ -11,6 +11,11 @@ test("Image overlay fits the source and large controls at every required viewpor
   const fixture = await installReadingExperience(page);
   const viewer = page.locator("[data-render-mode]");
   await expect(viewer).toHaveAttribute("data-render-mode", "image-overlay");
+  await expect(viewer).toHaveAttribute("data-image-status", "loaded");
+  expect(fixture.imageRequests()).toBeGreaterThan(0);
+  await expect(viewer.locator("[data-word-id]")).toHaveCount(
+    readingWords.length,
+  );
   await expect(page.getByRole("main")).toHaveCount(1);
   await expect(
     page.getByRole("navigation", { name: "Điều hướng dành cho ba mẹ" }),
@@ -88,14 +93,22 @@ for (const image of [
   "broken",
   "bad-boxes",
   "untrusted-boxes",
+  "wrong-shape",
 ] as const) {
   test(`OCR remains readable with ${image} image evidence`, async ({
     page,
   }, testInfo) => {
     const fixture = await installReadingExperience(page, { image });
     await expect(page.locator("[data-render-mode]")).toHaveAttribute(
+      "data-image-status",
+      image === "broken" ? "failed" : image === "missing" ? "none" : "loaded",
+    );
+    expect(fixture.imageRequests() > 0).toBe(image !== "missing");
+    await expect(page.locator("[data-render-mode]")).toHaveAttribute(
       "data-render-mode",
-      image === "bad-boxes" || image === "untrusted-boxes"
+      image === "bad-boxes" ||
+        image === "untrusted-boxes" ||
+        image === "wrong-shape"
         ? "image-reference"
         : "text",
     );
@@ -106,9 +119,81 @@ for (const image of [
       path: testInfo.outputPath(`reading-${image}.png`),
       fullPage: true,
     });
+    if (image === "wrong-shape" && testInfo.project.name === "desktop") {
+      const rail = page.locator(".reader-bookplate");
+      await expect(rail).toBeVisible();
+      const modes = rail.getByRole("tab");
+      await expect(modes).toHaveCount(3);
+      for (const width of [1440, 1024, 768]) {
+        await page.setViewportSize({ width, height: 810 });
+        await expect
+          .poll(() =>
+            rail.evaluate((column) => {
+              const frame = column.getBoundingClientRect();
+              return (
+                column.scrollWidth <= column.clientWidth + 1 &&
+                Array.from(column.querySelectorAll('[role="tab"]')).every(
+                  (tab) => {
+                    const box = tab.getBoundingClientRect();
+                    return (
+                      box.left >= frame.left - 1 &&
+                      box.right <= frame.right + 1 &&
+                      box.height >= 44 &&
+                      tab.scrollWidth <= tab.clientWidth + 1
+                    );
+                  },
+                )
+              );
+            }),
+          )
+          .toBe(true);
+      }
+      await modes.first().focus();
+      await page.keyboard.press("Enter");
+      await expect(modes.first()).toHaveAttribute("aria-selected", "true");
+      await modes.last().focus();
+      await page.keyboard.press("Enter");
+      await expect(modes.last()).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("[data-render-mode]")).toHaveAttribute(
+        "data-render-mode",
+        "image-reference",
+      );
+      await rail.screenshot({
+        path: testInfo.outputPath("reference-rail.png"),
+      });
+    }
     expect(fixture.unexpected).toEqual([]);
   });
 }
+
+test("a refused original withdraws the image and the text together", async ({
+  page,
+}) => {
+  await installReadingExperience(page);
+  const viewer = page.locator("[data-render-mode]");
+  await expect(viewer).toHaveAttribute("data-render-mode", "image-overlay");
+  let refused = false;
+  await page.route(
+    "**/books/catalog/*/pages/*/image?revision_id=*",
+    (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      refused = true;
+      return route.fulfill({
+        status: 403,
+        headers: { "access-control-allow-origin": new URL(page.url()).origin },
+      });
+    },
+  );
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect.poll(() => refused).toBe(true);
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Chưa mở được trang này" }),
+  ).toBeVisible();
+  await expect(viewer).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "mèo", exact: true }),
+  ).toHaveCount(0);
+});
 
 test("Refresh preserves the original error and two failed attempts without starting a microphone", async ({
   page,

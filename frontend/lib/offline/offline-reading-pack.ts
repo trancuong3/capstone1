@@ -3,6 +3,20 @@ import { z } from "zod";
 import { requestApi } from "@/lib/api/api-client";
 import { readingPageDtoSchema } from "@/lib/api/reading-service";
 import {
+  invalidatesOfflineCopy,
+  matchesReviewedBook,
+  matchesReviewedText,
+} from "@/lib/offline/review-proof";
+import {
+  currentEdition,
+  hasCurrentEdition,
+  matchesEditionContents,
+  recordReviewedEdition,
+  subscribeToEditionChanges,
+  withholdEdition,
+} from "@/lib/offline/reviewed-edition";
+import { reviewedWordsMatch } from "@/lib/reading/scan-verdict";
+import {
   clearAndroidOfflinePacks,
   syncAndroidOfflinePackMeta,
 } from "@/lib/reading/native-offline-bridge";
@@ -19,15 +33,20 @@ export const offlinePackBookSchema = z.object({
   author: z.string().nullable().optional(),
   min_grade: z.number().int().min(1).max(5),
   max_grade: z.number().int().min(1).max(5),
-  visibility_scope: z.enum(["CATALOG", "PARENT_PRIVATE"]).default("CATALOG"),
+  // A missing scope cannot establish that this book belongs to the catalog.
+  visibility_scope: z.enum(["CATALOG", "PARENT_PRIVATE"]),
   page_count: z.number().int().min(1),
 });
 
 export const offlineReadingPackResponseSchema = z.object({
-  pack_version: z.number().int().default(1),
+  pack_version: z.literal(2),
+  parent_account_id: z.string().nullish(),
+  context_sha256: z.string().nullish(),
+  reviewed_text_sha256: z.record(z.string(), z.string()).nullish(),
+  reviewed_image_sha256: z.record(z.string(), z.string()).nullish(),
   generated_at: z.string(),
   book: offlinePackBookSchema,
-  pages: z.array(readingPageDtoSchema),
+  pages: z.array(readingPageDtoSchema).min(1),
 });
 
 export const offlineReadingSyncResponseSchema = z.object({
@@ -45,6 +64,7 @@ export type OfflineReadingPackDTO = z.infer<
 
 export interface StoredOfflineReadingPack {
   readonly key: string;
+  readonly edition?: string;
   readonly userId: string;
   readonly bookId: string;
   readonly savedAt: string;
@@ -104,6 +124,8 @@ export interface OfflineOutboxRecord {
 // Deterministic fallback map for environments without IndexedDB (e.g. JSDOM tests)
 const memoryPacks = new Map<string, StoredOfflineReadingPack>();
 const memoryOutbox = new Map<string, OfflineOutboxRecord>();
+const pendingCopies = new Map<string, symbol>();
+const blockedCopies = new Set<string>();
 
 function emitOfflineChange(): void {
   if (typeof window !== "undefined") {
@@ -116,7 +138,11 @@ export function subscribeOfflinePackChanges(listener: () => void): () => void {
     return () => undefined;
   }
   window.addEventListener(OFFLINE_CHANGE_EVENT, listener);
-  return () => window.removeEventListener(OFFLINE_CHANGE_EVENT, listener);
+  const unsubscribe = subscribeToEditionChanges(listener);
+  return () => {
+    unsubscribe();
+    window.removeEventListener(OFFLINE_CHANGE_EVENT, listener);
+  };
 }
 
 function makePackKey(userId: string, bookId: string): string {
@@ -158,9 +184,20 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
   });
 }
 
-async function putPackRecord(record: StoredOfflineReadingPack): Promise<void> {
-  memoryPacks.set(record.key, record);
+async function putPackRecord(
+  record: StoredOfflineReadingPack,
+  ticket: symbol,
+): Promise<void> {
   const db = await openOfflineDb();
+  if (
+    pendingCopies.get(record.key) !== ticket ||
+    !hasCurrentEdition(record.userId, record.bookId, record.edition)
+  ) {
+    db?.close();
+    throw new Error("This download is no longer current.");
+  }
+  memoryPacks.set(record.key, record);
+  blockedCopies.delete(record.key);
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
@@ -181,6 +218,121 @@ async function putPackRecord(record: StoredOfflineReadingPack): Promise<void> {
   });
 }
 
+function editionPages(pack: OfflineReadingPackDTO) {
+  return pack.pages.map(({ page_id, page_number, page_revision_id }) => ({
+    page_id,
+    page_number,
+    page_revision_id,
+    text_sha256: pack.reviewed_text_sha256?.[page_revision_id],
+    image_sha256: pack.reviewed_image_sha256?.[page_revision_id],
+  }));
+}
+
+// Version 1 could be saved before the page image was inspected. Keep the
+// progress outbox, but never list or open those books as reviewed copies.
+async function completeOfflineBook(
+  pack: OfflineReadingPackDTO,
+  userId: string,
+) {
+  const proof = pack?.reviewed_text_sha256;
+  const images = pack?.reviewed_image_sha256;
+  const complete =
+    pack?.pack_version === 2 &&
+    pack.parent_account_id === userId &&
+    !!proof &&
+    !!images &&
+    Array.isArray(pack.pages) &&
+    pack.pages.length <= 120 &&
+    pack.pages.length === Object.keys(proof).length &&
+    pack.pages.length === Object.keys(images).length &&
+    pack.pages.length > 0 &&
+    pack.pages.length === pack.book?.page_count &&
+    new Set(pack.pages.map((page) => page?.page_id)).size ===
+      pack.pages.length &&
+    new Set(pack.pages.map((page) => page?.page_revision_id)).size ===
+      pack.pages.length &&
+    new Set(pack.pages.map((page) => page?.page_number)).size ===
+      pack.pages.length &&
+    pack.pages.every(
+      (page) =>
+        !!page?.page_id &&
+        !!page.page_revision_id &&
+        /^[0-9a-f]{64}$/.test(images[page.page_revision_id] ?? "") &&
+        Number.isInteger(page.page_number) &&
+        page.page_number > 0 &&
+        reviewedWordsMatch(page.text, page.words),
+    );
+  if (!complete || !proof) return false;
+  return (
+    await Promise.all([
+      matchesReviewedBook(
+        pack.book.title,
+        pack.book.author,
+        pack.context_sha256,
+      ),
+      ...pack.pages.map((page) =>
+        matchesReviewedText(page.text, proof[page.page_revision_id]),
+      ),
+    ])
+  ).every(Boolean);
+}
+
+async function reviewedCopy(
+  record: StoredOfflineReadingPack | null | undefined,
+  userId: string,
+  bookId?: string,
+  fresh = false,
+): Promise<StoredOfflineReadingPack | null> {
+  if (
+    !record ||
+    record.userId !== userId ||
+    typeof record.bookId !== "string" ||
+    record.key !== makePackKey(userId, record.bookId) ||
+    (bookId !== undefined && record.bookId !== bookId) ||
+    (!fresh &&
+      (blockedCopies.has(record.key) ||
+        !hasCurrentEdition(userId, record.bookId, record.edition)))
+  )
+    return null;
+  const parsed = offlineReadingPackResponseSchema.safeParse(record.pack);
+  if (
+    !parsed.success ||
+    parsed.data.book.book_id !== record.bookId ||
+    !(await completeOfflineBook(parsed.data, userId)) ||
+    (!fresh &&
+      !(await matchesEditionContents(
+        record.edition,
+        parsed.data.context_sha256,
+        parsed.data.book.visibility_scope,
+        editionPages(parsed.data),
+      ))) ||
+    (!fresh &&
+      (blockedCopies.has(record.key) ||
+        !hasCurrentEdition(userId, record.bookId, record.edition)))
+  )
+    return null;
+  // Quiet mode speaks the approved text on-device. Discard all signed links
+  // and precomputed recordings, including any stored by an older app version.
+  return {
+    ...record,
+    cachedAudioByPageId: {},
+    pack: {
+      ...parsed.data,
+      pages: parsed.data.pages.map((page) => ({
+        page_id: page.page_id,
+        page_revision_id: page.page_revision_id,
+        page_number: page.page_number,
+        text: page.text,
+        words: page.words,
+        width: page.width,
+        height: page.height,
+        confidence: null,
+        paragraph_start_line_indices: page.paragraph_start_line_indices,
+        indented_line_indices: page.indented_line_indices,
+      })),
+    },
+  };
+}
 export async function getStoredOfflineReadingPack(
   userId: string,
   bookId: string,
@@ -190,6 +342,8 @@ export async function getStoredOfflineReadingPack(
   if (!cleanUser || !cleanBook) return null;
   const key = makePackKey(cleanUser, cleanBook);
 
+  if (blockedCopies.has(key)) return null;
+  const version = pendingCopies.get(key);
   const db = await openOfflineDb();
   if (db) {
     const found = await new Promise<StoredOfflineReadingPack | null>(
@@ -200,7 +354,7 @@ export async function getStoredOfflineReadingPack(
           req.onsuccess = () => {
             db.close();
             const val = req.result as StoredOfflineReadingPack | undefined;
-            resolve(val && val.userId === cleanUser ? val : null);
+            resolve(reviewedCopy(val, cleanUser, cleanBook));
           };
           req.onerror = () => {
             db.close();
@@ -212,22 +366,25 @@ export async function getStoredOfflineReadingPack(
         }
       },
     );
-    if (found) {
-      memoryPacks.set(key, found);
-      return found;
-    }
+    if (version !== pendingCopies.get(key) || blockedCopies.has(key))
+      return null;
+    if (found) memoryPacks.set(key, structuredClone(found));
+    else memoryPacks.delete(key);
+    return found;
   }
 
-  const mem = memoryPacks.get(key) ?? null;
-  return mem && mem.userId === cleanUser ? mem : null;
+  return reviewedCopy(memoryPacks.get(key), cleanUser, cleanBook);
 }
-
 export async function listStoredOfflinePacksForUser(
   userId: string,
 ): Promise<StoredOfflineReadingPack[]> {
   const cleanUser = userId.trim();
   if (!cleanUser) return [];
 
+  const validCopies = async (rows: StoredOfflineReadingPack[]) =>
+    (await Promise.all(rows.map((row) => reviewedCopy(row, cleanUser)))).filter(
+      (row): row is StoredOfflineReadingPack => row !== null,
+    );
   const db = await openOfflineDb();
   if (db) {
     const all = await new Promise<StoredOfflineReadingPack[]>((resolve) => {
@@ -239,7 +396,7 @@ export async function listStoredOfflinePacksForUser(
           const rows = Array.isArray(req.result)
             ? (req.result as StoredOfflineReadingPack[])
             : [];
-          resolve(rows.filter((r) => r && r.userId === cleanUser));
+          resolve(rows);
         };
         req.onerror = () => {
           db.close();
@@ -250,14 +407,10 @@ export async function listStoredOfflinePacksForUser(
         resolve([]);
       }
     });
-    if (all.length > 0) return all;
+    return validCopies(all);
   }
-
-  return Array.from(memoryPacks.values()).filter(
-    (item) => item.userId === cleanUser,
-  );
+  return validCopies(Array.from(memoryPacks.values()));
 }
-
 async function syncNativeMetaForUser(userId: string): Promise<void> {
   const packs = await listStoredOfflinePacksForUser(userId);
   await syncAndroidOfflinePackMeta(
@@ -269,20 +422,6 @@ async function syncNativeMetaForUser(userId: string): Promise<void> {
       savedAt: p.savedAt,
     })),
   );
-}
-
-async function blobToDataUrl(blob: Blob): Promise<string | null> {
-  return new Promise((resolve) => {
-    try {
-      const reader = new FileReader();
-      reader.onloadend = () =>
-        resolve(typeof reader.result === "string" ? reader.result : null);
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(blob);
-    } catch {
-      resolve(null);
-    }
-  });
 }
 
 export async function fetchAndSaveOfflineReadingPack(
@@ -299,75 +438,68 @@ export async function fetchAndSaveOfflineReadingPack(
     throw new Error("Missing userId or bookId for offline reading pack.");
   }
 
-  options?.onProgress?.(12);
-  const pack = await requestApi(
-    `/reading/books/${encodeURIComponent(cleanBook)}/offline-pack`,
-    offlineReadingPackResponseSchema,
-    options?.signal,
-    { method: "GET", bypassCache: true },
-  );
-  options?.onProgress?.(45);
-
-  const cachedAudioByPageId: Record<string, string> = {};
-  const pagesWithAudio = pack.pages.filter(
-    (p) =>
-      typeof p.tts_audio_url === "string" && p.tts_audio_url.trim().length > 0,
-  );
-
-  if (pagesWithAudio.length > 0 && typeof fetch === "function") {
-    let completed = 0;
-    const concurrency = 2;
-    const queue = [...pagesWithAudio];
-    const workers = Array.from({ length: concurrency }, async () => {
-      while (queue.length > 0) {
-        if (options?.signal?.aborted) return;
-        const page = queue.shift();
-        if (!page) break;
-        const audioUrl = page.tts_audio_url;
-        if (!audioUrl) continue;
-        try {
-          const resp = await fetch(audioUrl, {
-            method: "GET",
-            credentials: "omit",
-            signal: options?.signal,
-          });
-          if (resp.ok) {
-            const blob = await resp.blob();
-            if (blob.size > 0 && blob.size <= 3 * 1024 * 1024) {
-              const dataUrl = await blobToDataUrl(blob);
-              if (dataUrl) {
-                cachedAudioByPageId[page.page_id] = dataUrl;
-              }
-            }
-          }
-        } catch {
-          // Audio prefetch is best-effort; verified text & word timings remain offline-ready.
-        } finally {
-          completed += 1;
-          const pct = 45 + Math.round((completed / pagesWithAudio.length) * 45);
-          options?.onProgress?.(Math.min(92, pct));
-        }
-      }
-    });
-    await Promise.all(workers);
+  const key = makePackKey(cleanUser, cleanBook);
+  const ticket = Symbol();
+  pendingCopies.set(key, ticket);
+  const previous = currentEdition(cleanUser, cleanBook);
+  const stillActive = () =>
+    pendingCopies.get(key) === ticket && !options?.signal?.aborted;
+  async function deny() {
+    if (pendingCopies.get(key) === ticket) {
+      withholdEdition(cleanUser, cleanBook);
+      await removeStoredOfflineReadingPack(cleanUser, cleanBook);
+    }
   }
-
-  const stored: StoredOfflineReadingPack = {
-    key: makePackKey(cleanUser, cleanBook),
-    userId: cleanUser,
-    bookId: cleanBook,
-    savedAt: new Date().toISOString(),
-    cachedAudioByPageId,
-    pack,
-  };
-
-  await putPackRecord(stored);
+  options?.onProgress?.(12);
+  let pack: OfflineReadingPackDTO;
+  try {
+    pack = await requestApi(
+      `/reading/books/${encodeURIComponent(cleanBook)}/offline-pack?include_media=false`,
+      offlineReadingPackResponseSchema,
+      options?.signal,
+      { method: "GET", bypassCache: true },
+    );
+  } catch (error) {
+    if (invalidatesOfflineCopy(error)) await deny();
+    throw error;
+  }
+  options?.onProgress?.(75);
+  const stored = await reviewedCopy(
+    {
+      key,
+      userId: cleanUser,
+      bookId: cleanBook,
+      savedAt: new Date().toISOString(),
+      cachedAudioByPageId: {},
+      pack,
+    },
+    cleanUser,
+    cleanBook,
+    true,
+  );
+  if (!stored) {
+    await deny();
+    throw new Error("This offline book must be checked again.");
+  }
+  options?.signal?.throwIfAborted();
+  const edition = await recordReviewedEdition(
+    cleanUser,
+    cleanBook,
+    previous,
+    stored.pack.context_sha256,
+    stored.pack.book.visibility_scope,
+    editionPages(stored.pack),
+    stillActive,
+  );
+  const checked = { ...stored, edition };
+  await putPackRecord(checked, ticket);
   await syncNativeMetaForUser(cleanUser);
+  if (!stillActive() || !hasCurrentEdition(cleanUser, cleanBook, edition))
+    throw new Error("This download is no longer current.");
   options?.onProgress?.(100);
   emitOfflineChange();
-  return stored;
+  return structuredClone(checked);
 }
-
 export async function removeStoredOfflineReadingPack(
   userId: string,
   bookId: string,
@@ -376,6 +508,8 @@ export async function removeStoredOfflineReadingPack(
   const cleanBook = bookId.trim();
   if (!cleanUser || !cleanBook) return;
   const key = makePackKey(cleanUser, cleanBook);
+  pendingCopies.delete(key);
+  blockedCopies.add(key);
   memoryPacks.delete(key);
 
   const db = await openOfflineDb();
@@ -569,6 +703,9 @@ export async function clearOfflineReadingPacksForUser(
     return;
   }
   const cleanUser = userId.trim();
+  for (const key of pendingCopies.keys()) {
+    if (key.startsWith(cleanUser + ":")) pendingCopies.delete(key);
+  }
   for (const [k, v] of memoryPacks.entries()) {
     if (v.userId === cleanUser) memoryPacks.delete(k);
   }
@@ -620,6 +757,8 @@ export async function clearOfflineReadingPacksForUser(
 }
 
 export async function clearAllOfflineReadingPacks(): Promise<void> {
+  pendingCopies.clear();
+  blockedCopies.clear();
   memoryPacks.clear();
   memoryOutbox.clear();
   const db = await openOfflineDb();

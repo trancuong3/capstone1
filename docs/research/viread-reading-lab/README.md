@@ -1,11 +1,13 @@
 # ViRead · Hỗ trợ trẻ đọc tiếng Việt
 
 **Câu hỏi trung tâm**
-Khi một em đọc đúng mà ViRead vẫn hỏi lại, lỗi đến từ trang sách, âm thanh hay cách máy đối chiếu? Bản này tách ba nguồn sai lệch và cho em tiếp tục đọc khi máy chưa đủ bằng chứng.
+Khi một em đọc đúng mà ViRead vẫn hỏi lại, lỗi đến từ trang sách, âm thanh hay cách máy đối chiếu? Bản này tách ba nguồn sai lệch và chỉ cho em đọc nội dung đã được duyệt. Khi chưa đủ bằng chứng về giọng đọc, ViRead tránh quy lỗi cho em.
 
 ## Mở bản trình diễn
 
-- Thử [thước đọc từ ảnh sách](THUOC_DOC_SACH_GIAY.md). Ở **Quét → Thước đọc sách giấy**, bấm **Chọn ảnh** để xem ngay trên máy. Ở [Góc thử nghiệm](http://localhost:3000/reading-lab), chọn **Sách giấy** để có sẵn hai trang minh họa. Dùng phím mũi tên, chạm hoặc vuốt. [Tạo bản trình diễn ngoại tuyến](THUOC_DOC_SACH_GIAY.md#trình-diễn-khi-không-có-mạng) với ba giọng đọc mẫu, thước và mô phỏng tư thế.
+- Bắt đầu với [phương pháp thử và kết quả đối chứng](THI_NGHIEM_DOC_TIEP.md). Ở **Kết quả thử → ViRead còn nhầm ở đâu?**, đổi điều kiện của ảnh, tiếng và khung camera. Không cần cấp quyền thiết bị.
+
+- Thử [thước đọc từ ảnh sách](THUOC_DOC_SACH_GIAY.md). Ở **Quét**, chỉ mở thước cho ảnh trùng khớp với phiên bản đã duyệt và được phép đọc. Khi ảnh mới đang được kiểm tra, có thể quay lại bài đã duyệt gần nhất. Ở [Góc thử nghiệm](http://localhost:3000/reading-lab), chọn **Sách giấy** để có sẵn hai trang minh họa. Dùng phím mũi tên, chạm hoặc vuốt. [Tạo bản trình diễn ngoại tuyến](THUOC_DOC_SACH_GIAY.md#trình-diễn-khi-không-có-mạng) với ba giọng đọc mẫu, thước và mô phỏng tư thế.
 - Xem [10 trang trình bày](trinh-bay/ViRead.pdf) hoặc [trình chiếu ngoại tuyến](trinh-bay/ViRead.html) cùng [kịch bản ba phút](trinh-bay/KICH_BAN_3_PHUT.md).
 - Mở [Có thật là số 37?](trinh-bay/Co-that-la-37.html) để minh họa một lỗi OCR trong 30 giây. Chọn **Trời mưa** và **Hạt đậu** để đối chiếu vị trí, nội dung từng bộ đọc và lý do cần người duyệt. Tệp chứa sẵn ảnh và số đo, dùng được ngoại tuyến.
 - Với môi trường phát triển đã cấu hình theo [hướng dẫn của dự án](../../../README.md), chạy `npm --prefix frontend run dev -- --webpack --hostname localhost --port 3000`, rồi vào [Góc thử nghiệm](http://localhost:3000/reading-lab). Trang này chỉ mở ở chế độ phát triển. Truyện mẫu dùng nhân vật hư cấu. Có thể trình diễn không cần bật micro hoặc camera thật.
@@ -16,8 +18,8 @@ Khi một em đọc đúng mà ViRead vẫn hỏi lại, lỗi đến từ trang
 
 | Vấn đề | Kết quả kỹ thuật | Quyết định và giới hạn |
 | --- | --- | --- |
-| [Tốc độ mở ảnh](THUOC_DOC_SACH_GIAY.md#từ-lúc-chọn-xong-ảnh-tới-dòng-đầu-tiên) | Dòng đầu hiện sau 291 ms ở khổ 390 px trên Chromium, 959 ms khi giảm tốc CPU bốn lần. Bản thử xoay toàn ảnh lớn mất lần lượt 305 và 1.174 ms. | Trung vị năm lần chọn đầu, ảnh mẫu 2.520 × 2.700 px. Ghi từ lúc bộ chọn giao ảnh. [Màn hình quét](paper-mobile-entry.png) chia riêng đường tại máy và đường gửi ảnh. |
-| [Thước đọc từ ảnh](THUOC_DOC_SACH_GIAY.md) | Trên ảnh dựng giữ riêng, máy tìm đúng số dòng và giữ khung tiếng ở 248/288 trang một cột. 40 trang còn lại cùng 288 trang đối chứng chuyển sang chọn tay. | Đọc được nét chữ gốc trong lúc đợi nhận dạng. Thước không tạo văn bản hay chấm giọng. Xem [điện thoại](paper-mobile-first.png) và [trang hai cột](paper-mobile-column.png). |
+| [Tốc độ mở ảnh](THUOC_DOC_SACH_GIAY.md#từ-lúc-chọn-xong-ảnh-tới-dòng-đầu-tiên) | Trong phép đo cũ chỉ tính phần hiển thị ảnh, dòng đầu hiện sau 291 ms ở khổ 390 px trên Chromium, 959 ms khi giảm tốc CPU bốn lần. Bản thử xoay toàn ảnh lớn mất lần lượt 305 và 1.174 ms. | Trung vị năm lần chọn đầu, ảnh mẫu 2.520 × 2.700 px. Ghi từ lúc bộ chọn giao ảnh. Mốc này không bao gồm thời gian kiểm duyệt. |
+| [Thước đọc từ ảnh](THUOC_DOC_SACH_GIAY.md) | Trên ảnh dựng giữ riêng, máy tìm đúng số dòng và giữ khung tiếng ở 248/288 trang một cột. 40 trang còn lại cùng 288 trang đối chứng chuyển sang chọn tay. | Đọc được nét chữ gốc sau khi ảnh khớp với trang được phép đọc. Thước không tạo văn bản hay chấm giọng. Xem [điện thoại](paper-mobile-first.png) và [trang hai cột](paper-mobile-column.png). |
 | [Chạm bìa để đọc](HANH_VI_VA_SU_PHAM.md#2-những-chỗ-nên-sửa-trong-hành-trình-thực-tế) | Một lần chạm thay cho hai. Ở khổ 390 px với ba bìa, Chromium báo hiện chữ đầu sau 423,5 ms, so với 1.605 ms khi qua chi tiết. Thông báo chờ hiện sau 30,5 ms. | Trung vị bốn lần mỗi cách trên máy tính với API giả lập trễ 350 ms mỗi yêu cầu. [Xem thư viện](quiet-mobile-shelf.png) và [trang đọc](quiet-mobile-reader.png) ở 320 px. |
 | [Đợi máy và số lần chạm](HANH_VI_VA_SU_PHAM.md) | Trong [phép thử lật trang](../../../frontend/test/browser/quiet-page-speed.pw.ts), thời gian từ bấm tới cập nhật chữ là 471–496 ms khi tải theo yêu cầu và 14–20 ms khi chữ đã sẵn sàng. | Chuẩn bị tối đa một trang thư viện khi đến cụm cuối hoặc khi bé xin đánh vần trên trang chỉ có một cụm. Không tự lật, không tính điểm. Xem điều kiện đo bên dưới. |
 | [Tủ đầy khi máy chậm](HANH_VI_VA_SU_PHAM.md#khi-tủ-sách-đầy-và-máy-xử-lý-chậm) | Với chín bìa, tách hộp đọc giúp thông báo chờ hiện sau 168 ms thay vì 530,5 ms. Chữ đầu từ bìa hiện sau 728 ms thay vì 1.091,5 ms. | Bốn lượt mỗi cách, giảm tốc CPU của thẻ Chromium với hệ số 4. Chưa đo trên điện thoại thật. |

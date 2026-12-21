@@ -52,6 +52,7 @@ class LocalOcrConfig:
     keep_alive: str = "2m"
     num_thread: int | None = None
     chunking: ChunkingConfig = field(default_factory=ChunkingConfig)
+    cpu_only: bool = False
 
     def build_ollama_options(self, *, num_predict: int | None = None) -> dict[str, int]:
         """Build deterministic Ollama generation options with optional thread cap."""
@@ -62,6 +63,8 @@ class LocalOcrConfig:
         }
         if self.num_thread is not None:
             options["num_thread"] = self.num_thread
+        if self.cpu_only:
+            options["num_gpu"] = 0
         return options
 
     @classmethod
