@@ -11,8 +11,10 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from fastapi import HTTPException
+from sqlalchemy.dialects import postgresql
 
 from app.jobs import scan_page_review as worker
+from app.repositories.ocr_inference_job_repository import reset_ocr_queue_repo_state_for_tests
 from app.services.global_tasks_service import GlobalTasksService
 from app.services.local_ocr_scan_service import LocalOcrScanService
 from app.services.ocr_ai.page_review import POLICY, PageDecision
@@ -70,6 +72,251 @@ class ScanReviewTests(unittest.IsolatedAsyncioTestCase):
         return GlobalTasksService(self.db)._map_ocr_job(
             self.job, actor_role="parent", worker_online=True, book_titles={}, page_numbers={},
         )
+
+    async def test_reclaimed_scan_gets_one_full_review_after_a_successful_retry(self):
+        self.addCleanup(reset_ocr_queue_repo_state_for_tests)
+        job = self.job
+        job.Status = "FAILED_RETRYABLE"
+        job.MaxAttempts = 3
+        job.ErrorCode = "LEASE_EXPIRED_RECLAIMED"
+        job.ErrorMessage = "Previous attempt stopped."
+        job.ResultPayload = {}
+        job.CompletedAt = job.SubmissionId = None
+        previous_token = job.FencingToken
+        self.db.scalar = AsyncMock(return_value=job)
+        service = OcrInferenceJobService(self.db)
+        with patch.object(service.repo, "boost_aged_waiting_jobs", new_callable=AsyncMock):
+            await service.repo.claim_next_job(worker_id="new-reader", lease_seconds=120)
+        self.assertGreater(job.FencingToken, previous_token)
+        args = dict(
+            job_id=job.Id, worker_id="new-reader", source_sha256=SHA, full_text=TEXT,
+            words=[], ocr_meta={}, no_text_detected=False, model_profile=None,
+            model_sha256=None, engine_diagnostics={}, duration_ms=125,
+        )
+        with (
+            patch.object(service.repo, "touch_worker_heartbeat", new_callable=AsyncMock),
+            patch.object(worker, "schedule_scan_review", return_value=True) as schedule,
+        ):
+            with self.assertRaises(HTTPException) as late:
+                await service.complete_job(fencing_token=previous_token, **args)
+            self.assertEqual(late.exception.status_code, 409)
+            schedule.assert_not_called()
+            self.assertFalse(worker.decision_for(job).approved)
+            await service.complete_job(fencing_token=job.FencingToken, **args)
+            schedule.assert_called_once_with(job)
+            self.assertFalse(worker.decision_for(job).approved)
+            self.assertTrue(worker.review_pending(job))
+            await worker._evaluate(job.Id, SOURCE)
+            self.review.assert_awaited_once()
+            self.assertTrue(worker.decision_for(job).approved)
+            self.assertIsNone(job.ErrorCode)
+            self.assertIsNone(job.ErrorMessage)
+            replay = await service.complete_job(fencing_token=job.FencingToken, **args)
+            self.assertTrue(replay["idempotent_replay"])
+            schedule.assert_called_once_with(job)
+            self.assertTrue(worker.decision_for(job).approved)
+
+    async def test_retry_without_print_cannot_promise_a_review_or_hide_a_pending_job(self):
+        self.addCleanup(reset_ocr_queue_repo_state_for_tests)
+        for empty, text in ((True, TEXT), (False, "   ")):
+            with self.subTest(empty=empty):
+                job = self.job = scan_job()
+                job.Status, job.ErrorCode, job.MaxAttempts = "FAILED_RETRYABLE", "OCR_TIMEOUT", 3
+                job.CompletedAt = job.SubmissionId = None
+                self.db.scalar = AsyncMock(return_value=job)
+                service = OcrInferenceJobService(self.db)
+                with (
+                    patch.object(service.repo, "boost_aged_waiting_jobs", new_callable=AsyncMock),
+                    patch.object(service.repo, "touch_worker_heartbeat", new_callable=AsyncMock),
+                    patch.object(worker, "schedule_scan_review") as schedule,
+                ):
+                    await service.repo.claim_next_job(worker_id="reader", lease_seconds=120)
+                    await service.complete_job(
+                        job_id=job.Id, worker_id="reader", fencing_token=job.FencingToken,
+                        source_sha256=SHA, full_text=text, no_text_detected=empty,
+                        words=[{"word_index": 0, "line_index": 0, "text": "Bé", "bbox": [0.1, 0.1, 0.1, 0.1]}],
+                        ocr_meta={}, model_profile=None, model_sha256=None, engine_diagnostics={}, duration_ms=20,
+                    )
+                schedule.assert_not_called()
+                self.assertFalse(worker.review_pending(job))
+                item = await self.service._serialize_scan_job(job, worker_online=True, request_id="test")
+                task = self.task_status()
+                self.assertEqual((item.status, item.error_code), ("DEAD_LETTER", "NO_TEXT_DETECTED"))
+                self.assertEqual((task.status, task.error_code), ("FAILED", "NO_TEXT_DETECTED"))
+                self.assertIsNone(item.result)
+                self.assertNotEqual(task.stage, "PAGE_REVIEW")
+                self.assertEqual(task.progress_pct, 0)
+
+    async def test_active_scan_limit_is_applied_after_errors_and_empty_pages_are_filtered(self):
+        self.db.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: []))
+        repo = worker.OcrInferenceJobRepository(self.db)
+        await repo.list_local_scans_for_owner(self.job.OwnerUserId, limit=1)
+        query = self.db.scalars.await_args.args[0]
+        sql = str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        filters = sql.split("WHERE", 1)[1].split("ORDER BY", 1)[0]
+        self.assertIn("error_code IS NULL", filters)
+        self.assertIn("no_text_detected", filters)
+        self.assertIn("full_text", filters)
+        self.assertIn("LIMIT 1", sql)
+
+    async def test_no_text_cache_hit_never_turns_into_an_hour_of_page_review(self):
+        cached = self.job
+        cached.ResultPayload = {"no_text_detected": True, "full_text": TEXT, "words": []}
+        service = OcrInferenceJobService(self.db)
+
+        async def persist(row, **kwargs):
+            return row, True
+
+        with (
+            patch.object(service.repo, "find_active_duplicate_job", return_value=None),
+            patch.object(service.repo, "find_completed_cached_job", return_value=cached),
+            patch.object(service, "_resolve_cache_key_components", return_value=("ORIGINAL", SHA, SHA, "sample")),
+            patch.object(service, "_persist_job_with_idempotency_recovery", side_effect=persist),
+        ):
+            self.job = await service.enqueue_job(
+                job_kind="LOCAL_PAGE_SCAN", image_path=cached.ImagePath, image_sha256=SHA,
+                owner_user_id=cached.OwnerUserId, processing_meta=cached.ProcessingMeta,
+            )
+        self.assertNotEqual(self.job.Id, cached.Id)
+        self.assertFalse(worker.review_pending(self.job))
+        item = await self.service._serialize_scan_job(self.job, worker_online=True, request_id="cache")
+        self.assertEqual(item.status, "DEAD_LETTER")
+        task = self.task_status()
+        self.assertEqual((task.status, task.error_code), ("FAILED", "NO_TEXT_DETECTED"))
+        self.assertIsNone(item.result)
+        self.review.assert_not_awaited()
+
+    async def test_duplicate_completion_uses_the_saved_ids_before_rollback_expires_the_row(self):
+        job = self.job
+        job.WorkerId, job.RevisionId, job.SubmissionId = "reader", uuid4(), uuid4()
+        expected = tuple(map(str, (job.Id, job.RevisionId, job.SubmissionId)))
+
+        async def expire():
+            del job.Id, job.RevisionId, job.SubmissionId
+
+        self.db.rollback.side_effect = expire
+        report = await OcrInferenceJobService(self.db).complete_job(
+            job_id=job.Id, worker_id=job.WorkerId, fencing_token=job.FencingToken, source_sha256=SHA,
+            full_text=TEXT, no_text_detected=False, words=[], ocr_meta={}, model_profile=None,
+            model_sha256=None, engine_diagnostics={}, duration_ms=10,
+        )
+        self.assertTrue(report["idempotent_replay"])
+        self.assertEqual((report["job_id"], report["revision_id"], report["submission_id"]), expected)
+        self.db.rollback.assert_awaited_once()
+        self.review.assert_not_awaited()
+
+    async def test_diagnostic_text_is_never_a_scan_or_task_message(self):
+        raw = "Nội dung bản nháp chưa được kiểm tra"
+        self.job.ErrorMessage = raw
+        self.job.ErrorCode = raw
+        self.job.ProcessingMeta["worker_phase"] = raw
+        for state in ("FAILED_RETRYABLE", "DEAD_LETTER", "CANCELLED"):
+            with self.subTest(state=state):
+                self.job.Status = state
+                item = await self.service._serialize_scan_job(self.job, worker_online=True, request_id="test")
+                task = self.task_status()
+                self.assertNotIn(raw, item.model_dump_json())
+                self.assertNotIn(raw, task.model_dump_json())
+                self.assertIsNone(item.result)
+                self.assertEqual(item.error_code, task.error_code)
+                self.assertEqual(item.error_message, task.error_message_vi)
+                self.assertEqual(self.job.ErrorMessage, raw)
+        self.job.Status = "DEAD_LETTER"
+        self.job.ErrorCode = "NO_TEXT_DETECTED"
+        item = await self.service._serialize_scan_job(self.job, worker_online=True, request_id="test")
+        self.assertEqual(item.error_code, "NO_TEXT_DETECTED")
+        self.assertIn("chữ", item.error_message)
+        self.assertNotIn(raw, item.model_dump_json())
+        self.assertEqual(self.task_status().error_message_vi, item.error_message)
+
+    async def test_contradictory_terminal_error_cannot_keep_review_spinning(self):
+        self.job.ErrorCode = "REVIEW_FAILED"
+        self.job.ErrorMessage = "Thông báo riêng của máy"
+        with patch("app.services.local_ocr_scan_service.schedule_scan_review") as schedule:
+            item = await self.service._serialize_scan_job(self.job, worker_online=True, request_id="test")
+        self.assertFalse(worker.review_pending(self.job))
+        schedule.assert_not_called()
+        self.assertIsNone(item.result)
+        self.assertEqual(item.status, "DEAD_LETTER")
+        self.assertEqual(self.task_status().status, "FAILED")
+        self.assertNotIn(self.job.ErrorMessage, self.task_status().model_dump_json())
+
+    async def test_incomplete_terminal_evidence_never_triggers_a_second_review(self):
+        for damage in ("missing", "replaced", "empty", "malformed"):
+            with self.subTest(damage=damage):
+                job = self.job = scan_job()
+                worker.save_decision(job, PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE"))
+                if damage == "missing":
+                    del job.ResultPayload["reading_review"]
+                elif damage == "replaced":
+                    job.ResultPayload["reading_review"] = {"state": "CHECKING"}
+                else:
+                    del job.ProcessingMeta["scan_review_state"]
+                    job.ResultPayload["reading_review"] = {} if damage == "empty" else "invalid"
+                self.assertFalse(worker.review_pending(job))
+                with patch("app.services.local_ocr_scan_service.schedule_scan_review") as schedule:
+                    item = await self.service._serialize_scan_job(job, worker_online=True, request_id="test")
+                schedule.assert_not_called()
+                self.assertEqual(item.result.review_status, "UNAVAILABLE")
+                self.assertEqual(item.result.ocr_text, "")
+                self.assertIsNone(item.result.parent_draft)
+                self.assertNotEqual(self.task_status().status, "RUNNING")
+                self.review.assert_not_awaited()
+
+    async def test_task_never_claims_success_for_a_broken_or_stale_decision(self):
+        for damage in ("unknown", "old-policy", "missing", "different", "no-receipt"):
+            with self.subTest(damage=damage):
+                job = self.job = scan_job()
+                worker.save_decision(job, await approve_fixture(image_bytes=SOURCE, expected_sha256=SHA, text=TEXT))
+                if damage == "unknown":
+                    job.ProcessingMeta["scan_review_state"] = "INVALID"
+                elif damage == "old-policy":
+                    job.ProcessingMeta["review_policy"] = "retired"
+                elif damage == "missing":
+                    del job.ResultPayload["reading_review"]
+                elif damage == "different":
+                    job.ResultPayload["reading_review"]["state"] = "REVIEW_REQUIRED"
+                else:
+                    del job.ResultPayload["reading_review"]["receipt"]
+                self.assertFalse(worker.review_pending(job))
+                self.assertFalse(worker.decision_for(job).approved)
+                task = self.task_status()
+                self.assertEqual((task.status, task.progress_pct), ("FAILED", 0))
+
+    async def test_corrupt_scan_flags_do_not_enter_review_or_support_a_verdict(self):
+        for damage in ("empty-code", "null-flag", "string-flag", "numeric-flag", "space-only"):
+            with self.subTest(damage=damage):
+                job = self.job = scan_job()
+                if damage == "empty-code":
+                    job.ErrorCode = ""
+                elif damage == "space-only":
+                    job.ResultPayload["full_text"] = "\u00a0\u202f\u3000"
+                else:
+                    job.ResultPayload["no_text_detected"] = {
+                        "null-flag": None, "string-flag": "false", "numeric-flag": 0,
+                    }[damage]
+                self.assertFalse(worker.review_pending(job))
+                self.assertEqual(self.task_status().status, "FAILED")
+                worker.save_decision(job, await approve_fixture(image_bytes=SOURCE, expected_sha256=SHA, text=TEXT))
+                self.assertFalse(worker.decision_for(job).approved)
+
+    async def test_parent_task_list_uses_the_projected_stage_without_accessing_deferred_text(self):
+        class HeaderOnly:
+            @property
+            def ResultPayload(self):
+                raise AssertionError("Task feed should not read OCR text")
+
+        row = HeaderOnly()
+        row.__dict__.update({k: v for k, v in vars(self.job).items() if k != "ResultPayload"})
+        self.job = row
+        for stage in ("CHECKING", "UNAVAILABLE", None):
+            with self.subTest(stage=stage):
+                row.ScanReviewStage = stage
+                pending = stage == "CHECKING"
+                item = self.task_status()
+                self.assertEqual(item.status, "RUNNING" if pending else "FAILED")
+                self.assertEqual(item.stage, "PAGE_REVIEW" if pending else "OCR")
+                self.assertEqual(item.progress_pct, 92 if pending else 0)
 
     async def test_scanner_can_distinguish_siblings_and_book_specific_jobs(self):
         self.job.Status = "QUEUED"
@@ -408,7 +655,9 @@ class ScanReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_held_draft_cannot_be_transplanted_or_relabelled_as_approved(self):
         worker.save_decision(self.job, PageDecision("REVIEW_REQUIRED", "PRINT_DIFFERS"))
-        self.assertEqual(self.task_status().status, "WAITING_FOR_REVIEW")
+        task = self.task_status()
+        self.assertEqual(task.status, "WAITING_FOR_REVIEW")
+        self.assertLess(task.progress_pct, 100)
         self.assertEqual(worker.decision_for(self.job).reason, "PRINT_DIFFERS")
         self.job.ProcessingMeta["scan_review_state"] = "APPROVED"
         self.assertFalse(worker.decision_for(self.job).approved)

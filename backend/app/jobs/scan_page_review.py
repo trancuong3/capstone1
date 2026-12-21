@@ -37,12 +37,18 @@ def _record(job: OcrInferenceJob) -> dict[str, Any]:
 
 def review_pending(job: OcrInferenceJob) -> bool:
     payload = job.ResultPayload if isinstance(job.ResultPayload, dict) else {}
+    meta = job.ProcessingMeta if isinstance(job.ProcessingMeta, dict) else {}
+    text = payload.get("full_text")
     return bool(
         job.JobKind == "LOCAL_PAGE_SCAN" and job.Status == "SUCCEEDED"
-        and (job.ProcessingMeta or {}).get("review_policy") == POLICY
-        and job.OwnerUserId and not payload.get("no_text_detected")
-        and str(payload.get("full_text") or "").strip()
-        and _record(job).get("state") in {None, "CHECKING"}
+        and meta.get("review_policy") == POLICY
+        and job.OwnerUserId and job.ErrorCode is None
+        and payload.get("no_text_detected", False) is False
+        and isinstance(text, str) and text.strip()
+        # Only an untouched job or an in-flight lease can still need review.
+        # Losing part of a terminal decision must never start another one.
+        and "scan_review_state" not in meta
+        and ("reading_review" not in payload or _record(job).get("state") == "CHECKING")
         and job.CompletedAt and job.CompletedAt > datetime.now(timezone.utc) - _MAX_AGE
     )
 
@@ -82,10 +88,10 @@ def decision_for(job: OcrInferenceJob) -> PageDecision:
     if (
         not record or job.Status != "SUCCEEDED" or job.JobKind != "LOCAL_PAGE_SCAN"
         or not job.OwnerUserId or meta.get("review_policy") != POLICY
-        or job.ErrorCode or meta.get("scan_review_state") != record.get("state")
+        or job.ErrorCode is not None or meta.get("scan_review_state") != record.get("state")
         or not isinstance(meta.get("submitted_sha256"), str)
         or not re.fullmatch(r"[0-9a-f]{64}", meta["submitted_sha256"])
-        or (job.ResultPayload or {}).get("no_text_detected")
+        or (job.ResultPayload or {}).get("no_text_detected", False) is not False
         or not isinstance(raw, str) or not raw.strip()
         or any(k not in record or record[k] != v for k, v in scan_snapshot(job).items())
     ):

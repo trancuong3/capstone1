@@ -892,8 +892,9 @@ class LocalOcrScanService:
         )
         result_dto: LocalOcrPageScanRead | None = None
         error_code = job.ErrorCode
-        error_message = job.ErrorMessage
         job_status = str(job.Status)
+        if job_status == "SUCCEEDED" and error_code is not None:
+            job_status = "DEAD_LETTER"
 
         checking = review_pending(job)
         if checking:
@@ -904,10 +905,6 @@ class LocalOcrScanService:
             if payload.get("no_text_detected") or not str(payload.get("full_text") or "").strip():
                 job_status = "DEAD_LETTER"
                 error_code = error_code or "NO_TEXT_DETECTED"
-                error_message = (
-                    error_message
-                    or "Không thể nhận diện chữ trên trang sách này, vui lòng chụp rõ hơn."
-                )
             else:
                 ocr_meta = dict(payload.get("ocr_meta") or {})
                 ocr_meta.setdefault("runtime_device", str(ocr_meta.get("runtime_device") or "cpu"))
@@ -939,10 +936,12 @@ class LocalOcrScanService:
 
         from app.services.ai_task_progress import (
             compute_ocr_job_progress,
-            extract_ocr_worker_phase,
+            scan_error_feedback,
+            scan_worker_phase,
         )
 
-        worker_phase = "PAGE_REVIEW" if checking else extract_ocr_worker_phase(proc_meta)
+        worker_phase = "PAGE_REVIEW" if checking else scan_worker_phase(proc_meta)
+        error_code, error_message = scan_error_feedback(job_status, error_code)
         progress_pct, _progress_mode = compute_ocr_job_progress(
             status=job_status,
             worker_phase=worker_phase,

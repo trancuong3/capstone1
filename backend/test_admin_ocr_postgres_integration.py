@@ -3,7 +3,7 @@
 import os
 import unittest
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from uuid import UUID, uuid4
 from unittest.mock import patch
@@ -15,7 +15,7 @@ os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 import httpx
 from fastapi import FastAPI
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -513,6 +513,71 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 })
             await session.commit()
         return {"safety_confirmed": True, "pages": snapshots}
+
+    async def test_scan_queue_and_parent_headers_agree_without_fetching_the_page(self):
+        from app.jobs.scan_page_review import review_pending, save_decision
+        from app.repositories.global_tasks_repository import GlobalTasksRepository
+        from app.repositories.ocr_inference_job_repository import OcrInferenceJobRepository
+        from app.services.global_tasks_service import GlobalTasksService
+        from app.services.ocr_ai.page_review import POLICY, PageDecision
+
+        parent, child = uuid4(), uuid4()
+        now = datetime.now(timezone.utc)
+        sha, passage = "a" * 64, "Bé đọc sách."
+        cases = [
+            ("RUNNING", {}, {}),
+            ("RUNNING", {}, {"reading_review": {"state": "CHECKING"}}),
+            ("FAILED", {}, {"full_text": "\u00a0\u202f\u3000"}),
+            ("FAILED", {}, {"full_text": 123}),
+            ("FAILED", {}, {"no_text_detected": "false"}),
+            ("FAILED", {}, {"no_text_detected": None}),
+            ("FAILED", {}, {"reading_review": None}),
+            ("FAILED", {}, {"reading_review": {"state": "APPROVED"}}),
+            ("FAILED", {"scan_review_state": "APPROVED"}, {}),
+            ("FAILED", {"scan_review_state": "INVALID"}, {}),
+            ("WAITING_FOR_REVIEW", {}, {}),
+            ("SUCCEEDED", {}, {}),
+        ]
+        expected = {}
+        latest_pending = None
+        async with self.sessions() as db:
+            await db.execute(text("INSERT INTO profiles (id, role) VALUES (:id, 'parent')"), {"id": parent})
+            for index, (stage, meta, payload) in enumerate(cases):
+                row = OcrInferenceJob(
+                    Id=uuid4(), JobKind="LOCAL_PAGE_SCAN", Status="SUCCEEDED", OwnerUserId=parent,
+                    CreatedAt=now + timedelta(seconds=index), CompletedAt=now, ImagePath="test/scan",
+                    ImageSha256=sha, FencingToken=1, ProcessingMeta={
+                        "review_policy": POLICY, "submitted_sha256": sha, "child_id": str(child), **meta,
+                    }, ResultPayload={"full_text": passage, "no_text_detected": False, **payload},
+                )
+                if stage == "SUCCEEDED":
+                    save_decision(row, PageDecision("APPROVED", "COMPLETE", receipt_for(passage, sha)))
+                elif stage == "WAITING_FOR_REVIEW":
+                    save_decision(row, PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE"))
+                self.assertEqual(review_pending(row), stage == "RUNNING")
+                if stage == "RUNNING":
+                    latest_pending = row.Id
+                expected[row.Id] = stage
+                db.add(row)
+            await db.commit()
+
+        async with self.sessions() as db:
+            result = await OcrInferenceJobRepository(db).list_local_scans_for_owner(parent, child_id=child, limit=1)
+            self.assertEqual([job.Id for job in result], [latest_pending])
+        async with self.sessions() as db:
+            feed = GlobalTasksRepository(db)
+            tasks = await feed.list_ocr_inference_jobs_for_actor(actor_id=parent, actor_role="parent")
+            self.assertEqual({job.Id for job in tasks}, set(expected))
+            for job in tasks:
+                task = GlobalTasksService(db)._map_ocr_job(
+                    job, actor_role="parent", worker_online=True, book_titles={}, page_numbers={},
+                )
+                self.assertTrue({"ResultPayload", "EngineDiagnostics"} <= inspect(job).unloaded)
+                self.assertEqual(task.status, expected[job.Id])
+                self.assertNotIn(passage, task.model_dump_json())
+            self.assertIsNone(await feed.get_ocr_inference_job_for_actor(
+                latest_pending, actor_id=uuid4(), actor_role="parent",
+            ))
 
     async def test_repeated_book_quality_requests_preserve_image_hold_and_only_retry_outage(self):
         from app.repositories.book_content_quality_repository import BookContentQualityRepository

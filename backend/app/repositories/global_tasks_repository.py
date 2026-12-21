@@ -12,10 +12,10 @@ import logging
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer, load_only
+from sqlalchemy.orm import defer, load_only, with_expression
 
 from app.models import (
     AdminAiWorkflow,
@@ -29,11 +29,45 @@ from app.models import (
     SmartStudioJob,
 )
 
+from app.repositories.ocr_inference_job_repository import pending_scan_review
 from app.repositories.optional_reads import RowReader, read_optional_sources
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+
+def _ocr_task_fields(actor_role: str):
+    fields = [
+        defer(OcrInferenceJob.ResultPayload, raiseload=True),
+        defer(OcrInferenceJob.EngineDiagnostics, raiseload=True),
+    ]
+    if actor_role == "parent":
+        from app.services.ocr_ai.page_review import POLICY
+
+        # A hint alone cannot turn a lost verdict into a completed task.
+        # The feed gets one stage. Only the scanner can authorize reading.
+        job = OcrInferenceJob
+        hint = job.ProcessingMeta["scan_review_state"].as_string()
+        stage = case(
+            (pending_scan_review(), "CHECKING"),
+            (and_(hint == "APPROVED", job.ResultPayload.contains({"reading_review": {
+                "state": "APPROVED", "reason": "COMPLETE", "receipt": {"policy": POLICY},
+            }})), "APPROVED"),
+            (and_(hint == "REVIEW_REQUIRED", job.ResultPayload.contains({
+                "reading_review": {"state": "REVIEW_REQUIRED"},
+            })), "REVIEW_REQUIRED"),
+            else_="UNAVAILABLE",
+        )
+        fields.append(with_expression(job.ScanReviewStage, case(
+            (and_(
+                job.JobKind == "LOCAL_PAGE_SCAN", job.Status == "SUCCEEDED",
+                job.ErrorCode.is_(None), job.ProcessingMeta["review_policy"].as_string() == POLICY,
+            ), stage),
+            else_="UNAVAILABLE",
+        )))
+    return fields
+
 
 ADMIN_OCR_JOB_KINDS = (
     "ADMIN_PAGE_UPLOAD",
@@ -484,10 +518,7 @@ class GlobalTasksRepository:
                 return []
             query = (
                 select(OcrInferenceJob)
-                .options(
-                    defer(OcrInferenceJob.ResultPayload, raiseload=True),
-                    defer(OcrInferenceJob.EngineDiagnostics, raiseload=True),
-                )
+                .options(*_ocr_task_fields(actor_role))
                 .where(pred)
                 .order_by(OcrInferenceJob.UpdatedAt.desc(), OcrInferenceJob.CreatedAt.desc())
                 .limit(max(1, min(limit, 100)))
@@ -520,7 +551,7 @@ class GlobalTasksRepository:
                 allowed_kinds = ADMIN_OCR_JOB_KINDS
             else:
                 return None
-            query = select(OcrInferenceJob).where(
+            query = select(OcrInferenceJob).options(*_ocr_task_fields(actor_role)).where(
                 OcrInferenceJob.Id == job_id,
                 OcrInferenceJob.OwnerUserId == actor_id,
                 OcrInferenceJob.JobKind.in_(allowed_kinds),

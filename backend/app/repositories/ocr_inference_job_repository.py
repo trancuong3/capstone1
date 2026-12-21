@@ -23,6 +23,11 @@ PRIORITY_STARVATION_BOOST = 25
 _STARVATION_BOOST_INTERVAL_SECONDS = 30.0
 _LAST_STARVATION_BOOST_MONO: float = 0.0
 _RECENT_CLAIMED_OWNERS: deque[UUID] = deque(maxlen=16)
+# Match str.strip() even in PostgreSQL clusters using the C locale.
+_SCAN_WHITESPACE = (
+    " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004"
+    "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
 
 
 def _is_test_environment() -> bool:
@@ -35,6 +40,36 @@ def reset_ocr_queue_repo_state_for_tests() -> None:
     global _LAST_STARVATION_BOOST_MONO
     _LAST_STARVATION_BOOST_MONO = 0.0
     _RECENT_CLAIMED_OWNERS.clear()
+
+
+def pending_scan_review():
+    """SQL counterpart of scan_page_review.review_pending for queue and task headers."""
+    from app.services.ocr_ai.page_review import POLICY
+
+    job = OcrInferenceJob
+    payload = job.ResultPayload
+    return and_(
+        job.JobKind == "LOCAL_PAGE_SCAN",
+        job.OwnerUserId.is_not(None),
+        job.Status == "SUCCEEDED",
+        job.ErrorCode.is_(None),
+        job.CompletedAt > datetime.now(timezone.utc) - timedelta(hours=1),
+        job.ProcessingMeta["review_policy"].as_string() == POLICY,
+        job.ProcessingMeta["scan_review_state"].is_(None),
+        or_(
+            payload["reading_review"].is_(None),
+            payload["reading_review"]["state"].as_string() == "CHECKING",
+        ),
+        or_(
+            payload["no_text_detected"].is_(None),
+            and_(
+                func.jsonb_typeof(payload["no_text_detected"]) == "boolean",
+                payload["no_text_detected"].as_string() == "false",
+            ),
+        ),
+        func.jsonb_typeof(payload["full_text"]) == "string",
+        func.btrim(payload["full_text"].as_string(), _SCAN_WHITESPACE) != "",
+    )
 
 
 class OcrInferenceJobRepository:
@@ -304,17 +339,9 @@ class OcrInferenceJobRepository:
         elif book_id is not None:
             filters.append(OcrInferenceJob.BookId == book_id)
         if active_only:
-            from app.services.ocr_ai.page_review import POLICY
-
             filters.append(or_(
                 OcrInferenceJob.Status.in_(ACTIVE_JOB_STATUSES),
-                and_(
-                    OcrInferenceJob.Status == "SUCCEEDED",
-                    OcrInferenceJob.CompletedAt > datetime.now(timezone.utc) - timedelta(hours=1),
-                    OcrInferenceJob.ProcessingMeta["review_policy"].as_string() == POLICY,
-                    func.coalesce(OcrInferenceJob.ResultPayload["reading_review"]["state"].as_string(), "").in_(("", "CHECKING")),
-                    OcrInferenceJob.ResultPayload["full_text"].as_string() != "",
-                ),
+                pending_scan_review(),
             ))
         else:
             filters.append(OcrInferenceJob.Status != "CANCELLED")
@@ -636,6 +663,12 @@ class OcrInferenceJobRepository:
         if row is None:
             return None
 
+        # A retried scan gets a new lease and must pass a fresh page review.
+        # A prior inference error would otherwise prevent that review from
+        # committing. Never clear a diagnostic on an already completed scan.
+        if row.Status == "FAILED_RETRYABLE" and row.JobKind == "LOCAL_PAGE_SCAN":
+            row.ErrorCode = None
+            row.ErrorMessage = None
         row.Status = "CLAIMED"
         row.WorkerId = worker_id
         row.FencingToken = int(row.FencingToken or 0) + 1

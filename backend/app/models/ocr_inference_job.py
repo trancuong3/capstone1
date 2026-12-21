@@ -9,6 +9,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import query_expression
 from sqlalchemy.sql import func
 
 from app.database.session import Base
@@ -84,6 +85,8 @@ class OcrInferenceJob(Base):
     ErrorMessage = Column("error_message", Text, nullable=True)
 
     ResultPayload = Column("result_payload", JSONB, nullable=True)
+    # Display only. Parent task headers must not materialize the page.
+    ScanReviewStage = query_expression()
     ModelProfile = Column("model_profile", Text, nullable=True)
     ModelSha256 = Column("model_sha256", Text, nullable=True)
     EngineDiagnostics = Column("engine_diagnostics", JSONB, nullable=False, server_default=text("'{}'::jsonb"))
