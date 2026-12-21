@@ -28,6 +28,7 @@ import { isStudioAuthenticatedMediaUrl } from "@/lib/api/book-assets-service";
 import { invalidateBrowserTokenCache } from "@/lib/api/browser-auth";
 import {
   reviewedArtworkPath,
+  reviewedBookMedia,
   reviewedPageImage,
   reviewedPagePath,
 } from "@/lib/api/reviewed-page-image";
@@ -470,6 +471,7 @@ function PageSurface(
           if (
             isServiceError(error) &&
             error.status === 401 &&
+            !reviewedBookMedia(activeImageUrl) &&
             !privateRetriedRef.current
           ) {
             privateRetriedRef.current = true;

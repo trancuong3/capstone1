@@ -45,7 +45,7 @@ import type { MessagesDictionary, TranslationParams } from "@/lib/i18n/types";
 import { getApiBaseUrl } from "@/lib/supabase/config";
 import {
   isReviewedImageType,
-  reviewedArtwork,
+  reviewedBookMedia,
   reviewedPageImage,
   reviewedPagePath,
 } from "@/lib/api/reviewed-page-image";
@@ -525,6 +525,7 @@ function errorCode(status: number): ServiceErrorCode {
     case 404:
       return "RESOURCE_NOT_FOUND";
     case 409:
+    case 410:
       return "CONTENT_INACTIVE";
     case 422:
       return "VALIDATION_ERROR";
@@ -574,6 +575,38 @@ function checkRejection(
     throw deniesBookAccess(response.status)
       ? failure(response.status, id)
       : failure(0, id, true);
+}
+
+// Text, page originals and artwork have one renewal budget per request.
+// Keep the response available for a safe error message on a final denial.
+async function renewAfterUnauthorized(
+  response: Response,
+  token: string,
+  actor: number,
+  signal: AbortSignal | undefined,
+  attempt: LinkedAttemptHandle,
+  mayRenew: boolean,
+) {
+  function discard() {
+    // A slow body cancellation must not block the access check.
+    void cancelResponseBodyQuietly(response);
+    attempt.cleanup();
+  }
+  try {
+    checkRejection(response, actor, signal, attempt);
+    invalidateBrowserTokenCache(token);
+    invalidateApiReadCache();
+    if (!mayRenew) return null;
+    const renewed = await refreshBrowserAccessToken(token, attempt.signal);
+    checkRejection(response, actor, signal, attempt);
+    if (!renewed || renewed === token) return null;
+    discard();
+    return renewed;
+  } catch (error) {
+    discard();
+    checkRejection(response, actor, signal, attempt);
+    throw error;
+  }
 }
 
 function resolveSafeMessageText(rawCodeOrText: string): string {
@@ -895,8 +928,7 @@ export async function requestApi<T>(
       }
 
       if (requestGeneration !== getApiActorGeneration()) {
-        if (response)
-          await cancelResponseBodyQuietly(response, attemptHandle.signal);
+        if (response) void cancelResponseBodyQuietly(response);
         attemptHandle.cleanup();
         throw localSessionFailure();
       }
@@ -906,42 +938,20 @@ export async function requestApi<T>(
           // Nhiều yêu cầu đọc báo cáo có thể cùng nhận 401. Chỉ gửi lại một lần khi có
           // token khác và tài khoản vẫn là người khởi tạo yêu cầu.
           if (response.status === 401) {
-            invalidateBrowserTokenCache();
-            invalidateApiReadCache();
-            if (!hasRetriedAuth && !fetchSignal?.aborted) {
+            const renewed = await renewAfterUnauthorized(
+              response,
+              activeToken,
+              requestGeneration,
+              fetchSignal,
+              attemptHandle,
+              !hasRetriedAuth,
+            );
+            if (renewed) {
               hasRetriedAuth = true;
-              let refreshedToken: string | null = null;
-              try {
-                refreshedToken = await raceWithSignal(
-                  refreshBrowserAccessToken(activeToken),
-                  attemptHandle.signal,
-                );
-              } catch (error) {
-                attemptHandle.cleanup();
-                checkRejection(
-                  response,
-                  requestGeneration,
-                  fetchSignal,
-                  attemptHandle,
-                );
-                throw error;
-              }
-              if (requestGeneration !== getApiActorGeneration()) {
-                attemptHandle.cleanup();
-                throw localSessionFailure(requestId);
-              }
-              // Chỉ phát lại yêu cầu khi đã nhận token khác. Lượt làm mới quyền truy cập này
-              // tách khỏi số lần thử lại do mạng chậm.
-              if (refreshedToken && refreshedToken !== activeToken) {
-                // Việc đóng luồng cũ có thể treo. Dành thời gian còn lại cho
-                // lần kiểm tra quyền với token mới.
-                void cancelResponseBodyQuietly(response);
-                attemptHandle.cleanup();
-                lastError = failure(response.status, requestId);
-                activeToken = refreshedToken;
-                attempt -= 1;
-                continue;
-              }
+              lastError = failure(response.status, requestId);
+              activeToken = renewed;
+              attempt -= 1;
+              continue;
             }
           }
 
@@ -1105,8 +1115,7 @@ export function isPrivateApiMediaUrl(url: string | null | undefined): boolean {
   return (
     url.includes("/books/my-books/") ||
     url.includes("/books/admin/quality/user-books/") ||
-    reviewedPageImage(url) !== null ||
-    reviewedArtwork(url) !== null
+    reviewedBookMedia(url) !== null
   );
 }
 
@@ -1248,10 +1257,11 @@ async function fetchAuthenticatedBlob(
 
   const explicitLocale = resolveExplicitLocale();
   const resolvedUrl = resolvePrivateApiMediaUrl(url);
-  const checkedImage = reviewedPageImage(url) ?? reviewedArtwork(url);
+  const checkedImage = reviewedBookMedia(url);
 
   let response!: Response;
   let activeAttemptHandle: LinkedAttemptHandle | null = null;
+  let renewedAfter: ServiceError | null = null;
 
   try {
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1261,7 +1271,7 @@ async function fetchAuthenticatedBlob(
       }
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs <= 0) {
-        throw failure(0, "", true);
+        throw renewedAfter ?? failure(0, "", true);
       }
 
       const attemptHandle = createLinkedAttemptController(remainingMs, signal);
@@ -1300,6 +1310,25 @@ async function fetchAuthenticatedBlob(
         throw failure(0, "", true);
       }
 
+      if (response.status === 401) {
+        const renewed = await renewAfterUnauthorized(
+          response,
+          token,
+          actor,
+          signal,
+          attemptHandle,
+          !!checkedImage && !renewedAfter,
+        );
+        if (renewed) {
+          renewedAfter = failure(
+            401,
+            response.headers.get("x-request-id") ?? "",
+          );
+          token = renewed;
+          attempt -= 1;
+          continue;
+        }
+      }
       let shouldRetry = false;
       if (attempt === 0 && !signal?.aborted) {
         try {
@@ -1342,10 +1371,6 @@ async function fetchAuthenticatedBlob(
     requireSameAccount();
     const requestId = response.headers.get("x-request-id") ?? "";
     if (!response.ok) {
-      if (response.status === 401) {
-        invalidateBrowserTokenCache();
-        invalidateApiReadCache();
-      }
       let backendMessage: string;
       try {
         backendMessage = await safeBackendMessage(

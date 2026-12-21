@@ -9,6 +9,7 @@ import {
   revokePrivateBlobUrl,
 } from "@/lib/api/api-client";
 import { invalidateBrowserTokenCache } from "@/lib/api/browser-auth";
+import { reviewedBookMedia } from "@/lib/api/reviewed-page-image";
 import { isServiceError } from "@/lib/api/service-error";
 
 interface AuthenticatedImageProps {
@@ -75,6 +76,7 @@ export function AuthenticatedImage({
         if (
           isServiceError(error) &&
           error.status === 401 &&
+          !reviewedBookMedia(src) &&
           retriedSrcRef.current !== src
         ) {
           retriedSrcRef.current = src;

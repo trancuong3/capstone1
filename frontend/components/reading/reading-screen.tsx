@@ -2943,6 +2943,7 @@ function ReadingSessionScreen({
         if (
           active &&
           isServiceError(error) &&
+          error.status === 0 &&
           error.code === "NETWORK_ERROR" &&
           navigator.onLine === false
         ) {

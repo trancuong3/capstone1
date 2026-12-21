@@ -8,7 +8,10 @@ import {
   revokePrivateBlobUrl,
 } from "@/lib/api/api-client";
 import { isStudioAuthenticatedMediaUrl } from "@/lib/api/book-assets-service";
-import { reviewedArtworkPath } from "@/lib/api/reviewed-page-image";
+import {
+  reviewedArtworkPath,
+  reviewedBookMedia,
+} from "@/lib/api/reviewed-page-image";
 import { invalidateBrowserTokenCache } from "@/lib/api/browser-auth";
 import { isServiceError } from "@/lib/api/service-error";
 import { coverPalette, selectCoverScene } from "@/lib/books/cover-scene";
@@ -117,6 +120,7 @@ export function BookCover({
         if (
           isServiceError(error) &&
           error.status === 401 &&
+          !reviewedBookMedia(requestedUrl) &&
           retriedSrcRef.current !== requestedUrl
         ) {
           retriedSrcRef.current = requestedUrl;

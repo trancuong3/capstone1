@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
+import * as offlineBridge from "@/lib/offline/offline-reading-bridge";
 import {
   currentEdition,
   forgetEditions,
@@ -3820,6 +3821,34 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         reader.unmount();
         forgetEditions(owner);
       }
+    },
+  );
+
+  it.each([0, 200, 410, 503])(
+    "only tries the saved session after genuine network loss (status %i)",
+    async (status) => {
+      const connection = vi
+        .spyOn(navigator, "onLine", "get")
+        .mockReturnValue(true);
+      const fallback = vi
+        .spyOn(offlineBridge, "resolveOfflineReadingSessionFallback")
+        .mockResolvedValue(null);
+      services.readingService.get.mockImplementationOnce(async () => {
+        connection.mockReturnValue(false);
+        throw new ServiceError({
+          code: "NETWORK_ERROR",
+          status,
+          message: "Unavailable",
+          request_id: "test",
+          retryable: status === 0,
+        });
+      });
+      renderReading("ready");
+      expect(
+        await screen.findByRole("heading", { name: "Chưa mở được buổi đọc" }),
+      ).toBeInTheDocument();
+      expect(fallback).toHaveBeenCalledTimes(status === 0 ? 1 : 0);
+      expect(services.readingService.getCurrentPage).not.toHaveBeenCalled();
     },
   );
 

@@ -1,4 +1,4 @@
-import { getAbortReason } from "@/lib/api/cold-start-retry";
+import { getAbortReason, raceWithSignal } from "@/lib/api/cold-start-retry";
 import {
   clearApiReadCache,
   getApiActorGeneration,
@@ -14,11 +14,18 @@ const AUTH_LOOKUP_TIMEOUT_MS = 10_000;
 
 interface CachedTokenState {
   readonly accessToken: string;
-  readonly userId: string | null;
+  readonly generation: number;
   readonly expiresAtMs: number;
 }
 
+interface InflightTokenRefresh {
+  readonly generation: number;
+  promise: Promise<string | null>;
+  waiters: number;
+}
+
 interface InflightTokenLookup {
+  readonly generation: number;
   promise: Promise<string>;
   waiters: number;
   abandoned: boolean;
@@ -33,7 +40,7 @@ class UnauthorizedLookupError extends Error {
 }
 
 let inflightTokenLookup: InflightTokenLookup | null = null;
-let inflightTokenRefresh: Promise<string | null> | null = null;
+let inflightTokenRefresh: InflightTokenRefresh | null = null;
 let cachedTokenState: CachedTokenState | null = null;
 let authListenerClient: object | null = null;
 const initializedClients = new WeakSet<object>();
@@ -51,8 +58,21 @@ export function resetBrowserAuthCache(): void {
 
 registerCacheResetListener(resetBrowserAuthCache, { onActorSwitch: false });
 
-export function invalidateBrowserTokenCache(): void {
-  cachedTokenState = null;
+export function invalidateBrowserTokenCache(failedToken?: string): void {
+  if (!failedToken || cachedTokenState?.accessToken === failedToken)
+    cachedTokenState = null;
+}
+
+function cacheToken(accessToken: string, expiresAt?: number | null) {
+  const limit = Date.now() + MAX_LOCAL_TOKEN_CACHE_MS;
+  cachedTokenState = {
+    accessToken,
+    generation: getApiActorGeneration(),
+    expiresAtMs:
+      typeof expiresAt === "number"
+        ? Math.min(limit, expiresAt * 1000 - TOKEN_REFRESH_SAFETY_WINDOW_MS)
+        : limit,
+  };
 }
 
 export interface BrowserAccessTokenOptions {
@@ -72,15 +92,19 @@ export async function getBrowserAccessToken({
     throw getAbortReason(signal);
   }
 
-  const now = Date.now();
-  if (cachedTokenState && cachedTokenState.expiresAtMs > now) {
+  const generation = getApiActorGeneration();
+  if (
+    cachedTokenState?.generation === generation &&
+    cachedTokenState.expiresAtMs > Date.now()
+  ) {
     return cachedTokenState.accessToken;
   }
 
-  if (!inflightTokenLookup) {
+  if (inflightTokenLookup?.generation !== generation) {
     let lookupTimedOut = false;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const entry: InflightTokenLookup = {
+      generation,
       promise: Promise.resolve(""),
       waiters: 0,
       abandoned: false,
@@ -92,7 +116,6 @@ export async function getBrowserAccessToken({
       },
     };
 
-    const generation = getApiActorGeneration();
     const rawLookupPromise = (async (): Promise<string> => {
       const supabase = createBrowserSupabaseClient();
       const auth = supabase.auth as unknown as {
@@ -134,20 +157,8 @@ export async function getBrowserAccessToken({
             return;
           }
 
-          const nextUserId = session.user?.id ?? null;
-          setApiReadCacheActorScope(nextUserId);
-          const sessionExpMs =
-            typeof session.expires_at === "number"
-              ? session.expires_at * 1000 - TOKEN_REFRESH_SAFETY_WINDOW_MS
-              : Date.now() + MAX_LOCAL_TOKEN_CACHE_MS;
-          cachedTokenState = {
-            accessToken: session.access_token,
-            userId: nextUserId,
-            expiresAtMs: Math.min(
-              Date.now() + MAX_LOCAL_TOKEN_CACHE_MS,
-              sessionExpMs,
-            ),
-          };
+          setApiReadCacheActorScope(session.user?.id);
+          cacheToken(session.access_token, session.expires_at);
         });
       }
 
@@ -176,21 +187,8 @@ export async function getBrowserAccessToken({
 
       if (supportsReactiveAuthEvents && !lookupTimedOut && !entry.abandoned) {
         const userId = data.session?.user?.id ?? null;
-        const sessionExpMs =
-          typeof data.session?.expires_at === "number"
-            ? data.session.expires_at * 1000 - TOKEN_REFRESH_SAFETY_WINDOW_MS
-            : Date.now() + MAX_LOCAL_TOKEN_CACHE_MS;
-        cachedTokenState = {
-          accessToken: token,
-          userId,
-          expiresAtMs: Math.min(
-            Date.now() + MAX_LOCAL_TOKEN_CACHE_MS,
-            sessionExpMs,
-          ),
-        };
-        if (userId) {
-          setApiReadCacheActorScope(userId);
-        }
+        if (userId) setApiReadCacheActorScope(userId);
+        cacheToken(token, data.session?.expires_at);
       }
 
       return token;
@@ -200,7 +198,11 @@ export async function getBrowserAccessToken({
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
       timeoutId = setTimeout(() => {
         lookupTimedOut = true;
-        cachedTokenState = null;
+        if (
+          generation === getApiActorGeneration() &&
+          inflightTokenLookup === entry
+        )
+          cachedTokenState = null;
         reject(new UnauthorizedLookupError());
       }, AUTH_LOOKUP_TIMEOUT_MS);
     });
@@ -269,24 +271,43 @@ export async function getBrowserAccessToken({
  * parallel API failures perform at most one token refresh round-trip.
  */
 export async function refreshBrowserAccessToken(
-  failedToken?: string,
+  failedToken: string,
+  signal: AbortSignal,
 ): Promise<string | null> {
-  const now = Date.now();
+  if (signal.aborted) throw getAbortReason(signal);
+  const generation = getApiActorGeneration();
   if (
-    cachedTokenState &&
-    cachedTokenState.expiresAtMs > now &&
-    (!failedToken || cachedTokenState.accessToken !== failedToken)
+    cachedTokenState?.generation === generation &&
+    cachedTokenState.expiresAtMs > Date.now() &&
+    cachedTokenState.accessToken !== failedToken
   ) {
     return cachedTokenState.accessToken;
   }
 
-  // Khi nhiều API cùng báo hết phiên, tất cả chờ
-  // một lần làm mới để tránh đổi token liên tiếp.
-  if (inflightTokenRefresh) {
-    return await inflightTokenRefresh;
+  // Chỉ chia sẻ lượt làm mới còn người chờ trong cùng một phiên.
+  // SDK có thể trả kết quả sau khi mọi yêu cầu đã hết hạn.
+  if (inflightTokenRefresh?.generation !== generation) {
+    const entry: InflightTokenRefresh = {
+      generation,
+      waiters: 0,
+      promise: Promise.resolve(null),
+    };
+    inflightTokenRefresh = entry;
+    entry.promise = renewToken(entry, failedToken);
   }
+  const active = inflightTokenRefresh;
+  active.waiters++;
+  try {
+    return await raceWithSignal(active.promise, signal);
+  } finally {
+    active.waiters--;
+    if (active.waiters === 0 && inflightTokenRefresh === active)
+      inflightTokenRefresh = null;
+  }
+}
 
-  const refreshPromise = (async (): Promise<string | null> => {
+async function renewToken(entry: InflightTokenRefresh, failedToken: string) {
+  try {
     const supabase = createBrowserSupabaseClient();
     const auth = supabase.auth as unknown as {
       refreshSession?: () => Promise<{
@@ -302,32 +323,20 @@ export async function refreshBrowserAccessToken(
       onAuthStateChange?: unknown;
     };
 
-    if (typeof auth.refreshSession !== "function") {
-      cachedTokenState = null;
+    if (typeof auth.refreshSession !== "function") return null;
+    const result = await auth.refreshSession();
+    if (
+      entry !== inflightTokenRefresh ||
+      entry.generation !== getApiActorGeneration()
+    )
       return null;
-    }
-
-    const generation = getApiActorGeneration();
-    let result: Awaited<ReturnType<NonNullable<typeof auth.refreshSession>>>;
-    try {
-      result = await auth.refreshSession();
-    } catch {
-      cachedTokenState = null;
-      return null;
-    }
-
-    // Bỏ kết quả refresh đến muộn sau khi phụ huynh đã đổi tài khoản.
-    // Người dùng có thể vừa đổi tài khoản trong lúc chờ làm mới. Bỏ token trả về muộn để yêu
-    // cầu cũ không tiếp tục dưới danh tính khác.
-    if (generation !== getApiActorGeneration()) return null;
     const refreshedToken = result.data?.session?.access_token;
     if (
       result.error ||
       typeof refreshedToken !== "string" ||
       !refreshedToken ||
-      (failedToken && refreshedToken === failedToken)
+      refreshedToken === failedToken
     ) {
-      cachedTokenState = null;
       return null;
     }
 
@@ -335,33 +344,12 @@ export async function refreshBrowserAccessToken(
       typeof auth.onAuthStateChange === "function";
     if (supportsReactiveAuthEvents) {
       const userId = result.data.session?.user?.id ?? null;
-      const sessionExpMs =
-        typeof result.data.session?.expires_at === "number"
-          ? result.data.session.expires_at * 1000 -
-            TOKEN_REFRESH_SAFETY_WINDOW_MS
-          : Date.now() + MAX_LOCAL_TOKEN_CACHE_MS;
-      cachedTokenState = {
-        accessToken: refreshedToken,
-        userId,
-        expiresAtMs: Math.min(
-          Date.now() + MAX_LOCAL_TOKEN_CACHE_MS,
-          sessionExpMs,
-        ),
-      };
-      if (userId) {
-        setApiReadCacheActorScope(userId);
-      }
+      if (userId) setApiReadCacheActorScope(userId);
+      cacheToken(refreshedToken, result.data.session?.expires_at);
     }
 
     return refreshedToken;
-  })();
-
-  inflightTokenRefresh = refreshPromise;
-  try {
-    return await refreshPromise;
-  } finally {
-    if (inflightTokenRefresh === refreshPromise) {
-      inflightTokenRefresh = null;
-    }
+  } catch {
+    return null;
   }
 }

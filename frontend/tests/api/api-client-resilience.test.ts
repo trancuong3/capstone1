@@ -475,6 +475,8 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
       await vi.advanceTimersByTimeAsync(501);
       for (const error of await Promise.all([preview, image])) {
         expect(invalidatesOfflineCopy(error)).toBe(status !== 503);
+        if (status === 410)
+          expect(error).toMatchObject({ code: "CONTENT_INACTIVE" });
         if (status !== 503)
           expect(error).toMatchObject({
             status,

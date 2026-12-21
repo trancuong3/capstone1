@@ -39,6 +39,12 @@ export function reviewedArtwork(url: string) {
   return found ? { revision: found[4] ?? null } : null;
 }
 
+// These two routes already renew once and verify the returned edition
+// inside the API client. A final refusal must reach the reader immediately.
+export function reviewedBookMedia(url: string) {
+  return reviewedPageImage(url) ?? reviewedArtwork(url);
+}
+
 /** The book, page and revision come from the authorized reading response.
  * A legacy signed URL may indicate that an original exists but is never
  * fetched. A contradictory or incomplete versioned address is unusable. */

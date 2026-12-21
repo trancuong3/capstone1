@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
   book,
+  createFixtureSession,
   ids,
   installApiFixture,
   PLAYWRIGHT_ORIGIN,
@@ -115,5 +116,66 @@ test("a mismatched original retires the gallery and prevents reading the old boo
   ).toHaveCount(0);
   await expect(page.locator('img[src^="blob:"]')).toHaveCount(0);
   expect(calls.filter((n) => n === 12)).toHaveLength(1);
+  expect(external).toEqual([]);
+});
+
+test("one expired image request renews access without closing the reviewed book", async ({
+  page,
+}) => {
+  const { external } = await openGallery(page, false);
+  const session = createFixtureSession();
+  session.access_token += "-renewed";
+  let renewals = 0;
+  const attempts: boolean[] = [];
+  await page.route("https://example.supabase.co/auth/v1/token**", (route) => {
+    const request = route.request();
+    const headers = {
+      "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+      "access-control-allow-credentials": "true",
+      "access-control-allow-methods": "POST,OPTIONS",
+      "access-control-allow-headers":
+        request.headers()["access-control-request-headers"] ?? "content-type",
+    };
+    if (request.method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    expect(request.method()).toBe("POST");
+    expect(new URL(request.url()).searchParams.get("grant_type")).toBe(
+      "refresh_token",
+    );
+    renewals++;
+    return route.fulfill({ headers, json: session });
+  });
+  const last = pages[11]!;
+  await page.route(
+    `**/books/catalog/${ids.book}/pages/${last.page_id}/image**`,
+    (route) => {
+      const request = route.request();
+      if (request.method() !== "GET") return route.fallback();
+      expect(new URL(request.url()).search).toBe(
+        "?revision_id=" + last.current_verified_revision_id,
+      );
+      const renewed =
+        request.headers().authorization === "Bearer " + session.access_token;
+      attempts.push(renewed);
+      if (renewed)
+        return fulfillReviewedImage(route, last.current_verified_revision_id);
+      return route.fulfill({
+        status: 401,
+        headers: { "access-control-allow-origin": PLAYWRIGHT_ORIGIN },
+        json: { detail: "Expired test session" },
+      });
+    },
+  );
+  const button = page.getByRole("button", {
+    name: "Chọn trang 12",
+    exact: true,
+  });
+  await button.scrollIntoViewIfNeeded();
+  await expect(button.getByText("Trang sách đã sẵn sàng")).toBeVisible();
+  await expect(button.locator("img")).toHaveAttribute("src", /^blob:/u);
+  await button.click();
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  expect(renewals).toBe(1);
+  expect(attempts).toEqual([false, true]);
   expect(external).toEqual([]);
 });

@@ -8,6 +8,9 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BookPageViewer } from "@/components/reading/book-page-viewer";
 import { BookPageThumbnail } from "@/components/books/book-page-thumbnail";
+import { BookCover } from "@/components/books/book-cover";
+import { AuthenticatedImage } from "@/components/common/authenticated-image";
+import { bookFixture } from "@/test/fixtures/report-data-fixture";
 import * as apiClient from "@/lib/api/api-client";
 import { ServiceError } from "@/lib/api/service-error";
 import { currentEdition } from "@/lib/offline/reviewed-edition";
@@ -205,7 +208,42 @@ describe("BookPageViewer", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 
-  it.each([403, 404, 409, 410])(
+  it("does not start another renewal for a reviewed cover or thumbnail after a final 401", async () => {
+    const asset = "55555555-5555-4555-8555-555555555555";
+    const load = vi
+      .spyOn(apiClient, "fetchAuthenticatedBlobUrl")
+      .mockRejectedValue(
+        new ServiceError({
+          code: "AUTH_REQUIRED",
+          message: "Unavailable",
+          status: 401,
+          request_id: "",
+          retryable: false,
+        }),
+      );
+    const refused = vi.fn();
+    const { container } = render(
+      <>
+        <BookCover
+          book={{
+            ...bookFixture,
+            id: bookId,
+            cover_url: `/studio/assets/${asset}/media`,
+          }}
+        />
+        <AuthenticatedImage
+          src={original}
+          alt="Trang 2"
+          onImageError={refused}
+        />
+      </>,
+    );
+    await waitFor(() => expect(refused).toHaveBeenCalledOnce());
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('img[src^="blob:"]')).toBeNull();
+  });
+
+  it.each([401, 403, 404, 409, 410])(
     "retires a denied original (%i) without a token retry or a fallback to an old image",
     async (status) => {
       const before = currentEdition(ownerId, bookId);
