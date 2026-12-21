@@ -226,7 +226,12 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
         }
         decode() {}
         getResult() {
-          return { text: "  CON MÈO NGỦ  " };
+          return {
+            text: "  CON MÈO NGỦ  ",
+            tokens: [" CON", " MÈO", " NG", "Ủ"],
+            timestamps: [0.08, 0.5, 1, 1.04],
+            ys_log_probs: [-0.02, -0.33, -0.2, -0.05],
+          };
         }
         free() {
           recognizerFreed = true;
@@ -328,6 +333,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       data: {
         type: "transcribe",
         id: "long-1",
+        includeTokenTimings: true,
         samples: makeSine(24000, 0.08),
         sampleRate: 16000,
         voicedDurationMs: 1400,
@@ -340,8 +346,21 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       blankPenalty: 0,
     });
     expect(posted.find((p) => (p as { id?: string }).id === "long-1")).toEqual(
-      expect.objectContaining({ type: "result", text: "con mèo ngủ" }),
+      expect.objectContaining({
+        type: "result",
+        text: "con mèo ngủ",
+        timedTokens: [
+          { text: " CON", startMs: 0, logProbability: -0.02 },
+          { text: " MÈO", startMs: 320, logProbability: -0.33 },
+          { text: " NG", startMs: 820, logProbability: -0.2 },
+          { text: "Ủ", startMs: 860, logProbability: -0.05 },
+        ],
+      }),
     );
+
+    expect(
+      posted.find((p) => (p as { id?: string }).id === "short-preroll"),
+    ).not.toHaveProperty("timedTokens");
 
     // 3. Pure 0.5s all-zero silence (and low-level silent hum with voicedDurationMs=0)
     //    MUST short-circuit to "" before invoking Sherpa decode() (never hallucinate "vâng")!

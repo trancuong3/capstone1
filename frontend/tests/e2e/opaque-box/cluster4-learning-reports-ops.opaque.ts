@@ -2436,16 +2436,16 @@ test.describe("Cluster 4 - F-15: Karaoke Ecosystem", () => {
       });
 
       await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
-      await page
-        .getByLabel("Tôi xác nhận quyền sử dụng bài hát phù hợp")
-        .check();
-      await page
-        .getByLabel("Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5")
-        .check();
-
-      const publishBtn = page.getByRole("button", { name: "Xuất bản ngay" });
+      const publishBtn = page.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
+      });
       await expect(publishBtn).toBeDisabled();
-      await page.getByRole("checkbox", { name: /Tôi đã nghe/ }).check();
+      await expect(publishBtn).toHaveAccessibleDescription(
+        /đã nghe và kiểm tra lời.*có quyền sử dụng.*phù hợp với học sinh/,
+      );
+      await page
+        .getByRole("button", { name: /Nghe câu đầu|Nghe câu \d+ cần kiểm tra/ })
+        .click();
       await expect(publishBtn).toBeEnabled();
       await publishBtn.click();
 
@@ -2682,18 +2682,18 @@ test.describe("Cluster 4 - F-15: Karaoke Ecosystem", () => {
         mimeType: "audio/mpeg",
         buffer: makeMinimalMp3Buffer(),
       });
-      const publishBtn = page.getByRole("button", { name: "Xuất bản ngay" });
+      const publishBtn = page.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
+      });
       await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
       await expect(publishBtn).toBeDisabled();
+      await expect(publishBtn).toHaveAccessibleDescription(
+        /đã nghe và kiểm tra lời.*có quyền sử dụng.*phù hợp với học sinh/,
+      );
+      await expect(page.getByRole("checkbox")).toHaveCount(0);
       await page
-        .getByLabel("Tôi xác nhận quyền sử dụng bài hát phù hợp")
-        .check();
-      await expect(publishBtn).toBeDisabled();
-      await page
-        .getByLabel("Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5")
-        .check();
-      await expect(publishBtn).toBeDisabled();
-      await page.getByRole("checkbox", { name: /Tôi đã nghe/ }).check();
+        .getByRole("button", { name: /Nghe câu đầu|Nghe câu \d+ cần kiểm tra/ })
+        .click();
       await expect(publishBtn).toBeEnabled();
       assertNoUnexpectedPageErrors(errors);
     } finally {

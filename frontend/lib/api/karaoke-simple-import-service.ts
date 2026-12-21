@@ -82,6 +82,7 @@ export const simpleImportResultSchema = z.object({
   processing_queued: z.boolean().optional().default(false),
   processing_job_id: z.guid().nullable().optional().default(null),
   pending_analysis: z.boolean().optional(),
+  browser_transcription_allowed: z.boolean().optional(),
   rights_confirmed: z.boolean().optional(),
   child_safe_confirmed: z.boolean().optional(),
   processing_notice: z.string().nullable().optional().default(null),

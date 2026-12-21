@@ -277,6 +277,24 @@ async function fixture(page: Page, pair?: TwoTrackFixture) {
         data.revision++;
         return respond(route, data);
       }
+      if (path.endsWith("/simple-publish")) {
+        const payload = request.postDataJSON();
+        expect(payload).toMatchObject({
+          expected_revision: data.revision,
+          draft_version_id: versionId,
+          confirmed_listened: true,
+          rights_confirmed: true,
+          child_safe_confirmed: true,
+          lyrics: data.draft!.lyrics,
+        });
+        expect(payload.source_note.trim()).not.toBe("");
+        expect(payload.usage_note.trim()).not.toBe("");
+        data.published = { ...data.draft!, state: "PUBLISHED" };
+        data.draft = null;
+        data.status = "PUBLISHED";
+        data.revision++;
+        return respond(route, data);
+      }
       if (path.endsWith("/publish")) {
         expect(request.postDataJSON()).toEqual({
           expected_revision: data.revision,
@@ -412,7 +430,7 @@ test("imports one MP3 with timed lyrics and keeps unreviewed drafts private", as
     track,
   ]);
   await expect(
-    page.getByRole("heading", { name: /Bước 2 — Kiểm tra nhanh/ }),
+    page.getByRole("heading", { name: "Nghe thử cùng lời" }),
   ).toBeVisible();
   expect(state.importedLyrics).toBe(words);
   expect(
@@ -423,11 +441,16 @@ test("imports one MP3 with timed lyrics and keeps unreviewed drafts private", as
   await expect(page.getByLabel("Tên bài hát", { exact: true })).toHaveValue(
     "Bài hát của bé",
   );
-  await expect(
-    page.getByRole("button", { name: "Xuất bản ngay" }),
-  ).toBeDisabled();
-  await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
-  await expect(page.getByRole("checkbox", { checked: false })).toHaveCount(3);
+  const approve = page.getByRole("button", { name: "Xác nhận và cho bé hát" });
+  await expect(approve).toBeDisabled();
+  await expect(approve).toHaveAccessibleDescription(
+    /đã nghe và kiểm tra lời.*có quyền sử dụng.*phù hợp với học sinh/,
+  );
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await expect(page.getByLabel("Tên bài hát", { exact: true })).toBeHidden();
+  await expect(page.getByLabel("Nguồn nhạc và lời")).toBeHidden();
+  await expect(page.getByTestId("quick-lyric-preview")).toBeVisible();
+  expect(state.data.status).toBe("DRAFT");
   await assertNoHorizontalOverflow(page);
   await page.screenshot({
     path: info.outputPath("quick-review.png"),
@@ -461,9 +484,20 @@ test("one MP3 upload resumes analysis after reload and opens the recognized lyri
   state.analysisReady = true;
   await page.goto("/admin/karaoke/new?mode=advanced&upload=" + state.importKey);
   await page.reload();
+  await expect(page.getByTestId("quick-lyric-preview")).toBeVisible();
+  const approve = page.getByRole("button", { name: "Xác nhận và cho bé hát" });
+  await expect(approve).toBeDisabled();
+  await page.getByRole("button", { name: "Nghe câu đầu" }).click();
+  await expect(approve).toBeEnabled();
+  expect(state.data.status).toBe("DRAFT");
+  await approve.click();
   await expect(
-    page.getByText("Lời nghe từ giọng hát", { exact: false }),
+    page.getByRole("heading", { name: "Đã xuất bản bài hát" }),
   ).toBeVisible();
+  expect(
+    state.requests.filter((request) => request.endsWith("/simple-publish")),
+  ).toHaveLength(1);
+  expect(state.data.status).toBe("PUBLISHED");
   expect(
     state.requests.filter(
       (request) => request === "POST /karaoke/admin/songs/simple-import",

@@ -22,6 +22,7 @@ import type {
   SimpleProcessingStatus,
 } from "@/lib/api/karaoke-simple-import-service";
 import { ServiceError } from "@/lib/api/service-error";
+import { transcribeKaraokeOnDevice } from "@/lib/karaoke/local-lyrics";
 import {
   classifyAudioBuffer,
   cleanFilenameToTitle,
@@ -44,6 +45,9 @@ const { push, replace } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/i18n/server", () => ({ getServerAdminI18n: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace }) }));
+vi.mock("@/lib/karaoke/local-lyrics", () => ({
+  transcribeKaraokeOnDevice: vi.fn(),
+}));
 
 function makeBuffer(
   sampleRate: number,
@@ -279,6 +283,7 @@ const vocalClassification: AudioClassificationResult = {
 };
 
 beforeEach(() => {
+  vi.mocked(transcribeKaraokeOnDevice).mockReset().mockResolvedValue(null);
   push.mockReset();
   replace.mockReset();
   vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -367,7 +372,365 @@ function mountQuickImport(result = makeSimpleImportResult()) {
   };
 }
 
+function emptyUpload(): SimpleImportResult {
+  const result = makeSimpleImportResult({
+    lyrics_source: "NONE",
+    lyrics_line_count: 0,
+    requires_lyrics_input: true,
+    browser_transcription_allowed: true,
+    flagged_lines: [],
+  });
+  result.song.draft!.lyrics = { format_version: 1, lines: [] };
+  return result;
+}
+function listenToPreview() {
+  const track = document.querySelector<HTMLAudioElement>("audio[controls]")!;
+  track.currentTime = 1.3;
+  fireEvent.playing(track);
+  fireEvent.timeUpdate(track);
+}
+
 describe("Quick karaoke entry points", () => {
+  it("automatically saves lyrics on a single MP3 when server processing cannot find them", async () => {
+    const result = emptyUpload();
+    const { picker, service, simpleService } = mountQuickImport(result);
+    const file = new File(["voice"], "Có giọng.mp3", { type: "audio/mpeg" });
+    const pending = Promise.withResolvers<ReturnType<typeof syllableLyrics>>();
+    vi.mocked(transcribeKaraokeOnDevice).mockReturnValueOnce(pending.promise);
+    const saved = structuredClone(result.song);
+    saved.revision++;
+    saved.draft!.lyrics = syllableLyrics();
+    saved.draft!.lyrics.lines[0].timing_basis = "estimated";
+    service.save.mockResolvedValueOnce(saved);
+    fireEvent.change(picker, { target: { files: [file] } });
+    await waitFor(() =>
+      expect(transcribeKaraokeOnDevice).toHaveBeenCalledExactlyOnceWith(
+        file,
+        expect.objectContaining({
+          durationMs: result.duration_ms,
+          signal: expect.any(AbortSignal),
+        }),
+      ),
+    );
+    expect(screen.queryByLabelText("Dán lời bài hát hoặc .lrc")).toBeNull();
+    expect(screen.queryByTestId("simple-pipeline-card")).toBeNull();
+    await act(async () => pending.resolve(saved.draft!.lyrics));
+    await screen.findByText(/Mốc thời gian ước tính/);
+    expect(service.save).toHaveBeenCalledExactlyOnceWith(
+      songId,
+      expect.objectContaining({
+        expected_revision: 2,
+        draft_version_id: versionId,
+        lyrics: saved.draft!.lyrics,
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(simpleService.simpleImport).toHaveBeenCalledTimes(1);
+    expect(simpleService.simplePublish).not.toHaveBeenCalled();
+    const approve = screen.getByRole("button", {
+      name: "Xác nhận và cho bé hát",
+    });
+    expect(approve).toBeDisabled();
+    listenToPreview();
+    fireEvent.click(approve);
+    await screen.findByText("Đã xuất bản bài hát");
+    expect(simpleService.simplePublish).toHaveBeenCalledWith(
+      songId,
+      expect.objectContaining({
+        expected_revision: 3,
+        lyrics: saved.draft!.lyrics,
+        confirmed_listened: true,
+        rights_confirmed: true,
+        child_safe_confirmed: true,
+      }),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it.each(["allowed", "other draft", "revoked"])(
+    "rechecks the upload receipt after a failed worker before on-device fallback (%s)",
+    async (outcome) => {
+      const previous = window.location.href;
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const jobId = "55555555-5555-4555-8555-555555555555";
+        const initial = {
+          ...emptyUpload(),
+          lifecycle_state: "QUEUED" as const,
+          worker_online: true,
+          processing_queued: true,
+          processing_job_id: jobId,
+          browser_transcription_allowed: false,
+        };
+        const after = {
+          ...initial,
+          processing_queued: false,
+          lifecycle_state: "FAILED" as const,
+          browser_transcription_allowed: outcome !== "revoked",
+        };
+        if (outcome === "other draft") after.version_id = jobId;
+        const { service } = makeWizardFixture();
+        service.preview.mockResolvedValue(previewDetail());
+        const simpleService = {
+          ...makeMockSimpleService(initial),
+          resumeSimpleImport: vi.fn().mockResolvedValue(after),
+        };
+        simpleService.getSimpleProcessingStatus.mockResolvedValueOnce(
+          makeSimpleProcessingStatus({
+            job_id: jobId,
+            job_status: "FAILED",
+            lifecycle_state: "FAILED",
+            revision: initial.revision,
+            can_apply: false,
+            song: initial.song,
+          }),
+        );
+        render(
+          <KaraokeServicesProvider service={service}>
+            <KaraokeSimpleUploadScreen
+              simpleService={simpleService}
+              classifier={vi.fn().mockResolvedValue(vocalClassification)}
+            />
+          </KaraokeServicesProvider>,
+        );
+        const file = new File(["song"], "Một tệp.mp3");
+        fireEvent.change(screen.getByLabelText("Chọn file nhạc MP3"), {
+          target: { files: [file] },
+        });
+        await screen.findByTestId("simple-pipeline-card");
+        expect(transcribeKaraokeOnDevice).not.toHaveBeenCalled();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3100);
+        });
+        expect(
+          simpleService.resumeSimpleImport,
+        ).toHaveBeenCalledExactlyOnceWith(
+          simpleService.simpleImport.mock.calls[0][0].creation_request_id,
+          expect.any(AbortSignal),
+        );
+        if (outcome === "allowed")
+          await waitFor(() =>
+            expect(transcribeKaraokeOnDevice).toHaveBeenCalledExactlyOnceWith(
+              file,
+              expect.any(Object),
+            ),
+          );
+        else expect(transcribeKaraokeOnDevice).not.toHaveBeenCalled();
+        expect(simpleService.simpleImport).toHaveBeenCalledTimes(1);
+        expect(service.save).not.toHaveBeenCalled();
+        expect(simpleService.simplePublish).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        window.history.replaceState(null, "", previous);
+      }
+    },
+  );
+  it("retries the same file locally without a second upload and does not lose unsaved text", async () => {
+    const { picker, simpleService } = mountQuickImport(emptyUpload());
+    const file = new File(["sample"], "Tập hát.mp3");
+    fireEvent.change(picker, { target: { files: [file] } });
+    const retry = await screen.findByRole("button", {
+      name: "Thử tách lời lại",
+    });
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(transcribeKaraokeOnDevice).toHaveBeenCalledTimes(2),
+    );
+    expect(simpleService.simpleImport).toHaveBeenCalledTimes(1);
+    const manual = await screen.findByLabelText("Dán lời bài hát hoặc .lrc");
+    fireEvent.change(manual, { target: { value: "Lời còn đang sửa" } });
+    expect(
+      screen.queryByRole("button", { name: "Thử tách lời lại" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Chọn MP3 có giọng hát" }),
+    ).toBeNull();
+    fireEvent.change(manual, { target: { value: "" } });
+    const replaceButton = await screen.findByRole("button", {
+      name: "Chọn MP3 có giọng hát",
+    });
+    const chooseFile = vi.spyOn(HTMLInputElement.prototype, "click");
+    fireEvent.click(replaceButton);
+    expect(chooseFile).toHaveBeenCalledTimes(1);
+    const replacement = screen.getByLabelText("Chọn MP3 có giọng hát");
+    expect(chooseFile.mock.contexts[0]).toBe(replacement);
+    expect(replacement).toHaveAttribute("accept", ".mp3,audio/mpeg");
+    fireEvent.change(replacement, { target: { files: [] } });
+    expect(manual).toBeInTheDocument();
+    fireEvent.change(replacement, {
+      target: { files: [new File([], "Trống.mp3")] },
+    });
+    expect(await screen.findByText(/File MP3 đang rỗng/)).toBeInTheDocument();
+    expect(manual).toBeInTheDocument();
+    expect(simpleService.simpleImport).toHaveBeenCalledTimes(1);
+    const other = new File(["vocal"], "Giọng rõ hơn.mp3");
+    fireEvent.click(replaceButton);
+    fireEvent.change(replacement, { target: { files: [other] } });
+    await waitFor(() =>
+      expect(simpleService.simpleImport).toHaveBeenCalledTimes(2),
+    );
+    expect(simpleService.simpleImport.mock.calls[1][0]).toMatchObject({
+      audio: other,
+      auto_transcribe: true,
+      auto_publish: false,
+      rights_confirmed: false,
+      child_safe_confirmed: false,
+    });
+    expect(
+      simpleService.simpleImport.mock.calls[1][0].lyrics_text,
+    ).toBeUndefined();
+    expect(simpleService.simplePublish).not.toHaveBeenCalled();
+  });
+  it.each([
+    "same",
+    "changed lyrics",
+    "different audio",
+    "different metadata",
+    "missing reply",
+  ])(
+    "reconciles a lost device save against the exact stored draft (%s)",
+    async (outcome) => {
+      const result = emptyUpload();
+      result.song.draft!.audio_sha256 = "a".repeat(64);
+      const { service, simpleService, picker } = mountQuickImport(result);
+      const parsed = syllableLyrics();
+      parsed.lines[0].timing_basis = "estimated";
+      vi.mocked(transcribeKaraokeOnDevice).mockResolvedValueOnce(parsed);
+      service.save.mockRejectedValueOnce(new TypeError("lost response"));
+      const current = structuredClone(result.song);
+      current.revision++;
+      current.draft!.lyrics = structuredClone(parsed);
+      if (outcome === "changed lyrics")
+        current.draft!.lyrics.lines[0].start_ms = 50;
+      if (outcome === "different audio")
+        current.draft!.audio_sha256 = "b".repeat(64);
+      if (outcome === "different metadata")
+        current.draft!.title = "Bài của người khác";
+      if (outcome === "missing reply")
+        service.get.mockRejectedValueOnce(new TypeError("offline"));
+      else service.get.mockResolvedValueOnce(current);
+      fireEvent.change(picker, {
+        target: { files: [new File(["audio"], "song.mp3")] },
+      });
+      await waitFor(() =>
+        expect(service.get).toHaveBeenCalledExactlyOnceWith(
+          songId,
+          expect.any(AbortSignal),
+        ),
+      );
+      await screen.findByText(/Mốc thời gian ước tính/);
+      expect(service.save).toHaveBeenCalledTimes(1);
+      expect(simpleService.simpleImport).toHaveBeenCalledTimes(1);
+      expect(simpleService.simplePublish).not.toHaveBeenCalled();
+      expect(transcribeKaraokeOnDevice).toHaveBeenCalledTimes(1);
+      const approve = screen.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
+      });
+      expect(approve).toBeDisabled();
+      if (outcome === "same") {
+        expect(screen.queryByRole("alert")).toBeNull();
+        listenToPreview();
+        fireEvent.click(approve);
+        await waitFor(() =>
+          expect(simpleService.simplePublish).toHaveBeenCalledWith(
+            songId,
+            expect.objectContaining({ expected_revision: 3, lyrics: parsed }),
+            expect.any(AbortSignal),
+          ),
+        );
+        expect(service.save).toHaveBeenCalledTimes(1);
+      } else if (outcome === "missing reply") {
+        expect(
+          screen.getByText(/Lời vừa tách còn trên trang/),
+        ).toBeInTheDocument();
+      } else {
+        expect(screen.getByText(/Bản lưu đã thay đổi/)).toBeInTheDocument();
+        listenToPreview();
+        expect(approve).toBeDisabled();
+      }
+    },
+  );
+  it("cancels on-device work and never replaces corrections with a late answer", async () => {
+    const { picker, service } = mountQuickImport(emptyUpload());
+    const pending = Promise.withResolvers<ReturnType<typeof syllableLyrics>>();
+    vi.mocked(transcribeKaraokeOnDevice).mockReturnValueOnce(pending.promise);
+    fireEvent.change(picker, {
+      target: { files: [new File(["audio"], "Bé.mp3")] },
+    });
+    await waitFor(() =>
+      expect(transcribeKaraokeOnDevice).toHaveBeenCalledTimes(1),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Dừng và tự nhập lời" }),
+    );
+    const signal = vi.mocked(transcribeKaraokeOnDevice).mock.calls[0][1].signal;
+    expect(signal.aborted).toBe(true);
+    const manual = await screen.findByLabelText("Dán lời bài hát hoặc .lrc");
+    fireEvent.change(manual, { target: { value: "Lời em chọn" } });
+    await act(async () => pending.resolve(syllableLyrics()));
+    expect(manual).toHaveValue("Lời em chọn");
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+  it.each(["disabled", "instrumental", "queued", "already timed"])(
+    "skips the local recognizer when %s",
+    async (kind) => {
+      const result =
+        kind === "already timed"
+          ? makeSimpleImportResult({ browser_transcription_allowed: true })
+          : emptyUpload();
+      if (kind === "disabled") result.browser_transcription_allowed = false;
+      if (kind === "instrumental") result.audio_type = "INSTRUMENTAL_ONLY";
+      if (kind === "queued") {
+        result.pending_analysis = true;
+        result.lifecycle_state = "QUEUED";
+      }
+      const { picker, service } = mountQuickImport(result);
+      fireEvent.change(picker, {
+        target: { files: [new File(["audio"], "Bé.mp3")] },
+      });
+      await screen.findByTestId("simple-pipeline-card");
+      await waitFor(() => expect(service.preview).toHaveBeenCalled());
+      expect(transcribeKaraokeOnDevice).not.toHaveBeenCalled();
+      expect(service.save).not.toHaveBeenCalled();
+    },
+  );
+
+  it("displays the active line and requires playback again after a correction without losing word times", async () => {
+    const { picker, simpleService } = mountQuickImport();
+    fireEvent.change(picker, {
+      target: { files: [new File(["audio"], "Bé.mp3")] },
+    });
+    const approve = await screen.findByRole("button", {
+      name: "Xác nhận và cho bé hát",
+    });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(approve).toBeDisabled();
+    expect(
+      screen.getByLabelText("Tên bài hát").closest("details"),
+    ).not.toHaveAttribute("open");
+    expect(
+      screen.getByLabelText("Nguồn nhạc và lời").closest("details"),
+    ).not.toHaveAttribute("open");
+    listenToPreview();
+    expect(screen.getByTestId("quick-lyric-preview")).toHaveTextContent(
+      "Bé hát, vui!",
+    );
+    expect(approve).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("Lời dòng 1"), {
+      target: { value: "Bé hát, hay!" },
+    });
+    expect(approve).toBeDisabled();
+    listenToPreview();
+    fireEvent.click(approve);
+    await screen.findByText("Đã xuất bản bài hát");
+    expect(
+      simpleService.simplePublish.mock.calls[0][1].lyrics.lines[0].syllables[2],
+    ).toMatchObject({
+      text: "hay!",
+      start_ms: syllableLyrics().lines[0].syllables![2].start_ms,
+    });
+  });
   it.each<
     [Awaited<Parameters<typeof NewKaraokePage>[0]["searchParams"]>, boolean]
   >([
@@ -385,6 +748,27 @@ describe("Quick karaoke entry points", () => {
     });
     expect(page.type).toBe(KaraokeWorkspaceScreen);
     expect(page.props.advanced).toBe(advanced);
+  });
+
+  it("accepts a single MP3 immediately even while optional separation capabilities are loading", async () => {
+    const { service } = makeWizardFixture();
+    service.getProcessingCapabilities.mockImplementation(
+      () => new Promise(() => {}),
+    );
+    const simpleService = makeMockSimpleService();
+    render(
+      <KaraokeServicesProvider service={service}>
+        <KaraokeWorkspaceScreen simpleService={simpleService} />
+      </KaraokeServicesProvider>,
+    );
+    const picker = screen.getByLabelText("Chọn file nhạc MP3");
+    expect(picker).toBeEnabled();
+    fireEvent.change(picker, {
+      target: { files: [new File(["voice"], "Bé.mp3")] },
+    });
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
+    expect(simpleService.simpleImport).toHaveBeenCalledTimes(1);
+    expect(service.create).not.toHaveBeenCalled();
   });
 
   it("opens quick import from either library action without first creating a draft", async () => {
@@ -421,7 +805,7 @@ describe("Quick karaoke entry points", () => {
       if (ext === "lrc")
         fireEvent.drop(picker, { dataTransfer: { files: [file, audio] } });
       else fireEvent.change(picker, { target: { files: [file, audio] } });
-      await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+      await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
       expect(simpleService.simpleImport).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           audio,
@@ -433,7 +817,9 @@ describe("Quick karaoke entry points", () => {
         expect.any(AbortSignal),
       );
       expect(simpleService.simplePublish).not.toHaveBeenCalled();
-      expect(screen.getByLabelText("Tên bài hát")).toBeVisible();
+      expect(
+        screen.getByLabelText("Tên bài hát").closest("details"),
+      ).not.toHaveAttribute("open");
       expect(
         screen.getByLabelText("Từ lớp").closest("details"),
       ).not.toHaveAttribute("open");
@@ -498,12 +884,11 @@ describe("Quick karaoke entry points", () => {
       },
     });
     await screen.findByText(/Đã áp dụng 2 dòng/);
-    const publish = screen.getByRole("button", { name: "Xuất bản ngay" });
+    const publish = screen.getByRole("button", {
+      name: "Xác nhận và cho bé hát",
+    });
     expect(publish).toBeDisabled();
-    for (const box of screen.getAllByRole("checkbox")) {
-      expect(box).not.toBeChecked();
-      fireEvent.click(box);
-    }
+    listenToPreview();
     fireEvent.click(publish);
     await screen.findByText("Đã xuất bản bài hát");
     expect(simpleService.simplePublish).toHaveBeenCalledExactlyOnceWith(
@@ -564,7 +949,7 @@ describe("Quick karaoke entry points", () => {
       fireEvent.click(
         await screen.findByRole("button", { name: "Thử tải lại MP3" }),
       );
-      await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+      await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
       expect(simpleService.simpleImport).toHaveBeenCalledTimes(2);
       const [first, second] = simpleService.simpleImport.mock.calls;
       expect(first[0].creation_request_id).toMatch(/^[a-f0-9-]{36}$/);
@@ -598,7 +983,7 @@ describe("Quick karaoke entry points", () => {
     await screen.findByRole("alert");
     const replacement = new File(["new"], "new.mp3");
     fireEvent.change(picker, { target: { files: [replacement] } });
-    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
     expect(simpleService.simpleImport).toHaveBeenLastCalledWith(
       expect.objectContaining({ audio: replacement, lyrics_text: undefined }),
       expect.any(AbortSignal),
@@ -612,10 +997,13 @@ describe("Quick karaoke entry points", () => {
     fireEvent.change(picker, {
       target: { files: [new File(["song"], "song.mp3")] },
     });
-    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
-    for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
-    const publish = screen.getByRole("button", { name: "Xuất bản ngay" });
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
+    listenToPreview();
+    const publish = screen.getByRole("button", {
+      name: "Xác nhận và cho bé hát",
+    });
     expect(publish).toBeEnabled();
+    fireEvent.click(screen.getByText("Chỉnh sửa nếu cần"));
     fireEvent.click(screen.getByText(/Căn nhịp 1 lượt bằng phím Space/));
     fireEvent.click(
       screen.getByRole("button", { name: "Căn nhịp nhanh bằng phím Space" }),
@@ -624,8 +1012,8 @@ describe("Quick karaoke entry points", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Đóng chế độ gõ nhịp" }),
     );
-    expect(screen.getByLabelText(/Tôi đã nghe duyệt lời/)).not.toBeChecked();
-    fireEvent.click(screen.getByLabelText(/Tôi đã nghe duyệt lời/));
+    expect(publish).toBeDisabled();
+    listenToPreview();
     fireEvent.click(publish);
     fireEvent.click(publish);
     expect(simpleService.simplePublish).toHaveBeenCalledTimes(1);
@@ -658,7 +1046,7 @@ describe("Quick karaoke entry points", () => {
         screen.queryByLabelText("Chọn file nhạc MP3"),
       ).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: /Thử tải lại/ }));
-      await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+      await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
       expect(
         simpleService.resumeSimpleImport.mock.calls.map((call) => call[0]),
       ).toEqual([receipt, receipt]);
@@ -680,7 +1068,7 @@ describe("Quick karaoke entry points", () => {
     const latest = new File(["latest"], "latest.mp3");
     fireEvent.change(picker, { target: { files: [latest] } });
     await act(async () => delayed.resolve("[00:00.00]Lời cũ"));
-    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
     expect(simpleService.simpleImport).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ audio: latest, lyrics_text: undefined }),
       expect.any(AbortSignal),
@@ -703,39 +1091,40 @@ describe("Quick karaoke entry points", () => {
       await waitFor(() =>
         expect(track()).toHaveAttribute("src", previewDetail().audio_url),
       );
-      const listening = screen.getByLabelText(/Tôi đã nghe duyệt/);
-      const publish = screen.getByRole("button", { name: "Xuất bản ngay" });
-      for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
+
+      const publish = screen.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
+      });
+      listenToPreview();
       expect(publish).toBeEnabled();
 
       const remote = track()!;
       fireEvent.error(remote);
       expect(track()).toHaveAttribute("src", "blob:local-track");
-      expect(listening).not.toBeChecked();
+      expect(publish).toBeDisabled();
       const local = track()!;
-      expect(listening).toBeDisabled();
+      expect(publish).toBeDisabled();
       fireEvent.canPlay(local);
-      expect(listening).toBeEnabled();
-      fireEvent.click(listening);
+      expect(publish).toBeDisabled();
+      listenToPreview();
       expect(publish).toBeEnabled();
       fireEvent.error(local);
-      expect(listening).toBeDisabled();
+      expect(publish).toBeDisabled();
       expect(track()).toBeNull();
       expect(
         document.querySelector("audio[src='blob:local-track']"),
       ).toBeNull();
       expect(publish).toBeDisabled();
       fireEvent.click(screen.getByRole("button", { name: "Thử nghe lại" }));
-      expect(listening).toBeDisabled();
+      expect(publish).toBeDisabled();
       expect(track()).toBeNull();
       await act(async () => retryPreview.resolve(previewDetail()));
       expect(track()).toHaveAttribute("src", previewDetail().audio_url);
-      expect(listening).toBeDisabled();
-      fireEvent.canPlay(track()!);
-      expect(listening).toBeEnabled();
-      expect(listening).not.toBeChecked();
       expect(publish).toBeDisabled();
-      fireEvent.click(listening);
+      fireEvent.canPlay(track()!);
+
+      expect(publish).toBeDisabled();
+      listenToPreview();
       expect(publish).toBeEnabled();
       fireEvent.error(track()!);
       expect(track()).toBeNull();
@@ -759,7 +1148,7 @@ describe("Quick karaoke entry points", () => {
       fireEvent.change(picker, {
         target: { files: [new File(["mp3"], "track.mp3")] },
       });
-      await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+      await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
       const local = document.querySelector("audio[controls]")!;
       expect(local).toHaveAttribute("src", "blob:slow-track");
       await act(async () => pending.resolve(previewDetail()));
@@ -768,7 +1157,10 @@ describe("Quick karaoke entry points", () => {
         "src",
         previewDetail().audio_url,
       );
-      expect(screen.getByLabelText(/Tôi đã nghe duyệt/)).toBeEnabled();
+      listenToPreview();
+      expect(
+        screen.getByRole("button", { name: "Xác nhận và cho bé hát" }),
+      ).toBeEnabled();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -826,12 +1218,14 @@ describe("Quick karaoke entry points", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3100);
       });
-      await screen.findByLabelText(/Tôi đã nghe thử và kiểm tra kết quả/);
+      await screen.findByText(/Hãy nghe thử để mở nút xác nhận/);
       fireEvent.change(screen.getByLabelText("Tên bài hát"), {
         target: { value: saved.draft!.title },
       });
-      for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
-      const publish = screen.getByRole("button", { name: "Xuất bản ngay" });
+      listenToPreview();
+      const publish = screen.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
+      });
 
       fireEvent.click(publish);
       await screen.findByRole("alert");
@@ -899,9 +1293,11 @@ describe("Quick karaoke entry points", () => {
     fireEvent.change(picker, {
       target: { files: [new File(["mp3"], "track.mp3")] },
     });
-    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
-    for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
-    const publish = screen.getByRole("button", { name: "Xuất bản ngay" });
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
+    listenToPreview();
+    const publish = screen.getByRole("button", {
+      name: "Xác nhận và cho bé hát",
+    });
     fireEvent.click(publish);
     await waitFor(() => expect(service.confirmReview).toHaveBeenCalledTimes(1));
     fireEvent.error(document.querySelector("audio[controls]")!);
@@ -911,8 +1307,7 @@ describe("Quick karaoke entry points", () => {
     await act(async () => pending.resolve(confirmed));
     expect(simpleService.simplePublish).not.toHaveBeenCalled();
     expect(publish).toBeDisabled();
-    expect(screen.getByLabelText(/Tôi đã nghe duyệt/)).not.toBeChecked();
-    expect(screen.getByLabelText(/Tôi đã nghe duyệt/)).toBeDisabled();
+    expect(service.confirmReview).toHaveBeenCalledTimes(1);
   });
 
   it("keeps recovery usable if the draft preview needs a retry", async () => {
@@ -934,10 +1329,17 @@ describe("Quick karaoke entry points", () => {
         </KaraokeServicesProvider>,
       );
       const retry = await screen.findByRole("button", { name: "Thử nghe lại" });
-      const listening = screen.getByLabelText(/Tôi đã nghe duyệt/);
-      expect(listening).toBeDisabled();
+      const publish = screen.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
+      });
+      expect(publish).toBeDisabled();
       fireEvent.click(retry);
-      await waitFor(() => expect(listening).toBeEnabled());
+      await waitFor(() =>
+        expect(document.querySelector("audio[controls]")).not.toBeNull(),
+      );
+      expect(publish).toBeDisabled();
+      listenToPreview();
+      expect(publish).toBeEnabled();
       expect(service.preview).toHaveBeenCalledTimes(2);
       expect(simpleService.resumeSimpleImport).toHaveBeenCalledTimes(1);
       expect(simpleService.simpleImport).not.toHaveBeenCalled();
@@ -983,9 +1385,11 @@ describe("Quick karaoke entry points", () => {
           }),
         ),
       );
-      await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
-      for (const box of screen.getAllByRole("checkbox"))
-        expect(box).not.toBeChecked();
+      await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
+      expect(
+        screen.getByRole("button", { name: "Xác nhận và cho bé hát" }),
+      ).toBeDisabled();
+      expect(simpleService.simplePublish).not.toHaveBeenCalled();
       expect(simpleService.simpleImport).not.toHaveBeenCalled();
     } finally {
       window.history.replaceState(null, "", previous);
@@ -1024,7 +1428,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
       window.history.replaceState(null, "", previous);
     }
   });
-  it("runs 1-MP3 upload -> Review by Exception -> unchecked safety checkboxes -> publish", async () => {
+  it("accepts a single explicit rights, safety and listening declaration after playback", async () => {
     const { service } = makeWizardFixture();
     service.preview.mockResolvedValue(previewDetail());
     const simpleService = makeMockSimpleService();
@@ -1046,7 +1450,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
       target: { files: [mp3File] },
     });
 
-    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
     expect(simpleService.simpleImport).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         audio: mp3File,
@@ -1061,33 +1465,35 @@ describe("Admin Karaoke Simple Mode workflow", () => {
     expect(screen.getByText(/Kiểm tra 1 câu/)).toBeInTheDocument();
     expect(screen.getByText("Đã tự tách ảnh bìa MP3")).toBeInTheDocument();
 
-    // Visible, pre-filled, editable notes MUST NOT be hidden in a collapsed details tag.
+    // The default path requires no metadata entry. All fields are still editable.
+    const metadata = screen.getByText("Chỉnh sửa nếu cần");
+    expect(metadata.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(metadata);
     const sourceInput = screen.getByLabelText("Nguồn nhạc và lời");
     const usageInput = screen.getByLabelText("Quyền sử dụng nội dung");
     expect(sourceInput).toBeVisible();
     expect(usageInput).toBeVisible();
     expect((sourceInput as HTMLInputElement).value.length).toBeGreaterThan(0);
     expect((usageInput as HTMLInputElement).value.length).toBeGreaterThan(0);
-
-    // Safety checkboxes MUST be UNCHECKED by default and publish button disabled until BOTH are checked!
-    const rightsCheckbox = screen.getByRole("checkbox", {
-      name: /Tôi xác nhận quyền sử dụng bài hát phù hợp/,
+    const publishBtn = screen.getByRole("button", {
+      name: "Xác nhận và cho bé hát",
     });
-    const childSafeCheckbox = screen.getByRole("checkbox", {
-      name: /Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5/,
+    expect(publishBtn).toHaveAccessibleDescription(
+      /đã nghe và kiểm tra lời, nhịp.*có quyền sử dụng bài hát.*phù hợp với học sinh lớp 1–5/,
+    );
+    expect(publishBtn).toBeDisabled();
+    fireEvent.click(publishBtn);
+    expect(simpleService.simplePublish).not.toHaveBeenCalled();
+    listenToPreview();
+    expect(publishBtn).toBeEnabled();
+    expect(simpleService.simplePublish).not.toHaveBeenCalled();
+    fireEvent.change(sourceInput, { target: { value: "" } });
+    expect(publishBtn).toBeDisabled();
+    fireEvent.change(sourceInput, {
+      target: { value: "Bản thu đã cấp quyền" },
     });
-    const publishBtn = screen.getByRole("button", { name: "Xuất bản ngay" });
-
-    expect(rightsCheckbox).not.toBeChecked();
-    expect(childSafeCheckbox).not.toBeChecked();
     expect(publishBtn).toBeDisabled();
-
-    fireEvent.click(rightsCheckbox);
-    expect(publishBtn).toBeDisabled();
-
-    fireEvent.click(childSafeCheckbox);
-    expect(publishBtn).toBeDisabled();
-    fireEvent.click(screen.getByLabelText(/Tôi đã nghe duyệt lời/));
+    listenToPreview();
     expect(publishBtn).toBeEnabled();
 
     fireEvent.click(publishBtn);
@@ -1135,7 +1541,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
     expect(simpleService.simpleImport).not.toHaveBeenCalled();
     expect(expire).toBeDefined();
     await act(async () => expire?.());
-    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
     expect(simpleService.simpleImport).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ audio_type: "UNKNOWN", auto_transcribe: true }),
       expect.any(AbortSignal),
@@ -1225,7 +1631,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
     });
     fireEvent.change(input, { target: { files: [secondFile] } });
     first.resolve(vocalClassification);
-    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
     expect(simpleService.simpleImport).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         audio: secondFile,
@@ -1237,15 +1643,27 @@ describe("Admin Karaoke Simple Mode workflow", () => {
   });
 
   it.each([
-    { override: "AUTO", audioType: "UNKNOWN", transcribe: true },
+    {
+      override: "AUTO",
+      audioType: "UNKNOWN",
+      transcribe: true,
+      confidence: 0.56,
+    },
+    {
+      override: "AUTO",
+      audioType: "UNKNOWN",
+      transcribe: true,
+      confidence: 0.99,
+    },
     {
       override: "INSTRUMENTAL_ONLY",
       audioType: "INSTRUMENTAL_ONLY",
       transcribe: false,
+      confidence: 0.99,
     },
   ])(
-    "handles a weak instrumental guess with the $override setting",
-    async ({ override, audioType, transcribe }) => {
+    "handles an instrumental guess of $confidence with the $override setting",
+    async ({ override, audioType, transcribe, confidence }) => {
       const { service } = makeWizardFixture();
       service.preview.mockResolvedValue(previewDetail());
       const simpleService = makeMockSimpleService();
@@ -1256,7 +1674,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
             classifier={vi.fn().mockResolvedValue({
               ...vocalClassification,
               audioType: "INSTRUMENTAL_ONLY",
-              confidence: 0.56,
+              confidence,
             })}
           />
         </KaraokeServicesProvider>,
@@ -1267,7 +1685,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
       fireEvent.change(screen.getByLabelText("Chọn file nhạc MP3"), {
         target: { files: [new File(["mp3"], "demo.mp3")] },
       });
-      await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+      await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
       expect(simpleService.simpleImport).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           audio_type: audioType,
@@ -1330,7 +1748,8 @@ describe("Admin Karaoke Simple Mode workflow", () => {
       fireEvent.change(screen.getByLabelText("Chọn file nhạc MP3"), {
         target: { files: [new File(["mp3"], "deo.mp3")] },
       });
-      await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+      await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
+      fireEvent.click(screen.getByText("Chỉnh sửa nếu cần"));
       const editedTitle = screen.getByLabelText("Tên bài hát");
       fireEvent.change(editedTitle, { target: { value: "Tên nhạc đã sửa" } });
       fireEvent.click(screen.getByText(/Xem \/ sửa toàn bộ lời/));
@@ -1397,7 +1816,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
     fireEvent.change(screen.getByLabelText("Chọn file nhạc MP3"), {
       target: { files: [new File(["mp3"], "deo.mp3")] },
     });
-    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
     const title = screen.getByLabelText("Tên bài hát");
     fireEvent.change(title, { target: { value: "Tên cần giữ" } });
     fireEvent.click(screen.getByRole("button", { name: "Chỉnh sửa nâng cao" }));
@@ -1451,10 +1870,9 @@ describe("Admin Karaoke Simple Mode workflow", () => {
 
     await screen.findByText(/Chưa có lời bài hát — dán lời/);
     // Missing lyrics must not allow an early review of content that has not been added.
-    for (const box of screen.getAllByRole("checkbox"))
-      expect(box).toBeDisabled();
+    expect(simpleService.simplePublish).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("button", { name: "Xuất bản ngay" }),
+      screen.getByRole("button", { name: "Xác nhận và cho bé hát" }),
     ).toBeDisabled();
 
     // The timing controls should open immediately for untimed text.
@@ -1467,8 +1885,10 @@ describe("Admin Karaoke Simple Mode workflow", () => {
     expect(
       screen.getByText(/Căn nhịp 1 lượt bằng phím Space/).closest("details"),
     ).toHaveAttribute("open");
-    expect(screen.getByText("Lời Quản trị viên cung cấp")).toBeVisible();
-    expect(screen.getByLabelText(/Tôi đã nghe duyệt lời/)).toBeDisabled();
+    expect(screen.getByText("Lời Quản trị viên cung cấp")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Xác nhận và cho bé hát" }),
+    ).toBeDisabled();
     // Run 1-pass Spacebar Tap-to-Sync across both lines -> clears NEEDS_TIMING_CHECK flags!
     fireEvent.click(
       screen.getByRole("button", { name: "Căn nhịp nhanh bằng phím Space" }),
@@ -1482,11 +1902,10 @@ describe("Admin Karaoke Simple Mode workflow", () => {
     track.currentTime = 2.1;
     fireEvent.click(tapBtn);
     await screen.findByText(/Đã hoàn tất căn nhịp 1 lượt bằng phím Space/);
-    for (const box of screen.getAllByRole("checkbox")) {
-      expect(box).not.toBeChecked();
-      fireEvent.click(box);
-    }
-    expect(screen.getByRole("button", { name: "Xuất bản ngay" })).toBeEnabled();
+    listenToPreview();
+    expect(
+      screen.getByRole("button", { name: "Xác nhận và cho bé hát" }),
+    ).toBeEnabled();
   });
 
   it("polls background pipeline stages, applies beat/melody artifacts, and enforces review confirmation before publish", async () => {
@@ -1587,28 +2006,21 @@ describe("Admin Karaoke Simple Mode workflow", () => {
           screen.getByTestId("simple-pipeline-lifecycle"),
         ).toHaveTextContent("Hoàn tất — cần nghe kiểm tra"),
       );
+      fireEvent.click(screen.getByText("Thông tin xử lý"));
       expect(screen.getByText(/Có lưới phách · 120 BPM/)).toBeInTheDocument();
       expect(screen.getByText("Có đường giai điệu chuẩn")).toBeInTheDocument();
       expect(simpleService.applySimpleProcessing).not.toHaveBeenCalled();
 
-      fireEvent.click(
-        screen.getByRole("checkbox", {
-          name: /Tôi xác nhận quyền sử dụng bài hát phù hợp/,
-        }),
-      );
-      fireEvent.click(
-        screen.getByRole("checkbox", {
-          name: /Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5/,
-        }),
-      );
-      const publishBtn = screen.getByRole("button", { name: "Xuất bản ngay" });
-      expect(publishBtn).toBeDisabled();
-
-      const reviewAck = screen.getByRole("checkbox", {
-        name: /Tôi đã nghe thử và kiểm tra kết quả tách giọng\/căn nhịp/,
+      const publishBtn = screen.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
       });
-      expect(reviewAck).not.toBeChecked();
-      fireEvent.click(reviewAck);
+      expect(publishBtn).toBeDisabled();
+      expect(service.confirmReview).not.toHaveBeenCalled();
+      expect(simpleService.simplePublish).not.toHaveBeenCalled();
+      listenToPreview();
+      expect(publishBtn).toHaveAccessibleDescription(
+        /đã nghe và kiểm tra lời, nhịp/,
+      );
       expect(publishBtn).toBeEnabled();
 
       fireEvent.click(publishBtn);
@@ -1703,7 +2115,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
       target: { files: [mp3File] },
     });
 
-    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+    await screen.findByRole("heading", { name: "Nghe thử cùng lời" });
 
     const audio = container.querySelector("audio") as HTMLAudioElement | null;
     expect(audio).not.toBeNull();

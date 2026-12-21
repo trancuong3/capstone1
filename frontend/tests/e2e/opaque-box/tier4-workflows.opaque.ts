@@ -1121,21 +1121,18 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
       await expect(
         admin.page.getByTestId("simple-pipeline-card"),
       ).toBeVisible();
-      await expect(
-        admin.page.getByTestId("simple-pipeline-lifecycle"),
-      ).toBeVisible();
-
+      const publish = admin.page.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
+      });
+      await expect(publish).toBeDisabled();
+      await expect(publish).toHaveAccessibleDescription(
+        /đã nghe và kiểm tra lời.*có quyền sử dụng.*phù hợp với học sinh/,
+      );
       await admin.page
-        .getByLabel("Tôi xác nhận quyền sử dụng bài hát phù hợp")
-        .check();
-      await admin.page
-        .getByLabel("Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5")
-        .check();
-      await expect(
-        admin.page.getByRole("button", { name: "Xuất bản ngay" }),
-      ).toBeDisabled();
-      await admin.page.getByRole("checkbox", { name: /Tôi đã nghe/ }).check();
-      await admin.page.getByRole("button", { name: "Xuất bản ngay" }).click();
+        .getByRole("button", { name: /Nghe câu đầu|Nghe câu \d+ cần kiểm tra/ })
+        .click();
+      await expect(publish).toBeEnabled();
+      await publish.click();
       await expect(
         admin.page.getByText("Đã xuất bản bài hát", { exact: true }),
       ).toBeVisible();
