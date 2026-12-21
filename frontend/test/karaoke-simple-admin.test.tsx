@@ -23,6 +23,7 @@ import type {
 } from "@/lib/api/karaoke-simple-import-service";
 import { ServiceError } from "@/lib/api/service-error";
 import { transcribeKaraokeOnDevice } from "@/lib/karaoke/local-lyrics";
+import { withLocalReviewHints } from "@/lib/karaoke/local-review";
 import {
   classifyAudioBuffer,
   cleanFilenameToTitle,
@@ -391,6 +392,107 @@ function listenToPreview() {
 }
 
 describe("Quick karaoke entry points", () => {
+  it("restores only line IDs for this saved version and never treats browser hints as approval", () => {
+    const current = makeSimpleImportResult({ flagged_lines: [] });
+    const line = current.song.draft!.lyrics.lines[0];
+    line.timing_basis = "estimated";
+    const warnings = withLocalReviewHints(current, "Nghe lại", [
+      line.id,
+      line.id,
+      crypto.randomUUID(),
+    ]);
+    expect(warnings).toEqual([
+      expect.objectContaining({
+        line_id: line.id,
+        flag: "NEEDS_REVIEW",
+        reason: "Nghe lại",
+      }),
+    ]);
+    const stored = sessionStorage.getItem("viread.karaoke.review.v1");
+    expect(stored).toContain(line.id);
+    expect(stored).not.toContain(line.text);
+    expect(stored).not.toContain(current.title);
+    expect(withLocalReviewHints(current, "Nghe lại")).toEqual(warnings);
+    expect(
+      withLocalReviewHints(
+        { ...current, flagged_lines: warnings },
+        "Duplicate",
+      ),
+    ).toEqual(warnings);
+    const newer = structuredClone(current);
+    newer.revision++;
+    newer.song.revision++;
+    expect(withLocalReviewHints(newer, "Không hiện")).toEqual([]);
+    const other = structuredClone(current);
+    other.version_id = crypto.randomUUID();
+    other.song.draft!.id = other.version_id;
+    expect(withLocalReviewHints(other, "Không hiện")).toEqual([]);
+    expect(current.flagged_lines).toEqual([]);
+    sessionStorage.setItem("viread.karaoke.review.v1", "invalid");
+    expect(withLocalReviewHints(current, "Nghe lại")).toEqual([]);
+    sessionStorage.removeItem("viread.karaoke.review.v1");
+  });
+  it("offers the next uncertain line after the current clip, without extra form steps or approval", async () => {
+    const result = emptyUpload();
+    const { picker, service, simpleService } = mountQuickImport(result);
+    const saved = structuredClone(result.song);
+    saved.revision++;
+    const lyrics = syllableLyrics();
+    const first = lyrics.lines[0];
+    first.timing_basis = "estimated";
+    for (let i = 1; i <= 2; i++)
+      lyrics.lines.push({
+        ...first,
+        id: crypto.randomUUID(),
+        start_ms: first.start_ms! + 3000 * i,
+        end_ms: first.end_ms! + 3000 * i,
+        syllables: first.syllables!.map((s) => ({
+          ...s,
+          id: crypto.randomUUID(),
+          start_ms: s.start_ms! + 3000 * i,
+          end_ms: s.end_ms! + 3000 * i,
+        })),
+      });
+    saved.draft!.lyrics = lyrics;
+    vi.mocked(transcribeKaraokeOnDevice).mockImplementationOnce(
+      async (_file, opts) => {
+        opts.onReviewLines?.([lyrics.lines[1].id, lyrics.lines[2].id]);
+        return lyrics;
+      },
+    );
+    service.save.mockResolvedValueOnce(saved);
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    fireEvent.change(picker, {
+      target: { files: [new File(["voice"], "Kiểm tra.mp3")] },
+    });
+    const button = await screen.findByRole("button", {
+      name: "Nghe câu 2 cần kiểm tra",
+    });
+    const player = screen.getByLabelText(
+      "Nghe thử bài hát",
+    ) as HTMLAudioElement;
+    expect(
+      screen.getByText("Chỉnh sửa nếu cần").closest("details"),
+    ).not.toHaveAttribute("open");
+    fireEvent.click(button);
+    expect(player.currentTime).toBe(4);
+    fireEvent.playing(player);
+    player.currentTime = 7.01;
+    fireEvent.timeUpdate(player);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Nghe câu 3 cần kiểm tra" }),
+    );
+    expect(player.currentTime).toBe(7);
+    fireEvent.playing(player);
+    player.currentTime = 10.01;
+    fireEvent.timeUpdate(player);
+    expect(
+      screen.getByRole("button", { name: "Nghe câu 2 cần kiểm tra" }),
+    ).toBeEnabled();
+    expect(simpleService.simplePublish).not.toHaveBeenCalled();
+    expect(service.save).toHaveBeenCalledTimes(1);
+  });
   it("automatically saves lyrics on a single MP3 when server processing cannot find them", async () => {
     const result = emptyUpload();
     const { picker, service, simpleService } = mountQuickImport(result);
@@ -695,6 +797,85 @@ describe("Quick karaoke entry points", () => {
       expect(service.save).not.toHaveBeenCalled();
     },
   );
+
+  it("lets reviewers fix the heard line and replay it without hunting through all the lyrics", async () => {
+    const result = makeSimpleImportResult({ flagged_lines: [] });
+    const first = result.song.draft!.lyrics.lines[0];
+    first.timing_basis = "estimated";
+    result.song.draft!.lyrics.lines.push({
+      id: "aaaaaaaa-cccc-4ccc-8ddd-eeeeeeeeeeee",
+      text: "Câu thứ hai",
+      start_ms: 4000,
+      end_ms: 7000,
+      timing_basis: "estimated",
+      syllables: first.syllables!.map((unit, i) => ({
+        ...unit,
+        id: crypto.randomUUID(),
+        text: ["Câu", "thứ", "hai"][i],
+        start_ms: unit.start_ms! + 3000,
+        end_ms: unit.end_ms! + 3000,
+      })),
+    });
+    const { picker, simpleService } = mountQuickImport(result);
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue(undefined);
+    const pause = vi
+      .spyOn(HTMLMediaElement.prototype, "pause")
+      .mockImplementation(() => {});
+    fireEvent.change(picker, {
+      target: { files: [new File(["song"], "Bé.mp3")] },
+    });
+    const approve = await screen.findByRole("button", {
+      name: "Xác nhận và cho bé hát",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Nghe câu đầu" }));
+    const audio = screen.getByLabelText("Nghe thử bài hát") as HTMLAudioElement;
+    listenToPreview();
+    audio.currentTime = 4.11;
+    fireEvent.timeUpdate(audio);
+    fireEvent.timeUpdate(audio);
+    expect(pause).toHaveBeenCalled();
+    const line = screen.getByRole("button", {
+      name: "Sửa câu đang nghe: Bé hát, vui!",
+    });
+    fireEvent.click(line);
+    const dialog = within(screen.getByRole("dialog"));
+    const editor = dialog.getByRole("textbox");
+    expect(editor).toHaveValue("Bé hát, vui!");
+    fireEvent.change(editor, { target: { value: "Bé hát, hay!" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Hủy" }));
+    expect(line).toHaveTextContent("Bé hát, vui!");
+    expect(approve).toBeEnabled();
+    fireEvent.click(line);
+    const edit = within(screen.getByRole("dialog"));
+    const replay = edit.getByRole("button", { name: "Áp dụng và nghe lại" });
+    fireEvent.change(edit.getByRole("textbox"), { target: { value: "   " } });
+    expect(replay).toBeDisabled();
+    fireEvent.change(edit.getByRole("textbox"), {
+      target: { value: "Bé hát, hay!" },
+    });
+    fireEvent.click(replay);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(audio.currentTime).toBe(1);
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(line).toHaveTextContent("Bé hát, hay!");
+    expect(approve).toBeDisabled();
+    expect(simpleService.simplePublish).not.toHaveBeenCalled();
+    listenToPreview();
+    expect(approve).toBeEnabled();
+    fireEvent.click(approve);
+    await screen.findByText("Đã xuất bản bài hát");
+    const sent = simpleService.simplePublish.mock.calls[0][1].lyrics;
+    expect(sent.lines[0]).toMatchObject({
+      timing_basis: "estimated",
+      text: "Bé hát, hay!",
+      start_ms: 1000,
+      end_ms: 4000,
+    });
+    expect(sent.lines[0].syllables[2].start_ms).toBe(2600);
+    expect(sent.lines[1]).toEqual(result.song.draft!.lyrics.lines[1]);
+  });
 
   it("displays the active line and requires playback again after a correction without losing word times", async () => {
     const { picker, simpleService } = mountQuickImport();

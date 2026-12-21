@@ -80,6 +80,7 @@ async function fixture(page: Page, pair?: TwoTrackFixture) {
     importKey: "",
     importedLyrics: "",
     analysisReady: false,
+    expectedCorrection: "",
   };
   async function respond(route: Route, json: unknown, status = 200) {
     await route.fulfill({
@@ -285,11 +286,25 @@ async function fixture(page: Page, pair?: TwoTrackFixture) {
           confirmed_listened: true,
           rights_confirmed: true,
           child_safe_confirmed: true,
-          lyrics: data.draft!.lyrics,
+          lyrics: state.expectedCorrection
+            ? {
+                ...data.draft!.lyrics,
+                lines: [
+                  {
+                    ...data.draft!.lyrics.lines[0],
+                    text: state.expectedCorrection,
+                  },
+                ],
+              }
+            : data.draft!.lyrics,
         });
         expect(payload.source_note.trim()).not.toBe("");
         expect(payload.usage_note.trim()).not.toBe("");
-        data.published = { ...data.draft!, state: "PUBLISHED" };
+        data.published = {
+          ...data.draft!,
+          lyrics: payload.lyrics,
+          state: "PUBLISHED",
+        };
         data.draft = null;
         data.status = "PUBLISHED";
         data.revision++;
@@ -489,6 +504,26 @@ test("one MP3 upload resumes analysis after reload and opens the recognized lyri
   await expect(approve).toBeDisabled();
   await page.getByRole("button", { name: "Nghe câu đầu" }).click();
   await expect(approve).toBeEnabled();
+  const current = page.getByTestId("quick-lyric-preview").getByRole("button");
+  await current.click();
+  const dialog = page.getByRole("dialog", { name: "Sửa nhanh dòng 1" });
+  const field = dialog.getByRole("textbox");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("Em vui đến trường");
+  await field.fill("Bỏ thay đổi này");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(current).toHaveText("Em vui đến trường");
+  await expect(current).toBeFocused();
+  await expect(approve).toBeEnabled();
+  await current.click();
+  state.expectedCorrection = "Em vui tới trường";
+  await field.fill(state.expectedCorrection);
+  await assertNoHorizontalOverflow(page);
+  await dialog.getByRole("button", { name: "Áp dụng và nghe lại" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(current).toHaveText(state.expectedCorrection);
+  await expect(approve).toBeEnabled();
   expect(state.data.status).toBe("DRAFT");
   await approve.click();
   await expect(
@@ -498,6 +533,11 @@ test("one MP3 upload resumes analysis after reload and opens the recognized lyri
     state.requests.filter((request) => request.endsWith("/simple-publish")),
   ).toHaveLength(1);
   expect(state.data.status).toBe("PUBLISHED");
+  expect(state.data.published?.lyrics.lines[0]).toMatchObject({
+    text: state.expectedCorrection,
+    start_ms: 1000,
+    end_ms: 3000,
+  });
   expect(
     state.requests.filter(
       (request) => request === "POST /karaoke/admin/songs/simple-import",

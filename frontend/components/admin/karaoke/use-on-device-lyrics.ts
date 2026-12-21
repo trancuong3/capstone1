@@ -10,7 +10,7 @@ type Options = {
   result: SimpleImportResult | null;
   input: File | string | null;
   enabled: boolean;
-  onSaved: (result: SimpleImportResult) => void;
+  onSaved: (result: SimpleImportResult, reviewIds: readonly string[]) => void;
   onSaveError: (lyrics: KaraokeLyrics, error: unknown) => void;
 };
 
@@ -66,10 +66,14 @@ export function useOnDeviceLyrics({
         const { transcribeKaraokeOnDevice } =
           await import("@/lib/karaoke/local-lyrics");
         if (signal.aborted) return;
+        let reviewIds: readonly string[] = [];
         const found = await transcribeKaraokeOnDevice(audio, {
           durationMs: upload.duration_ms,
           signal,
           supplied: original.lyrics,
+          onReviewLines: (ids) => {
+            reviewIds = ids;
+          },
           onProgress: (percent) => {
             if (!signal.aborted)
               setProgress({ key: id, percent: Math.min(99, percent) });
@@ -149,22 +153,25 @@ export function useOnDeviceLyrics({
             failed(found, new Error("KARAOKE_REVISION_MISMATCH"));
             return;
           }
-          saved({
-            ...upload,
-            song,
-            revision: song.revision,
-            browser_transcription_allowed: false,
-            lyrics_line_count: found.lines.length,
-            lyrics_source:
-              upload.lyrics_source === "NONE"
-                ? "LOCAL_TRANSCRIPTION"
-                : upload.lyrics_source,
-            flagged_lines: [],
-            requires_lyrics_input: false,
-            lifecycle_state: "NEEDS_REVIEW",
-            processing_notice: null,
-            guidance_vi: "",
-          });
+          saved(
+            {
+              ...upload,
+              song,
+              revision: song.revision,
+              browser_transcription_allowed: false,
+              lyrics_line_count: found.lines.length,
+              lyrics_source:
+                upload.lyrics_source === "NONE"
+                  ? "LOCAL_TRANSCRIPTION"
+                  : upload.lyrics_source,
+              flagged_lines: [],
+              requires_lyrics_input: false,
+              lifecycle_state: "NEEDS_REVIEW",
+              processing_notice: null,
+              guidance_vi: "",
+            },
+            reviewIds,
+          );
         } catch (error) {
           if (!signal.aborted) failed(found, error);
         }

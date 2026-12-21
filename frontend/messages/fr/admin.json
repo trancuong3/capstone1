@@ -2899,8 +2899,10 @@
       "retryDevice": "Réessayer l’extraction",
       "processingDetails": "Détails du traitement",
       "editDetails": "Modifier les paroles, le minutage ou les informations",
-      "estimatedLyrics": "Le minutage est approximatif. Vérifiez les paroles en écoutant la musique avant de valider.",
+      "estimatedLyrics": "Le minutage est approximatif. Certains mots peuvent être erronés ou manquer. Écoutez toute la chanson avant de valider.",
       "checkClip": "Vérifier la ligne {number}",
+      "editPlayingLine": "Modifier la ligne en cours : {line}",
+      "applyAndListen": "Appliquer et réécouter",
       "firstClip": "Écouter la première ligne",
       "listenFirst": "Écoutez un extrait pour pouvoir valider.",
       "approval": "En cliquant ci-dessous, je confirme avoir écouté la chanson et vérifié les paroles et le minutage. J’ai le droit de l’utiliser et j’estime son contenu adapté aux classes {min} à {max}."

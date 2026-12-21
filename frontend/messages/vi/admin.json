@@ -2899,8 +2899,10 @@
       "retryDevice": "Thử tách lời lại",
       "processingDetails": "Thông tin xử lý",
       "editDetails": "Chỉnh sửa nếu cần",
-      "estimatedLyrics": "Mốc thời gian ước tính. Hãy nghe lại lời theo nhạc trước khi xác nhận.",
+      "estimatedLyrics": "Mốc thời gian ước tính. Lời có thể sai hoặc thiếu. Hãy nghe cả bài trước khi xác nhận.",
       "checkClip": "Nghe câu {number} cần kiểm tra",
+      "editPlayingLine": "Sửa câu đang nghe: {line}",
+      "applyAndListen": "Áp dụng và nghe lại",
       "firstClip": "Nghe câu đầu",
       "listenFirst": "Hãy nghe thử để mở nút xác nhận.",
       "approval": "Tôi đã nghe và kiểm tra lời, nhịp, có quyền sử dụng bài hát và xác nhận nội dung phù hợp với học sinh lớp {min}–{max}."

@@ -13,6 +13,8 @@ import {
 import { ArrowLeft, AudioLines, FileMusic, Upload } from "lucide-react";
 import { AssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
 import { useOnDeviceLyrics } from "./use-on-device-lyrics";
+import { PreviewLyric } from "./preview-lyric";
+import { withLocalReviewHints } from "@/lib/karaoke/local-review";
 import { useRouter } from "next/navigation";
 import { AdminPageHeader } from "@/components/admin/admin-ui";
 import {
@@ -151,6 +153,7 @@ export function KaraokeSimpleUploadScreen({
 
   const defaultSourceNote = t("karaoke.simpleUpload.defaultSourceNote");
   const defaultUsageNote = t("karaoke.simpleUpload.defaultUsageNote");
+  const unclearLyricReason = t("karaoke.review.flags.LYRIC_MISMATCH");
 
   // Step 1 state (MP3 selection + instant client classification)
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -208,6 +211,7 @@ export function KaraokeSimpleUploadScreen({
   const [processingBusy, setProcessingBusy] = useState(false);
   const [previewPlayed, setPreviewPlayed] = useState(false);
   const [previewLine, setPreviewLine] = useState(0);
+  const [lastCheckedLine, setLastCheckedLine] = useState<string | null>(null);
 
   // Tap-to-sync mini-mode
   const [tapSyncActive, setTapSyncActive] = useState(false);
@@ -235,7 +239,12 @@ export function KaraokeSimpleUploadScreen({
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const referencePlayer = useRef<HTMLAudioElement | null>(null);
-  const stopPreviewAt = useRef<number | null>(null);
+  const reviewClip = useRef<{
+    audio: HTMLAudioElement;
+    index: number;
+    end: number;
+    pausedAt?: number;
+  } | null>(null);
   const [reference, setReference] = useState<{
     key: string;
     url: string;
@@ -414,13 +423,14 @@ export function KaraokeSimpleUploadScreen({
 
   /** Nạp kết quả nhập nhạc vào màn hình duyệt, giữ đúng ID bài/bản nháp và thông tin cần kiểm tra. */
   const displayImport = useCallback(
-    (result: SimpleImportResult) => {
+    (result: SimpleImportResult, reviewIds?: readonly string[]) => {
       setImported(result);
+      setLastCheckedLine(null);
       setDraftConflict(false);
       setError("");
       // Playback of another upload or draft is never a review of this version.
       setPreviewLine(0);
-      stopPreviewAt.current = null;
+      reviewClip.current = null;
       if (result.published && result.song.published) {
         setPublishedDetail(result.song);
         setMinGrade(result.song.published.min_grade);
@@ -432,7 +442,9 @@ export function KaraokeSimpleUploadScreen({
       setPreviewPlayed(false);
       const draft = result.song.draft;
       setLyrics(draft?.lyrics ?? { format_version: 1, lines: [] });
-      setFlaggedLines(result.flagged_lines);
+      setFlaggedLines(
+        withLocalReviewHints(result, unclearLyricReason, reviewIds),
+      );
       setTitle(result.title);
       setAuthor(result.author);
       setMinGrade(draft?.min_grade ?? step1MinGrade);
@@ -450,6 +462,7 @@ export function KaraokeSimpleUploadScreen({
     [
       defaultSourceNote,
       defaultUsageNote,
+      unclearLyricReason,
       loadDraftPreview,
       step1MinGrade,
       step1MaxGrade,
@@ -529,7 +542,7 @@ export function KaraokeSimpleUploadScreen({
       // Kết quả mới cần được nghe lại trước khi gửi lệnh xuất bản.
       setPreviewPlayed(false);
       setPreviewLine(0);
-      stopPreviewAt.current = null;
+      reviewClip.current = null;
       setImported((prev) =>
         prev
           ? {
@@ -1222,12 +1235,32 @@ export function KaraokeSimpleUploadScreen({
     if (!audio || endMs == null || endMs <= startMs) return;
     if (audio !== audioRef.current) audioRef.current?.pause();
     else referencePlayer.current?.pause();
-    stopPreviewAt.current = endMs / 1000;
+    const clip = { audio, index, end: endMs / 1000 };
+    reviewClip.current = clip;
+    setPreviewLine(index);
     audio.currentTime = Math.max(0, startMs / 1000);
-    void Promise.resolve(audio.play?.()).catch(() => {});
+    void Promise.resolve(audio.play?.()).catch(() => {
+      if (reviewClip.current === clip) reviewClip.current = null;
+    });
   }
 
-  function trackPreview(audio: HTMLAudioElement) {
+  function trackPreview(audio: HTMLAudioElement, playing = false) {
+    const clip = reviewClip.current;
+    if (clip?.audio === audio) {
+      if (clip.pausedAt !== undefined) {
+        // pause() can emit another timeupdate just past the next lyric's start.
+        if (!playing && clip.pausedAt === audio.currentTime) return;
+        reviewClip.current = null;
+      } else if (audio.currentTime >= clip.end) {
+        clip.pausedAt = audio.currentTime;
+        const heardId = lyrics.lines[clip.index]?.id;
+        if (heardId && flaggedLines.some((flag) => flag.line_id === heardId))
+          setLastCheckedLine(heardId);
+        setPreviewLine(clip.index);
+        audio.pause();
+        return;
+      }
+    }
     const currentMs = Math.round(audio.currentTime * 1000);
     const active = activeLyricIndex(lyrics.lines, currentMs);
     const next =
@@ -1235,18 +1268,11 @@ export function KaraokeSimpleUploadScreen({
         ? lyrics.lines.findIndex((line) => (line.start_ms ?? -1) > currentMs)
         : active;
     setPreviewLine(next < 0 ? Math.max(0, lyrics.lines.length - 1) : next);
-    if (
-      stopPreviewAt.current !== null &&
-      audio.currentTime >= stopPreviewAt.current
-    ) {
-      audio.pause();
-      stopPreviewAt.current = null;
-    }
   }
 
   /** Cho admin nghe từ đầu và bấm theo lúc mỗi câu bắt đầu để sửa mốc theo câu. */
   function startTapSync() {
-    stopPreviewAt.current = null;
+    reviewClip.current = null;
     referencePlayer.current?.pause();
     if (!lyrics.lines.length) return;
     setTapSyncActive(true);
@@ -1401,9 +1427,15 @@ export function KaraokeSimpleUploadScreen({
     (line) => line.timing_basis === "estimated",
   );
   const visibleLine = lyrics.lines[previewLine] ?? lyrics.lines[0];
+  // Keep the clip that was just heard editable while the same button offers
+  // the next flagged line. Replaying the queue never confirms a draft.
+  const checkedIndex = flaggedLines.findIndex(
+    (flag) => flag.line_id === lastCheckedLine,
+  );
+  const nextFlag = flaggedLines[checkedIndex + 1] ?? flaggedLines[0];
   const reviewLineIndex = Math.max(
     0,
-    lyrics.lines.findIndex((line) => line.id === flaggedLines[0]?.line_id),
+    lyrics.lines.findIndex((line) => line.id === nextFlag?.line_id),
   );
 
   // Chỉ mở nút xuất bản khi nội dung/timing hợp lệ, xử lý nền đã xong và có đủ xác nhận.
@@ -2424,16 +2456,29 @@ export function KaraokeSimpleUploadScreen({
                       className="grid justify-items-center gap-1 py-1 text-center"
                       data-testid="quick-lyric-preview"
                     >
-                      <p
-                        className="viread-learning-content text-xl font-extrabold leading-snug text-primary-hover"
-                        lang="vi"
-                        dir="ltr"
-                      >
-                        {visibleLine.text}
-                      </p>
+                      <PreviewLyric
+                        key={imported.version_id + "/" + imported.revision}
+                        line={visibleLine}
+                        index={previewLine}
+                        disabled={
+                          handoffBusy ||
+                          draftConflict ||
+                          Boolean(localTimingProblems.length)
+                        }
+                        onPause={() => {
+                          audioRef.current?.pause();
+                          referencePlayer.current?.pause();
+                        }}
+                        onReplay={(original, text) => {
+                          if (!lyrics.lines.includes(original)) return;
+                          if (text !== original.text)
+                            updateLineText(original.id, text);
+                          playReviewLine(original);
+                        }}
+                      />
                       {lyrics.lines[previewLine + 1] && (
                         <p
-                          className="viread-learning-content text-base font-medium text-muted"
+                          className="viread-learning-content max-w-full text-base font-medium text-muted [overflow-wrap:anywhere]"
                           lang="vi"
                           dir="ltr"
                         >
@@ -2449,7 +2494,7 @@ export function KaraokeSimpleUploadScreen({
                     aria-label={t("karaoke.simpleUpload.audioPreviewTitle")}
                     onPlaying={(event) => {
                       referencePlayer.current?.pause();
-                      trackPreview(event.currentTarget);
+                      trackPreview(event.currentTarget, true);
                       if (canReview) setPreviewPlayed(true);
                     }}
                     onTimeUpdate={(event) => trackPreview(event.currentTarget)}
@@ -2515,7 +2560,7 @@ export function KaraokeSimpleUploadScreen({
                   src={referenceUrl}
                   onPlaying={(event) => {
                     audioRef.current?.pause();
-                    trackPreview(event.currentTarget);
+                    trackPreview(event.currentTarget, true);
                     if (canReview) setPreviewPlayed(true);
                   }}
                   onTimeUpdate={(event) => trackPreview(event.currentTarget)}

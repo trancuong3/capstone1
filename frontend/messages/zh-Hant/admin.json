@@ -2899,8 +2899,10 @@
       "retryDevice": "重新擷取歌詞",
       "processingDetails": "處理詳情",
       "editDetails": "編輯歌詞、時間或歌曲資訊",
-      "estimatedLyrics": "時間為估算值。確認前請對照音樂檢查歌詞。",
+      "estimatedLyrics": "時間為估算值，歌詞可能有錯漏。確認前請聽完整首歌。",
       "checkClip": "試聽需要檢查的第 {number} 行",
+      "editPlayingLine": "編輯正在播放的歌詞：{line}",
+      "applyAndListen": "套用並重聽",
       "firstClip": "試聽第一句",
       "listenFirst": "請先試聽，再確認發佈。",
       "approval": "點擊下方按鈕即表示我確認已試聽並檢查歌詞和時間，擁有歌曲使用權，且內容適合 {min} 至 {max} 年級的學生。"

@@ -2899,8 +2899,10 @@
       "retryDevice": "Text erneut erkennen",
       "processingDetails": "Verarbeitungsdetails",
       "editDetails": "Text, Zeitangaben oder Lieddaten bearbeiten",
-      "estimatedLyrics": "Die Zeitangaben sind geschätzt. Prüfe den Text zur Musik, bevor du das Lied freigibst.",
+      "estimatedLyrics": "Die Zeitangaben sind geschätzt. Wörter können fehlen oder falsch sein. Höre vor der Freigabe das ganze Lied an.",
       "checkClip": "Zeile {number} prüfen",
+      "editPlayingLine": "Aktuelle Zeile bearbeiten: {line}",
+      "applyAndListen": "Übernehmen und anhören",
       "firstClip": "Erste Zeile abspielen",
       "listenFirst": "Höre zuerst in das Lied hinein, um die Freigabe zu aktivieren.",
       "approval": "Mit der Schaltfläche unten bestätige ich, dass ich das Lied angehört, Text und Timing geprüft habe, es verwenden darf und es für die Klassen {min}–{max} geeignet ist."

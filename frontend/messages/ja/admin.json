@@ -2899,8 +2899,10 @@
       "retryDevice": "歌詞の抽出を再試行",
       "processingDetails": "処理の詳細",
       "editDetails": "歌詞・タイミング・曲情報を編集",
-      "estimatedLyrics": "タイミングは推定値です。公開前に音楽と歌詞が合うか確認してください。",
+      "estimatedLyrics": "タイミングは推定値です。歌詞に誤りや抜けがある場合があります。公開前に曲全体を聴いてください。",
       "checkClip": "{number}行目を確認",
+      "editPlayingLine": "再生中の歌詞を編集：{line}",
+      "applyAndListen": "反映してもう一度聞く",
       "firstClip": "最初の行を聴く",
       "listenFirst": "試聴すると公開を確認できます。",
       "approval": "下のボタンを押すと、試聴して歌詞とタイミングを確認したこと、曲の利用権があること、内容が{min}～{max}年生に適していることを確認したものとします。"

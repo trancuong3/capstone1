@@ -2899,8 +2899,10 @@
       "retryDevice": "Try extracting lyrics again",
       "processingDetails": "Processing details",
       "editDetails": "Edit lyrics, timing or song details",
-      "estimatedLyrics": "Timing is approximate. Check the lyrics against the music before approving.",
+      "estimatedLyrics": "Timing is approximate. Words may be wrong or missing. Listen to the full song before approval.",
       "checkClip": "Check line {number}",
+      "editPlayingLine": "Edit the current line: {line}",
+      "applyAndListen": "Apply and replay",
       "firstClip": "Play the first line",
       "listenFirst": "Listen to a preview to enable approval.",
       "approval": "By pressing the button below, I confirm that I have listened and checked the lyrics and timing, have permission to use the song, and consider it suitable for grades {min}–{max}."

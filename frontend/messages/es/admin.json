@@ -2899,8 +2899,10 @@
       "retryDevice": "Volver a extraer la letra",
       "processingDetails": "Detalles del procesamiento",
       "editDetails": "Editar letra, tiempos o datos de la canción",
-      "estimatedLyrics": "Los tiempos son aproximados. Comprueba la letra con la música antes de aprobarla.",
+      "estimatedLyrics": "Los tiempos son aproximados. Puede haber errores o faltar palabras. Escucha la canción completa antes de aprobarla.",
       "checkClip": "Revisar la línea {number}",
+      "editPlayingLine": "Editar la línea actual: {line}",
+      "applyAndListen": "Aplicar y volver a escuchar",
       "firstClip": "Escuchar la primera línea",
       "listenFirst": "Escucha un fragmento para habilitar la aprobación.",
       "approval": "Al pulsar el botón de abajo, confirmo que escuché la canción, comprobé la letra y los tiempos, tengo permiso para usarla y la considero adecuada para los cursos {min} a {max}."

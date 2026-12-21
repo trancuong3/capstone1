@@ -25,6 +25,164 @@ function options(extra = {}) {
   return { signal: new AbortController().signal, durationMs: 3000, ...extra };
 }
 describe("On-device karaoke lyrics", () => {
+  it.each([" ", "▁"])(
+    "respects standalone word separator %j between subword pieces",
+    async (separator) => {
+      const raw = structuredClone(words);
+      raw.timedTokens.splice(
+        2,
+        1,
+        { text: separator, startMs: 440, logProbability: -0.01 },
+        { text: "VU", startMs: 510, logProbability: -0.1 },
+        { text: "I", startMs: 570, logProbability: -0.1 },
+      );
+      const result = await transcribeKaraokeSamples(
+        synthetic(3),
+        vi.fn().mockResolvedValue(raw),
+        options(),
+      );
+      expect(result?.lines[0].text).toBe("Bé vui");
+      expect(result?.lines[0].syllables?.[1].start_ms).toBe(510);
+      expect(result?.lines[0].syllables?.[0].end_ms).toBe(510);
+    },
+  );
+  it.each(["whole", "continuation"])(
+    "keeps complete words before a padded %s at the cut and flags their last line",
+    async (kind) => {
+      const output = structuredClone(words);
+      output.text += " mèo";
+      if (kind === "whole")
+        output.timedTokens.push({
+          text: " MÈO",
+          startMs: 3008,
+          logProbability: -1.5,
+        });
+      else
+        output.timedTokens.push(
+          { text: " M", startMs: 2980, logProbability: -0.05 },
+          { text: "ÈO", startMs: 3080, logProbability: -0.05 },
+        );
+      const onReviewLines = vi.fn();
+      const result = await transcribeKaraokeSamples(
+        synthetic(3),
+        vi.fn().mockResolvedValue(output),
+        options({ onReviewLines }),
+      );
+      expect(result?.lines.map((l) => l.text)).toEqual(["Bé vui", "Bé vui"]);
+      expect(onReviewLines).toHaveBeenCalledWith([result!.lines[1].id]);
+      expect(timingIssues(result!.lines, 3000)).toEqual([]);
+      expect(syllableIssues(result!.lines, 3000)).toEqual([]);
+    },
+  );
+
+  it("never salvages several out-of-range words or turns a clipped fragment into a supplied match", async () => {
+    const output = structuredClone(words);
+    output.text += " nữa";
+    output.timedTokens.push({
+      text: " NỮA",
+      startMs: 3080,
+      logProbability: -0.2,
+    });
+    const supplied = importLyrics("Bé vui\nBé vui", "txt", 3000).lyrics;
+    expect(
+      await transcribeKaraokeSamples(
+        synthetic(3),
+        vi.fn().mockResolvedValue(output),
+        options({ supplied }),
+      ),
+    ).toBeNull();
+    output.text += " thôi";
+    output.timedTokens.push({
+      text: " THÔI",
+      startMs: 3100,
+      logProbability: -0.2,
+    });
+    expect(
+      await transcribeKaraokeSamples(
+        synthetic(3),
+        vi.fn().mockResolvedValue(output),
+        options(),
+      ),
+    ).toBeNull();
+  });
+
+  it.each(["same", "different", "shifted", "weak", "error"])(
+    "uses adjacent audio to confirm a weak phrase only when words and positions agree (%s)",
+    async (outcome) => {
+      const samples = synthetic(13);
+      const onReviewLines = vi.fn();
+      const progress = vi.fn();
+      let boundary = 0;
+      const part = (label: string, offset: number, score: number) =>
+        label.split(" ").map((text, i) => ({
+          text: " " + text,
+          startMs: offset + 200 + i * 500,
+          logProbability: score,
+        }));
+      const transcribe = vi.fn(async (buf: Float32Array) => {
+        let timedTokens;
+        if (buf.length === samples.length) {
+          if (outcome === "error") throw Error("unavailable second pass");
+          timedTokens = [
+            ...part(
+              outcome === "different" ? "Bé hát" : "Bé vui",
+              outcome === "shifted" ? 500 : 0,
+              outcome === "weak" ? -1.5 : -0.1,
+            ),
+            ...part("Mẹ cười", boundary, -0.1),
+          ];
+        } else if (!buf.byteOffset) {
+          boundary = buf.length / 16;
+          timedTokens = part("Bé vui", 0, -1);
+        } else timedTokens = part("Mẹ cười", 0, -0.1);
+        return {
+          timedTokens,
+          text: timedTokens
+            .map((t) => t.text)
+            .join("")
+            .trim(),
+          decodeMs: 20,
+        };
+      });
+      const result = await transcribeKaraokeSamples(
+        samples,
+        transcribe,
+        options({ durationMs: 13000, onReviewLines, onProgress: progress }),
+      );
+      expect(transcribe).toHaveBeenCalledTimes(3);
+      expect(result?.lines.map((l) => l.text)).toEqual(
+        outcome === "same" ? ["Bé vui", "Mẹ cười"] : ["Mẹ cười"],
+      );
+      expect(progress.mock.calls.flat()).toEqual([50, 100]);
+      if (outcome === "same")
+        expect(onReviewLines).toHaveBeenCalledWith([result!.lines[0].id]);
+      expect(timingIssues(result!.lines, 13000)).toEqual([]);
+    },
+  );
+  it("directs a reviewer to a weak word piece without exposing scores or changing the draft", async () => {
+    const onReviewLines = vi.fn();
+    const weak = structuredClone(words);
+    weak.timedTokens[1].logProbability = -1.8;
+    const result = await transcribeKaraokeSamples(
+      synthetic(3),
+      vi.fn().mockResolvedValue(weak),
+      options({ onReviewLines }),
+    );
+    expect(result?.lines).toHaveLength(2);
+    expect(onReviewLines).toHaveBeenCalledExactlyOnceWith([
+      result!.lines[0].id,
+    ]);
+    expect(JSON.stringify(result)).not.toContain("logProbability");
+    const malformed = { ...weak, text: "không khớp" };
+    expect(
+      await transcribeKaraokeSamples(
+        synthetic(3),
+        vi.fn().mockResolvedValue(malformed),
+        options({ onReviewLines }),
+      ),
+    ).toBeNull();
+    expect(onReviewLines).toHaveBeenCalledTimes(1);
+  });
   it("joins Vietnamese word pieces, separates a pause, bounds word times, marks estimates and keeps repeated verses", async () => {
     const transcribe = vi.fn().mockResolvedValue(words);
     const result = await transcribeKaraokeSamples(

@@ -2899,8 +2899,10 @@
       "retryDevice": "가사 추출 다시 시도",
       "processingDetails": "처리 정보",
       "editDetails": "가사, 타이밍 또는 노래 정보 수정",
-      "estimatedLyrics": "타이밍은 추정치입니다. 공개하기 전에 가사가 음악과 맞는지 확인하세요.",
+      "estimatedLyrics": "타이밍은 추정치입니다. 가사가 틀리거나 빠질 수 있으니 승인 전에 곡 전체를 들어 보세요.",
       "checkClip": "{number}번째 줄 확인",
+      "editPlayingLine": "재생 중인 가사 수정: {line}",
+      "applyAndListen": "적용하고 다시 듣기",
       "firstClip": "첫 줄 듣기",
       "listenFirst": "먼저 미리 듣기를 하면 공개할 수 있습니다.",
       "approval": "아래 버튼을 누르면 노래를 듣고 가사와 타이밍을 확인했으며, 사용 권한이 있고 내용이 {min}~{max}학년에게 적합함을 확인합니다."

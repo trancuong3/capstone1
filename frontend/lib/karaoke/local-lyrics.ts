@@ -19,9 +19,17 @@ type RecognitionOptions = {
   signal: AbortSignal;
   supplied?: KaraokeLyrics;
   onProgress?: (percent: number) => void;
+  onReviewLines?: (ids: readonly string[]) => void;
 };
 
-type HeardWord = { text: string; startMs: number; endMs: number };
+type HeardWord = {
+  text: string;
+  startMs: number;
+  endMs: number;
+  needsReview: boolean;
+};
+// A weak token is a listening hint, never a correctness score or a publishing gate.
+const REVIEW_TOKEN_LOG_PROBABILITY = -1.5;
 const canonical = (text: string) =>
   text.normalize("NFC").toLocaleLowerCase("vi").trim().replace(/\s+/g, " ");
 const matchWord = (text: string) =>
@@ -91,11 +99,22 @@ function speechWindows(samples: Float32Array) {
   }));
 }
 
+// The WASM worker appends at most 350 ms of quiet audio. A final word
+// emitted in this padding must not erase a whole otherwise valid passage.
+const DECODE_PADDING_MS = 350;
+type HeardPhrase = {
+  words: HeardWord[];
+  weak: boolean;
+  retried: boolean;
+  confirmed: boolean;
+};
+
 function heardWords(
   result: BrowserWasmDecodeResult,
   offsetMs: number,
   endMs: number,
-) {
+  allowClippedTail: boolean,
+): HeardPhrase | null {
   const tokens = result.timedTokens;
   const transcript = canonical(result.text);
   if (
@@ -104,9 +123,11 @@ function heardWords(
     promotion.test(transcript) ||
     tokens.length > 500
   )
-    return [];
+    return null;
   const words: HeardWord[] = [];
   let logSum = 0;
+  let clipped = false;
+  let separated = false;
   let previous = -1;
   for (const token of tokens) {
     const at = offsetMs + token.startMs;
@@ -114,44 +135,75 @@ function heardWords(
       !Number.isInteger(at) ||
       at < offsetMs ||
       at < previous ||
-      at >= endMs ||
+      at >= endMs + (allowClippedTail ? DECODE_PADDING_MS : 0) ||
       token.logProbability === null ||
       !Number.isFinite(token.logProbability) ||
       token.logProbability > 0
     )
-      return [];
+      return null;
     previous = at;
     logSum += token.logProbability;
     const piece = token.text.replaceAll("▁", " ");
-    if (!piece.trim()) continue;
+    // A word boundary may be its own token. Anchor the new word to the
+    // first audible piece, not to the whitespace that separates the words.
+    if (!piece.trim()) {
+      separated ||= piece.length > 0;
+      continue;
+    }
     const last = words.at(-1);
-    if (!last || /^\s/u.test(piece)) {
-      if (last && at <= last.startMs) return [];
-      if (last) last.endMs = Math.min(at, last.startMs + 1000);
+    if (!last || separated || /^\s/u.test(piece)) {
+      if (clipped || (last && at <= last.startMs)) return null;
+      if (last) last.endMs = Math.min(at, last.startMs + 1000, endMs);
       words.push({
         text: piece.trim(),
         startMs: at,
         endMs: Math.min(endMs, at + 650),
+        needsReview: token.logProbability < REVIEW_TOKEN_LOG_PROBABILITY,
       });
     } else {
       last.text += piece;
+      last.needsReview ||= token.logProbability < REVIEW_TOKEN_LOG_PROBABILITY;
     }
+    separated = false;
+    if (at >= endMs) clipped = true;
   }
-  // A speech recognizer can produce isolated syllables over an instrumental
-  // passage. Never turn single guesses, a repeated filler or an ad into a song.
-  const normalized = words.map((word) => canonical(word.text));
+  // Validate the original transcript first, including any dropped tail.
+  for (const word of words) word.text = canonical(word.text);
   if (
-    words.length < 2 ||
-    normalized.join(" ") !== transcript ||
-    normalized.some((word) => !matchWord(word) || word.length > 40) ||
-    new Set(normalized).size === 1 ||
-    logSum / tokens.length < -0.7
+    words.map((word) => word.text).join(" ") !== transcript ||
+    words.some((word) => !matchWord(word.text) || word.text.length > 40)
   )
-    return [];
-  words.forEach((word, i) => {
-    word.text = normalized[i];
-  });
-  return words;
+    return null;
+  if (clipped) {
+    words.pop();
+    const last = words.at(-1);
+    if (last) last.needsReview = true;
+  }
+  // Isolated guesses and repeated filler are never evidence of a song.
+  if (new Set(words.map((word) => word.text)).size < 2) return null;
+  return {
+    words,
+    weak: logSum / tokens.length < -0.7,
+    retried: false,
+    confirmed: false,
+  };
+}
+
+function sameWordsAndOnsets(
+  left: HeardPhrase,
+  right: HeardPhrase,
+  combined: HeardPhrase | null,
+) {
+  if (!combined || combined.weak) return false;
+  const initial = [...left.words, ...right.words];
+  return (
+    combined.words.length === initial.length &&
+    combined.words.every(
+      (word, i) =>
+        word.text === initial[i].text &&
+        Math.abs(word.startMs - initial[i].startMs) <= 250,
+    )
+  );
 }
 
 function buildLyrics(
@@ -220,7 +272,13 @@ function buildLyrics(
 export async function transcribeKaraokeSamples(
   samples: Float32Array,
   transcribe: BrowserWasmSttClient["transcribeSamples"],
-  { durationMs, signal, supplied, onProgress }: RecognitionOptions,
+  {
+    durationMs,
+    signal,
+    supplied,
+    onProgress,
+    onReviewLines,
+  }: RecognitionOptions,
 ): Promise<KaraokeLyrics | null> {
   signal.throwIfAborted();
   if (
@@ -235,10 +293,8 @@ export async function transcribeKaraokeSamples(
   )
     return null;
   const windows = speechWindows(samples);
-  const words: HeardWord[] = [];
-  let clearPhrases = 0;
-  let uncertainPhrases = 0;
-  for (const [index, win] of windows.entries()) {
+  type Window = (typeof windows)[number];
+  const decode = async (win: Window, allowClippedTail: boolean) => {
     signal.throwIfAborted();
     const result = await transcribe(samples.subarray(win.start, win.end), {
       signal,
@@ -253,15 +309,57 @@ export async function transcribeKaraokeSamples(
       durationMs,
       Math.round((win.end * 1000) / SAMPLE_RATE),
     );
-    const phrase = heardWords(result, start, end);
-    if (phrase.length) {
+    return {
+      win,
+      phrase: heardWords(result, start, end, allowClippedTail),
+      hasSpeech: result.text.trim().split(/\s+/u).length >= 2,
+    };
+  };
+  const segments: Awaited<ReturnType<typeof decode>>[] = [];
+  for (const [index, win] of windows.entries()) {
+    const current = await decode(win, !supplied?.lines.length);
+    const previous = segments.at(-1);
+    const left = previous?.phrase;
+    const right = current.phrase;
+    // At an artificial cut only, hear both sides together once (at most 20 s).
+    // A weak half is usable only if the new decode passes the original cutoff
+    // and independently repeats every word and onset, including the clear half.
+    if (
+      previous?.win.end === win.start &&
+      left &&
+      right &&
+      left.weak !== right.weak
+    ) {
+      const weak = left.weak ? left : right;
+      if (!weak.retried) {
+        weak.retried = true;
+        const joined = await decode(
+          { start: previous.win.start, end: win.end },
+          false,
+        ).catch(() => {
+          signal.throwIfAborted();
+          return null; // Optional retry must not discard a successful first pass.
+        });
+        if (sameWordsAndOnsets(left, right, joined?.phrase ?? null)) {
+          weak.confirmed = true;
+          for (const word of weak.words) word.needsReview = true;
+        }
+      }
+    }
+    segments.push(current);
+    onProgress?.(Math.round((100 * (index + 1)) / windows.length));
+  }
+  const words: HeardWord[] = [];
+  let clearPhrases = 0;
+  let uncertainPhrases = 0;
+  for (const { phrase, hasSpeech } of segments) {
+    if (phrase && (!phrase.weak || phrase.confirmed)) {
       clearPhrases++;
-      words.push(...phrase);
-    } else if (result.text.trim().split(/\s+/u).length >= 2) {
+      words.push(...phrase.words);
+    } else if (hasSpeech) {
       // Do not count a silent break or isolated instrumental noise as a missing verse.
       uncertainPhrases++;
     }
-    onProgress?.(Math.round((100 * (index + 1)) / windows.length));
   }
   if (words.length < 2 || words.length > 10000) return null;
   // One apparent phrase among mostly unintelligible sections is unsafe to present
@@ -288,6 +386,19 @@ export async function transcribeKaraokeSamples(
     syllableIssues(lyrics.lines, durationMs).length
   )
     return null;
+  if (onReviewLines) {
+    const weakStarts = new Set(
+      words.filter((word) => word.needsReview).map((word) => word.startMs),
+    );
+    const ids = lyrics.lines
+      .filter((line) =>
+        line.syllables?.some(
+          (unit) => unit.start_ms !== null && weakStarts.has(unit.start_ms),
+        ),
+      )
+      .map((line) => line.id);
+    if (ids.length) onReviewLines(ids);
+  }
   return lyrics;
 }
 
