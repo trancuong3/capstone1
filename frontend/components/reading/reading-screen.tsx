@@ -1195,6 +1195,7 @@ function ReadingSessionScreen({
   const [prevMobileExclusiveModalOpen, setPrevMobileExclusiveModalOpen] =
     useState(false);
   const pageOptionsRef = useRef<HTMLDivElement>(null);
+  const pageOptionsButtonRef = useRef<HTMLButtonElement>(null);
   const [coReadingOpen, setCoReadingOpen] = useState(false);
   const [duetModeEnabled, setDuetModeEnabled] = useState(false);
   const pickerShouldReturnToReading = useRef(false);
@@ -1639,6 +1640,12 @@ function ReadingSessionScreen({
     }
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
+        if (
+          event.target instanceof Node &&
+          pageOptionsRef.current?.contains(event.target)
+        ) {
+          pageOptionsButtonRef.current?.focus({ preventScroll: true });
+        }
         setPageOptionsOpen(false);
       }
     }
@@ -10925,6 +10932,44 @@ function ReadingSessionScreen({
   const hasUtilityTools = Boolean(
     showProsodyCuesBar || showCoReadingTrigger || canUseDuetMode,
   );
+  const rangeLabel =
+    pageProgress && !singlePage
+      ? t("preparation.rangeSummary", {
+          start: formatNumber(pageProgress.start_page_number),
+          end: formatNumber(pageProgress.end_page_number),
+        })
+      : null;
+  const pagesRead = pageProgress
+    ? t("session.rangeCompletedSummary", {
+        completed: formatNumber(pageProgress.completed_pages),
+        total: formatNumber(pageProgress.total_pages),
+      })
+    : undefined;
+  const pageDetails =
+    pageOptionsOpen && pageProgress ? (
+      <div className="space-y-1.5 border-b border-border/70 pb-2 text-sm">
+        {rangeLabel ? (
+          <p className="font-semibold text-ink">{rangeLabel}</p>
+        ) : null}
+        <p data-reading-page-summary="true" className="text-muted">
+          {t("session.pageProgressDetail", {
+            page: formatNumber(pageProgress.current_page_number),
+            index: formatNumber(pageProgress.current_index + 1),
+            total: formatNumber(pageProgress.total_pages),
+            completed: formatNumber(pageProgress.completed_pages),
+          })}
+        </p>
+        {!singlePage &&
+        pageProgress.current_index === pageProgress.total_pages - 1 ? (
+          <p
+            data-reading-end-hint="true"
+            className="font-semibold text-primary"
+          >
+            {t("session.lastPageHint")}
+          </p>
+        ) : null}
+      </div>
+    ) : null;
 
   const readingTopBar = (
     <div className="relative flex flex-col gap-1 border-b border-border/70 pb-1">
@@ -10953,12 +10998,12 @@ function ReadingSessionScreen({
       {pageProgress || hasUtilityTools ? (
         <div className="flex flex-wrap items-center gap-1 sm:gap-2">
           {pageProgress ? (
-            <div className="flex min-w-0 flex-nowrap items-center gap-1 sm:gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {!singlePage ? (
                 <>
                   <Button
                     aria-label={t("session.previousPage")}
-                    className="h-9! min-h-9! w-auto! min-w-0 gap-1! px-2! py-1! text-xs! sm:h-10! sm:gap-1.5! sm:px-2.5! sm:text-sm!"
+                    className="min-h-11! w-auto! min-w-11 gap-1.5! px-2.5! py-1! text-sm!"
                     disabled={
                       (isBusy && !speechPlayer.isPlaying) ||
                       (uiState !== "reading" && uiState !== "tts-error") ||
@@ -10973,16 +11018,16 @@ function ReadingSessionScreen({
                       aria-hidden="true"
                       className="viread-rtl-flip size-4 shrink-0"
                     />
-                    <span className="hidden sm:inline">
+                    <span className="hidden xl:inline">
                       {t("session.previousPage")}
                     </span>
-                    <span className="sm:hidden">
+                    <span className="xl:hidden">
                       {t("session.prevPageShort")}
                     </span>
                   </Button>
                   <Button
                     aria-label={t("session.nextPage")}
-                    className="h-9! min-h-9! w-auto! min-w-0 gap-1! px-2! py-1! text-xs! sm:h-10! sm:gap-1.5! sm:px-2.5! sm:text-sm!"
+                    className="min-h-11! w-auto! min-w-11 gap-1.5! px-2.5! py-1! text-sm!"
                     disabled={
                       (isBusy && !speechPlayer.isPlaying) ||
                       (uiState !== "reading" && uiState !== "tts-error") ||
@@ -10993,10 +11038,10 @@ function ReadingSessionScreen({
                     }
                     variant="secondary"
                   >
-                    <span className="hidden sm:inline">
+                    <span className="hidden xl:inline">
                       {t("session.nextPage")}
                     </span>
-                    <span className="sm:hidden">
+                    <span className="xl:hidden">
                       {t("session.nextPageShort")}
                     </span>
                     <ChevronRight
@@ -11011,69 +11056,49 @@ function ReadingSessionScreen({
                 "COMPLETED" ? (
                 <Button
                   aria-label={t("session.markPageDoneAria")}
-                  className="h-9! min-h-9! w-auto! min-w-0 px-2! py-1! text-xs! sm:h-10! sm:px-2.5! sm:text-sm!"
+                  className="min-h-11! w-auto! min-w-11 px-2.5! py-1! text-sm!"
                   disabled={isBusy || uiState !== "reading"}
                   onClick={() => void confirmCurrentPageCompleted()}
                   variant="quiet"
                 >
-                  <span className="hidden md:inline">
-                    {t("session.markPageDone")}
-                  </span>
-                  <span className="md:hidden">
-                    {t("session.markPageDoneShort")}
-                  </span>
+                  {t("session.markPageDoneShort")}
                 </Button>
               ) : null}
             </div>
           ) : null}
 
-          {pageProgress ? (
-            <div className="hidden min-w-0 flex-1 items-center justify-end gap-x-2.5 text-xs md:flex">
-              <p
+          {rangeLabel ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              <span
                 data-reading-range-label="true"
-                className="truncate font-semibold text-ink"
+                className="hidden font-semibold text-ink lg:inline"
               >
-                {t("preparation.rangeSummary", {
-                  start: formatNumber(pageProgress.start_page_number),
-                  end: formatNumber(pageProgress.end_page_number),
-                })}
-              </p>
-              <p
-                data-reading-page-summary="true"
-                className="truncate tabular-nums text-muted"
+                {rangeLabel}
+              </span>
+              <span
+                data-reading-count="true"
+                className="tabular-nums text-muted"
                 aria-live="polite"
               >
-                {t("session.pageProgressDetail", {
-                  page: formatNumber(pageProgress.current_page_number),
-                  index: formatNumber(pageProgress.current_index + 1),
-                  total: formatNumber(pageProgress.total_pages),
-                  completed: formatNumber(pageProgress.completed_pages),
-                })}
-              </p>
-              {pageProgress.current_index === pageProgress.total_pages - 1 ? (
-                <span
-                  data-reading-end-hint="true"
-                  className="hidden min-w-0 max-w-full truncate rounded-full bg-sky px-2 py-0.5 text-[11px] font-bold text-primary xl:block"
-                  title={t("session.lastPageHint")}
-                  role="status"
-                >
-                  {t("session.lastPageHint")}
-                </span>
-              ) : null}
+                {pagesRead}
+              </span>
             </div>
           ) : null}
 
-          {hasUtilityTools || pageProgress ? (
+          <div className="ms-auto flex min-w-0 items-center justify-end gap-2">
+            {readingMode !== "FOCUS" ? (
+              <VoiceEngineBadge
+                className="justify-end max-lg:flex-col max-lg:gap-0.5!"
+                compact
+              />
+            ) : null}
             <div
               ref={pageOptionsRef}
               data-reading-utility-chips="true"
-              className={cn(
-                "relative shrink-0",
-                pageProgress ? "ms-auto md:ms-0" : "ms-auto",
-                !hasUtilityTools && "md:hidden",
-              )}
+              className="relative shrink-0"
             >
               <button
+                ref={pageOptionsButtonRef}
                 type="button"
                 aria-label={t("session.pageOptionsAria")}
                 aria-expanded={pageOptionsOpen}
@@ -11081,7 +11106,7 @@ function ReadingSessionScreen({
                 data-testid="reading-tools-toggle"
                 onClick={() => setPageOptionsOpen((open) => !open)}
                 className={cn(
-                  "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-control border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10 sm:px-3",
+                  "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-control border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3",
                   pageOptionsOpen || duetModeEnabled
                     ? "border-primary/40 bg-sky/70 text-primary"
                     : "border-border bg-white text-ink hover:bg-sky/50",
@@ -11111,33 +11136,9 @@ function ReadingSessionScreen({
                 <div
                   id="reading-page-options"
                   data-testid="reading-tools-popover"
-                  className="absolute end-0 top-full z-30 mt-1.5 w-[min(92vw,360px)] space-y-2.5 rounded-2xl border border-border bg-white/98 p-3 shadow-lg"
+                  className="absolute end-0 top-full z-30 mt-1.5 max-h-[min(62dvh,28rem)] w-[min(92vw,360px)] space-y-2.5 overflow-y-auto overscroll-contain rounded-2xl border border-border bg-white/98 p-3 shadow-lg"
                 >
-                  {pageProgress ? (
-                    <div className="space-y-0.5 border-b border-border/70 pb-2 text-xs md:hidden">
-                      <p
-                        data-reading-range-label="true"
-                        className="font-semibold text-ink"
-                      >
-                        {t("preparation.rangeSummary", {
-                          start: formatNumber(pageProgress.start_page_number),
-                          end: formatNumber(pageProgress.end_page_number),
-                        })}
-                      </p>
-                      <p
-                        data-reading-page-summary="true"
-                        className="text-muted"
-                        aria-live="polite"
-                      >
-                        {t("session.pageProgressDetail", {
-                          page: formatNumber(pageProgress.current_page_number),
-                          index: formatNumber(pageProgress.current_index + 1),
-                          total: formatNumber(pageProgress.total_pages),
-                          completed: formatNumber(pageProgress.completed_pages),
-                        })}
-                      </p>
-                    </div>
-                  ) : null}
+                  {pageDetails}
 
                   {showProsodyCuesBar ? (
                     <ProsodyBreathingCuesBar
@@ -11196,10 +11197,7 @@ function ReadingSessionScreen({
                 </div>
               ) : null}
             </div>
-          ) : null}
-          {readingMode !== "FOCUS" ? (
-            <VoiceEngineBadge className="shrink-0" compact />
-          ) : null}
+          </div>
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -11398,14 +11396,7 @@ function ReadingSessionScreen({
           }
           unresolvedWordIds={unresolvedRetryWordIds}
           uncertainWordIds={uncertainWordIds}
-          progressLabel={
-            pageProgress
-              ? t("session.rangeCompletedSummary", {
-                  completed: formatNumber(pageProgress.completed_pages),
-                  total: formatNumber(pageProgress.total_pages),
-                })
-              : undefined
-          }
+          progressLabel={pagesRead}
           correctWordIds={
             retryConfirmedWordIds.size > 0
               ? new Set([...correctWordIds, ...retryConfirmedWordIds])
@@ -11793,40 +11784,7 @@ function ReadingSessionScreen({
               </div>
             </div>
 
-            {pageProgress ? (
-              <div className="space-y-1.5 rounded-card border border-border bg-white p-3.5 text-sm">
-                <p
-                  data-reading-range-label="true"
-                  className="font-semibold text-ink"
-                >
-                  {t("preparation.rangeSummary", {
-                    start: formatNumber(pageProgress.start_page_number),
-                    end: formatNumber(pageProgress.end_page_number),
-                  })}
-                </p>
-                <p
-                  data-reading-page-summary="true"
-                  className="text-muted"
-                  aria-live="polite"
-                >
-                  {t("session.pageProgressDetail", {
-                    page: formatNumber(pageProgress.current_page_number),
-                    index: formatNumber(pageProgress.current_index + 1),
-                    total: formatNumber(pageProgress.total_pages),
-                    completed: formatNumber(pageProgress.completed_pages),
-                  })}
-                </p>
-                {pageProgress.current_index === pageProgress.total_pages - 1 ? (
-                  <p
-                    data-reading-end-hint="true"
-                    className="pt-1 text-xs font-semibold text-primary"
-                    role="status"
-                  >
-                    {t("session.lastPageHint")}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
+            {pageDetails}
 
             {showProsodyCuesBar ? (
               <ProsodyBreathingCuesBar

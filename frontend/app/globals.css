@@ -695,15 +695,12 @@
     padding-bottom: 2px !important;
   }
   [data-reading-topbar="true"] #reading-page-options {
-    width: auto;
     gap: 2px 8px;
-    padding-top: 0;
     font-size: 11px;
     line-height: 1.25;
   }
   [data-reading-range-label="true"],
-  [data-reading-page-summary="true"],
-  [data-reading-end-hint="true"] {
+  [data-reading-count="true"] {
     display: none;
   }
   [data-reading-topbar="true"] [role="status"],

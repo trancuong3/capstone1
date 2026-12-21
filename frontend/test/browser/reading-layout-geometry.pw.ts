@@ -664,6 +664,70 @@ async function installLongReadingSession(
 }
 
 test.describe("Reading screen viewport-bounded layout & scroll geometry", () => {
+  test("The page bar stays legible and its details remain reachable on smaller laptops", async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await installLongReadingSession(page, {
+      lineCount: 12,
+      initialPageIndex: 1,
+    });
+    const bar = page.locator("[data-reading-topbar]");
+    const options = bar.getByRole("button", {
+      name: "Tùy chọn trang",
+      exact: true,
+    });
+    await expect(options).toBeVisible();
+    for (const [width, height] of [
+      [1366, 768],
+      [1024, 768],
+      [768, 768],
+      [844, 390],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.screenshot({
+        path: testInfo.outputPath(`page-bar-${width}.png`),
+      });
+      await expect(bar.locator("[data-reading-end-hint]")).toHaveCount(0);
+      await expect(bar.locator("[data-reading-page-summary]")).toHaveCount(0);
+      const issues = await bar.evaluate((element) =>
+        Array.from(
+          element.querySelectorAll(
+            "button, [data-reading-range-label], [data-reading-count]",
+          ),
+        )
+          .filter((item) => {
+            const box = item.getBoundingClientRect();
+            return (
+              box.width > 1 &&
+              (item.scrollWidth > item.clientWidth + 1 ||
+                box.left < 0 ||
+                box.right > window.innerWidth ||
+                (item.matches("button") && (box.height < 44 || box.width < 44)))
+            );
+          })
+          .map((item) => item.textContent),
+      );
+      expect(issues, `controls on ${width}px`).toEqual([]);
+      const topRow = await bar
+        .getByRole("button", { name: "Trang trước" })
+        .boundingBox();
+      const toggle = await options.boundingBox();
+      expect(Math.abs(topRow!.y - toggle!.y)).toBeLessThanOrEqual(4);
+      await options.click();
+      const panel = page.getByTestId("reading-tools-popover");
+      await expect(panel).toBeInViewport({ ratio: 1 });
+      await expect(panel.locator("[data-reading-page-summary]")).toContainText(
+        "Trang 2",
+      );
+      await expect(panel.locator("[data-reading-end-hint]")).toBeVisible();
+      await panel.getByRole("button").first().focus();
+      await page.keyboard.press("Escape");
+      await expect(options).toBeFocused();
+      await expect(panel).toBeHidden();
+    }
+  });
+
   for (const vp of [
     { name: "desktop-1366x768", width: 1366, height: 768, bounded: true },
     { name: "mobile-390x844", width: 390, height: 844, bounded: true },

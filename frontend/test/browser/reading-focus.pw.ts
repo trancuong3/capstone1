@@ -12,6 +12,42 @@ async function choose(page: Page, name: string) {
   await page.getByRole("tab", { name, exact: true }).click();
 }
 
+test("A new single page offers help without suggesting the reader finish", async ({
+  page,
+}, testInfo) => {
+  const fixture = await installReadingExperience(page, {
+    image: "missing",
+    displayText: source,
+  });
+  const options = page.getByRole("button", {
+    name: "Tùy chọn trang",
+    exact: true,
+  });
+  await expect(options).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("reading-start.png") });
+  await expect(page.locator("[data-reading-end-hint]")).toHaveCount(0);
+  await expect(page.locator("[data-reading-range-label]")).toHaveCount(0);
+  await expect(page.locator("[data-reading-page-summary]")).toHaveCount(0);
+  await options.focus();
+  await page.keyboard.press("Enter");
+  const panel =
+    testInfo.project.name === "mobile"
+      ? page.getByRole("dialog", { name: "Tùy chọn trang" })
+      : page.getByTestId("reading-tools-popover");
+  await expect(panel).toBeVisible();
+  await expect(panel.locator("[data-reading-page-summary]")).toContainText(
+    "Trang 1",
+  );
+  await expect(panel.locator("[data-reading-end-hint]")).toHaveCount(0);
+  await expect(panel.locator("[data-reading-range-label]")).toHaveCount(0);
+  await panel.getByRole("button").first().focus();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(options).toBeFocused();
+  await expect(page.locator("[data-word-id]").first()).toBeInViewport();
+  expect(fixture.unexpected).toEqual([]);
+});
+
 test("One phrase at a time preserves a readable target and leaves the microphone off", async ({
   page,
 }, testInfo) => {
