@@ -77,7 +77,7 @@ function KaraokeWorkspaceContent({
           simpleHref={
             activeSongId
               ? `/admin/karaoke/${activeSongId}/edit`
-              : "/admin/karaoke/new?mode=simple"
+              : "/admin/karaoke/new"
           }
         />
       </div>
@@ -221,10 +221,10 @@ function SimpleWorkspace({
       </Card>
     );
 
-  // Màn nhập nhanh chỉ mở khi admin đã chọn chế độ này hoặc đang khôi phục receipt.
-  if (!songId && loaded.capabilities !== null && !useLegacyWizard) {
+  // Nhập và khôi phục MP3 dùng API riêng. Capabilities chỉ quyết định có mở thêm trình tách giọng hay không.
+  if (!songId && !useLegacyWizard) {
     const wizardAvailable = Boolean(
-      loaded.capabilities.enabled && loaded.capabilities.configured,
+      loaded.capabilities?.enabled && loaded.capabilities.configured,
     );
     return (
       <KaraokeSimpleUploadScreen

@@ -996,7 +996,9 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
       await parent.page.goto("/entertainment", {
         waitUntil: "domcontentloaded",
       });
-      await expect(parent.page.getByTestId("hub-child-selector")).toBeVisible();
+      await expect(
+        parent.page.getByTestId("header-child-switcher"),
+      ).toBeVisible();
       await expect(parent.page.getByText("lấp lánh").first()).toBeVisible();
 
       // 2. Game 1: Sentence Shooter + idempotent client_shot_id
@@ -1129,6 +1131,10 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
       await admin.page
         .getByLabel("Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5")
         .check();
+      await expect(
+        admin.page.getByRole("button", { name: "Xuất bản ngay" }),
+      ).toBeDisabled();
+      await admin.page.getByRole("checkbox", { name: /Tôi đã nghe/ }).check();
       await admin.page.getByRole("button", { name: "Xuất bản ngay" }).click();
       await expect(
         admin.page.getByText("Đã xuất bản bài hát", { exact: true }),

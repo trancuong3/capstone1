@@ -222,18 +222,16 @@ async function enter(page: Page) {
     .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
     .click();
   await expect(page).toHaveURL(/\/entertainment$/);
-  await page.getByRole("link", { name: "Mở thư viện bài hát" }).click();
+  await page.getByRole("link", { name: /Mở thư viện bài hát/ }).click();
   await expect(page).toHaveURL(/\/karaoke(?:\?|$)/);
   const mobileBottomNav = page.getByTestId("mobile-bottom-nav");
   if (await mobileBottomNav.isVisible()) {
-    await mobileBottomNav.getByRole("button", { name: /Thêm/ }).click();
-    const sheet = page.getByRole("dialog", { name: "Tính năng khác" });
-    await expect(sheet).toBeVisible();
-    await expect(sheet.getByRole("link", { name: /Giải trí/ })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    await sheet.getByRole("button", { name: /Đóng/ }).click();
+    const play = mobileBottomNav.getByRole("link", {
+      name: "Chơi",
+      exact: true,
+    });
+    await expect(play).toHaveAttribute("href", "/entertainment");
+    await expect(play).toHaveAttribute("aria-current", "page");
   } else {
     await expect(
       page.getByRole("link", { name: "Giải trí", exact: true }),
@@ -406,7 +404,7 @@ test("dashboard → selected child → library → native player → leave stops
   await page
     .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
     .click();
-  await page.getByRole("link", { name: "Mở thư viện bài hát" }).click();
+  await page.getByRole("link", { name: /Mở thư viện bài hát/ }).click();
   await expect(
     page.getByRole("heading", { name: "Bài hát do admin xuất bản" }),
   ).toBeVisible();

@@ -78,6 +78,7 @@ async function fixture(page: Page, pair?: TwoTrackFixture) {
     conflict: false,
     requests: [] as string[],
     importKey: "",
+    importedLyrics: "",
     analysisReady: false,
   };
   async function respond(route: Route, json: unknown, status = 200) {
@@ -143,6 +144,18 @@ async function fixture(page: Page, pair?: TwoTrackFixture) {
             )?.[1] ?? "";
           if (!state.importKey)
             return respond(route, { detail: "Missing upload intent" }, 422);
+          const text = request.postDataBuffer()?.toString("utf8") ?? "";
+          state.importedLyrics =
+            /name="lyrics_text"\r\n\r\n([\s\S]*?)\r\n--/
+              .exec(text)?.[1]
+              .replaceAll("\r\n", "\n") ?? "";
+          for (const key of [
+            "auto_publish",
+            "rights_confirmed",
+            "child_safe_confirmed",
+          ]) {
+            expect(body).toContain('name="' + key + '"\r\n\r\nfalse');
+          }
         }
         const version = data.draft!;
         const pending = !state.analysisReady;
@@ -157,7 +170,11 @@ async function fixture(page: Page, pair?: TwoTrackFixture) {
             duration_ms: version.duration_ms,
             has_cover: false,
             audio_type: "UNKNOWN",
-            lyrics_source: pending ? "NONE" : "LOCAL_TRANSCRIPTION",
+            lyrics_source: pending
+              ? "NONE"
+              : state.importedLyrics
+                ? "ADMIN_TEXT"
+                : "LOCAL_TRANSCRIPTION",
             lyrics_line_count: pending ? 0 : version.lyrics.lines.length,
             flagged_lines: [],
             requires_lyrics_input: false,
@@ -358,14 +375,80 @@ async function assertNoHorizontalOverflow(page: Page) {
   ).toBe(true);
 }
 
+test("imports one MP3 with timed lyrics and keeps unreviewed drafts private", async ({
+  page,
+}, info) => {
+  const state = await fixture(page);
+  state.analysisReady = true;
+  if (info.project.name === "mobile")
+    await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/admin/karaoke/new");
+  const picker = page.getByLabel("Chọn file nhạc MP3");
+  await expect(picker).toBeAttached();
+  await assertNoHorizontalOverflow(page);
+  await page.screenshot({
+    path: info.outputPath("quick-import.png"),
+    fullPage: true,
+  });
+  const track = {
+    name: "Bài hát của bé.mp3",
+    mimeType: "audio/mpeg",
+    buffer: readFileSync(
+      new URL("../../../docs/karaoke-demo/ngoi-sao-nho.mp3", import.meta.url),
+    ),
+  };
+  await picker.setInputFiles([track, { ...track, name: "second.mp3" }]);
+  await expect(
+    page.getByRole("alert").filter({ hasText: "MP3" }),
+  ).toBeVisible();
+  expect(state.importKey).toBe("");
+  const words = "[00:01.00]Em vui đến trường";
+  await picker.setInputFiles([
+    {
+      name: "Bài hát của bé.lrc",
+      mimeType: "text/plain",
+      buffer: Buffer.from(words),
+    },
+    track,
+  ]);
+  await expect(
+    page.getByRole("heading", { name: /Bước 2 — Kiểm tra nhanh/ }),
+  ).toBeVisible();
+  expect(state.importedLyrics).toBe(words);
+  expect(
+    state.requests.filter(
+      (value) => value === "POST /karaoke/admin/songs/simple-import",
+    ),
+  ).toHaveLength(1);
+  await expect(page.getByLabel("Tên bài hát", { exact: true })).toHaveValue(
+    "Bài hát của bé",
+  );
+  await expect(
+    page.getByRole("button", { name: "Xuất bản ngay" }),
+  ).toBeDisabled();
+  await expect(page.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { checked: false })).toHaveCount(3);
+  await assertNoHorizontalOverflow(page);
+  await page.screenshot({
+    path: info.outputPath("quick-review.png"),
+    fullPage: true,
+  });
+});
+
 test("one MP3 upload resumes analysis after reload and opens the recognized lyrics", async ({
   page,
 }) => {
   const state = await fixture(page);
-  await page
-    .context()
-    .unroute("http://127.0.0.1:8000/karaoke/admin/processing-capabilities");
-  await page.goto("/admin/karaoke/new?mode=simple");
+  // The list and recovery must still work if the optional AI capabilities endpoint is missing.
+  await page.goto("/admin/karaoke");
+  await page.getByRole("link", { name: "Thêm nhanh MP3" }).first().click();
+  await expect(page).toHaveURL(/\/admin\/karaoke\/new$/);
+  await expect(page.getByLabel("Chọn file nhạc MP3")).toHaveAttribute(
+    "multiple",
+    "",
+  );
+  await expect(page.getByText(/Tôi xác nhận quyền sử dụng/)).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
   await page.getByLabel("Chọn file nhạc MP3").setInputFiles({
     name: "sample.mp3",
     mimeType: "audio/mpeg",
@@ -376,6 +459,7 @@ test("one MP3 upload resumes analysis after reload and opens the recognized lyri
   await expect.poll(() => state.importKey).toMatch(/^[a-f0-9-]{36}$/);
   await expect(page).toHaveURL(new RegExp("upload=" + state.importKey));
   state.analysisReady = true;
+  await page.goto("/admin/karaoke/new?mode=advanced&upload=" + state.importKey);
   await page.reload();
   await expect(
     page.getByText("Lời nghe từ giọng hát", { exact: false }),
