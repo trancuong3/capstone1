@@ -66,6 +66,9 @@ const FRESH_FRAME_ALLOWANCE_MS = 200;
 // A chin can cross the frame before a gradual approach reaches 1.24x.
 // Only bridge a brief crop while both eyes and the nose remain reliable.
 const FRAMING_GRACE_MS = 2_400;
+// At the reader's normal cadence, one closed-eye observation can interrupt
+// a longer change. Never classify it as a blink or count either interval.
+const EYE_SAMPLE_LIMIT_MS = 450;
 // Give the reader time to check a word or shift position. This delay
 // controls interruptions, not the classification of any health condition.
 export const COMFORT_HOLD_MS = 12_000;
@@ -172,6 +175,7 @@ export class ComfortMonitor {
   private lastStrong = 0;
   private interrupted = false;
   private usedGap = false;
+  private eyeRecoveryUntil = -Infinity;
   private lastHint = -Infinity;
   private latched = false;
   private recent: Record<RepeatedComfortReason, number[]> = {
@@ -225,6 +229,7 @@ export class ComfortMonitor {
     this.framingSince = null;
     this.warmup = [];
     this.candidate = null;
+    this.eyeRecoveryUntil = -Infinity;
     this.interrupted = false;
     this.usedGap = false;
     this.latched = false;
@@ -413,22 +418,43 @@ export class ComfortMonitor {
     }
     this.framingSince = null;
 
-    // Allow one near-threshold frame in a sustained approach. Neither
-    // adjacent interval contributes evidence. Alternating or weak samples
-    // alone must never trigger a prompt or count as returning to neutral.
+    // Only a full face, at the original distance and angle, can pause and
+    // resume an eyelid observation. Moving, slow or one-sided signals reset it.
+    const alignedEyes =
+      (reason === "narrow" || this.candidate === "narrow") &&
+      sample.kind === "face" &&
+      this.reference.kind === "face" &&
+      compareDistance(sample, this.reference) === "steady" &&
+      compareHead(sample, this.reference) === "steady"
+        ? compareEyes(sample, this.reference)
+        : null;
+    const closed =
+      this.candidate === "narrow" &&
+      !this.latched &&
+      now <= this.eyeRecoveryUntil &&
+      alignedEyes === "closed";
+    // Allow one borderline distance or closed-eye sample. Neither adjacent
+    // interval contributes time or counts as returning to neutral.
     if (
       !reason &&
       sample.kind === "face" &&
-      this.candidate === "near" &&
       !this.usedGap &&
-      sample.scale / this.reference.scale >= 1.19
+      (closed ||
+        (this.candidate === "near" &&
+          sample.scale / this.reference.scale >= 1.19))
     ) {
+      if (closed) this.eyeRecoveryUntil = now + EYE_SAMPLE_LIMIT_MS;
       this.interrupted = true;
       this.usedGap = true;
       this.neutralSince = null;
       return this.latched ? "rest" : "ready";
     }
-    if (this.candidate !== reason) {
+    if (
+      this.candidate !== reason ||
+      (this.interrupted &&
+        reason === "narrow" &&
+        (alignedEyes !== "narrow" || now > this.eyeRecoveryUntil))
+    ) {
       this.candidate = reason;
       this.usedGap = false;
       this.since = now;
@@ -437,6 +463,8 @@ export class ComfortMonitor {
     }
     this.interrupted = false;
     this.lastStrong = now;
+    this.eyeRecoveryUntil =
+      alignedEyes === "narrow" ? now + EYE_SAMPLE_LIMIT_MS : -Infinity;
     if (!reason) {
       this.latched = false;
       if (sample.kind === "partial" || this.reference.kind === "partial") {
@@ -466,7 +494,9 @@ export class ComfortMonitor {
     if (now - this.since < COMFORT_HOLD_MS) return "ready";
     this.latched = true;
     this.lastHint = now;
-    this.record(reason, now);
+    // A gentle on-screen hint may survive that pause. Parent notes still
+    // require an uninterrupted eyelid change.
+    if (reason !== "narrow" || !this.usedGap) this.record(reason, now);
     return reason;
   }
 }

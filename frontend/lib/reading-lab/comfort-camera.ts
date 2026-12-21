@@ -14,7 +14,13 @@ import {
 } from "./comfort-monitor";
 
 export type CameraFailure =
-  "unsupported" | "slow" | "denied" | "unavailable" | "hidden" | "frozen";
+  | "unsupported"
+  | "slow"
+  | "denied"
+  | "unavailable"
+  | "hidden"
+  | "frozen"
+  | "untracked";
 export type CameraStep = "loading" | "permission" | "starting" | ComfortStatus;
 type WorkerMessage =
   | { type: "ready" }
@@ -32,6 +38,11 @@ const INTERVAL_MS = 400;
 const ACTIVE_INTERVAL_MS = 200;
 const MIN_RECOVERY_MS = 80;
 const FRAME_TIMEOUT_MS = 4_000;
+// The reader hides tracking gaps. Do not keep capturing indefinitely if
+// framing never settles or the reader walks away. Allow time in the Lab
+// for an adult to adjust the angle while watching the live preview.
+const READER_NO_SIGNAL_MS = 30_000;
+const LAB_NO_SIGNAL_MS = 120_000;
 // Even compressed, the first transfer takes tens of seconds at 1 Mbps.
 // Only this background step may take longer. No camera has been requested
 // and the book stays usable.
@@ -55,6 +66,7 @@ export function startComfortCamera(
   let stream: MediaStream | null = null;
   let worker: Worker | null = null;
   let timer: number | undefined;
+  let awaitingSignal: number | undefined;
   let frameAt = 0;
   let lastDistinctAt = 0;
   let previousInferenceMs = 0;
@@ -72,6 +84,7 @@ export function startComfortCamera(
     if (stopped) return;
     stopped = true;
     window.clearTimeout(timer);
+    window.clearTimeout(awaitingSignal);
     if (waitingForFrame !== undefined) {
       video.cancelVideoFrameCallback?.(waitingForFrame);
       waitingForFrame = undefined;
@@ -96,6 +109,28 @@ export function startComfortCamera(
     if (stopped) return;
     stop();
     callbacks.ended(reason);
+  }
+
+  function checkSignal(status: ComfortStatus) {
+    // A stable distant reference is useful even when eyelids are unresolved.
+    // A single face during calibration is insufficient to renew this limit.
+    switch (status) {
+      case "calibrating":
+      case "framing":
+      case "multiple":
+      case "missing":
+      case "lighting":
+        awaitingSignal ??= window.setTimeout(
+          () => finish("untracked"),
+          context === "reader" ? READER_NO_SIGNAL_MS : LAB_NO_SIGNAL_MS,
+        );
+        break;
+      default:
+        if (awaitingSignal !== undefined) {
+          window.clearTimeout(awaitingSignal);
+          awaitingSignal = undefined;
+        }
+    }
   }
   function onVisibility() {
     if (document.hidden) onHide();
@@ -242,7 +277,10 @@ export function startComfortCamera(
       timeout(VIDEO_START_TIMEOUT_MS);
       video.srcObject = stream;
       await video.play();
-      if (!stopped) void capture();
+      if (!stopped) {
+        checkSignal("calibrating");
+        void capture();
+      }
     } catch (error) {
       finish(
         error instanceof DOMException && error.name === "NotAllowedError"
@@ -324,6 +362,7 @@ export function startComfortCamera(
           : data.sample;
         if (!staleSamples) edge = nextComfortEdge(edge, sample);
         const status = monitor.observe(sample, frameAt, previousInferenceMs);
+        checkSignal(status);
         previousInferenceMs = elapsed;
         callbacks.update(status);
         if (context === "lab" && !stopped)

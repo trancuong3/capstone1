@@ -68,6 +68,8 @@ const messages: Record<CameraStep, string> = {
   missing: "Chưa thấy rõ một khuôn mặt. Tạm ngừng nhận xét.",
 };
 const failures: Record<CameraFailure, string> = {
+  untracked:
+    "Sau hai phút chưa có mốc ổn định, ViRead đã tắt camera. Bạn có thể chỉnh ánh sáng và góc máy rồi thử lại.",
   frozen:
     "Hình camera không cập nhật nên ViRead đã tắt camera. Ba mẹ kiểm tra ống kính trước khi thử lại nhé.",
   slow: "Máy có thể xử lý chậm. Camera đã tắt, mình dùng mô phỏng nhé.",

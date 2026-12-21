@@ -544,6 +544,7 @@
     "rhymePairLabel": "6번째 음절 운율 짝: \"{sixthLuc}\" <-> \"{sixthBat}\""
   },
   "comfort": {
+    "untracked": "화면이 잘 보이지 않아 카메라를 껐어요. 계속 읽어도 돼요.",
     "open": "편하게 읽기",
     "short": "읽기 도움",
     "enlarge": "짧은 구절 크게 보기",

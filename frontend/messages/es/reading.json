@@ -544,6 +544,7 @@
     "rhymePairLabel": "Rima interna en 6a silaba: \"{sixthLuc}\" <-> \"{sixthBat}\""
   },
   "comfort": {
+    "untracked": "La cámara se apagó porque no se veía bien. Sigue leyendo.",
     "open": "Leer con más facilidad",
     "short": "Ayudas",
     "enlarge": "Ampliar las frases",

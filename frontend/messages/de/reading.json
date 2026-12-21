@@ -544,6 +544,7 @@
     "rhymePairLabel": "Binnenreim der 6. Silbe: \"{sixthLuc}\" <-> \"{sixthBat}\""
   },
   "comfort": {
+    "untracked": "Das Bild war nicht klar. Die Kamera ist aus. Lies einfach weiter.",
     "open": "Lesen erleichtern",
     "short": "Lesehilfen",
     "enlarge": "Größere Wortgruppen",

@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -219,13 +220,21 @@ function SessionComfort({
         if (!stopped) stop("unavailable");
       });
   }
+  useEffect(() => {
+    if (step !== "untracked") return;
+    // The camera is already released. Leave the book and focus untouched.
+    const timer = window.setTimeout(() => {
+      setStep((now) => (now === "untracked" ? "off" : now));
+    }, 6_000);
+    return () => window.clearTimeout(timer);
+  }, [step]);
   const failed = isError(step);
-  const watching = step !== "off" && !failed;
+  const watching = step !== "off" && step !== "untracked" && !failed;
   // Keep the camera switch visible, but never show live classification,
   // tracking gaps or cooldowns in the child's book. The lab owns those.
   const setup =
     step === "loading" || step === "starting" || step === "permission";
-  const showMessage = failed || setup || isHint(step);
+  const showMessage = failed || setup || isHint(step) || step === "untracked";
   const statusKey = failed
     ? step === "denied" || step === "hidden"
       ? step

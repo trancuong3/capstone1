@@ -544,6 +544,7 @@
     "rhymePairLabel": "第六音節腰韻配對：「{sixthLuc}」↔「{sixthBat}」"
   },
   "comfort": {
+    "untracked": "畫面不夠清楚，鏡頭已關閉。繼續讀吧。",
     "open": "輕鬆閱讀",
     "short": "閱讀輔助",
     "enlarge": "放大短句",

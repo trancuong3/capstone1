@@ -544,6 +544,7 @@
     "rhymePairLabel": "Rime interne 6e syllabe : \"{sixthLuc}\" <-> \"{sixthBat}\""
   },
   "comfort": {
+    "untracked": "La caméra s’est arrêtée car l’image était peu claire. Tu peux continuer à lire.",
     "open": "Faciliter la lecture",
     "short": "Aides",
     "enlarge": "Agrandir les groupes de mots",

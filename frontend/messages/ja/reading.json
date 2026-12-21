@@ -544,6 +544,7 @@
     "rhymePairLabel": "第6音節の脚韻・腰韻: 「{sixthLuc}」↔「{sixthBat}」"
   },
   "comfort": {
+    "untracked": "はっきり見えなかったので、カメラをオフにしたよ。そのまま読んでね。",
     "open": "読みやすくする",
     "short": "読書サポート",
     "enlarge": "短いまとまりを拡大",

@@ -544,6 +544,7 @@
     "rhymePairLabel": "Vần lưng chữ thứ 6: “{sixthLuc}” ↔ “{sixthBat}”"
   },
   "comfort": {
+    "untracked": "Camera đã tắt vì chưa thấy rõ. Con cứ đọc tiếp nhé.",
     "open": "Đọc dễ hơn",
     "short": "Dễ đọc",
     "enlarge": "Phóng to từng cụm",

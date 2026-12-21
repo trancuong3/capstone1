@@ -46,11 +46,11 @@ function prepareVideo(width = 640, height = 480) {
   return video;
 }
 
-async function openCamera() {
+async function openCamera(context: "lab" | "reader" = "lab") {
   const video = prepareVideo();
   const update = vi.fn();
   const ended = vi.fn();
-  const close = startComfortCamera(video, { update, ended });
+  const close = startComfortCamera(video, { update, ended }, context);
   await Promise.resolve();
   const worker = FakeWorker.instances[0];
   return { video, update, ended, close, worker };
@@ -536,6 +536,107 @@ describe("Mô phỏng và quyền camera", () => {
     expect(update).toHaveBeenLastCalledWith("ready");
     expect(ended).not.toHaveBeenCalled();
     close();
+  });
+
+  it.each([
+    ["reader", 30_000],
+    ["lab", 120_000],
+  ] as const)(
+    "stops %s after %i ms without a reliable reference, even on changing frames",
+    async (context, limit) => {
+      vi.useFakeTimers();
+      const { stream, track } = mockStream();
+      request.mockResolvedValueOnce(stream);
+      const { video, worker, ended, close } = await openCamera(context);
+      try {
+        // Waiting for the model and permission is not lost tracking time.
+        await vi.advanceTimersByTimeAsync(25_000);
+        worker.send({ type: "ready" });
+        await vi.advanceTimersByTimeAsync(0);
+        const gaps = [
+          { kind: "lighting" },
+          { kind: "missing" },
+          { kind: "multiple" },
+          { kind: "partial", aspect: 4 / 3, scale: 0.15 },
+          {
+            kind: "partial",
+            aspect: 4 / 3,
+            scale: 0.06,
+            edge: "distant",
+            tilt: 0,
+            pitch: 0.46,
+          },
+        ];
+        let answered = 0;
+        for (let elapsed = 0; elapsed < limit; elapsed += 200) {
+          if (worker.postMessage.mock.calls.length > answered) {
+            worker.send({
+              type: "sample",
+              sample: gaps[answered++ % gaps.length],
+            });
+          }
+          video.currentTime += 0.2;
+          await vi.advanceTimersByTimeAsync(199);
+          expect(ended).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        expect(answered).toBeGreaterThan(50);
+        expect(ended).toHaveBeenCalledExactlyOnceWith("untracked");
+        expect(track.stop).toHaveBeenCalledOnce();
+        expect(worker.terminate).toHaveBeenCalledOnce();
+        expect(video.srcObject).toBeNull();
+        const calls = worker.postMessage.mock.calls.length;
+        worker.send({ type: "ready" });
+        await vi.advanceTimersByTimeAsync(121_000);
+        expect(worker.postMessage).toHaveBeenCalledTimes(calls);
+        expect(ended).toHaveBeenCalledOnce();
+        expect(request).toHaveBeenCalledOnce();
+      } finally {
+        close();
+      }
+    },
+  );
+
+  it("keeps a distant reader across brief losses and starts a fresh timeout only after leaving", async () => {
+    vi.useFakeTimers();
+    Object.assign(navigator, { hardwareConcurrency: 2, deviceMemory: 2 });
+    const { stream, track } = mockStream();
+    request.mockResolvedValueOnce(stream);
+    const { video, worker, update, ended, close } = await openCamera("reader");
+    try {
+      worker.send({ type: "ready" });
+      await vi.advanceTimersByTimeAsync(0);
+      const far = {
+        kind: "partial",
+        edge: "distant",
+        aspect: 4 / 3,
+        scale: 0.055,
+        tilt: 0,
+        pitch: 0.42,
+      };
+      let answered = 0;
+      for (let ms = 0; ms < 90_000; ms += 300) {
+        if (worker.postMessage.mock.calls.length > answered) {
+          answered++;
+          const visible =
+            (ms >= 20_000 && ms < 27_000) || (ms >= 39_000 && ms < 60_000);
+          worker.send({
+            type: "sample",
+            sample: visible ? far : { kind: "missing" },
+          });
+        }
+        video.currentTime += 0.3;
+        await vi.advanceTimersByTimeAsync(300);
+        if (ms < 89_700) expect(track.stop).not.toHaveBeenCalled();
+      }
+      await vi.advanceTimersByTimeAsync(650);
+      expect(update).toHaveBeenCalledWith("limited");
+      expect(ended).toHaveBeenCalledExactlyOnceWith("untracked");
+      expect(track.stop).toHaveBeenCalledOnce();
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      close();
+    }
   });
 
   it("stops a camera replaying the same picture even when its video clock advances", async () => {

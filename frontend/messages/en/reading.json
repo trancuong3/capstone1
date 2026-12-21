@@ -544,6 +544,7 @@
     "rhymePairLabel": "6th-syllable internal rhyme: \"{sixthLuc}\" <-> \"{sixthBat}\""
   },
   "comfort": {
+    "untracked": "The camera switched off because the view was unclear. Keep reading.",
     "open": "Make reading easier",
     "short": "Reading aids",
     "enlarge": "Show larger phrases",

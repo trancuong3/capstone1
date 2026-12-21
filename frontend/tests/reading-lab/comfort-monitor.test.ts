@@ -381,6 +381,63 @@ describe("Lời nhắc chỉ dựa vào thay đổi kéo dài so với mốc ri�
     for (let t = 2_800; t <= 9_600; t += 400)
       expect(monitor.observe(near, t)).toBe("ready");
   });
+  it("trừ cả hai khoảng thời gian sát một khung nhắm cả hai mắt", () => {
+    const monitor = new ComfortMonitor();
+    const narrow = { ...face, left: 0.1, right: 0.09 };
+    const closed = { ...face, left: 0.02, right: 0.02 };
+    calibrate(monitor);
+    for (let t = 2_800; t < 15_600; t += 400) {
+      const sample = t === 8_800 ? closed : narrow;
+      const status = monitor.observe(sample, t);
+      expect(status).toBe("ready");
+      const feedback = monitor.preview(sample, status);
+      if (t === 8_800) {
+        expect(feedback.eyes).toBe("closed");
+        expect(feedback.progress).toBeUndefined();
+      }
+      if (t === 9_200) expect(feedback.progress?.percent).toBe(46);
+    }
+    expect(monitor.observe(narrow, 15_600)).toBe("narrow");
+  });
+
+  it("không nối qua mất dấu, đổi góc, đổi khoảng cách, chậm hoặc nhắm mắt nhiều lần", () => {
+    const narrow = { ...face, left: 0.1, right: 0.09 };
+    const closed = { ...face, left: 0.02, right: 0.02 };
+    const controls: ComfortSample[][] = [
+      [face],
+      [closed, closed],
+      [closed, narrow, closed],
+      [{ ...closed, left: face.left }],
+      [{ ...closed, pitch: 0.58 }],
+      [{ ...closed, tilt: 10 }],
+      [{ ...closed, scale: 0.28 }],
+      [{ ...narrow, tilt: 10 }, closed],
+      [closed, { ...narrow, tilt: 10 }],
+      [{ kind: "partial", scale: face.scale, aspect: face.aspect }],
+      [{ kind: "multiple" }],
+      [{ kind: "missing" }],
+      [{ kind: "lighting" }],
+    ];
+    for (const sequence of controls) {
+      const monitor = new ComfortMonitor();
+      calibrate(monitor);
+      for (let t = 2_800; t <= 16_000; t += 400) {
+        const sample = sequence[(t - 8_800) / 400] ?? narrow;
+        expect(monitor.observe(sample, t)).not.toBe("narrow");
+      }
+    }
+    for (const delayedAt of [8_800, 9_200]) {
+      const monitor = new ComfortMonitor();
+      calibrate(monitor);
+      for (let t = 2_800; t <= 16_000; t += 400) {
+        const at = t >= delayedAt ? t + 100 : t;
+        expect(monitor.observe(t === 8_800 ? closed : narrow, at)).not.toBe(
+          "narrow",
+        );
+      }
+    }
+  });
+
   it("tránh suy diễn khi nhắm hẳn mắt hoặc chỉ một mắt thay đổi", () => {
     const monitor = new ComfortMonitor();
     calibrate(monitor);

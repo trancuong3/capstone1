@@ -87,6 +87,16 @@ describe("Parent reading comfort note", () => {
       expect(notify).not.toHaveBeenCalled();
     },
   );
+  it("does not use interrupted eyelid observations for a family note", () => {
+    const { show, notify } = replay();
+    for (let i = 0; i < 3; i++) {
+      show("narrow", 6400);
+      show("blink", 400);
+      show("narrow", 6800);
+      show("neutral", 92000);
+    }
+    expect(notify).not.toHaveBeenCalled();
+  });
   it("rejects a long event, short releases, blinks and stale episodes", () => {
     const { show, episode, notify } = replay();
     for (let i = 0; i < 4; i++) {

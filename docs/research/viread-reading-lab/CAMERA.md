@@ -1,6 +1,6 @@
 # Nhắc bé đọc thoải mái
 
-**Bản thử ngày 20/12/2026.** Trong ứng dụng, chọn hồ sơ rồi chạm bìa hoặc mở buổi đọc, tìm biểu tượng kính **Đọc dễ hơn**. Trên [Góc thử nghiệm](http://localhost:3000/reading-lab), chọn **Tư thế đọc** để thử các tình huống mà không cần camera, mô hình, tài khoản hay dữ liệu của bé. Chỉ đường dẫn trình diễn được giới hạn ở môi trường phát triển.
+**Bản thử ngày 21/12/2026.** Trong ứng dụng, chọn hồ sơ rồi chạm bìa hoặc mở buổi đọc, tìm biểu tượng kính **Đọc dễ hơn**. Trên [Góc thử nghiệm](http://localhost:3000/reading-lab), chọn **Tư thế đọc** để thử các tình huống mà không cần camera, mô hình, tài khoản hay dữ liệu của bé. Chỉ đường dẫn trình diễn được giới hạn ở môi trường phát triển.
 
 **Mục đích** là thử xem một lời nhắc nhẹ có hữu ích khi người đọc tiến gần, nghiêng đầu hoặc thu hẹp hai mí mắt trong một khoảng thời gian hay không. Không đo khoảng cách bằng cm, không đánh giá cột sống, không suy diễn mất tập trung và không chấm điểm sức khỏe. Nếu bé thường xuyên nheo mắt hoặc than nhìn mờ, ba mẹ nên đưa bé đi khám mắt. Nheo mắt có thể xuất hiện ở cả [cận thị](https://www.nei.nih.gov/eye-health-information/eye-conditions-and-diseases/nearsightedness-myopia) và [loạn thị](https://www.nei.nih.gov/eye-health-information/eye-conditions-and-diseases/astigmatism). Loạn thị có thể xuất hiện từ khi sinh hoặc phát triển sau đó. Hành vi trong một buổi đọc không cho biết nguyên nhân, số độ hoặc thời điểm khởi phát.
 
@@ -65,7 +65,11 @@ Mọi con số dưới đây là **tham số thử nghiệm giao diện**, chưa
 
 Cần cùng một thay đổi kéo dài ít nhất 12 giây mới nhắc. Lời nhắc xuất hiện tối đa khoảng 5 giây, rồi nghỉ ít nhất 90 giây kể từ lần nhắc trước. Tình huống kéo dài liên tục không tạo lời nhắc lặp. Khi mất dấu, hình quá tối hoặc quá sáng, thấy nhiều người, đổi tỷ lệ khung hình hoặc ngắt quãng quá lâu, ViRead bỏ mốc để lấy lại. Giới hạn gián đoạn thường là 1,1 giây, có thể tăng đến 1,6 giây theo thời gian xử lý khung trước. Bỏ qua kết quả mất hơn 1,4 giây. Nếu hình đứng hoặc một lượt phân tích treo khoảng 4 giây, camera dừng. ViRead có thể im lặng vì thiếu dữ kiện.
 
+Khi camera đã phát hình nhưng không có mốc ổn định liên tục trong 30 giây, ViRead tắt camera và để bé đọc tiếp. Thông báo tự ẩn sau 6 giây. Trong Góc thử nghiệm, người lớn có 2 phút để căn góc máy. Việc tải mô hình và chờ cấp quyền không tính vào thời gian này. Mốc ở xa vẫn dùng được để so độ lớn của khuôn mặt, kể cả khi chưa đủ rõ để xem mí mắt. Muốn bật lại cần cả hai người đồng ý lần nữa.
+
 ## Khuôn mặt nhỏ và chớp mắt
+
+Nếu hai mí cùng hẹp trong lúc đọc, một khung nhắm cả hai mắt có thể tạm ngắt phép tính. Chỉ nối lại khi khung trước và sau đều cho thấy hai mí hẹp ở cùng góc và khoảng cách, mỗi khung cách khung nhắm mắt tối đa 450 ms. Cả hai khoảng này đều bị trừ khỏi 12 giây. Chuỗi có gián đoạn chỉ dùng cho lời nhắc tại chỗ, không tính vào lời nhắn cho ba mẹ.
 
 Trong [tám video EyeBlink8](https://www.blinkingmatters.com/research) của bốn người, lấy mẫu cách nhau khoảng 400 ms. Trong 5.930 khung có nhãn nhìn rõ cả hai mắt, số khung so được với mốc tăng từ 4.473 ở bản cũ dùng cạnh 320 px lên 5.749 khi tự chọn độ phân giải. Không có lời nhắc về mí trong 314 khung có nhãn chớp. Bộ nhận diện vẫn trả về điểm trên mặt ở 4 trong 6 khung bị che tự nhiên. Kết quả này chưa chứng minh khả năng nhận diện nheo mắt kéo dài.
 
