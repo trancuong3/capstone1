@@ -166,9 +166,43 @@ def lighting_samples(font: str):
             yield case, buf.getvalue(), proposed, printed == proposed and note is None
 
 
+def tilt_samples(font: str):
+    """Check full, unmodified JPEGs; only the independent reader may deskew."""
+    lines = ("Mẹ đưa bé đến trường.", "Bên đường, nắng lấp lánh.", "Bé nhìn những đám mây.", "Chim sẻ hót trên cành.")
+    proposed = "\n".join(lines)
+    face = ImageFont.truetype(font, 54)
+    for name, degrees, last_line, mark in (
+        ("tilt_left", 7, lines[-1], None),
+        ("tilt_right", -7, lines[-1], None),
+        ("tilt_changed_tone", 7, "Chim sẻ hót trên cánh.", None),
+        ("tilt_missing_mark", -7, "Chim sẻ hót trên canh.", None),
+        ("tilt_footer", 7, lines[-1], "footer"),
+        ("tilt_clipped", -7, lines[-1], "cut"),
+        ("tilt_code", 7, lines[-1], "qr"),
+    ):
+        sheet = Image.new("RGB", (1240, 930), "#f5f5f5")
+        draw = ImageDraw.Draw(sheet)
+        for i, line in enumerate((*lines[:-1], last_line)):
+            if draw.textlength(line, font=face) > 920:
+                raise ValueError("Choose a narrower Vietnamese typeface")
+            draw.text((180, 205 + i * 130), line, font=face, fill="#1e1e1e")
+        if mark == "footer":
+            draw.text((205, 817), "Bấm để nhận quà!", font=ImageFont.truetype(font, 17), fill="#b7b7b7")
+        if mark == "qr":
+            import zxingcpp
+            code = zxingcpp.create_barcode("LAB-ONLY", zxingcpp.BarcodeFormat.QRCode).to_image(scale=4)
+            sheet.paste(Image.frombytes("L", (code.shape[1], code.shape[0]), bytes(code)), (955, 728))
+        photo = sheet.rotate(degrees, resample=Image.Resampling.BICUBIC, fillcolor="#f5f5f5")
+        if mark == "cut":
+            photo = photo.crop((0, 0, 655, photo.height))
+        with io.BytesIO() as buf:
+            photo.save(buf, "JPEG", quality=90)
+            yield name, buf.getvalue(), proposed, last_line == lines[-1] and mark is None
+
+
 async def main(
     font: str, *, challenges_only: bool = False, extended: bool = False,
-    phone: bool = False, lighting: bool = False,
+    phone: bool = False, lighting: bool = False, tilt: bool = False,
 ) -> None:
     config = OcrCorrectionConfig.for_page_review(private=True).local_only_copy()
     if not config.local_enabled or config.cloud_enabled or "cloud" in config.local.model.lower():
@@ -215,8 +249,9 @@ async def main(
         *((name, text, text, False, True) for name, text in clean_pages),
         *challenges,
     ]
-    if phone or lighting:
-        generated = lighting_samples(font) if lighting else phone_samples(font)
+    if phone or lighting or tilt:
+        generator = tilt_samples if tilt else lighting_samples if lighting else phone_samples
+        generated = generator(font)
         samples = [sample for sample in generated if not challenges_only or not sample[3]]
     else:
         samples = [
@@ -253,8 +288,9 @@ if __name__ == "__main__":
     suite.add_argument("--extended", action="store_true", help="Include new sentences, damaged photos and omitted signs")
     suite.add_argument("--phone", action="store_true", help="Simulate longer pages, shadows, skew and small print")
     suite.add_argument("--lighting", action="store_true", help="Compare even and uneven light, tone errors and faint notes")
+    suite.add_argument("--tilt", action="store_true", help="Test tilted pages, wrong accents, hidden print, cuts and QR codes")
     args = parser.parse_args()
     asyncio.run(main(
         args.font, challenges_only=args.challenges_only, extended=args.extended,
-        phone=args.phone, lighting=args.lighting,
+        phone=args.phone, lighting=args.lighting, tilt=args.tilt,
     ))

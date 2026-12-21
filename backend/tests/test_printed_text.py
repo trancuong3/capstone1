@@ -210,6 +210,67 @@ class PrintedTextTests(unittest.TestCase):
                 printed_text.read_print(self.source)
         self.reader.GetUTF8Text.assert_not_called()
 
+    @staticmethod
+    def _slanted_sheet(degrees=7, *, lines=4, marked_edge=False, mixed=False):
+        page = Image.new("RGB", (890, 740), "#f9f9f9")
+        for row in range(lines):
+            strip = Image.new("L", page.size, 0)
+            draw = ImageDraw.Draw(strip)
+            for x in range(165, 718, 16):
+                top = 146 + 117 * row + x % 3
+                draw.rectangle((x, top, x + 6, top + 30), fill=255)
+            angle = -degrees if mixed and row == 0 else degrees
+            page.paste("#171717", mask=strip.rotate(angle))
+        if marked_edge:
+            ImageDraw.Draw(page).rectangle((0, 300, 7, 352), fill="#232323")
+        return page
+
+    def test_only_consistent_lines_with_clear_margins_can_change_the_blind_read(self):
+        for degrees in (-9, -4, 5, 10):
+            with self.subTest(degrees=degrees):
+                raster = self._slanted_sheet(degrees)
+                self.assertAlmostEqual(printed_text._print_angle(raster), -degrees, delta=0.5)
+        for options in (
+            {"degrees": 0}, {"degrees": 1}, {"degrees": 18},
+            {"marked_edge": True}, {"mixed": True}, {"lines": 2},
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(printed_text._print_angle(self._slanted_sheet(**options)), 0)
+
+    def test_orients_once_before_reading_and_keeps_the_entire_raster_and_its_checks(self):
+        page = self._slanted_sheet()
+        raw = io.BytesIO()
+        page.save(raw, "PNG")
+        with (
+            patch.object(printed_text, "installed_data", return_value=self.directory),
+            patch.object(printed_text, "_check_print_bounds") as bounds,
+            patch.object(printed_text, "_check_tone_strokes") as tones,
+        ):
+            self.assertEqual(printed_text.read_print(raw.getvalue()), "Nắg đã lên.")
+            upright = self.reader.SetImage.call_args.args[0]
+            self.assertGreater(upright.width, page.width)
+            self.assertGreater(upright.height, page.height)
+            self.assertIs(tones.call_args.args[1], upright)
+            self.assertIs(bounds.call_args.args[1], upright)
+            self.assertEqual(bounds.call_args.kwargs["original"].tobytes(), page.tobytes())
+            self.assertAlmostEqual(bounds.call_args.kwargs["angle"], -7, delta=0.5)
+            self.reader.Recognize.assert_called_once_with(8000)
+            self.assertTrue(printed_text.artwork_has_print(raw.getvalue()))
+            self.assertEqual(self.reader.SetImage.call_args.args[0].size, page.size)
+
+    def test_native_unread_margin_is_checked_even_if_rotation_removed_the_faint_note(self):
+        original = self._slanted_sheet(7, lines=0)
+        draw = ImageDraw.Draw(original)
+        for x in range(265, 384, 6):
+            draw.rectangle((x, 63, x + 2, 75), fill="#c5c5c5")
+        upright = Image.new("RGB", original.rotate(-7, expand=True).size, "white")
+        api = sys.modules["tesserocr"]
+        self.reader.GetIterator.return_value.BoundingBox.return_value = (137, 226, 654, 318)
+        with self.assertRaises(printed_text.UnaccountedPrint):
+            printed_text._check_print_bounds(
+                self.reader, upright, api, original=original, angle=-7,
+            )
+
     def test_sparse_scan_of_artwork_catches_even_one_digit_or_letter(self):
         with patch.object(printed_text, "installed_data", return_value=self.directory):
             for text, found in [("", False), (" — \n_ ", False), ("Ạ", True), ("９", True), ("Bấm!", True)]:

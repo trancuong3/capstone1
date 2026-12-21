@@ -7,16 +7,18 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import os
+import statistics
 import threading
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 MODEL_COMMIT = "87416418657359cb625c412a48b6e1d6d41c29bd"
 MODEL_SHA256 = "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1"
 MODEL_BYTES = 531275
-PRINT_READER = "vie-lstm-nodict-paper-tone-7"
+PRINT_READER = "vie-lstm-nodict-paper-tone-angle-8"
 ARTWORK_READER = "vie-lstm-nodict-sparse-1"
 BACKEND = Path(__file__).resolve().parents[3]
 REVIEW_DATA = BACKEND / "tessdata" / "review"
@@ -234,16 +236,71 @@ def _check_unread_strokes(edges: Image.Image, *, shaded: bool) -> None:
         raise UnaccountedPrint("CHECK_DETAIL_TEXT")
 
 
-def _check_print_bounds(reader, page: Image.Image, native, *, shaded: bool = False) -> None:
+def _print_angle(page: Image.Image) -> float:
+    """Choose one orientation from the pixels before the blind read.
+
+    Limit this adjustment to several agreeing lines on plain, evenly lit
+    paper. A cut letter at the original border must never acquire a new
+    white margin that makes it look complete.
+    """
+    w, h = page.size
+    if min(w, h) < 360 or max(w, h) > 3 * min(w, h):
+        return 0
+    for box in ((0, 0, 5, h), (w - 5, 0, w, h), (0, 0, w, 5), (0, h - 5, w, h)):
+        low, high = page.crop(box).convert("L").getextrema()
+        if low < 202 or high - low > 27:
+            return 0
+    if _colored_paper(page):
+        return 0
+
+    import cv2
+    import numpy as np
+
+    gray = page.convert("L")
+    gray.thumbnail((900, 900), Image.Resampling.BOX)
+    ink = cv2.threshold(np.asarray(gray), 175, 255, cv2.THRESH_BINARY_INV)[1]
+    if not 0.003 <= cv2.countNonZero(ink) / ink.size < 0.19:
+        return 0
+    bridge = cv2.getStructuringElement(cv2.MORPH_RECT, (max(11, gray.width // 25), 3))
+    strips, _ = cv2.findContours(cv2.dilate(ink, bridge), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    angles = []
+    for strip in strips:
+        _, (width, height), angle = cv2.minAreaRect(strip)
+        short, long = sorted((width, height))
+        if short < 7 or long < max(0.24 * gray.width, 4.5 * short):
+            continue
+        angles.append(angle - 90 if width < height else angle)
+    if len(angles) < 3:
+        return 0
+    angle = statistics.median(angles)
+    if not 2.65 <= abs(angle) <= 11 or any(abs(a - angle) > 1.35 for a in angles):
+        return 0
+    return angle
+
+
+def _print_edges(page: Image.Image) -> Image.Image:
+    with page.convert("L") as gray:
+        edges = ImageChops.difference(gray, ImageChops.offset(gray, 2, 0))
+    edges.paste(0, (0, 0, 2, edges.height))
+    return edges
+
+
+def _check_print_bounds(
+    reader, page: Image.Image, native, *, shaded: bool = False,
+    original: Image.Image | None = None, angle: float = 0,
+) -> None:
     # A cropped first letter can still have very high recognition confidence.
     # Inspect the word boxes from this exact pass, without copying word images.
     level = native.RIL.WORD
     iterator = reader.GetIterator()
     if iterator is None:
         raise RuntimeError("NO_PRINT_LAYOUT")
-    with page.convert("L") as gray:
-        edges = ImageChops.difference(gray, ImageChops.offset(gray, 2, 0))
-    edges.paste(0, (0, 0, 2, edges.height))
+    edges = _print_edges(page)
+    # Interpolation can soften a small note. Map each actual word back to
+    # the untouched raster and require both margins to be free of print.
+    source_edges = _print_edges(original) if original is not None else None
+    source_draw = ImageDraw.Draw(source_edges) if source_edges is not None else None
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
     seen = False
     for word in native.iterate_level(iterator, level):
         bounds = word.BoundingBox(level)
@@ -254,14 +311,27 @@ def _check_print_bounds(reader, page: Image.Image, native, *, shaded: bool = Fal
             raise ClippedPrint("CHECK_FRAMING")
         # Cover this word and its antialiasing fringe only. Do not
         # suppress a note elsewhere on the same line.
-        edges.paste(0, (
+        frame = (
             max(0, left - 3), max(0, top - 3),
             min(page.width, right + 5), min(page.height, bottom + 3),
-        ))
+        )
+        edges.paste(0, frame)
+        if original is not None and source_draw is not None:
+            l, t, r, b = frame
+            corners = []
+            for x, y in ((l, t), (r, t), (r, b), (l, b)):
+                dx, dy = x - page.width / 2, y - page.height / 2
+                corners.append((
+                    round(original.width / 2 + c * dx - s * dy),
+                    round(original.height / 2 + s * dx + c * dy),
+                ))
+            source_draw.polygon(corners, fill=0)
         seen = True
     if not seen:
         raise RuntimeError("NO_PRINT_LAYOUT")
     _check_unread_strokes(edges, shaded=shaded)
+    if source_edges is not None:
+        _check_unread_strokes(source_edges, shaded=shaded)
 
 
 def installed_data() -> Path | None:
@@ -315,6 +385,13 @@ def _recognize(data: bytes, *, sparse: bool) -> str:
             image.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
             page = ImageOps.exif_transpose(image).convert("RGB")
         shaded = not sparse and _uneven_paper(page)
+        angle = 0 if sparse or shaded else _print_angle(page)
+        original = None
+        if angle:
+            original = page
+            page = page.rotate(
+                angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=(255, 255, 255),
+            )
         settings = {"load_system_dawg": "0", "load_freq_dawg": "0"}
         if shaded:
             settings.update(thresholding_method="2", thresholding_kfactor="0.34")
@@ -339,7 +416,7 @@ def _recognize(data: bytes, *, sparse: bool) -> str:
             if not isinstance(text, str):
                 raise RuntimeError("INCOMPLETE_PRINT_READING")
             if not sparse and text.strip():
-                _check_print_bounds(reader, page, tesserocr, shaded=shaded)
+                _check_print_bounds(reader, page, tesserocr, shaded=shaded, original=original, angle=angle)
                 if not (_RISING.isdisjoint(text) and _FALLING.isdisjoint(text)):
                     _check_tone_strokes(reader, page, tesserocr)
             return text
