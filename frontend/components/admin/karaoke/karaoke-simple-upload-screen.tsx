@@ -188,6 +188,9 @@ export function KaraokeSimpleUploadScreen({
   const [imported, setImported] = useState<SimpleImportResult | null>(null);
   const [preview, setPreview] = useState<KaraokePreview | null>(null);
   const [previewUnavailable, setPreviewUnavailable] = useState(false);
+  const [failedLocalUrl, setFailedLocalUrl] = useState<string | null>(null);
+  const [waitingForPlayback, setWaitingForPlayback] = useState(false);
+  const previewFailedDuringPublish = useRef(false);
   const [lyrics, setLyrics] = useState<KaraokeLyrics>({
     format_version: 1,
     lines: [],
@@ -1226,7 +1229,11 @@ export function KaraokeSimpleUploadScreen({
     }
   }
 
-  const playbackUrl = preview?.audio_url ?? localAudioUrl;
+  // Remember failed local media across preview retries for this draft. A new
+  // signed URL may arrive before the browser has decoded its first frame.
+  const localPlaybackUrl =
+    localAudioUrl === failedLocalUrl ? null : localAudioUrl;
+  const playbackUrl = preview?.audio_url ?? localPlaybackUrl;
 
   const localTimingProblems = useMemo(() => {
     if (!imported) return [];
@@ -1250,16 +1257,20 @@ export function KaraokeSimpleUploadScreen({
     processingStatus?.song.processing_review ??
     imported?.song.processing_review ??
     null;
-  const requiresProcessingReview = Boolean(
-    (processingStatus?.review_required ?? activeReviewMeta?.required) &&
-    !(processingStatus?.reviewed ?? activeReviewMeta?.reviewed),
+  const processedDraft = Boolean(
+    processingStatus?.review_required ?? activeReviewMeta?.required,
   );
+  const requiresProcessingReview =
+    processedDraft &&
+    (draftChanged ||
+      !(processingStatus?.reviewed ?? activeReviewMeta?.reviewed));
 
   // Chỉ mở nút xuất bản khi nội dung/timing hợp lệ, xử lý nền đã xong và có đủ xác nhận.
   // Đây là kiểm tra hỗ trợ UI; server vẫn kiểm tra độc lập khi nhận yêu cầu xuất bản.
   const canReview = Boolean(
     imported?.song.draft &&
     playbackUrl &&
+    !waitingForPlayback &&
     !publishedDetail &&
     !publishing &&
     !processingBusy &&
@@ -1291,6 +1302,7 @@ export function KaraokeSimpleUploadScreen({
     if (!imported || !canPublish || requestRef.current) return;
     const controller = new AbortController();
     requestRef.current = controller;
+    previewFailedDuringPublish.current = false;
     setPublishing(true);
     setError("");
     setNotice("");
@@ -1306,8 +1318,45 @@ export function KaraokeSimpleUploadScreen({
 
       // Lưu các chỉnh sửa cuối trước khi xác nhận nghe. Mỗi bước trả về số phiên bản mới,
       // bước tiếp theo phải dùng số đó để tránh xác nhận nhầm bản cũ.
-      if (requiresProcessingReview && draft) {
-        const draftChanged =
+      if (processedDraft && draft) {
+        // Save and confirm are separate commits on the server. Keep each
+        // successful response so a retry starts at the last known revision.
+        const acceptStep = (song: AdminKaraokeDetail) => {
+          if (
+            song.song_id !== imported.song_id ||
+            song.draft?.id !== draftVersionId ||
+            song.revision < publishRevision
+          ) {
+            setDraftConflict(true);
+            return false;
+          }
+          publishRevision = song.revision;
+          const { revision, processing_review: review } = song;
+          setImported((previous) =>
+            previous
+              ? {
+                  ...previous,
+                  song,
+                  revision,
+                }
+              : previous,
+          );
+          setProcessingStatus((previous) =>
+            previous
+              ? {
+                  ...previous,
+                  song,
+                  revision,
+                  review_required: review?.required ?? previous.review_required,
+                  reviewed: review?.reviewed ?? false,
+                  quality_flags:
+                    review?.quality_flags ?? previous.quality_flags,
+                }
+              : previous,
+          );
+          return !previewFailedDuringPublish.current;
+        };
+        const saveBeforeReview =
           draft.title !== trimmedTitle ||
           draft.author !== trimmedAuthor ||
           draft.min_grade !== minGrade ||
@@ -1317,7 +1366,7 @@ export function KaraokeSimpleUploadScreen({
           JSON.stringify(draft.lyrics) !== JSON.stringify(lyrics);
 
         let reviewedSource = imported.song;
-        if (draftChanged) {
+        if (saveBeforeReview) {
           reviewedSource = await adminService.save(
             imported.song_id,
             {
@@ -1334,7 +1383,7 @@ export function KaraokeSimpleUploadScreen({
             controller.signal,
           );
           if (controller.signal.aborted) return;
-          publishRevision = reviewedSource.revision;
+          if (!acceptStep(reviewedSource)) return;
         }
 
         // Khi có chỉnh sửa, chỉ xác nhận dấu nội dung và cảnh báo từ phản hồi lưu mới nhất.
@@ -1361,7 +1410,7 @@ export function KaraokeSimpleUploadScreen({
             controller.signal,
           );
           if (controller.signal.aborted) return;
-          publishRevision = confirmed.revision;
+          if (!acceptStep(confirmed)) return;
         }
 
         // Bản sửa và xác nhận duyệt đã được lưu ở revision này.
@@ -1440,6 +1489,8 @@ export function KaraokeSimpleUploadScreen({
     setProcessingReviewConfirmed(false);
     setPreview(null);
     setPreviewUnavailable(false);
+    setFailedLocalUrl(null);
+    setWaitingForPlayback(false);
     setLyrics({ format_version: 1, lines: [] });
     setFlaggedLines([]);
     setInlineLyricsInput("");
@@ -2155,12 +2206,17 @@ export function KaraokeSimpleUploadScreen({
                   {t("karaoke.simpleUpload.audioPreviewTitle")}
                 </p>
                 <audio
+                  key={playbackUrl}
                   ref={audioRef}
                   onTimeUpdate={(event) => stopAtLineEnd(event.currentTarget)}
+                  onCanPlay={() => setWaitingForPlayback(false)}
                   onError={() => {
-                    setPreviewUnavailable(true);
+                    previewFailedDuringPublish.current = true;
                     setProcessingReviewConfirmed(false);
-                    setPreview(null);
+                    setWaitingForPlayback(true);
+                    setPreviewUnavailable(true);
+                    if (preview) setPreview(null);
+                    else setFailedLocalUrl(playbackUrl);
                   }}
                   controls
                   src={playbackUrl}
@@ -2187,12 +2243,12 @@ export function KaraokeSimpleUploadScreen({
               </StatusMessage>
             ) : null}
 
-            {(referenceUrl ?? localAudioUrl) && (
+            {(referenceUrl ?? localPlaybackUrl) && (
               <audio
                 aria-hidden="true"
                 ref={referencePlayer}
                 preload="none"
-                src={referenceUrl ?? localAudioUrl ?? undefined}
+                src={referenceUrl ?? localPlaybackUrl ?? undefined}
                 onTimeUpdate={(event) => stopAtLineEnd(event.currentTarget)}
               />
             )}

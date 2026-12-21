@@ -334,6 +334,18 @@ describe("audio-type-classifier deterministic DSP", () => {
   });
 });
 
+function stubLocalAudio(url: string) {
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL() {
+        return url;
+      }
+      static revokeObjectURL = vi.fn();
+    },
+  );
+}
+
 function mountQuickImport(result = makeSimpleImportResult()) {
   const { service } = makeWizardFixture();
   service.preview.mockResolvedValue(previewDetail());
@@ -673,6 +685,234 @@ describe("Quick karaoke entry points", () => {
       expect.objectContaining({ audio: latest, lyrics_text: undefined }),
       expect.any(AbortSignal),
     );
+  });
+
+  it("blocks review after both audio sources fail and retries only the saved preview", async () => {
+    stubLocalAudio("blob:local-track");
+    try {
+      const { service, simpleService, picker } = mountQuickImport();
+      const retryPreview =
+        Promise.withResolvers<ReturnType<typeof previewDetail>>();
+      service.preview
+        .mockResolvedValueOnce(previewDetail())
+        .mockReturnValueOnce(retryPreview.promise);
+      fireEvent.change(picker, {
+        target: { files: [new File(["mp3"], "track.mp3")] },
+      });
+      const track = () => document.querySelector("audio[controls]");
+      await waitFor(() =>
+        expect(track()).toHaveAttribute("src", previewDetail().audio_url),
+      );
+      const listening = screen.getByLabelText(/Tôi đã nghe duyệt/);
+      const publish = screen.getByRole("button", { name: "Xuất bản ngay" });
+      for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
+      expect(publish).toBeEnabled();
+
+      const remote = track()!;
+      fireEvent.error(remote);
+      expect(track()).toHaveAttribute("src", "blob:local-track");
+      expect(listening).not.toBeChecked();
+      const local = track()!;
+      expect(listening).toBeDisabled();
+      fireEvent.canPlay(local);
+      expect(listening).toBeEnabled();
+      fireEvent.click(listening);
+      expect(publish).toBeEnabled();
+      fireEvent.error(local);
+      expect(listening).toBeDisabled();
+      expect(track()).toBeNull();
+      expect(
+        document.querySelector("audio[src='blob:local-track']"),
+      ).toBeNull();
+      expect(publish).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Thử nghe lại" }));
+      expect(listening).toBeDisabled();
+      expect(track()).toBeNull();
+      await act(async () => retryPreview.resolve(previewDetail()));
+      expect(track()).toHaveAttribute("src", previewDetail().audio_url);
+      expect(listening).toBeDisabled();
+      fireEvent.canPlay(track()!);
+      expect(listening).toBeEnabled();
+      expect(listening).not.toBeChecked();
+      expect(publish).toBeDisabled();
+      fireEvent.click(listening);
+      expect(publish).toBeEnabled();
+      fireEvent.error(track()!);
+      expect(track()).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Thử nghe lại" }),
+      ).toBeVisible();
+      expect(simpleService.simpleImport).toHaveBeenCalledTimes(1);
+      expect(service.preview).toHaveBeenCalledTimes(2);
+      expect(simpleService.simplePublish).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ignores a late local audio event after the server preview becomes available", async () => {
+    stubLocalAudio("blob:slow-track");
+    try {
+      const { service, picker } = mountQuickImport();
+      const pending = Promise.withResolvers<ReturnType<typeof previewDetail>>();
+      service.preview.mockReturnValueOnce(pending.promise);
+      fireEvent.change(picker, {
+        target: { files: [new File(["mp3"], "track.mp3")] },
+      });
+      await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+      const local = document.querySelector("audio[controls]")!;
+      expect(local).toHaveAttribute("src", "blob:slow-track");
+      await act(async () => pending.resolve(previewDetail()));
+      fireEvent.error(local);
+      expect(document.querySelector("audio[controls]")).toHaveAttribute(
+        "src",
+        previewDetail().audio_url,
+      );
+      expect(screen.getByLabelText(/Tôi đã nghe duyệt/)).toBeEnabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retries processed drafts from the last completed save or listening confirmation", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const initial = makeSimpleImportResult({
+        lifecycle_state: "QUEUED",
+        processing_queued: true,
+        worker_online: true,
+      });
+      initial.song.draft!.source_note = "Tác giả cung cấp";
+      initial.song.draft!.usage_note = "Được phép sử dụng";
+      const { service, simpleService, picker } = mountQuickImport(initial);
+      const applied = structuredClone(initial.song);
+      applied.revision = 3;
+      applied.processing_review = {
+        required: true,
+        current_content_fingerprint: "a".repeat(64),
+        reviewed: false,
+        reviewed_at: null,
+        quality_flags: [],
+      };
+      simpleService.getSimpleProcessingStatus.mockResolvedValueOnce(
+        makeSimpleProcessingStatus({
+          job_status: "APPLIED",
+          lifecycle_state: "NEEDS_REVIEW",
+          revision: 3,
+          can_apply: false,
+          review_required: true,
+          song: applied,
+        }),
+      );
+      const saved = structuredClone(applied);
+      saved.revision = 4;
+      saved.draft!.title = "Bài hát đã sửa";
+      saved.processing_review!.current_content_fingerprint = "b".repeat(64);
+      service.save.mockResolvedValue(saved);
+      const confirmed = structuredClone(saved);
+      confirmed.revision = 5;
+      confirmed.processing_review!.reviewed = true;
+      confirmed.processing_review!.reviewed_at = "2026-01-01T00:00:00Z";
+      service.confirmReview
+        .mockRejectedValueOnce(new Error("Review temporarily unavailable"))
+        .mockResolvedValue(confirmed);
+      simpleService.simplePublish.mockRejectedValueOnce(
+        new Error("Publish temporarily unavailable"),
+      );
+      fireEvent.change(picker, {
+        target: { files: [new File(["mp3"], "track.mp3")] },
+      });
+      await screen.findByTestId("simple-pipeline-card");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      await screen.findByLabelText(/Tôi đã nghe thử và kiểm tra kết quả/);
+      fireEvent.change(screen.getByLabelText("Tên bài hát"), {
+        target: { value: saved.draft!.title },
+      });
+      for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
+      const publish = screen.getByRole("button", { name: "Xuất bản ngay" });
+
+      fireEvent.click(publish);
+      await screen.findByRole("alert");
+      expect(service.save).toHaveBeenCalledWith(
+        songId,
+        expect.objectContaining({
+          expected_revision: 3,
+          title: saved.draft!.title,
+        }),
+        expect.any(AbortSignal),
+      );
+      expect(service.confirmReview).toHaveBeenCalledTimes(1);
+      expect(simpleService.simplePublish).not.toHaveBeenCalled();
+
+      fireEvent.click(publish);
+      await waitFor(() =>
+        expect(simpleService.simplePublish).toHaveBeenCalledTimes(1),
+      );
+      await screen.findByRole("alert");
+      expect(service.save).toHaveBeenCalledTimes(1);
+      expect(service.confirmReview).toHaveBeenLastCalledWith(
+        songId,
+        expect.objectContaining({
+          expected_revision: 4,
+          draft_version_id: versionId,
+          content_fingerprint:
+            saved.processing_review!.current_content_fingerprint,
+        }),
+        expect.any(AbortSignal),
+      );
+
+      fireEvent.click(publish);
+      await screen.findByText("Đã xuất bản bài hát");
+      expect(service.save).toHaveBeenCalledTimes(1);
+      expect(service.confirmReview).toHaveBeenCalledTimes(2);
+      expect(simpleService.simplePublish).toHaveBeenCalledTimes(2);
+      for (const call of simpleService.simplePublish.mock.calls) {
+        expect(call[1]).toMatchObject({
+          expected_revision: 5,
+          draft_version_id: versionId,
+          confirmed_listened: true,
+          rights_confirmed: true,
+          child_safe_confirmed: true,
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops before publishing if the preview fails during listening confirmation", async () => {
+    const initial = makeSimpleImportResult();
+    initial.song.draft!.source_note = "Tác giả cung cấp";
+    initial.song.draft!.usage_note = "Được phép sử dụng";
+    initial.song.processing_review = {
+      required: true,
+      current_content_fingerprint: "c".repeat(64),
+      reviewed: false,
+      reviewed_at: null,
+      quality_flags: [],
+    };
+    const { service, simpleService, picker } = mountQuickImport(initial);
+    const pending = Promise.withResolvers<ReturnType<typeof songDetail>>();
+    service.confirmReview.mockReturnValueOnce(pending.promise);
+    fireEvent.change(picker, {
+      target: { files: [new File(["mp3"], "track.mp3")] },
+    });
+    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+    for (const box of screen.getAllByRole("checkbox")) fireEvent.click(box);
+    const publish = screen.getByRole("button", { name: "Xuất bản ngay" });
+    fireEvent.click(publish);
+    await waitFor(() => expect(service.confirmReview).toHaveBeenCalledTimes(1));
+    fireEvent.error(document.querySelector("audio[controls]")!);
+    const confirmed = structuredClone(initial.song);
+    confirmed.revision = 3;
+    confirmed.processing_review!.reviewed = true;
+    await act(async () => pending.resolve(confirmed));
+    expect(simpleService.simplePublish).not.toHaveBeenCalled();
+    expect(publish).toBeDisabled();
+    expect(screen.getByLabelText(/Tôi đã nghe duyệt/)).not.toBeChecked();
+    expect(screen.getByLabelText(/Tôi đã nghe duyệt/)).toBeDisabled();
   });
 
   it("keeps recovery usable if the draft preview needs a retry", async () => {
