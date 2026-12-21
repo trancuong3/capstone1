@@ -18,12 +18,14 @@ import {
   Users,
   XCircle,
 } from "lucide-react";
-import Image from "next/image";
 
 import { BookChildHeader } from "@/components/books/book-child-header";
 import { ButtonLink } from "@/components/common/button";
 import { PaginationBar } from "@/components/common/pagination-bar";
+import { ReadingOwl } from "@/components/common/reading-owl";
 import { ReadingPassportPanel } from "@/components/dashboard/reading-passport-panel";
+import { AssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
+import { QuickPracticeLink } from "@/components/layout/quick-practice-link";
 import { ProsodyAssessmentCard } from "@/components/reading/prosody-assessment-card";
 import { ProsodyBreathingCuesBar } from "@/components/reading/prosody-breathing-cues-bar";
 import { SessionReadingReports } from "@/components/reports/session-reading-reports";
@@ -171,6 +173,7 @@ export function SessionComplete({
     hasWordAssessment && scoredWordCount > 0
       ? Math.round((correctWords.length / scoredWordCount) * 100)
       : (summary.score ?? null);
+  const canPlay = !rangeWasPartial && reportState === "saved";
   const gameHref = `/entertainment/sentence-shooter?${new URLSearchParams({
     book_id: bookId,
     source: "reading-completion",
@@ -179,18 +182,19 @@ export function SessionComplete({
 
   return (
     <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-4 py-3.5 sm:px-6 sm:py-4">
-      <BookChildHeader child={child} mobileLabel={t("session.mobileLabel")} />
+      <div className="sticky top-0 z-20 flex items-center gap-3 bg-white sm:static sm:rounded-card">
+        <div className="min-w-0 flex-1">
+          <BookChildHeader
+            child={child}
+            mobileLabel={t("session.mobileLabel")}
+          />
+        </div>
+        <AssistantHeaderSlot />
+      </div>
       <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-4">
         <div className="flex flex-col justify-between gap-4 rounded-card border border-border bg-cream p-4 sm:flex-row sm:items-center sm:p-5">
           <div className="flex min-w-0 items-center gap-3.5">
-            <Image
-              alt=""
-              aria-hidden="true"
-              className="size-14 shrink-0 sm:size-16"
-              height={64}
-              src="/images/figma/owl-mascot.svg"
-              width={64}
-            />
+            <ReadingOwl className="size-16 shrink-0 sm:size-20" />
             <div className="min-w-0">
               <h1 className="book-title text-heading text-ink">
                 {rangeWasPartial
@@ -266,6 +270,37 @@ export function SessionComplete({
               </div>
             </div>
           ) : null}
+        </div>
+
+        <div
+          className={cn(
+            "grid min-w-0 grid-cols-1 gap-2",
+            canPlay ? "sm:grid-cols-3" : "sm:grid-cols-2",
+          )}
+          data-testid="reading-next-actions"
+        >
+          {canPlay ? <QuickPracticeLink primary /> : null}
+          <ButtonLink
+            className="min-h-12 min-w-0 px-3 py-2 [overflow-wrap:anywhere]"
+            href={rereadHref}
+            size="compact"
+            variant={canPlay ? "outline" : "primary"}
+          >
+            <BookOpen aria-hidden="true" className="size-4 shrink-0" />
+            {t("complete.rereadAction")}
+          </ButtonLink>
+          <ButtonLink
+            className="min-h-12 min-w-0 px-3 py-2 [overflow-wrap:anywhere]"
+            href={booksHref}
+            size="compact"
+            variant="outline"
+          >
+            {t("complete.readAnotherAction")}
+            <ArrowRight
+              aria-hidden="true"
+              className="viread-rtl-flip size-4 shrink-0"
+            />
+          </ButtonLink>
         </div>
 
         {reportState === "saved" ? (
@@ -378,7 +413,7 @@ export function SessionComplete({
               data-testid="practice-difficult-words-cta"
               href={difficultWordsHref}
               size="compact"
-              variant="primary"
+              variant="outline"
             >
               <Sparkles aria-hidden="true" className="size-4 shrink-0" />
               {tw("item.practiceAction")}
@@ -758,28 +793,7 @@ export function SessionComplete({
           </div>
         ) : null}
 
-        <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2 lg:grid-cols-3">
-          <ButtonLink
-            className="min-h-11 px-3 py-2"
-            href={rereadHref}
-            size="compact"
-            variant={hasDifficultWords ? "secondary" : "primary"}
-          >
-            <BookOpen aria-hidden="true" className="size-4 shrink-0" />
-            {t("complete.rereadAction")}
-          </ButtonLink>
-          <ButtonLink
-            className="min-h-11 px-3 py-2"
-            href={booksHref}
-            size="compact"
-            variant="secondary"
-          >
-            {t("complete.readAnotherAction")}
-            <ArrowRight
-              aria-hidden="true"
-              className="viread-rtl-flip size-4 shrink-0"
-            />
-          </ButtonLink>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2 pt-0.5">
           {!rangeWasPartial ? (
             <ButtonLink
               className="min-h-11 px-3 py-2"

@@ -3,6 +3,8 @@
 import {
   BarChart3,
   BookMarked,
+  BookOpen,
+  Camera,
   Check,
   ChevronDown,
   Gamepad2,
@@ -22,6 +24,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 
@@ -30,6 +33,7 @@ import { registerOverlayLayer } from "@/components/common/modal";
 import { resolveDisplayName } from "@/components/common/profile-avatar";
 import { ViReadLogo } from "@/components/common/viread-logo";
 import { dispatchI18nAuthSync } from "@/components/i18n/i18n-provider";
+import { AssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
 import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
 import { ParentAccountDropdown } from "@/components/layout/parent-account-dropdown";
 import { SiteFooter } from "@/components/layout/site-footer";
@@ -85,7 +89,6 @@ import {
 import { wipeOfflineAccountData } from "@/lib/offline/offline-hygiene";
 import { installOfflineOutboxReconnectAutoDrain } from "@/lib/offline/offline-session-outbox";
 import { cn } from "@/lib/utils/cn";
-import type { ChildProfileDTO } from "@/types/child";
 import type { DashboardSummaryDTO, ParentProfileDTO } from "@/types/profile";
 
 interface AppShellProps {
@@ -97,6 +100,21 @@ const navigationItemsConfig = [
     href: "/dashboard",
     icon: LayoutDashboard,
     labelKey: "navigation.parent.dashboard",
+  },
+  {
+    href: "/books",
+    icon: BookOpen,
+    labelKey: "navigation.parent.booksShort",
+  },
+  {
+    href: "/book-scanner",
+    icon: Camera,
+    labelKey: "navigation.parent.scannerShort",
+  },
+  {
+    href: "/entertainment",
+    icon: Gamepad2,
+    labelKey: "navigation.parent.entertainment",
   },
   {
     href: "/my-books",
@@ -112,11 +130,6 @@ const navigationItemsConfig = [
     href: "/reports/difficult-words",
     icon: Volume2,
     labelKey: "navigation.parent.difficultWords",
-  },
-  {
-    href: "/entertainment",
-    icon: Gamepad2,
-    labelKey: "navigation.parent.entertainment",
   },
 ] as const;
 
@@ -173,9 +186,9 @@ export function AppShell({ children }: AppShellProps) {
   const appStore = useContext(AppStoreContext);
   const pathname = usePathname();
   const router = useRouter();
-  const activeNavigationRef = useRef<HTMLAnchorElement>(null);
   const childSwitcherRef = useRef<HTMLDivElement>(null);
   const childSwitcherButtonRef = useRef<HTMLButtonElement>(null);
+  const openFromEndRef = useRef(false);
   const previousUserIdRef = useRef<string | undefined>(undefined);
 
   const user = authRuntime.session?.user ?? null;
@@ -186,7 +199,6 @@ export function AppShell({ children }: AppShellProps) {
   const [fetchedProfile, setFetchedProfile] = useState<ParentProfileDTO | null>(
     null,
   );
-  const [fetchedChildren, setFetchedChildren] = useState<ChildProfileDTO[]>([]);
   const [childSwitcherOpenForPath, setChildSwitcherOpenForPath] = useState<
     string | null
   >(null);
@@ -200,18 +212,20 @@ export function AppShell({ children }: AppShellProps) {
   const profile = fetchedProfile ?? cachedSummary?.profile ?? null;
   const availableChildren = useMemo(
     () =>
-      fetchedChildren.length > 0
-        ? fetchedChildren
-        : (cachedSummary?.children ?? []),
-    [cachedSummary?.children, fetchedChildren],
+      (cachedSummary?.children ?? []).filter(
+        (child) => !userId || child.parent_id === userId,
+      ),
+    [cachedSummary?.children, userId],
   );
 
   const selectedChildId = appStore?.selectedChildId ?? null;
+  const inActivity = /^\/(?:entertainment|karaoke)(?:\/|$)/.test(pathname);
   const validatedSelectedChild = appStore?.validatedSelectedChild ?? null;
   const selectedChild = useMemo(() => {
     if (
       validatedSelectedChild &&
-      (!selectedChildId || validatedSelectedChild.id === selectedChildId)
+      validatedSelectedChild.id === selectedChildId &&
+      (!userId || validatedSelectedChild.parent_id === userId)
     ) {
       return validatedSelectedChild;
     }
@@ -220,7 +234,7 @@ export function AppShell({ children }: AppShellProps) {
       availableChildren.find((candidate) => candidate.id === selectedChildId) ??
       null
     );
-  }, [availableChildren, selectedChildId, validatedSelectedChild]);
+  }, [availableChildren, selectedChildId, userId, validatedSelectedChild]);
 
   useEffect(() => {
     if (selectedChild) {
@@ -248,6 +262,10 @@ export function AppShell({ children }: AppShellProps) {
     (availableChildren.length === 0 || isFromRegister);
   const normalizedPathname = normalizeRoutePath(pathname);
   const isReadingPrepRoute = normalizedPathname === "/reading-preparation";
+  const isManagingChildren = routeIsActive(normalizedPathname, "/children");
+  const useHeaderAssistant =
+    normalizedPathname === "/dashboard" ||
+    routeIsActive(normalizedPathname, "/entertainment");
   const isBookCatalogRoute = normalizedPathname === "/books";
   const isBookRoute =
     isBookCatalogRoute || normalizedPathname.startsWith("/books/");
@@ -267,20 +285,6 @@ export function AppShell({ children }: AppShellProps) {
       : profile?.role === "admin"
         ? t("parent.profile.roleAdmin")
         : null;
-
-  useEffect(() => {
-    const activeLink = activeNavigationRef.current;
-    const navContainer = activeLink?.parentElement;
-    if (
-      !activeLink ||
-      !navContainer ||
-      navContainer.scrollWidth <= navContainer.clientWidth ||
-      typeof activeLink.scrollIntoView !== "function"
-    ) {
-      return;
-    }
-    activeLink.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [pathname]);
 
   useEffect(() => {
     let isActive = true;
@@ -304,7 +308,6 @@ export function AppShell({ children }: AppShellProps) {
           const summary = await profileService.getDashboardSummary();
           if (!isActive) return;
           setFetchedProfile(summary.profile);
-          setFetchedChildren(summary.children);
           setCachedSummary(summary);
           const ownerId = userId ?? summary.profile?.id ?? null;
           if (ownerId) {
@@ -332,7 +335,9 @@ export function AppShell({ children }: AppShellProps) {
     return () => {
       isActive = false;
     };
-  }, [profileService, userId]);
+    // Child mutations clear the query cache. Refresh the shared switcher's
+    // snapshot when leaving profile management, without fetching on every tab.
+  }, [isManagingChildren, profileService, userId]);
 
   useEffect(() => {
     function handleProfileUpdated(event: Event) {
@@ -368,6 +373,20 @@ export function AppShell({ children }: AppShellProps) {
   useEffect(() => {
     if (!isChildSwitcherVisible) return;
 
+    const options =
+      childSwitcherRef.current?.querySelectorAll<HTMLButtonElement>(
+        '[role="option"]',
+      );
+    const selected = childSwitcherRef.current?.querySelector<HTMLButtonElement>(
+      '[aria-selected="true"]',
+    );
+    if (options?.length) {
+      (
+        selected ?? options[openFromEndRef.current ? options.length - 1 : 0]
+      )?.focus({ preventScroll: true });
+    }
+    openFromEndRef.current = false;
+
     function closeOnOutsidePointer(event: PointerEvent) {
       if (
         event.target instanceof Node &&
@@ -391,6 +410,41 @@ export function AppShell({ children }: AppShellProps) {
       document.removeEventListener("pointerdown", closeOnOutsidePointer);
     };
   }, [isChildSwitcherVisible]);
+
+  function handleChildSwitcherKeys(event: KeyboardEvent<HTMLDivElement>) {
+    const { key } = event;
+    if (
+      key !== "ArrowDown" &&
+      key !== "ArrowUp" &&
+      key !== "Home" &&
+      key !== "End"
+    )
+      return;
+    const fromTrigger = event.target === childSwitcherButtonRef.current;
+    if (fromTrigger && (key === "Home" || key === "End")) return;
+    if (!fromTrigger && !(event.target instanceof HTMLButtonElement)) return;
+    event.preventDefault();
+    if (!isChildSwitcherVisible) {
+      openFromEndRef.current = key === "ArrowUp";
+      setChildSwitcherOpenForPath(pathname);
+      return;
+    }
+    const options = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>(
+        '[role="option"]',
+      ),
+    );
+    if (!options.length) return;
+    const index = options.findIndex((option) => option === event.target);
+    const next =
+      key === "Home"
+        ? 0
+        : key === "End"
+          ? options.length - 1
+          : (index + (key === "ArrowDown" ? 1 : -1) + options.length) %
+            options.length;
+    options[next]?.focus();
+  }
 
   useEffect(() => {
     clearPrivateMediaMemoryCache();
@@ -619,7 +673,9 @@ export function AppShell({ children }: AppShellProps) {
             tabIndex={-1}
             className={cn(
               "min-h-dvh bg-canvas",
-              isBookCatalogRoute && !isMobileImmersive && "pb-28 xl:pb-10",
+              isBookCatalogRoute &&
+                !isMobileImmersive &&
+                "pb-28 max-xl:pb-[max(7rem,calc(var(--viread-mobile-nav-height,4rem)+1.5rem))] xl:pb-10",
             )}
           >
             {children}
@@ -657,29 +713,71 @@ export function AppShell({ children }: AppShellProps) {
         </a>
         <header
           className={cn(
-            "parent-topbar relative z-30 shrink-0 border-b border-border bg-white/95 px-3 backdrop-blur-sm sm:sticky sm:top-0 sm:px-6 xl:static xl:bg-white xl:px-8 xl:backdrop-blur-none",
+            "parent-topbar relative z-30 shrink-0 border-b border-border bg-white/95 px-[10px] backdrop-blur-sm sm:sticky sm:top-0 sm:px-6 xl:static xl:bg-white xl:px-8 xl:backdrop-blur-none",
             isMobileImmersive && "hidden xl:block",
           )}
         >
           <nav
             aria-label={t("navigation.parent.navLabel")}
             className={cn(
-              "mx-auto flex h-14 w-full min-w-0 max-w-[1312px] items-center gap-2 xl:h-auto xl:min-h-16 xl:gap-2 2xl:gap-4",
+              "mx-auto flex h-14 w-full min-w-0 max-w-[1312px] items-center gap-[5px] sm:gap-2 xl:h-auto xl:min-h-16 xl:gap-2 2xl:gap-4",
               isChildOnboarding && "min-h-11",
             )}
           >
             <ViReadLogo
               ariaLabel={t("navigation.footer.logoDashboardAria")}
-              className={cn(isChildOnboarding ? "text-label" : "xl:me-auto")}
+              className={cn(
+                isChildOnboarding
+                  ? "text-label"
+                  : "max-sm:gap-1 max-sm:[&>span:first-child]:size-[32px] max-sm:[&>span:last-child]:text-[18px] max-[360px]:min-w-[44px] max-[360px]:justify-center max-[360px]:[&>span:last-child]:sr-only",
+              )}
               href="/dashboard"
               size="md"
             />
 
-            <div className="flex min-w-0 flex-1 items-center justify-end gap-2 xl:w-auto xl:flex-none xl:gap-2 2xl:gap-3">
+            <div className="flex min-w-0 flex-1 items-center justify-end gap-[5px] sm:gap-2 2xl:gap-3">
               {!isChildOnboarding ? (
                 <>
+                  <div className="parent-nav-links hidden min-w-0 flex-1 flex-wrap items-center justify-center gap-x-1 py-1 xl:flex 2xl:gap-x-1.5">
+                    {navigationItemsConfig.map(
+                      ({ href, icon: Icon, labelKey }) => {
+                        const isActive = isAppShellNavItemActive(
+                          pathname,
+                          href,
+                        );
+
+                        return (
+                          <Link
+                            aria-current={isActive ? "page" : undefined}
+                            className={cn(
+                              "flex min-h-11 min-w-0 max-w-full items-center justify-center gap-1.5 rounded-control px-2 text-center text-sm font-semibold text-ink transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary 2xl:px-2.5",
+                              isActive
+                                ? "bg-sky text-primary-hover xl:underline xl:decoration-2 xl:underline-offset-8"
+                                : "bg-white hover:bg-canvas",
+                            )}
+                            href={href}
+                            key={href}
+                          >
+                            <Icon
+                              aria-hidden="true"
+                              className="size-4 shrink-0 sm:size-[18px]"
+                              strokeWidth={1.8}
+                            />
+                            <span className="[overflow-wrap:anywhere]">
+                              {t(labelKey)}
+                            </span>
+                          </Link>
+                        );
+                      },
+                    )}
+                  </div>
                   <div
-                    className="relative flex min-w-0 items-center xl:hidden"
+                    className="flex min-w-[44px] items-center sm:relative xl:shrink-0"
+                    onKeyDown={handleChildSwitcherKeys}
+                    onBlur={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget))
+                        setChildSwitcherOpenForPath(null);
+                    }}
                     ref={childSwitcherRef}
                   >
                     {availableChildren.length > 0 && appStore ? (
@@ -687,6 +785,12 @@ export function AppShell({ children }: AppShellProps) {
                         <button
                           aria-expanded={isChildSwitcherVisible}
                           aria-haspopup="listbox"
+                          aria-controls={
+                            isChildSwitcherVisible
+                              ? "header-child-options"
+                              : undefined
+                          }
+                          data-testid="header-child-switcher"
                           aria-label={
                             selectedChild
                               ? t("navigation.childSwitcher.selectedAria", {
@@ -694,7 +798,7 @@ export function AppShell({ children }: AppShellProps) {
                                 })
                               : t("navigation.childSwitcher.openAria")
                           }
-                          className="inline-flex min-h-12 min-w-0 max-w-[min(148px,40vw)] items-center gap-1.5 rounded-full border border-border bg-sky/70 px-3 text-xs font-bold text-primary-hover transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:max-w-[200px]"
+                          className="inline-flex min-h-12 min-w-[44px] max-w-[min(148px,40vw)] items-center gap-1 rounded-full border border-border bg-sky/70 px-2 sm:gap-1.5 sm:px-3 text-xs font-bold text-primary-hover transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:max-w-[200px]"
                           onClick={() =>
                             setChildSwitcherOpenForPath((current) =>
                               current === pathname ? null : pathname,
@@ -704,12 +808,21 @@ export function AppShell({ children }: AppShellProps) {
                           type="button"
                         >
                           <span className="truncate">
-                            {selectedChild
-                              ? t("navigation.childSwitcher.compactLabel", {
-                                  alias: selectedChild.alias,
-                                  grade: selectedChild.grade,
-                                })
-                              : t("navigation.childSwitcher.selectChild")}
+                            {selectedChild ? (
+                              <>
+                                <bdi className="sm:hidden">
+                                  {selectedChild.alias}
+                                </bdi>
+                                <span className="hidden sm:inline">
+                                  {t("navigation.childSwitcher.compactLabel", {
+                                    alias: selectedChild.alias,
+                                    grade: selectedChild.grade,
+                                  })}
+                                </span>
+                              </>
+                            ) : (
+                              t("navigation.childSwitcher.selectChild")
+                            )}
                           </span>
                           <ChevronDown
                             aria-hidden="true"
@@ -718,57 +831,92 @@ export function AppShell({ children }: AppShellProps) {
                         </button>
 
                         {isChildSwitcherVisible ? (
-                          <div
-                            aria-label={t("navigation.childSwitcher.listAria")}
-                            className="absolute end-0 top-full z-50 mt-2 w-60 rounded-card border border-border bg-white p-2 shadow-lg"
-                            role="listbox"
-                          >
-                            {availableChildren.map((child) => {
-                              const isSelected = selectedChild?.id === child.id;
-                              return (
-                                <button
-                                  aria-selected={isSelected}
-                                  className={cn(
-                                    "flex min-h-12 w-full items-center justify-between gap-2 rounded-control px-3 text-start text-sm font-semibold transition-colors",
-                                    isSelected
-                                      ? "bg-sky text-primary-hover"
-                                      : "text-ink hover:bg-canvas",
-                                  )}
-                                  key={child.id}
-                                  onClick={() => {
-                                    appStore.selectChild(child.id);
-                                    appStore.setValidatedSelectedChild(child);
-                                    hydrateTeacherVoiceFromChildProfile(child, {
-                                      force: true,
-                                    });
-                                    setChildSwitcherOpenForPath(null);
-                                  }}
-                                  role="option"
-                                  type="button"
-                                >
-                                  <span className="truncate">
-                                    {child.alias}{" "}
-                                    <span className="font-normal text-muted">
-                                      {t(
-                                        "navigation.childSwitcher.gradeLabel",
+                          <div className="absolute start-3 end-3 top-full z-50 mt-2 max-h-[min(24rem,calc(100dvh-10rem))] overflow-y-auto overscroll-contain rounded-card border border-border bg-white p-2 shadow-lg sm:start-auto sm:end-0 sm:w-64">
+                            <div
+                              aria-label={t(
+                                "navigation.childSwitcher.listAria",
+                              )}
+                              id="header-child-options"
+                              role="listbox"
+                            >
+                              {availableChildren.map((child) => {
+                                const isSelected =
+                                  selectedChild?.id === child.id;
+                                return (
+                                  <button
+                                    aria-selected={isSelected}
+                                    className={cn(
+                                      "flex min-h-12 w-full items-center justify-between gap-2 rounded-control px-3 text-start text-sm font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-primary",
+                                      isSelected
+                                        ? "bg-sky text-primary-hover"
+                                        : "text-ink hover:bg-canvas",
+                                    )}
+                                    key={child.id}
+                                    onClick={() => {
+                                      // Older shared links can contain explicit word lists.
+                                      // Never reuse one when the parent switches readers.
+                                      if (
+                                        inActivity &&
+                                        selectedChildId !== child.id
+                                      ) {
+                                        const url = new URL(
+                                          window.location.href,
+                                        );
+                                        for (const name of [
+                                          "focus",
+                                          "focusWords",
+                                          "targetWords",
+                                        ])
+                                          url.searchParams.delete(name);
+                                        if (url.href !== window.location.href) {
+                                          window.history.replaceState(
+                                            window.history.state,
+                                            "",
+                                            url,
+                                          );
+                                        }
+                                      }
+                                      appStore.selectChild(child.id);
+                                      appStore.setValidatedSelectedChild(child);
+                                      hydrateTeacherVoiceFromChildProfile(
+                                        child,
                                         {
-                                          grade: child.grade,
+                                          force: true,
                                         },
-                                      )}
+                                      );
+                                      setChildSwitcherOpenForPath(null);
+                                      childSwitcherButtonRef.current?.focus({
+                                        preventScroll: true,
+                                      });
+                                    }}
+                                    role="option"
+                                    tabIndex={-1}
+                                    type="button"
+                                  >
+                                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                                      <bdi>{child.alias}</bdi>{" "}
+                                      <span className="font-normal text-muted">
+                                        {t(
+                                          "navigation.childSwitcher.gradeLabel",
+                                          {
+                                            grade: child.grade,
+                                          },
+                                        )}
+                                      </span>
                                     </span>
-                                  </span>
-                                  {isSelected ? (
-                                    <Check
-                                      aria-hidden="true"
-                                      className="size-4 shrink-0 text-primary"
-                                    />
-                                  ) : null}
-                                </button>
-                              );
-                            })}
+                                    {isSelected ? (
+                                      <Check
+                                        aria-hidden="true"
+                                        className="size-4 shrink-0 text-primary"
+                                      />
+                                    ) : null}
+                                  </button>
+                                );
+                              })}
+                            </div>
                             <div className="my-1 border-t border-border" />
                             <Link
-                              className="flex min-h-11 items-center gap-2 rounded-control px-3 text-xs font-bold text-primary hover:bg-canvas"
+                              className="flex min-h-11 items-center gap-2 rounded-control px-3 text-xs font-bold text-primary hover:bg-canvas focus-visible:outline-3 focus-visible:outline-primary"
                               href="/children"
                               onClick={() => setChildSwitcherOpenForPath(null)}
                             >
@@ -783,7 +931,7 @@ export function AppShell({ children }: AppShellProps) {
                       </>
                     ) : (
                       <Link
-                        className="inline-flex min-h-12 min-w-0 max-w-[min(148px,40vw)] items-center gap-1.5 rounded-full border border-border bg-sky/70 px-3 text-xs font-bold text-primary-hover transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:max-w-[200px]"
+                        className="inline-flex min-h-12 min-w-[44px] max-w-[min(148px,40vw)] items-center gap-1 rounded-full border border-border bg-sky/70 px-2 sm:gap-1.5 sm:px-3 text-xs font-bold text-primary-hover transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:max-w-[200px]"
                         href="/dashboard?focus=child-selection"
                       >
                         <span className="truncate">
@@ -797,51 +945,18 @@ export function AppShell({ children }: AppShellProps) {
                       </Link>
                     )}
                   </div>
-
-                  <div className="parent-nav-links hidden min-w-0 items-center justify-end gap-1.5 py-1 xl:flex xl:flex-none xl:flex-nowrap 2xl:gap-2">
-                    {navigationItemsConfig.map(
-                      ({ href, icon: Icon, labelKey }) => {
-                        const isActive = isAppShellNavItemActive(
-                          pathname,
-                          href,
-                        );
-
-                        return (
-                          <Link
-                            aria-current={isActive ? "page" : undefined}
-                            className={cn(
-                              "flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-control px-2.5 text-center text-sm font-semibold text-ink transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary xl:gap-2 xl:px-3",
-                              isActive
-                                ? "bg-sky text-primary-hover xl:underline xl:decoration-2 xl:underline-offset-8"
-                                : "bg-white hover:bg-canvas",
-                            )}
-                            href={href}
-                            key={href}
-                            ref={isActive ? activeNavigationRef : undefined}
-                          >
-                            <Icon
-                              aria-hidden="true"
-                              className="size-4 shrink-0 sm:size-[18px]"
-                              strokeWidth={1.8}
-                            />
-                            <span className="whitespace-nowrap">
-                              {t(labelKey)}
-                            </span>
-                          </Link>
-                        );
-                      },
-                    )}
-                  </div>
                 </>
               ) : (
                 <span className="flex-1" />
               )}
 
+              {useHeaderAssistant ? <AssistantHeaderSlot /> : null}
+
               {!isChildOnboarding && userId ? (
                 <button
                   aria-pressed={isChildModeLocked}
                   className={cn(
-                    "inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-extrabold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                    "inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1.5 rounded-full border px-2 py-1.5 text-xs sm:px-3 font-extrabold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
                     isChildModeLocked
                       ? "border-emerald-400 bg-emerald-50 text-emerald-900"
                       : "border-border bg-canvas/80 text-ink hover:bg-sky/60",
@@ -866,7 +981,7 @@ export function AppShell({ children }: AppShellProps) {
                       className="size-3.5 text-primary"
                     />
                   )}
-                  <span className="hidden sm:inline">
+                  <span className="sr-only sm:not-sr-only xl:sr-only 2xl:not-sr-only">
                     {isChildModeLocked
                       ? t("parent.childModePin.lockedPill")
                       : t("parent.childModePin.unlockedPill")}
@@ -921,7 +1036,7 @@ export function AppShell({ children }: AppShellProps) {
                 ? "pb-8 pt-4 sm:pb-10"
                 : isMobileImmersive
                   ? "py-4 sm:py-6 xl:py-10"
-                  : "pb-24 pt-5 sm:pt-7 xl:py-10"),
+                  : "pb-24 pt-5 max-xl:pb-[max(6rem,calc(var(--viread-mobile-nav-height,4rem)+1.5rem))] sm:pt-7 xl:py-10"),
           )}
         >
           <ButtonSizeContext.Provider value="compact">
@@ -959,6 +1074,7 @@ export function AppShell({ children }: AppShellProps) {
               </section>
             ) : (
               <ParentPinSettingsContext.Provider
+                key={inActivity ? (selectedChildId ?? "no-child") : "family"}
                 value={userId ? openPinSettings : null}
               >
                 {children}

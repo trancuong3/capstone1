@@ -302,7 +302,14 @@ test.describe("Tier 3: Cross-Feature Journeys & Responsive Separation", () => {
       await mobileBottomNav.getByRole("button", { name: /Thêm/ }).click();
       const sheet = page.getByRole("dialog", { name: "Tính năng khác" });
       await expect(sheet).toBeVisible();
-      await sheet.getByRole("link", { name: /Giải trí/ }).click();
+      await expect(
+        sheet.getByRole("link", { name: "Tiến bộ" }),
+      ).toHaveAttribute("href", "/reports");
+      await page.keyboard.press("Escape");
+      await expect(sheet).toBeHidden();
+      await mobileBottomNav
+        .getByRole("link", { name: "Chơi", exact: true })
+        .click();
       await expect(page).toHaveURL(/\/entertainment$/);
     } else {
       const entertainmentLink = page
@@ -335,9 +342,11 @@ test.describe("Tier 3: Cross-Feature Journeys & Responsive Separation", () => {
     await expect(page.getByText("Chưa có lịch nhắc nào.")).toBeVisible();
 
     await page.goto("/entertainment");
-    await expect(page.getByTestId("hub-child-selector")).toBeVisible();
-    await page.getByTestId("hub-child-selector").selectOption(ids.child2);
-    await expect(page.getByText(/Chào Bé Bông!/)).toBeVisible();
+    await page.getByTestId("header-child-switcher").click();
+    await page.getByRole("option", { name: /Bé Bông/ }).click();
+    await expect(page.getByTestId("hub-active-child-badge")).toContainText(
+      "Bé Bông",
+    );
 
     assertCleanHarness(state, errors);
   });

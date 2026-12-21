@@ -107,7 +107,9 @@ async function loginParent(
     });
     await expect(childBtn).toBeVisible({ timeout: 15_000 });
     await childBtn.click();
-    await expect(childBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.getByTestId("header-child-switcher"),
+    ).toHaveAccessibleName(new RegExp(childAlias));
   }
 }
 

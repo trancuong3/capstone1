@@ -13,7 +13,14 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
 import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
@@ -48,6 +55,7 @@ import { ParentVoiceSettings } from "./parent-voice-settings";
 import { FamilyReadingDesk } from "./family-reading-desk";
 
 const DASHBOARD_CHILDREN_PAGE_SIZE = 4;
+type ReadingDestination = "/books" | "/book-scanner" | "/entertainment";
 
 function getChildVoiceUpdatedAt(child: ChildProfileDTO | undefined): number {
   const settings = child?.settings;
@@ -113,9 +121,12 @@ export function DashboardScreen() {
     forSelectedId: string | null;
     page: number;
   }>({ forSelectedId: null, page: 1 });
-  const [selectionPrompt, setSelectionPrompt] = useState(false);
+  const [pendingAction, setPendingAction] = useState<ReadingDestination | null>(
+    null,
+  );
   const selectionSectionRef = useRef<HTMLElement | null>(null);
   const focusRequestHandledRef = useRef(false);
+  const previousSelectionRef = useRef(selectedChildId);
   const hasReadyDataRef = useRef(state.status === "ready");
   const latestChildrenRef = useRef<ChildProfileDTO[]>(
     state.status === "ready" ? state.children : [],
@@ -127,7 +138,8 @@ export function DashboardScreen() {
       selectionReason === "missing" ||
       selectionReason === "invalid" ||
       selectionReason === "change");
-  const selectionRequired = selectionPrompt || routeSelectionPrompt;
+  const selectionRequired =
+    Boolean(pendingAction && !selectedChildId) || routeSelectionPrompt;
   const invalidSelection =
     routeSelectionPrompt && selectionReason === "invalid";
 
@@ -213,10 +225,23 @@ export function DashboardScreen() {
     };
   }, [profileService, requestKey, userId]);
 
+  // Both the header and the profile cards update the same store. Read the
+  // latest request only when a new selection has passed the ownership check.
+  const resumeAfterSelection = useEffectEvent(() => {
+    const qrBook = selectedQrBookPath(searchParams);
+    if (pendingAction) setPendingAction(null);
+    if (qrBook) replace(qrBook);
+    else if (pendingAction) push(pendingAction);
+    else if (searchParams.toString()) replace("/dashboard");
+  });
+
   // Kiểm tra lại lựa chọn sau mỗi lần tải hồ sơ. Nếu bé không còn trong danh sách, yêu cầu
   // chọn lại trước khi mở lịch sử.
   useEffect(() => {
-    if (state.status !== "ready" || !selectedChildId) return;
+    if (state.status !== "ready") return;
+    const selectionChanged = previousSelectionRef.current !== selectedChildId;
+    previousSelectionRef.current = selectedChildId;
+    if (!selectedChildId) return;
     const child = state.children.find(
       (candidate) => candidate.id === selectedChildId,
     );
@@ -227,6 +252,8 @@ export function DashboardScreen() {
     }
     setValidatedSelectedChild(child);
     hydrateTeacherVoiceFromChildProfile(child);
+
+    if (selectionChanged) resumeAfterSelection();
   }, [
     clearSelectedChild,
     replace,
@@ -267,9 +294,12 @@ export function DashboardScreen() {
   }, [focusSelectionSection, searchParams, selectedChildId, state.status]);
 
   const handleReadingAction = useCallback(
-    (destination: "/books" | "/book-scanner" | "/entertainment") => {
-      if (!selectedChildId) {
-        setSelectionPrompt(true);
+    (destination: ReadingDestination) => {
+      if (
+        !selectedChildId ||
+        !latestChildrenRef.current.some((child) => child.id === selectedChildId)
+      ) {
+        setPendingAction(destination);
         focusSelectionSection();
         return;
       }
@@ -372,6 +402,11 @@ export function DashboardScreen() {
     : -1;
   const selectedChild =
     selectedChildIndex >= 0 ? children[selectedChildIndex] : undefined;
+  const showProfilePicker =
+    !selectedChild ||
+    children.length !== 1 ||
+    selectionRequired ||
+    searchParams.get("focus") === "child-selection";
   const pageSyncKey = selectedChild?.id ?? null;
   const defaultChildrenPage =
     selectedChildIndex >= 0
@@ -404,10 +439,34 @@ export function DashboardScreen() {
     selectChild(child.id);
     setValidatedSelectedChild(child);
     hydrateTeacherVoiceFromChildProfile(child, { force: true });
-    setSelectionPrompt(false);
-    if (searchParams.toString())
+    // Confirming the already selected profile does not trigger a store change.
+    if (child.id === selectedChildId && searchParams.toString()) {
       replace(selectedQrBookPath(searchParams) ?? "/dashboard");
+    }
   };
+
+  const pendingSelection =
+    pendingAction && !selectedChildId ? (
+      <span className="mt-1 flex flex-wrap items-center justify-between gap-x-2">
+        <strong>
+          {pendingAction === "/books"
+            ? t("parent.desk.chooseBookButton")
+            : pendingAction === "/book-scanner"
+              ? t("parent.dashboard.scanBookTitle")
+              : t("parent.dashboard.entertainmentTitle")}
+        </strong>
+        <button
+          type="button"
+          className="min-h-11 rounded-control px-3 font-bold text-primary-hover underline underline-offset-4 hover:bg-white focus-visible:outline-3 focus-visible:outline-primary"
+          onClick={() => {
+            setPendingAction(null);
+            selectionSectionRef.current?.focus({ preventScroll: true });
+          }}
+        >
+          {t("common.actions.cancel")}
+        </button>
+      </span>
+    ) : null;
 
   const comfortNote =
     !isLoading &&
@@ -427,6 +486,8 @@ export function DashboardScreen() {
         isLoading={isLoading}
         selectionRequired={selectionRequired}
         invalidSelection={invalidSelection}
+        pendingSelection={pendingSelection}
+        showProfilePicker={showProfilePicker}
         selectionSectionRef={selectionSectionRef}
         onSelectChild={handleSelectChild}
         onChildSettingsUpdated={handleChildSettingsUpdated}
@@ -439,13 +500,21 @@ export function DashboardScreen() {
     <section className="family-dashboard">
       <header className="family-title">
         <h1 className="book-title">{t("parent.dashboard.familyTitle")}</h1>
-        <Link href="/children" className="family-inline-link min-h-12">
-          <UsersRound aria-hidden="true" size={17} />{" "}
-          {t("parent.dashboard.manageProfiles")}
-        </Link>
+        <div className="flex flex-wrap items-center gap-x-5">
+          <Link href="/children" className="family-inline-link min-h-12">
+            <UsersRound aria-hidden="true" size={17} />{" "}
+            {t("parent.dashboard.manageProfiles")}
+          </Link>
+          {!showProfilePicker ? (
+            <Link href="/children/new" className="family-inline-link min-h-12">
+              <Plus aria-hidden="true" size={17} />
+              {t("parent.dashboard.createChildLink")}
+            </Link>
+          ) : null}
+        </div>
       </header>
       {comfortNote}
-      <div className="family-spread">
+      <div className={showProfilePicker ? "family-spread" : undefined}>
         <FamilyReadingDesk
           key={selectedChild?.id ?? "family"}
           child={selectedChild}
@@ -455,87 +524,92 @@ export function DashboardScreen() {
           summarySource={summarySource}
           onChooseBook={() => handleReadingAction("/books")}
         />
-        <section
-          id="child-selection"
-          ref={selectionSectionRef}
-          tabIndex={-1}
-          aria-labelledby="child-selection-title"
-          aria-busy={isLoading ? "true" : undefined}
-          className={
-            "family-profiles order-1 md:order-2" +
-            (selectionRequired ? " family-profiles-prompt" : "")
-          }
-        >
-          <h2 id="child-selection-title">
-            {t("parent.dashboard.selectChildHeading")}
-          </h2>
-          {selectionRequired && children.length > 0 ? (
-            <p role="status" className="family-selection-notice">
-              {invalidSelection
-                ? t("parent.dashboard.invalidSelectionNotice")
-                : t("parent.dashboard.missingSelectionNotice")}
-            </p>
-          ) : null}
-          {isLoading ? (
-            <div
-              className="family-profile-list"
-              aria-label={t("parent.dashboard.loadingChildrenAria")}
-            >
-              <span className="sr-only" role="status">
-                {t("common.states.loading")}
-              </span>
-              <Skeleton className="h-[68px] w-full rounded-control" />
-              <Skeleton className="h-[68px] w-full rounded-control" />
-            </div>
-          ) : children.length ? (
-            <>
-              <div className="family-profile-list">
-                {visibleChildren.map((child) => (
-                  <ChildProfileCard
-                    key={child.id}
-                    child={child}
-                    selected={selectedChild?.id === child.id}
-                    onSelect={() => {
-                      handleSelectChild(child);
-                      setChildPageState({
-                        forSelectedId: child.id,
-                        page: safeChildrenPage,
-                      });
-                    }}
-                  />
-                ))}
-              </div>
-              <PaginationBar
-                compact
-                itemLabel={t("parent.dashboard.childProfilesTitle")}
-                onPageChange={(nextPage) =>
-                  setChildPageState({
-                    forSelectedId: pageSyncKey,
-                    page: nextPage,
-                  })
-                }
-                page={safeChildrenPage}
-                pageSize={DASHBOARD_CHILDREN_PAGE_SIZE}
-                total={children.length}
-              />
-              <Link
-                href="/children/new"
-                className="family-inline-link min-h-12"
+        {showProfilePicker ? (
+          <section
+            id="child-selection"
+            ref={selectionSectionRef}
+            tabIndex={-1}
+            aria-labelledby="child-selection-title"
+            aria-busy={isLoading ? "true" : undefined}
+            className={
+              "family-profiles order-1 md:order-2" +
+              (selectionRequired ? " family-profiles-prompt" : "")
+            }
+          >
+            <h2 id="child-selection-title">
+              {t("parent.dashboard.selectChildHeading")}
+            </h2>
+            {selectionRequired && children.length > 0 ? (
+              <p role="status" className="family-selection-notice">
+                <span>
+                  {invalidSelection
+                    ? t("parent.dashboard.invalidSelectionNotice")
+                    : t("parent.dashboard.missingSelectionNotice")}
+                </span>
+                {pendingSelection}
+              </p>
+            ) : null}
+            {isLoading ? (
+              <div
+                className="family-profile-list"
+                aria-label={t("parent.dashboard.loadingChildrenAria")}
               >
-                <Plus aria-hidden="true" size={17} />{" "}
-                {t("parent.dashboard.createChildLink")}
-              </Link>
-            </>
-          ) : (
-            <p className="text-body text-muted">
-              {t("parent.dashboard.emptyChildrenDescription")}
-            </p>
-          )}
-        </section>
+                <span className="sr-only" role="status">
+                  {t("common.states.loading")}
+                </span>
+                <Skeleton className="h-[68px] w-full rounded-control" />
+                <Skeleton className="h-[68px] w-full rounded-control" />
+              </div>
+            ) : children.length ? (
+              <>
+                <div className="family-profile-list">
+                  {visibleChildren.map((child) => (
+                    <ChildProfileCard
+                      key={child.id}
+                      child={child}
+                      selected={selectedChild?.id === child.id}
+                      onSelect={() => {
+                        handleSelectChild(child);
+                        setChildPageState({
+                          forSelectedId: child.id,
+                          page: safeChildrenPage,
+                        });
+                      }}
+                    />
+                  ))}
+                </div>
+                <PaginationBar
+                  compact
+                  itemLabel={t("parent.dashboard.childProfilesTitle")}
+                  onPageChange={(nextPage) =>
+                    setChildPageState({
+                      forSelectedId: pageSyncKey,
+                      page: nextPage,
+                    })
+                  }
+                  page={safeChildrenPage}
+                  pageSize={DASHBOARD_CHILDREN_PAGE_SIZE}
+                  total={children.length}
+                />
+                <Link
+                  href="/children/new"
+                  className="family-inline-link min-h-12"
+                >
+                  <Plus aria-hidden="true" size={17} />{" "}
+                  {t("parent.dashboard.createChildLink")}
+                </Link>
+              </>
+            ) : (
+              <p className="text-body text-muted">
+                {t("parent.dashboard.emptyChildrenDescription")}
+              </p>
+            )}
+          </section>
+        ) : null}
       </div>
 
       {!isLoading && selectedChild ? (
-        <div className="mt-5">
+        <div className="my-5">
           <FiveMinuteTrainCtaCard
             childAlias={selectedChild.alias}
             childId={selectedChild.id}

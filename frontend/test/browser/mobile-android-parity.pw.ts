@@ -109,12 +109,19 @@ async function assertMobileScreenHealth(
   await page.screenshot({ path: shotPath, fullPage: false });
 }
 
-async function tapTopNav(page: Page, label: RegExp, expectedUrl: RegExp) {
-  const navLink = page
-    .getByRole("navigation", { name: /Điều hướng dành cho ba mẹ/i })
-    .getByRole("link", { name: label });
-  await navLink.scrollIntoViewIfNeeded();
-  await navLink.click();
+async function tapMobileNav(page: Page, label: RegExp, expectedUrl: RegExp) {
+  const nav = page.getByTestId("mobile-bottom-nav");
+  await expect(nav).toBeVisible();
+  const direct = nav.getByRole("link", { name: label });
+  if (await direct.count()) {
+    await direct.click();
+  } else {
+    await nav.getByRole("button", { name: "Thêm" }).click();
+    await page
+      .getByRole("dialog", { name: "Tính năng khác" })
+      .getByRole("link", { name: label })
+      .click();
+  }
   await page.waitForURL(expectedUrl, { timeout: 25_000 });
 }
 
@@ -170,15 +177,18 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     });
     await expect(childBtn).toBeVisible();
     await childBtn.click();
-    await expect(childBtn).toHaveAttribute("aria-pressed", "true");
+    const selectedProfile = page.getByTestId("header-child-switcher");
+    await expect(selectedProfile).toHaveAccessibleName(
+      new RegExp(stack.users.parent_a.child_alias, "i"),
+    );
     const chooseBookBtn = page.getByRole("button", { name: /^Chọn sách$/i });
     await assertMobileScreenHealth(page, projectName, "02_dashboard", [
-      childBtn,
+      selectedProfile,
       chooseBookBtn,
     ]);
 
     // 3. My Books (/my-books) — Create Private Book + Real OCR + Tool Check + Add Page
-    await tapTopNav(page, /^Sách của tôi$/i, /\/my-books$/);
+    await tapMobileNav(page, /^Sách của tôi$/i, /\/my-books$/);
     const createPrivateBtn = page.getByRole("button", {
       name: /Tạo sách riêng/i,
     });
@@ -244,13 +254,10 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     }
 
     // 4. Open Book Library (/books) & Ready Book Detail (/books/[bookId]) keeping Bé An selected
-    await tapTopNav(page, /^Tổng quan$/i, /\/dashboard/);
-    const childBtnCheck = page.getByRole("button", {
-      name: new RegExp(`^${stack.users.parent_a.child_alias}, lớp`, "i"),
-    });
-    if ((await childBtnCheck.getAttribute("aria-pressed")) !== "true") {
-      await childBtnCheck.click();
-    }
+    await tapMobileNav(page, /^Tổng quan$/i, /\/dashboard/);
+    await expect(selectedProfile).toHaveAccessibleName(
+      new RegExp(stack.users.parent_a.child_alias, "i"),
+    );
     await page.getByRole("button", { name: /^Chọn sách$/i }).click();
     await page.waitForURL(/\/books$/, { timeout: 25_000 });
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
@@ -339,12 +346,9 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     await expect(
       page.getByRole("heading", { name: /Góc đọc gia đình/i }),
     ).toBeVisible({ timeout: 25_000 });
-    const childBtnScanner = page.getByRole("button", {
-      name: new RegExp(`^${stack.users.parent_a.child_alias}, lớp`, "i"),
-    });
-    if ((await childBtnScanner.getAttribute("aria-pressed")) !== "true") {
-      await childBtnScanner.click();
-    }
+    await expect(selectedProfile).toHaveAccessibleName(
+      new RegExp(stack.users.parent_a.child_alias, "i"),
+    );
 
     // 6. Book Scanner (/book-scanner) — Portrait Camera + Real Local OCR Upload
     await page.getByRole("button", { name: /Quét sách/i }).click();
@@ -389,24 +393,24 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
       );
     }
 
-    // 7. Reading Management, Sessions, Reports, Difficult Words, Entertainment via top nav
-    await tapTopNav(page, /^Quản lý đọc$/i, /\/reading-management/);
+    // 7. Reading Management, Sessions, Reports, Difficult Words, Entertainment via mobile navigation
+    await tapMobileNav(page, /^Quản lý đọc/i, /\/reading-management/);
     await expect(page.locator("h1, h2").first()).toBeVisible();
     await assertMobileScreenHealth(page, projectName, "09_reading_management");
 
-    await tapTopNav(page, /^Lịch sử$/i, /\/sessions/);
+    await tapMobileNav(page, /^Lịch sử$/i, /\/sessions/);
     await expect(page.locator("h1, h2").first()).toBeVisible();
     await assertMobileScreenHealth(page, projectName, "10_sessions_history");
 
-    await tapTopNav(page, /^Tiến bộ$/i, /\/reports$/);
+    await tapMobileNav(page, /^Tiến bộ$/i, /\/reports$/);
     await expect(page.locator("h1, h2").first()).toBeVisible();
     await assertMobileScreenHealth(page, projectName, "11_reports_progress");
 
-    await tapTopNav(page, /^Từ cần luyện$/i, /\/reports\/difficult-words/);
+    await tapMobileNav(page, /^Từ cần luyện$/i, /\/reports\/difficult-words/);
     await expect(page.locator("h1, h2").first()).toBeVisible();
     await assertMobileScreenHealth(page, projectName, "12_difficult_words");
 
-    await tapTopNav(page, /^Giải trí$/i, /\/entertainment/);
+    await tapMobileNav(page, /^Chơi$/i, /\/entertainment/);
     await expect(page.locator("h1, h2").first()).toBeVisible();
     await assertMobileScreenHealth(page, projectName, "13_entertainment");
 

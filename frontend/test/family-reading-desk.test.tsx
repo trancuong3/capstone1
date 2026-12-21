@@ -56,6 +56,50 @@ it("opens the selected child's unfinished session", async () => {
   );
 });
 
+it("drops a previously loaded resume link immediately when changing children", async () => {
+  sessionService.list.mockResolvedValueOnce({
+    sessions: [{ ...session, state: "PAUSED" }],
+  });
+  const { rerender } = openDesk();
+  expect(await screen.findByRole("link", { name: "Đọc tiếp" })).toBeVisible();
+  sessionService.list.mockImplementation(() => new Promise(() => {}));
+  rerender(
+    <FamilyReadingDesk
+      child={{ id: "child-b", alias: "Bé Bông" }}
+      hasProfiles
+      onChooseBook={() => {}}
+    />,
+  );
+  expect(screen.queryByRole("link", { name: "Đọc tiếp" })).toBeNull();
+  expect(screen.queryByText("Chú Mèo Nhỏ")).toBeNull();
+});
+
+it.each(["FINISHED", "ABORTED"])(
+  "does not resume a %s session if a stale summary still marks it resumable",
+  (state) => {
+    render(
+      <FamilyReadingDesk
+        child={child}
+        hasProfiles
+        onChooseBook={() => {}}
+        summarySource="dashboard-summary"
+        latestSession={{
+          ...session,
+          state,
+          resumable: true,
+          started_at: null,
+          book_title: "Sách cũ",
+        }}
+      />,
+    );
+    expect(screen.queryByRole("link", { name: "Đọc tiếp" })).toBeNull();
+    expect(screen.getByRole("link", { name: /Sách cũ/ })).toHaveAttribute(
+      "href",
+      "/sessions/reading-a?childId=child-a",
+    );
+  },
+);
+
 it.each(["ABORTED", "FINISHED"])(
   "opens history for a %s session",
   async (state) => {
