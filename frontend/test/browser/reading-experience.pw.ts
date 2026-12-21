@@ -119,6 +119,49 @@ for (const image of [
       path: testInfo.outputPath(`reading-${image}.png`),
       fullPage: true,
     });
+    if (image === "wrong-shape" && testInfo.project.name === "desktop") {
+      const rail = page.locator(".reader-bookplate");
+      await expect(rail).toBeVisible();
+      const modes = rail.getByRole("tab");
+      await expect(modes).toHaveCount(3);
+      for (const width of [1440, 1024, 768]) {
+        await page.setViewportSize({ width, height: 810 });
+        await expect
+          .poll(() =>
+            rail.evaluate((column) => {
+              const frame = column.getBoundingClientRect();
+              return (
+                column.scrollWidth <= column.clientWidth + 1 &&
+                Array.from(column.querySelectorAll('[role="tab"]')).every(
+                  (tab) => {
+                    const box = tab.getBoundingClientRect();
+                    return (
+                      box.left >= frame.left - 1 &&
+                      box.right <= frame.right + 1 &&
+                      box.height >= 44 &&
+                      tab.scrollWidth <= tab.clientWidth + 1
+                    );
+                  },
+                )
+              );
+            }),
+          )
+          .toBe(true);
+      }
+      await modes.first().focus();
+      await page.keyboard.press("Enter");
+      await expect(modes.first()).toHaveAttribute("aria-selected", "true");
+      await modes.last().focus();
+      await page.keyboard.press("Enter");
+      await expect(modes.last()).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("[data-render-mode]")).toHaveAttribute(
+        "data-render-mode",
+        "image-reference",
+      );
+      await rail.screenshot({
+        path: testInfo.outputPath("reference-rail.png"),
+      });
+    }
     expect(fixture.unexpected).toEqual([]);
   });
 }

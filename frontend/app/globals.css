@@ -628,6 +628,39 @@
   }
 }
 
+@media (min-width: 768px) and (min-height: 521px) {
+  .reader-sheet:is(
+      [data-render-mode="illustrated"],
+      [data-render-mode="image-reference"]
+    )
+    .reader-bookplate
+    > div:first-child {
+    inline-size: 100%;
+  }
+  .reader-sheet:is(
+      [data-render-mode="illustrated"],
+      [data-render-mode="image-reference"]
+    )
+    .reader-bookplate
+    [role="tablist"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    inline-size: 100%;
+  }
+  .reader-sheet:is(
+      [data-render-mode="illustrated"],
+      [data-render-mode="image-reference"]
+    )
+    .reader-bookplate
+    [role="tab"] {
+    padding-inline: 0.5rem;
+    border-radius: 1rem;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 @media (max-height: 520px) {
   .reading-shell {
     height: 100dvh;
