@@ -49,7 +49,10 @@ import {
   reviewedPageImage,
   reviewedPagePath,
 } from "@/lib/api/reviewed-page-image";
-import { matchesReviewedBytes } from "@/lib/offline/review-proof";
+import {
+  deniesBookAccess,
+  matchesReviewedBytes,
+} from "@/lib/offline/review-proof";
 import { getCachedLocaleMessages } from "@/messages/loader";
 import { viMessages } from "@/messages/vi";
 
@@ -555,6 +558,24 @@ function localSessionFailure(requestId = "") {
   });
 }
 
+// The server already sent a decision. A stalled token refresh or error
+// description must not turn a refusal into a presumed network outage.
+// Never apply an old response to a different view or account.
+function checkRejection(
+  response: Response,
+  actor: number,
+  signal: AbortSignal | undefined,
+  attempt: LinkedAttemptHandle | null,
+) {
+  if (signal?.aborted) throw getAbortReason(signal);
+  const id = response.headers.get("x-request-id") ?? "";
+  if (actor !== getApiActorGeneration()) throw localSessionFailure(id);
+  if (attempt?.didTimeout())
+    throw deniesBookAccess(response.status)
+      ? failure(response.status, id)
+      : failure(0, id, true);
+}
+
 function resolveSafeMessageText(rawCodeOrText: string): string {
   const key = safeBackendMessageKeys[rawCodeOrText];
   if (key) return tApiError(key);
@@ -896,21 +917,27 @@ export async function requestApi<T>(
                   attemptHandle.signal,
                 );
               } catch (error) {
-                timedOut = attemptHandle.didTimeout();
                 attemptHandle.cleanup();
-                if (fetchSignal?.aborted && !timedOut) {
-                  throw getAbortReason(fetchSignal);
-                }
-                if (timedOut) {
-                  throw failure(0, requestId, true);
-                }
+                checkRejection(
+                  response,
+                  requestGeneration,
+                  fetchSignal,
+                  attemptHandle,
+                );
                 throw error;
+              }
+              if (requestGeneration !== getApiActorGeneration()) {
+                attemptHandle.cleanup();
+                throw localSessionFailure(requestId);
               }
               // Chỉ phát lại yêu cầu khi đã nhận token khác. Lượt làm mới quyền truy cập này
               // tách khỏi số lần thử lại do mạng chậm.
               if (refreshedToken && refreshedToken !== activeToken) {
-                await cancelResponseBodyQuietly(response, attemptHandle.signal);
+                // Việc đóng luồng cũ có thể treo. Dành thời gian còn lại cho
+                // lần kiểm tra quyền với token mới.
+                void cancelResponseBodyQuietly(response);
                 attemptHandle.cleanup();
+                lastError = failure(response.status, requestId);
                 activeToken = refreshedToken;
                 attempt -= 1;
                 continue;
@@ -933,25 +960,14 @@ export async function requestApi<T>(
                 coldStartStatuses,
               ));
             await cancelResponseBodyQuietly(response, attemptHandle.signal);
-          } catch (error) {
-            timedOut = attemptHandle.didTimeout();
+          } finally {
             attemptHandle.cleanup();
-            if (fetchSignal?.aborted && !timedOut) {
-              throw getAbortReason(fetchSignal);
-            }
-            if (timedOut) {
-              throw failure(0, requestId, true);
-            }
-            throw error;
-          }
-          timedOut = attemptHandle.didTimeout();
-          if (fetchSignal?.aborted && !timedOut) {
-            attemptHandle.cleanup();
-            throw getAbortReason(fetchSignal);
-          }
-          if (timedOut) {
-            attemptHandle.cleanup();
-            throw failure(0, requestId, true);
+            checkRejection(
+              response,
+              requestGeneration,
+              fetchSignal,
+              attemptHandle,
+            );
           }
 
           allowColdStartAutoRetry =
@@ -1337,21 +1353,8 @@ async function fetchAuthenticatedBlob(
           activeAttemptHandle?.signal,
         );
         await cancelResponseBodyQuietly(response, activeAttemptHandle?.signal);
-      } catch (error) {
-        const timedOut = activeAttemptHandle?.didTimeout() ?? false;
-        if (signal?.aborted && !timedOut) {
-          throw getAbortReason(signal);
-        }
-        if (timedOut) {
-          throw failure(0, requestId, true);
-        }
-        throw error;
-      }
-      if (signal?.aborted && !(activeAttemptHandle?.didTimeout() ?? false)) {
-        throw getAbortReason(signal);
-      }
-      if (activeAttemptHandle?.didTimeout()) {
-        throw failure(0, requestId, true);
+      } finally {
+        checkRejection(response, actor, signal, activeAttemptHandle);
       }
       const messageWithCorrelation =
         response.status >= 500 && requestId
