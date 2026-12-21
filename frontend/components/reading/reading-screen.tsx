@@ -3,6 +3,7 @@
 import {
   ArrowLeft,
   BookOpen,
+  Bot,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -33,6 +34,7 @@ import {
   type ReactNode,
 } from "react";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
+import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
 import { Button, ButtonLink } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
 import { Skeleton } from "@/components/common/skeleton";
@@ -10971,6 +10973,20 @@ function ReadingSessionScreen({
       </div>
     ) : null;
 
+  const assistantAction = (
+    <button
+      type="button"
+      aria-label={tCommon("assistant.openAria")}
+      className="inline-flex min-h-11 items-center gap-2 rounded-control border border-border bg-white px-3 text-sm font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-primary"
+      onClick={() => {
+        setPageOptionsOpen(false);
+        openViReadAssistant();
+      }}
+    >
+      <Bot aria-hidden="true" className="size-4 shrink-0" />
+      {tCommon("assistant.launcherLabel")}
+    </button>
+  );
   const readingTopBar = (
     <div className="relative flex flex-col gap-1 border-b border-border/70 pb-1">
       {isOfflinePackMode ? (
@@ -11194,6 +11210,7 @@ function ReadingSessionScreen({
                       ) : null}
                     </div>
                   ) : null}
+                  {assistantAction}
                 </div>
               ) : null}
             </div>
@@ -11202,6 +11219,7 @@ function ReadingSessionScreen({
       ) : (
         <div className="flex flex-wrap items-center justify-end gap-2">
           <VoiceEngineBadge className="ms-auto shrink-0" compact />
+          {assistantAction}
         </div>
       )}
       {canUseLucBatGuide ? (
@@ -11850,6 +11868,7 @@ function ReadingSessionScreen({
             ) : null}
 
             <div className="space-y-2">
+              {assistantAction}
               {!retryMode && !singlePage ? (
                 <Button
                   disabled={

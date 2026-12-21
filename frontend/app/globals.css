@@ -1337,10 +1337,11 @@ html:lang(bn) {
   text-underline-offset: 0.16em;
 }
 
-/* Inline help in the library and scanner leaves the reading and camera
-   controls clear. Keep the user's saved launcher preference for other pages. */
+/* Inline help keeps the edge of the page free for words and camera controls.
+   Keep the user's saved launcher preference on other pages. */
 body:has(
     [data-quiet-reader],
+    [data-reading-shell="true"],
     [data-library-assistant],
     [data-scanner-assistant]
   )

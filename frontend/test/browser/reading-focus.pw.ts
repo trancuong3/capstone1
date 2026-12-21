@@ -48,6 +48,37 @@ test("A new single page offers help without suggesting the reader finish", async
   expect(fixture.unexpected).toEqual([]);
 });
 
+test("The assistant never covers a word and can still be opened from page options", async ({
+  page,
+}, testInfo) => {
+  const small = testInfo.project.name === "mobile";
+  if (small) await page.setViewportSize({ width: 330, height: 640 });
+  const fixture = await installReadingExperience(page, {
+    image: "missing",
+    displayText: (source + " ").repeat(20).trim(),
+  });
+  const leaf = page.locator("[data-reading-scroll-container]").first();
+  await expect(leaf.locator("[data-word-id]").first()).toBeInViewport();
+  await leaf.evaluate((scroll) => {
+    scroll.scrollTop = 500;
+  });
+  const position = await leaf.evaluate((scroll) => scroll.scrollTop);
+  expect(position).toBeGreaterThan(0);
+  await page.screenshot({ path: testInfo.outputPath("reading-word-edge.png") });
+  await expect(page.getByTestId("viread-assistant-launcher-wrap")).toBeHidden();
+  await page
+    .getByRole("button", { name: "Tùy chọn trang", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Mở Trợ lý ViRead" }).click();
+  await expect(page.getByTestId("viread-assistant-panel")).toBeVisible();
+  await expect(page.getByTestId("reading-tools-popover")).toBeHidden();
+  await expect(
+    page.getByRole("dialog", { name: "Tùy chọn trang" }),
+  ).toBeHidden();
+  expect(await leaf.evaluate((scroll) => scroll.scrollTop)).toBe(position);
+  expect(fixture.unexpected).toEqual([]);
+});
+
 test("One phrase at a time preserves a readable target and leaves the microphone off", async ({
   page,
 }, testInfo) => {
