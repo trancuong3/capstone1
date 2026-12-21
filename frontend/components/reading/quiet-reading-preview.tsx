@@ -250,11 +250,19 @@ function QuietReadingBody({
           </span>
         )}
       </header>
-      <div className="flex items-center justify-between gap-1.5">
-        <p className="flex min-w-0 items-start gap-2 text-sm font-medium leading-relaxed text-primary-hover">
-          <MicOff aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-          {t("preparation.quietPrivacy")}
-        </p>
+      <div className="flex min-h-14 items-center justify-between gap-1.5">
+        {/* Reuse the status line. A passive hint should not push the
+            phrase or its buttons away. Longer translations may still wrap. */}
+        <div className="min-w-0 flex-1">
+          <div
+            ref={comfortOutlet}
+            className="peer empty:hidden max-sm:[&>div>svg]:hidden max-sm:[&_[role=status]]:basis-24"
+          />
+          <p className="flex min-w-0 items-start gap-2 text-sm font-medium leading-relaxed text-primary-hover peer-[:not(:empty)]:sr-only">
+            <MicOff aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            {t("preparation.quietPrivacy")}
+          </p>
+        </div>
         {ownerId && childId && !micDialogPending ? (
           <ReadingComfort
             scope={{ ownerId, childId }}
@@ -267,7 +275,6 @@ function QuietReadingBody({
           />
         ) : null}
       </div>
-      <div ref={comfortOutlet} className="empty:hidden" />
       {micDialogPending ? (
         <p
           role="status"

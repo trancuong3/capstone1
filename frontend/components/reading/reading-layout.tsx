@@ -429,7 +429,6 @@ export function ReadingLayout({
         </>
       )}
 
-      <div className="shrink-0 empty:hidden" ref={comfortOutlet} />
       <section
         aria-label={t("layout.bookPageAria")}
         className="flex min-h-0 min-w-0 flex-1 flex-col"
@@ -504,6 +503,9 @@ export function ReadingLayout({
         />
       </section>
 
+      {/* Keep the top of the page still when a camera message appears.
+          The reading pane already follows its active word on resize. */}
+      <div className="shrink-0 empty:hidden" ref={comfortOutlet} />
       <div
         data-reading-dock="true"
         className="reading-dock relative -mx-2.5 px-2.5 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5 sm:pt-2 sm:pb-1.5"

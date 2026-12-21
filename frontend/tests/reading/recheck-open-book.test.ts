@@ -118,12 +118,17 @@ describe("returning to a reviewed book", () => {
       expect(currentEdition("someoneElse", "book")).toBeNull();
     },
   );
-  it.each([403, 404, 409, 410, 200, 503, 0])(
+  it.each([401, 403, 404, 409, 410, 200, 503, 0])(
     "handles status %i without accepting a replacement",
     async (status) => {
       mocked.fetch.mockRejectedValue(
         new ServiceError({
-          code: status === 0 ? "NETWORK_ERROR" : "CONTENT_INACTIVE",
+          code:
+            status === 0
+              ? "NETWORK_ERROR"
+              : status === 401
+                ? "AUTH_REQUIRED"
+                : "CONTENT_INACTIVE",
           message: "fixture",
           request_id: "fixture",
           status,

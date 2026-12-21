@@ -584,9 +584,17 @@ test("reading aids keep the same phrase, require consent and release camera on A
     reader.getByRole("button", { name: "Tắt camera" }),
   ).toBeVisible();
   expect(await size()).toBe(small);
+  // The hint may enlarge the type, but it must not move the phrase
+  // controls out from under a finger already reaching for the next group.
+  const phraseTop = () =>
+    reader
+      .locator("[data-focus-group]")
+      .evaluate((group) => group.getBoundingClientRect().top);
+  const steadyTop = await phraseTop();
   await expect(status).toContainText("Chữ đã to hơn.", { timeout: 20_000 });
   await feed?.checkHint();
   expect(await size()).toBeGreaterThan(small);
+  expect(Math.abs((await phraseTop()) - steadyTop)).toBeLessThanOrEqual(1);
   await expect(reader.locator("[data-focus-group]")).toHaveAttribute(
     "data-focus-group",
     "1",

@@ -1,4 +1,4 @@
-import { isServiceError } from "@/lib/api/service-error";
+import { isServiceError, LocalSessionError } from "@/lib/api/service-error";
 
 // Match the server's NFC and line ending normalization. Case, Vietnamese
 // diacritics, punctuation and interior whitespace remain significant.
@@ -58,12 +58,17 @@ export function matchesReviewedBook(
   );
 }
 
+export function deniesBookAccess(status: number) {
+  return [401, 403, 404, 409, 410].includes(status);
+}
+
 export function invalidatesOfflineCopy(error: unknown) {
-  // A malformed success response or a denial invalidates saved permission.
-  // Timeouts and connectivity failures do not.
+  // Only a final HTTP rejection (after any token refresh) or a malformed
+  // success withdraws the grant. Local auth and network errors cannot.
   return (
     isServiceError(error) &&
-    ([403, 404, 409, 410].includes(error.status) ||
+    !(error instanceof LocalSessionError) &&
+    (deniesBookAccess(error.status) ||
       (error.status >= 200 && error.status < 300))
   );
 }

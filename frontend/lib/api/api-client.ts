@@ -1,7 +1,11 @@
 import type { ZodType } from "zod";
 
 import { readingManagementMessageKeys } from "@/lib/api/reading-management-messages";
-import { ServiceError, type ServiceErrorCode } from "@/lib/api/service-error";
+import {
+  LocalSessionError,
+  ServiceError,
+  type ServiceErrorCode,
+} from "@/lib/api/service-error";
 import {
   getBrowserAccessToken,
   invalidateBrowserTokenCache,
@@ -541,6 +545,16 @@ function failure(
   });
 }
 
+function localSessionFailure(requestId = "") {
+  return new LocalSessionError({
+    code: "AUTH_REQUIRED",
+    status: 401,
+    message: tApiError("errors.generic"),
+    request_id: requestId,
+    retryable: false,
+  });
+}
+
 function resolveSafeMessageText(rawCodeOrText: string): string {
   const key = safeBackendMessageKeys[rawCodeOrText];
   if (key) return tApiError(key);
@@ -767,7 +781,7 @@ export async function requestApi<T>(
   try {
     token = await getBrowserAccessToken({
       signal: authHandle.signal,
-      onUnauthorized: () => failure(401),
+      onUnauthorized: localSessionFailure,
     });
   } catch (error) {
     if (signal?.aborted && !authHandle.didTimeout()) {
@@ -778,13 +792,13 @@ export async function requestApi<T>(
     }
     if (error instanceof ServiceError) throw error;
     if (isAbortOrTimeoutError(error)) throw error;
-    throw failure(401);
+    throw localSessionFailure();
   } finally {
     authHandle.cleanup();
   }
 
   if (requestGeneration !== getApiActorGeneration()) {
-    throw failure(401);
+    throw localSessionFailure();
   }
   const executeFetch = async (fetchSignal?: AbortSignal): Promise<T> => {
     const explicitLocale = resolveExplicitLocale();
@@ -801,7 +815,8 @@ export async function requestApi<T>(
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       // Retry sau 401/cold start vẫn phải thuộc phiên đã bắt đầu thao tác.
-      if (requestGeneration !== getApiActorGeneration()) throw failure(401);
+      if (requestGeneration !== getApiActorGeneration())
+        throw localSessionFailure();
       if (fetchSignal?.aborted) {
         throw getAbortReason(fetchSignal);
       }
@@ -862,7 +877,7 @@ export async function requestApi<T>(
         if (response)
           await cancelResponseBodyQuietly(response, attemptHandle.signal);
         attemptHandle.cleanup();
-        throw failure(401);
+        throw localSessionFailure();
       }
       if (response !== null) {
         const requestId = response.headers.get("x-request-id") ?? "";
@@ -985,7 +1000,7 @@ export async function requestApi<T>(
           }
           attemptHandle.cleanup();
           if (requestGeneration !== getApiActorGeneration())
-            throw failure(401, requestId);
+            throw localSessionFailure(requestId);
           const parsed = schema.safeParse(payload);
 
           if (!parsed.success) {
@@ -1199,7 +1214,7 @@ async function fetchAuthenticatedBlob(
   try {
     token = await getBrowserAccessToken({
       signal: authHandle.signal,
-      onUnauthorized: () => failure(401),
+      onUnauthorized: localSessionFailure,
     });
   } catch (error) {
     if (signal?.aborted && !authHandle.didTimeout()) {
@@ -1210,7 +1225,7 @@ async function fetchAuthenticatedBlob(
     }
     if (error instanceof ServiceError) throw error;
     if (isAbortOrTimeoutError(error)) throw error;
-    throw failure(401);
+    throw localSessionFailure();
   } finally {
     authHandle.cleanup();
   }

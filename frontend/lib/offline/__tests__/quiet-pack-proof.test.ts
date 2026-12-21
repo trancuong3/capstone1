@@ -371,28 +371,36 @@ describe("quiet offline copies", () => {
     }
   });
 
-  it("preserves a checked copy across timeouts and removes it on an explicit denial", async () => {
-    const request = vi
-      .spyOn(api, "requestApi")
-      .mockResolvedValueOnce(example());
-    await fetchAndSaveOfflineReadingPack(owner, book);
-    for (const status of [0, 503, 409]) {
-      const error = new ServiceError({
-        code: "NETWORK_ERROR",
-        status,
-        message: "offline",
-        retryable: true,
-        request_id: "",
-      });
-      request.mockRejectedValueOnce(error);
-      await expect(fetchAndSaveOfflineReadingPack(owner, book)).rejects.toBe(
-        error,
-      );
-      expect(Boolean(await getStoredOfflineReadingPack(owner, book))).toBe(
-        status !== 409,
-      );
-    }
-  });
+  it.each([401, 409])(
+    "preserves a checked copy across timeouts and removes it on HTTP %i",
+    async (denial) => {
+      const request = vi
+        .spyOn(api, "requestApi")
+        .mockResolvedValueOnce(example());
+      await fetchAndSaveOfflineReadingPack(owner, book);
+      for (const status of [0, 503, denial]) {
+        const error = new ServiceError({
+          code:
+            status === 401
+              ? "AUTH_REQUIRED"
+              : status === 409
+                ? "CONTENT_INACTIVE"
+                : "NETWORK_ERROR",
+          status,
+          message: "offline",
+          retryable: status !== denial,
+          request_id: "",
+        });
+        request.mockRejectedValueOnce(error);
+        await expect(fetchAndSaveOfflineReadingPack(owner, book)).rejects.toBe(
+          error,
+        );
+        expect(Boolean(await getStoredOfflineReadingPack(owner, book))).toBe(
+          status !== denial,
+        );
+      }
+    },
+  );
 
   it("does not resurrect a copy deleted while the server was preparing it", async () => {
     let finish!: (value: ReturnType<typeof example>) => void;

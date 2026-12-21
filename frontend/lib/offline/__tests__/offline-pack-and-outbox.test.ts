@@ -904,7 +904,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     expect(loaded?.summary.hasCachedTts).toBe(false);
   });
 
-  it.each([403, 404, 409, 410, 0, 503])(
+  it.each([401, 403, 404, 409, 410, 0, 503])(
     "handles manifest status %i for the withdrawn edition only, preserving other books",
     async (status) => {
       const manifest = makeManifest({});
@@ -925,7 +925,12 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
       });
       const error = new ServiceError({
         status,
-        code: status === 0 ? "NETWORK_ERROR" : "CONTENT_INACTIVE",
+        code:
+          status === 0
+            ? "NETWORK_ERROR"
+            : status === 401
+              ? "AUTH_REQUIRED"
+              : "CONTENT_INACTIVE",
         message: "unavailable",
         request_id: "test",
         retryable: status === 0 || status >= 500,
@@ -1013,57 +1018,60 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     }
   });
 
-  it("rechecks a missing protected clip and never writes the first manifest after revocation", async () => {
-    const manifest = makeManifest({ visibilityScope: "PARENT_PRIVATE" });
-    const page = manifest.pages[0];
-    const owner = {
-      parentAccountId: PARENT_A,
-      childProfileId: CHILD_A1,
-      bookId: manifest.book_id,
-    };
-    const initial = {
-      ...manifest,
-      pages: [
-        {
-          ...page,
-          image_url: null,
-          tts_audio: {
-            ...page.tts_audio!,
-            cached: true,
-            audio_url: `/offline/children/${CHILD_A1}/books/${manifest.book_id}/pages/${page.page_id}/tts-audio?page_revision_id=${page.page_revision_id}`,
+  it.each([401, 404])(
+    "rechecks a protected clip after HTTP %i and never writes the first manifest after revocation",
+    async (status) => {
+      const manifest = makeManifest({ visibilityScope: "PARENT_PRIVATE" });
+      const page = manifest.pages[0];
+      const owner = {
+        parentAccountId: PARENT_A,
+        childProfileId: CHILD_A1,
+        bookId: manifest.book_id,
+      };
+      const initial = {
+        ...manifest,
+        pages: [
+          {
+            ...page,
+            image_url: null,
+            tts_audio: {
+              ...page.tts_audio!,
+              cached: true,
+              audio_url: `/offline/children/${CHILD_A1}/books/${manifest.book_id}/pages/${page.page_id}/tts-audio?page_revision_id=${page.page_revision_id}`,
+            },
           },
-        },
-      ],
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(null, { status: 404 })),
-    );
-    const immutable = vi.fn().mockResolvedValue(initial);
-    const stored = await downloadAndSaveOfflineBookPack({
-      ...owner,
-      fetchManifest: immutable,
-    });
-    expect(immutable).toHaveBeenCalledTimes(2);
-    expect(stored.hasCachedTts).toBe(false);
-    const denied = new ServiceError({
-      status: 409,
-      code: "CONTENT_INACTIVE",
-      message: "inactive",
-      request_id: "",
-      retryable: false,
-    });
-    const revoked = vi
-      .fn()
-      .mockResolvedValueOnce(initial)
-      .mockRejectedValueOnce(denied);
-    await expect(
-      downloadAndSaveOfflineBookPack({ ...owner, fetchManifest: revoked }),
-    ).rejects.toBe(denied);
-    expect(
-      await getOfflineBookPack(PARENT_A, CHILD_A1, manifest.book_id),
-    ).toBeNull();
-  });
+        ],
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(null, { status })),
+      );
+      const immutable = vi.fn().mockResolvedValue(initial);
+      const stored = await downloadAndSaveOfflineBookPack({
+        ...owner,
+        fetchManifest: immutable,
+      });
+      expect(immutable).toHaveBeenCalledTimes(2);
+      expect(stored.hasCachedTts).toBe(false);
+      const denied = new ServiceError({
+        status: 409,
+        code: "CONTENT_INACTIVE",
+        message: "inactive",
+        request_id: "",
+        retryable: false,
+      });
+      const revoked = vi
+        .fn()
+        .mockResolvedValueOnce(initial)
+        .mockRejectedValueOnce(denied);
+      await expect(
+        downloadAndSaveOfflineBookPack({ ...owner, fetchManifest: revoked }),
+      ).rejects.toBe(denied);
+      expect(
+        await getOfflineBookPack(PARENT_A, CHILD_A1, manifest.book_id),
+      ).toBeNull();
+    },
+  );
 
   it("never restores a revoked book when an older download finishes late", async () => {
     const manifest = makeManifest({});

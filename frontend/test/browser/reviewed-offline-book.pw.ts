@@ -101,58 +101,62 @@ async function offlineCounts(page: Page) {
   });
 }
 
-test("a saved reader rechecks access and drops local audio when its network returns", async ({
-  page,
-}) => {
-  const api = await installApiFixture(page);
-  api.previewStatus = 200;
-  await page.addInitScript(({ parent, child }) => {
-    sessionStorage.setItem(`viread:selected-child:${parent}`, child);
-  }, ids);
-  await page.route(
-    `**/offline/children/${ids.child}/books/${ids.book}/pack-manifest?*`,
-    (route) =>
-      route.request().method() !== "GET"
-        ? route.fallback()
-        : route.fulfill({
-            headers: { "access-control-allow-origin": PLAYWRIGHT_ORIGIN },
-            json: manifest(true),
-          }),
-  );
-  await page.goto(`/books/${ids.book}`, { waitUntil: "domcontentloaded" });
-  await page
-    .getByTestId("offline-pack-detail-controls")
-    .getByTestId("offline-pack-download-btn")
-    .click();
-  await expect
-    .poll(() => offlineCounts(page))
-    .toEqual({ books: 1, clips: 1, mirrored: 1 });
-  async function connected(value: boolean) {
-    await page.evaluate((online) => {
-      Object.defineProperty(navigator, "onLine", {
-        configurable: true,
-        value: online,
-      });
-      window.dispatchEvent(new Event(online ? "online" : "offline"));
-    }, value);
-  }
-  await connected(false);
-  await page.getByTestId("offline-pack-open-reader-btn").click();
-  const reader = page.getByTestId("inline-offline-book");
-  await expect(reader).toContainText("Nắng");
-  api.previewStatus = 409;
-  await connected(true);
-  await expect(reader).toHaveCount(0);
-  await expect(page.getByRole("main").getByRole("alert")).toContainText(
-    "Sách hiện chưa sẵn sàng",
-  );
-  await expect
-    .poll(() => offlineCounts(page))
-    .toEqual({ books: 0, clips: 0, mirrored: 0 });
-  await connected(false);
-  await expect(page.getByTestId("offline-pack-open-reader-btn")).toHaveCount(0);
-  await expect(page.getByText("Nắng", { exact: true })).toHaveCount(0);
-});
+for (const denial of [401, 409]) {
+  test(`a saved reader rechecks access and drops local audio on HTTP ${denial} when its network returns`, async ({
+    page,
+  }) => {
+    const api = await installApiFixture(page);
+    api.previewStatus = 200;
+    await page.addInitScript(({ parent, child }) => {
+      sessionStorage.setItem(`viread:selected-child:${parent}`, child);
+    }, ids);
+    await page.route(
+      `**/offline/children/${ids.child}/books/${ids.book}/pack-manifest?*`,
+      (route) =>
+        route.request().method() !== "GET"
+          ? route.fallback()
+          : route.fulfill({
+              headers: { "access-control-allow-origin": PLAYWRIGHT_ORIGIN },
+              json: manifest(true),
+            }),
+    );
+    await page.goto(`/books/${ids.book}`, { waitUntil: "domcontentloaded" });
+    await page
+      .getByTestId("offline-pack-detail-controls")
+      .getByTestId("offline-pack-download-btn")
+      .click();
+    await expect
+      .poll(() => offlineCounts(page))
+      .toEqual({ books: 1, clips: 1, mirrored: 1 });
+    async function connected(value: boolean) {
+      await page.evaluate((online) => {
+        Object.defineProperty(navigator, "onLine", {
+          configurable: true,
+          value: online,
+        });
+        window.dispatchEvent(new Event(online ? "online" : "offline"));
+      }, value);
+    }
+    await connected(false);
+    await page.getByTestId("offline-pack-open-reader-btn").click();
+    const reader = page.getByTestId("inline-offline-book");
+    await expect(reader).toContainText("Nắng");
+    api.previewStatus = denial;
+    await connected(true);
+    await expect(reader).toHaveCount(0);
+    await expect(page.getByRole("main").getByRole("alert")).toContainText(
+      "Sách hiện chưa sẵn sàng",
+    );
+    await expect
+      .poll(() => offlineCounts(page))
+      .toEqual({ books: 0, clips: 0, mirrored: 0 });
+    await connected(false);
+    await expect(page.getByTestId("offline-pack-open-reader-btn")).toHaveCount(
+      0,
+    );
+    await expect(page.getByText("Nắng", { exact: true })).toHaveCount(0);
+  });
+}
 
 test("a text-only refresh deletes old audio, a denial closes the saved book after reload", async ({
   page,

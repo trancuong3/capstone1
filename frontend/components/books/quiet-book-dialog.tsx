@@ -142,7 +142,7 @@ export function QuietBookDialog({
           ? `${t("preparation.quietOpen")} · ${title}`
           : t("preparation.quietOpen")
       }
-      className="m-auto max-h-dvh w-full max-w-[850px] overflow-y-auto overscroll-contain bg-canvas p-3 text-ink backdrop:bg-ink/40 max-sm:h-dvh sm:max-h-[94dvh] sm:rounded-card sm:p-6"
+      className="m-auto max-h-dvh w-full max-w-[850px] overflow-y-auto overscroll-contain bg-canvas p-3 text-ink backdrop:bg-ink/40 max-sm:h-dvh sm:mt-[3dvh] sm:max-h-[94dvh] sm:rounded-card sm:p-6"
       onCancel={(event) => {
         event.preventDefault();
         onExit();

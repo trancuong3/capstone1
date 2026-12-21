@@ -28,6 +28,7 @@ import {
   setApiReadCacheEnabled,
 } from "@/lib/api/read-cache";
 import { ServiceError } from "@/lib/api/service-error";
+import { invalidatesOfflineCopy } from "@/lib/offline/review-proof";
 import {
   createSupportService,
   SupportFeedbackError,
@@ -100,6 +101,7 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
       setApiReadCacheActorScope("parent-after");
       finishInitialization();
       await expect(result).rejects.toMatchObject({ status: 401 });
+      await expect(result.catch(invalidatesOfflineCopy)).resolves.toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       setApiReadCacheActorScope(null);
@@ -426,6 +428,17 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     });
   });
 
+  it("does not mistake a local session lookup failure for a server denial", async () => {
+    getSession.mockRejectedValueOnce(new TypeError("No connection"));
+    const result = requestApi("/profiles/me", okSchema);
+    await expect(result).rejects.toMatchObject({
+      status: 401,
+      code: "AUTH_REQUIRED",
+    });
+    await expect(result.catch(invalidatesOfflineCopy)).resolves.toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("rejects after a single refresh attempt when the retried request also returns 401 (no loop)", async () => {
     refreshSession.mockResolvedValueOnce({
       data: { session: { access_token: "refreshed-token-2" } },
@@ -439,9 +452,14 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
         Response.json({ detail: "still-invalid" }, { status: 401 }),
       );
 
-    await expect(
-      requestApi("/profiles/me", okSchema, undefined, { bypassCache: true }),
-    ).rejects.toMatchObject({ status: 401, code: "AUTH_REQUIRED" });
+    const result = requestApi("/profiles/me", okSchema, undefined, {
+      bypassCache: true,
+    });
+    await expect(result).rejects.toMatchObject({
+      status: 401,
+      code: "AUTH_REQUIRED",
+    });
+    await expect(result.catch(invalidatesOfflineCopy)).resolves.toBe(true);
     expect(refreshSession).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

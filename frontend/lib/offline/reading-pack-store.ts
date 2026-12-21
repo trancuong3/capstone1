@@ -20,6 +20,7 @@ import {
 } from "@/lib/offline/reviewed-page-blob";
 import { getBrowserAccessToken } from "@/lib/api/browser-auth";
 import {
+  deniesBookAccess,
   invalidatesOfflineCopy,
   matchesReviewedBook,
   matchesReviewedBytes,
@@ -1428,8 +1429,7 @@ async function fetchPageAudio(
       signal,
     });
     if (!res.ok) {
-      if (headers.Authorization && [403, 404, 409, 410].includes(res.status))
-        onDenied?.();
+      if (headers.Authorization && deniesBookAccess(res.status)) onDenied?.();
       return null;
     }
     const digest = res.headers.get("X-ViRead-Audio-SHA256");
