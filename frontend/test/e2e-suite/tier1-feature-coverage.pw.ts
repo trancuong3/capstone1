@@ -502,21 +502,17 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     // Entertainment Hub
     await page.goto("/entertainment");
     await expect(
-      page.getByRole("heading", { name: "Giải trí", exact: true }),
+      page.getByRole("heading", { name: "Vừa học vừa chơi", exact: true }),
     ).toBeVisible();
-    await expect(page.getByTestId("hub-child-selector")).toBeVisible();
+    await expect(page.getByTestId("header-child-switcher")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ghép câu" })).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Xạ thủ ghép câu" }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Kể chuyện qua tranh" }),
+      page.getByRole("heading", { name: "Kể chuyện" }),
     ).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Bé nhớ được gì?" }),
+      page.getByRole("heading", { name: "Nhớ tranh" }),
     ).toBeVisible();
-    await expect(
-      page.getByRole("heading", { name: "Hát vui cùng bé" }),
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Hát vui" })).toBeVisible();
 
     // Memory Game
     await page.goto("/entertainment/memory-game");

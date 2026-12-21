@@ -8,10 +8,10 @@ describe("EntertainmentScreen", () => {
     render(<EntertainmentScreen />);
 
     expect(
-      screen.getByRole("heading", { name: "Hát vui cùng bé" }),
+      screen.getByRole("heading", { name: "Hát vui" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "Mở thư viện bài hát" }),
+      screen.getByRole("link", { name: /Mở thư viện bài hát/ }),
     ).toHaveAttribute("href", "/karaoke");
   });
 });

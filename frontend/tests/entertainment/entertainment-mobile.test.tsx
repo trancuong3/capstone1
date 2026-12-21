@@ -297,10 +297,10 @@ describe("Entertainment Hub & Subgames Mobile UI (< 768px)", () => {
       </AppServicesProvider>,
     );
 
-    const selector = await screen.findByTestId("hub-child-selector");
-    expect(selector.className).toContain("min-h-12");
-    expect(selector.className).not.toContain("min-h-10");
-
+    expect(screen.queryByTestId("hub-child-selector")).toBeNull();
+    const selector = await screen.findByTestId(
+      "hub-open-vocabulary-notebook-btn",
+    );
     const section = container.querySelector("section.activity-library");
     expect(section).not.toBeNull();
     expect(section?.className).toContain("pb-4");

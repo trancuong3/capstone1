@@ -1,0 +1,309 @@
+import {
+  ArrowRight,
+  BookOpen,
+  Check,
+  Eye,
+  Repeat2,
+  Volume2,
+  X,
+} from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { useEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
+import { useTranslations } from "@/hooks/use-i18n";
+import type { SpeechPlayer } from "@/hooks/use-speech-player";
+import { cn } from "@/lib/utils/cn";
+
+import styles from "./play-learn.module.css";
+
+// Decoys only. Practice targets always come from this child's recommendation.
+const CONTRAST_WORDS = [
+  "mây",
+  "sách",
+  "nắng",
+  "cá",
+  "lá",
+  "bút",
+  "đèn",
+  "con mèo",
+  "bông hoa",
+  "mặt trời",
+  "dòng sông",
+];
+
+export function uniqueWords(words: readonly string[]) {
+  const unique = new Map<string, string>();
+  for (const word of words) {
+    const text = word.normalize("NFC").trim().replace(/\s+/gu, " ");
+    const key = text.toLocaleLowerCase("vi");
+    if (/\p{L}/u.test(text) && !unique.has(key)) unique.set(key, text);
+  }
+  return [...unique.values()];
+}
+
+function cue(word: string, extra: boolean) {
+  // Never spell out even a one-letter Vietnamese word during recall.
+  return word
+    .split(" ")
+    .map((part) => {
+      const letters = Array.from(part);
+      const shown = Math.min(extra ? 2 : 1, letters.length - 1);
+      return (
+        letters.slice(0, shown).join("") + "•".repeat(letters.length - shown)
+      );
+    })
+    .join(" ");
+}
+
+function buildChoices(
+  target: string,
+  words: readonly string[],
+  position: number,
+) {
+  const pattern = cue(target, false).toLocaleLowerCase("vi");
+  const others = uniqueWords([...words, ...CONTRAST_WORDS])
+    .filter((word) => cue(word, false).toLocaleLowerCase("vi") !== pattern)
+    .slice(0, 2);
+  others.splice(position, 0, target);
+  return others;
+}
+
+interface PracticeProps {
+  words: readonly string[];
+  speech: SpeechPlayer;
+  onExit: () => void;
+}
+
+export function WordPractice({ words, speech, onExit }: PracticeProps) {
+  const t = useTranslations("entertainment");
+  const { calmSound, autoPlayFlow } = useEntertainmentPreferences();
+  const [step, setStep] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const current = words[step];
+  const next = useCallback(() => setStep(step + 1), [step]);
+  const { play, stop } = speech;
+
+  useEffect(() => {
+    heading.current?.focus();
+    return () => stop();
+  }, [step, stop]);
+
+  return (
+    <section className={styles.round} data-testid="word-practice">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <button className={styles.quiet} type="button" onClick={onExit}>
+          <X aria-hidden="true" className="size-5 shrink-0" />
+          {t("hub.otherGames")}
+        </button>
+        <Link className={styles.quiet} href="/books">
+          <BookOpen aria-hidden="true" className="size-5 shrink-0" />
+          {t("hub.backToBooks")}
+        </Link>
+      </div>
+      <div className={styles.roundBody}>
+        {current ? (
+          <>
+            <p
+              className="text-base font-extrabold text-primary"
+              aria-live="polite"
+            >
+              {t("hub.progress", { current: step + 1, total: words.length })}
+            </p>
+            <h1 ref={heading} tabIndex={-1} className={styles.roundTitle}>
+              {t("hub.chooseWord")}
+            </h1>
+            <WordQuestion
+              key={step}
+              target={current}
+              words={words}
+              play={play}
+              stop={stop}
+              audible={calmSound}
+              automatic={autoPlayFlow}
+              onNext={next}
+              last={step === words.length - 1}
+            />
+          </>
+        ) : (
+          <>
+            <Check
+              aria-hidden="true"
+              className="mx-auto size-16 rounded-full bg-emerald-100 p-3 text-primary"
+            />
+            <h1 ref={heading} tabIndex={-1} className={styles.roundTitle}>
+              {t("hub.roundComplete", { count: words.length })}
+            </h1>
+            <p className="text-base font-bold">{t("hub.trySentence")}</p>
+            <div className={styles.chips}>
+              {words.map((word) => (
+                <button
+                  className={styles.chip}
+                  type="button"
+                  key={word}
+                  disabled={!calmSound}
+                  onClick={() =>
+                    void play(word, {
+                      wordSample: true,
+                      bypassSessionLock: true,
+                    }).catch(() => undefined)
+                  }
+                >
+                  {calmSound ? (
+                    <Volume2 className="size-5 shrink-0" aria-hidden="true" />
+                  ) : null}
+                  <span className="viread-learning-content" dir="ltr" lang="vi">
+                    {word}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <button
+              className={styles.primary}
+              type="button"
+              onClick={() => {
+                setStep(0);
+              }}
+            >
+              <Repeat2 aria-hidden="true" className="size-6 shrink-0" />
+              {t("hub.playAgain")}
+            </button>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+interface QuestionProps extends Pick<SpeechPlayer, "play" | "stop"> {
+  target: string;
+  words: readonly string[];
+  audible: boolean;
+  automatic: boolean;
+  last: boolean;
+  onNext: () => void;
+}
+
+function WordQuestion({
+  target,
+  words,
+  play,
+  stop,
+  audible,
+  automatic,
+  last,
+  onNext,
+}: QuestionProps) {
+  const t = useTranslations("entertainment");
+  const [peek, setPeek] = useState(false);
+  const [choice, setChoice] = useState<string | null>(null);
+  const [audioError, setAudioError] = useState(false);
+  const [options] = useState(() =>
+    buildChoices(target, words, Math.floor(Math.random() * 3)),
+  );
+  const correct = choice === target;
+  const wrong = !!choice && !correct;
+  const listen = useCallback(() => {
+    if (!audible) return;
+    void play(target, { wordSample: true, bypassSessionLock: true })
+      .then(() => setAudioError(false))
+      .catch((error: unknown) => {
+        if (!(error instanceof DOMException && error.name === "AbortError"))
+          setAudioError(true);
+      });
+  }, [audible, play, target]);
+
+  useEffect(() => {
+    if (!audible || !automatic) return;
+    // Defer until the parent's speech player has mounted, including on direct entry.
+    const timer = window.setTimeout(listen, 0);
+    return () => {
+      window.clearTimeout(timer);
+      stop();
+    };
+  }, [audible, automatic, listen, stop]);
+
+  useEffect(() => {
+    if (!correct || !automatic) return;
+    const timer = window.setTimeout(onNext, 1700);
+    return () => window.clearTimeout(timer);
+  }, [automatic, correct, onNext]);
+
+  return (
+    <>
+      <p className={styles.cue} dir="ltr" lang="vi" data-testid="practice-cue">
+        {peek || correct ? target : cue(target, wrong)}
+      </p>
+      <div className="flex flex-wrap justify-center gap-x-3 gap-y-1">
+        {audible ? (
+          <button className={styles.quiet} onClick={listen} type="button">
+            <Volume2 aria-hidden="true" className="size-5 shrink-0" />
+            {t("hub.listen")}
+          </button>
+        ) : null}
+        {!correct ? (
+          <button
+            className={styles.quiet}
+            type="button"
+            onClick={() => setPeek(!peek)}
+          >
+            <Eye aria-hidden="true" className="size-5 shrink-0" />
+            {peek ? t("hub.hideWord") : t("hub.showWord")}
+          </button>
+        ) : null}
+      </div>
+      {audioError && audible ? (
+        <p className="text-sm text-muted">{t("hub.noAudio")}</p>
+      ) : null}
+      {!peek ? (
+        <div className={styles.choices} data-testid="practice-choices">
+          {options.map((option) => (
+            <button
+              className={cn(
+                styles.choice,
+                choice === option && (correct ? styles.right : styles.wrong),
+              )}
+              key={option}
+              type="button"
+              aria-disabled={correct}
+              onClick={() => {
+                if (correct) return;
+                setChoice(option);
+                if (option === target && last) onNext();
+              }}
+            >
+              <span className="viread-learning-content" dir="ltr" lang="vi">
+                {option}
+              </span>
+              {choice === option ? (
+                correct ? (
+                  <Check aria-hidden="true" className="size-5 shrink-0" />
+                ) : (
+                  <X aria-hidden="true" className="size-5 shrink-0" />
+                )
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <p className="text-base font-bold" role="status">
+        {peek
+          ? t("hub.study")
+          : correct
+            ? t("hub.right")
+            : wrong
+              ? t("hub.retryHint")
+              : t("hub.cueHint")}
+      </p>
+      {correct ? (
+        <button className={styles.primary} type="button" onClick={onNext}>
+          {t("hub.nextWord")}
+          <ArrowRight
+            aria-hidden="true"
+            className="viread-rtl-flip size-5 shrink-0"
+          />
+        </button>
+      ) : null}
+    </>
+  );
+}

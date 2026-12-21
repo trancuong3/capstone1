@@ -23,6 +23,17 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-export default function EntertainmentPage() {
-  return <EntertainmentScreen />;
+export default async function EntertainmentPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ practice?: string | string[] }>;
+}) {
+  const { practice } = await searchParams;
+  const startPractice = practice === "1";
+  return (
+    <EntertainmentScreen
+      key={String(startPractice)}
+      startPractice={startPractice}
+    />
+  );
 }

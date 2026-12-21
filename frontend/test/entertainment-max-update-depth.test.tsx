@@ -342,7 +342,8 @@ describe("QA Live Regression Suite: Render Loops, Notebook, Karaoke Covers & Sil
     const childListCalls = fetchMock.mock.calls.filter(
       ([u]) => new URL(String(u)).pathname === "/profiles/children",
     );
-    expect(childListCalls.length).toBe(1);
+    // The shared header may reuse its dashboard cache without a list request.
+    expect(childListCalls.length).toBeLessThanOrEqual(1);
 
     const maxDepthErrors = errorSpy.mock.calls
       .flat()

@@ -163,9 +163,9 @@ test.describe("Tier 2: Geometry, Touch Targets, Zoom & Error Boundaries", () => 
     await assertTouchTargetsAndNoOverlap(
       page,
       [
-        page.getByTestId("hub-child-selector"),
+        page.getByTestId("header-child-switcher"),
         page.getByTestId("hub-open-vocabulary-notebook-btn"),
-        page.getByRole("link", { name: "Chọn tranh", exact: true }),
+        page.getByRole("link", { name: /Chọn tranh/ }),
         page.getByRole("button", { name: /Hướng dẫn/ }),
       ],
       `${testInfo.project.name}:/entertainment`,

@@ -1,0 +1,294 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { EntertainmentScreen } from "@/components/entertainment/entertainment-screen";
+import { AppServicesProvider } from "@/components/providers/app-services-provider";
+import {
+  AppStoreContext,
+  type AppStore,
+} from "@/components/providers/app-store-provider";
+import { setEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
+import type { EntertainmentRecommendationsDTO } from "@/types/adaptive-learning";
+import { childFixture } from "@/test/fixtures/report-data-fixture";
+
+const mocks = vi.hoisted(() => ({
+  getRecommendations: vi.fn(),
+  play: vi.fn().mockResolvedValue(undefined),
+  stop: vi.fn(),
+  listNotebook: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock("@/lib/api/adaptive-learning-service", () => ({
+  createAdaptiveLearningService: () => ({
+    getRecommendations: mocks.getRecommendations,
+  }),
+}));
+vi.mock("@/lib/api/vocabulary-notebook-service", () => ({
+  createVocabularyNotebookService: () => ({ listNotebook: mocks.listNotebook }),
+}));
+vi.mock("@/hooks/use-validated-selected-child", async () => {
+  const { useAppStore } =
+    await import("@/components/providers/app-store-provider");
+  return {
+    useValidatedSelectedChild: () => {
+      const { validatedSelectedChild: child } = useAppStore();
+      return {
+        state: child ? { status: "ready", child } : { status: "loading" },
+      };
+    },
+  };
+});
+vi.mock("@/hooks/use-speech-player", () => ({
+  useSpeechPlayer: () => ({ play: mocks.play, stop: mocks.stop }),
+}));
+
+function recommendations(
+  id: string,
+  words: string[],
+): EntertainmentRecommendationsDTO {
+  return {
+    child_id: id,
+    child_alias: "Bé An",
+    child_grade: 2,
+    focus_difficult_words: words,
+    mascot_greeting_vi: "Chào bé!",
+    today_activities_count: 0,
+    natural_break_reminder_vi: "Nghỉ mắt một chút nhé.",
+    primary_recommendation: {
+      game_key: "MEMORY_GAME",
+      href: "/entertainment/memory-game",
+      quick_play_href: "/entertainment/memory-game?autoplay=1",
+      zone_title_vi: "Nhớ tranh",
+      game_title_vi: "Nhớ tranh",
+      reason_vi: "Nhìn tranh rồi kể lại.",
+      suggested_difficulty: 1,
+      suggested_mode: "GUIDED_RECALL",
+      target_words: ["từ minh họa"],
+      priority: 1,
+    },
+    recommendations: [],
+  };
+}
+
+function liveHub(id: string | null) {
+  const store: AppStore = {
+    selectedChildId: id,
+    validatedSelectedChild: id ? { ...childFixture, id } : null,
+    clearSelectedChild: vi.fn(),
+    setValidatedSelectedChild: vi.fn(),
+    selectChild: vi.fn(),
+  };
+  return (
+    <AppServicesProvider>
+      <AppStoreContext.Provider value={store}>
+        <EntertainmentScreen startPractice />
+      </AppStoreContext.Provider>
+    </AppServicesProvider>
+  );
+}
+
+function chooseWord(word: string) {
+  fireEvent.click(
+    within(screen.getByTestId("practice-choices")).getByRole("button", {
+      name: word,
+    }),
+  );
+}
+
+describe("Reading words in Play & Learn", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    setEntertainmentPreferences({ autoPlayFlow: false, calmSound: true });
+  });
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    vi.useRealTimers();
+  });
+
+  it("lets a child hear, reconsider, recall, reuse and repeat without exposing the answer in the prompt", async () => {
+    const source = recommendations("a", [
+      " cánh   diều ",
+      "CÁNH DIỀU",
+      "lấp lánh".normalize("NFD"),
+    ]);
+    render(<EntertainmentScreen initialRecommendations={source} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Chơi với từ của con" }),
+    );
+    expect(screen.queryByTestId("hub-misread-word-chips")).toBeNull();
+    expect(screen.getByTestId("practice-cue")).not.toHaveTextContent(
+      "cánh diều",
+    );
+    expect(screen.getByTestId("practice-cue")).toHaveTextContent("c");
+    expect(screen.getAllByText("cánh diều")).toHaveLength(1);
+    expect(mocks.play).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Nghe từ" }));
+    expect(mocks.play).toHaveBeenCalledWith(
+      "cánh diều",
+      expect.objectContaining({ wordSample: true }),
+    );
+    chooseWord("lấp lánh");
+    expect(screen.getByRole("status")).toHaveTextContent(/Thử lại/);
+    expect(screen.getByTestId("practice-cue")).not.toHaveTextContent(
+      "cánh diều",
+    );
+    expect(screen.queryByRole("button", { name: "Từ tiếp theo" })).toBeNull();
+    chooseWord("cánh diều");
+    expect(screen.getByRole("status")).toHaveTextContent("Đúng rồi");
+    fireEvent.click(screen.getByRole("button", { name: "Từ tiếp theo" }));
+    expect(screen.getByText("Từ 2/2")).toBeInTheDocument();
+    chooseWord("lấp lánh");
+    expect(
+      screen.getByRole("heading", { name: "Con đã ghép đúng 2 từ!" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/đặt một câu/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Chơi lại" }));
+    expect(screen.getByText("Từ 1/2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Chọn trò khác" }));
+    expect(
+      screen.getByRole("button", { name: "Chơi với từ của con" }),
+    ).toHaveFocus();
+    expect(screen.getAllByRole("article")).toHaveLength(4);
+  });
+
+  it("opens directly with one owned word, keeps a silent study step separate, and leaves no practice flag on exit", () => {
+    window.history.replaceState(null, "", "/entertainment?practice=1");
+    setEntertainmentPreferences({ calmSound: false, autoPlayFlow: true });
+    render(
+      <EntertainmentScreen
+        startPractice
+        initialRecommendations={recommendations("a", ["ở"])}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Nghe từ" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Xem từ" }));
+    expect(screen.queryByTestId("practice-choices")).toBeNull();
+    expect(screen.getByText("ở")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Con nhớ rồi" }));
+    expect(
+      within(screen.getByTestId("practice-choices")).getAllByRole("button"),
+    ).toHaveLength(3);
+    expect(screen.getByTestId("practice-cue")).not.toHaveTextContent("ở");
+    chooseWord("ở");
+    expect(screen.getByRole("link", { name: "Về tủ sách" })).toHaveAttribute(
+      "href",
+      "/books",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Chọn trò khác" }));
+    expect(window.location.search).toBe("");
+    expect(mocks.play).not.toHaveBeenCalled();
+  });
+
+  it("keeps sample words out of the practice queue and respects a disabled autopilot for empty suggestions", () => {
+    render(
+      <EntertainmentScreen
+        startPractice
+        initialRecommendations={recommendations("a", ["  "])}
+      />,
+    );
+    expect(screen.queryByTestId("practice-choices")).toBeNull();
+    expect(screen.queryByTestId("hub-misread-word-chips")).toBeNull();
+    expect(screen.getByTestId("hub-owl-quick-play")).toHaveAttribute(
+      "href",
+      "/entertainment/memory-game",
+    );
+    expect(screen.getByRole("link", { name: "Về tủ sách" })).toBeVisible();
+    expect(mocks.play).not.toHaveBeenCalled();
+  });
+
+  it("opens the requested practice as soon as this profile resolves, ignores late data and stops audio when switching", async () => {
+    const first = Promise.withResolvers<EntertainmentRecommendationsDTO>();
+    const second = Promise.withResolvers<EntertainmentRecommendationsDTO>();
+    mocks.getRecommendations
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const { rerender } = render(liveHub("a"));
+    expect(screen.queryByTestId("practice-choices")).toBeNull();
+    expect(
+      screen.getByTestId("entertainment-recommendations-progress"),
+    ).toBeInTheDocument();
+    rerender(liveHub("b"));
+    await act(async () => second.resolve(recommendations("b", ["thuyền"])));
+    expect(await screen.findByTestId("practice-choices")).toHaveTextContent(
+      "thuyền",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Nghe từ" }));
+    await act(async () => first.resolve(recommendations("a", ["của An"])));
+    expect(screen.queryByText("của An")).toBeNull();
+    expect(screen.getByTestId("practice-choices")).toHaveTextContent("thuyền");
+    mocks.stop.mockClear();
+    rerender(liveHub(null));
+    expect(screen.queryByText("thuyền")).toBeNull();
+    expect(mocks.stop).toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: "Chọn hồ sơ bé" })).toHaveAttribute(
+      "href",
+      "/dashboard?focus=child-selection&reason=missing",
+    );
+  });
+
+  it("stays on the hub when choosing a different child after leaving a direct round", async () => {
+    mocks.getRecommendations
+      .mockResolvedValueOnce(recommendations("a", ["mưa"]))
+      .mockResolvedValueOnce(recommendations("b", ["nắng"]));
+    const { rerender } = render(liveHub("a"));
+    expect(await screen.findByTestId("practice-choices")).toHaveTextContent(
+      "mưa",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Chọn trò khác" }));
+    rerender(liveHub("b"));
+    expect(
+      await screen.findByTestId("hub-misread-word-chips"),
+    ).toHaveTextContent("nắng");
+    expect(screen.queryByTestId("practice-choices")).toBeNull();
+    expect(screen.queryByText("mưa")).toBeNull();
+  });
+
+  it("drops visually ambiguous decoys and offers a study path after audio failure", async () => {
+    mocks.play.mockRejectedValueOnce(new Error("offline"));
+    render(
+      <EntertainmentScreen
+        startPractice
+        initialRecommendations={recommendations("a", ["mèo", "mưa", "đỏ"])}
+      />,
+    );
+    const options = within(screen.getByTestId("practice-choices"));
+    expect(options.queryByRole("button", { name: "mưa" })).toBeNull();
+    expect(options.getByRole("button", { name: "mèo" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Nghe từ" }));
+    expect(await screen.findByText(/Chưa nghe được âm thanh/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Xem từ" }));
+    expect(screen.queryByTestId("practice-choices")).toBeNull();
+    expect(screen.getByTestId("practice-cue")).toHaveTextContent("mèo");
+  });
+
+  it("rejects a different child's response, retries a failed request, and advances only on a correct choice when enabled", async () => {
+    mocks.getRecommendations
+      .mockResolvedValueOnce(recommendations("old", ["của bạn"]))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(recommendations("a", ["đóa hoa", "con thỏ"]));
+    setEntertainmentPreferences({ autoPlayFlow: true });
+    render(liveHub("a"));
+    fireEvent.click(await screen.findByRole("button", { name: "Thử lại" }));
+    expect(screen.queryByText("của bạn")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Thử lại" }));
+    await screen.findByTestId("practice-choices");
+    await waitFor(() =>
+      expect(mocks.play).toHaveBeenCalledWith("đóa hoa", expect.any(Object)),
+    );
+    vi.useFakeTimers();
+    chooseWord("con thỏ");
+    act(() => vi.advanceTimersByTime(3000));
+    expect(screen.getByText("Từ 1/2")).toBeInTheDocument();
+    chooseWord("đóa hoa");
+    act(() => vi.advanceTimersByTime(3000));
+    expect(screen.getByText("Từ 2/2")).toBeInTheDocument();
+  });
+});
