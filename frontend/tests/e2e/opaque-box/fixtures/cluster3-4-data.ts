@@ -458,6 +458,7 @@ export function makePresenceAlert(
 export interface CameraPageMatchPayload {
   framing_valid: boolean;
   matched: boolean;
+  review_status?: "VERIFIED_LIBRARY_PAGE" | null;
   book_id?: string | null;
   status_code:
     | "INVALID_IMAGE"
@@ -480,9 +481,10 @@ export function makeCameraPageMatchResponse(
     matched: true,
     book_id: OPAQUE_BOOK_ID,
     status_code: "MATCHED",
+    review_status: overrides.matched === false ? null : "VERIFIED_LIBRARY_PAGE",
     message: "Đã nhận diện Trang 1.",
     confidence: 0.94,
-    matched_page: makeReadingPageDto(),
+    matched_page: makeReadingPageDto({ confidence: 0.94 }),
     ...overrides,
   };
 }

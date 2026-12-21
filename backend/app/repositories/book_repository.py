@@ -17,8 +17,10 @@ from app.models import (
     BookPage,
     PageRevision,
     PageRevisionWord,
+    Profile,
 )
 from app.policies.book_access import (
+    has_current_page_review,
     is_catalog_book,
     is_private_book_readable_by,
     is_private_page_readable,
@@ -82,6 +84,7 @@ class CatalogRepository:
             PageRevision.Id == BookPage.CurrentVerifiedRevisionId,
             PageRevision.PageId == BookPage.Id,
             PageRevision.VerificationStatus == "VERIFIED",
+            has_current_page_review(),
         )
 
     @staticmethod
@@ -98,33 +101,54 @@ class CatalogRepository:
     # dụng nhầm sang trang đã sửa.
     @staticmethod
     def current_page_safety_approved(*, require_verified: bool = False):
+        safety = AdminAiWorkflow.SafetyMetadata
+        review = PageRevision.ProcessingMeta["page_review"]
         conditions = [
             PageRevision.PageId == BookPage.Id,
             AdminAiWorkflow.PageId == BookPage.Id,
+            AdminAiWorkflow.BookId == BookPage.BookId,
             AdminAiWorkflow.PageRevisionId == BookPage.CurrentVerifiedRevisionId,
             AdminAiWorkflow.Status == "READY_FOR_ADMIN_REVIEW",
+            AdminAiWorkflow.Stage == "READY_FOR_ADMIN_REVIEW",
+            AdminAiWorkflow.ErrorCode.is_(None),
+            AdminAiWorkflow.Suitability == "SUITABLE",
+            AdminAiWorkflow.UncertainWordIndices == [],
+            AdminAiWorkflow.ImagePath == BookPage.ImagePath,
+            AdminAiWorkflow.CandidateText == PageRevision.VerifiedText,
             AdminAiWorkflow.SafetyConfirmedAt.is_not(None),
             AdminAiWorkflow.SafetyInputHash == AdminAiWorkflow.CandidateHash,
             AdminAiWorkflow.FinalApprovedTextHash == AdminAiWorkflow.CandidateHash,
             AdminAiWorkflow.OcrApprovedAt.is_not(None),
             AdminAiWorkflow.OcrApprovedBy.is_not(None),
             AdminAiWorkflow.Findings == [],
+            has_current_page_review(),
             or_(
-                AdminAiWorkflow.ImageSafetyStatus.is_(None),
-                AdminAiWorkflow.ImageSafetyStatus != "ADMIN_FLAGGED_UNSAFE",
+                AdminAiWorkflow.ImageSafetyStatus == "UNASSESSED_NO_VISION_MODEL",
+                and_(
+                    AdminAiWorkflow.ImageSafetyStatus == "ADMIN_CONFIRMED_SAFE",
+                    AdminAiWorkflow.ImageSafetyImageSha256 == AdminAiWorkflow.SourceImageSha256,
+                ),
             ),
+            AdminAiWorkflow.SourceImageSha256 == PageRevision.ProcessingMeta["source_image_sha256"].as_string(),
+            AdminAiWorkflow.CandidateHash == review["text_sha256"].as_string(),
+            # A receipt copied into an older edition cannot outweigh a later
+            # hold or a partial live report. Match the same fields as
+            # admin_page_review() in the query that grants access to any page.
+            safety["page_review"] == review,
+            func.jsonb_contains(safety, func.jsonb_build_object(
+                "page_review_status", "APPROVED", "image_safety_status", "AI_CONFIRMED_SAFE",
+                "content_hash", AdminAiWorkflow.CandidateHash, "all_chunks_completed", True,
+            )),
+            safety["chunks_completed"] == review["text_chunks"],
+            safety["chunks_total"] == review["text_chunks"],
             or_(
                 and_(
                     AdminAiWorkflow.SafetyStatus == "CONFIRMED",
                     AdminAiWorkflow.SafetyConfirmedBy.is_not(None),
-                    AdminAiWorkflow.Suitability.in_(
-                        ("SUITABLE", "SUITABLE_WITH_GUIDANCE")
-                    ),
                 ),
                 and_(
                     AdminAiWorkflow.SafetyStatus == "AUTO_CONFIRMED",
                     AdminAiWorkflow.SafetyConfirmedBy.is_(None),
-                    AdminAiWorkflow.Suitability == "SUITABLE",
                 ),
             ),
             PageRevision.ProcessingMeta["admin_ai_workflow"][
@@ -189,6 +213,7 @@ class CatalogRepository:
         criteria = [
             is_catalog_book(),
             Book.IsDeleted.is_(False),
+            Book.ModerationStatus == "ACTIVE",
         ]
         if require_active:
             criteria.append(Book.LifecycleStatus == "ACTIVE")
@@ -211,6 +236,28 @@ class CatalogRepository:
             catalog_cond,
             is_private_book_readable_by(actor_id, require_active=require_active),
         )
+
+    async def reviewed_image_source(
+        self, actor_id: UUID, book_id: UUID, page_id: UUID, revision_id: UUID,
+    ) -> tuple[str, str, str, UUID | None] | None:
+        """Read scalar values afresh, including after any wait for object storage."""
+        row = (await self.db.execute(
+            select(
+                BookPage.ImagePath, PageRevision.ProcessingMeta["source_image_sha256"].as_string(),
+                Book.VisibilityScope, Book.OwnerParentId,
+            )
+            .select_from(BookPage)
+            .join(Book, Book.Id == BookPage.BookId)
+            .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+            .where(
+                Book.Id == book_id, BookPage.Id == page_id, PageRevision.Id == revision_id,
+                exists(select(Profile.Id).where(
+                    Profile.Id == actor_id, Profile.Active == 1, Profile.Role.in_(("parent", "admin")),
+                )),
+                self.readable_book(actor_id), self.eligible_page(),
+            )
+        )).one_or_none()
+        return tuple(row) if row else None
 
     # Thoát ký tự đặc biệt của LIKE để dấu gạch dưới và phần trăm được tìm như chữ nhập.
     @staticmethod

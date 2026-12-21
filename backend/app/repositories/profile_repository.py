@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.database.role_cache import get_cached_profile_role, invalidate_cached_role
 from app.models import Book, ChildProfile, Profile, ReadingSession
+from app.repositories.book_repository import CatalogRepository
 
 
 # Tầng ORM của hồ sơ; điều kiện nghiệp vụ quyền nằm ở service, role đọc từ hồ sơ đang hoạt động.
@@ -118,7 +119,7 @@ class ProfileRepository:
             select(ReadingSession, Book.Title)
             .join(ranked, ranked.c.session_id == ReadingSession.Id)
             .join(Book, Book.Id == ReadingSession.BookId)
-            .where(ranked.c.rn == 1)
+            .where(ranked.c.rn == 1, CatalogRepository.readable_book(parent_id))
         )
         return [(session, str(book_title or "")) for session, book_title in result.all()]
 
@@ -158,7 +159,11 @@ class ProfileRepository:
                 ),
             )
             .outerjoin(ReadingSession, ReadingSession.Id == ranked.c.session_id)
-            .outerjoin(Book, Book.Id == ReadingSession.BookId)
+            # Keep the child row, but withhold the title and resume link when
+            # the book was withdrawn or its metadata is awaiting review.
+            .outerjoin(Book, and_(
+                Book.Id == ReadingSession.BookId, CatalogRepository.readable_book(parent_id)
+            ))
             .where(Profile.Id == parent_id)
             .order_by(ChildProfile.CreatedAt.desc(), ChildProfile.Id.desc())
         )

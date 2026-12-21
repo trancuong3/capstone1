@@ -43,7 +43,7 @@
     "textSafetyIncompleteChunks": "Quá trình kiểm tra an toàn nội dung chưa kiểm tra hết toàn bộ trang. Hãy chạy kiểm tra lại.",
     "textSafetyNotReady": "Kết quả kiểm tra an toàn nội dung chưa hoàn tất hoặc đã cũ. Hãy kiểm tra lại.",
     "textSafetyHighRiskBlocked": "Nội dung có cảnh báo không phù hợp với trẻ em nên không thể xác nhận.",
-    "imageSafetyUnassessed": "Hình ảnh trang cần được người kiểm duyệt xem trực tiếp và xác nhận an toàn trước khi duyệt.",
+    "imageSafetyUnassessed": "Chưa có kết quả đầy đủ cho ảnh và chữ trên trang này. Bé chưa thể đọc trang này.",
     "imageSafetyFlaggedUnsafe": "Hình ảnh trang đã bị gắn cờ không phù hợp cho trẻ em nên không thể xác nhận.",
     "imageSafetyStale": "Xác nhận an toàn hình ảnh trước đó thuộc về ảnh cũ; hãy kiểm tra lại ảnh hiện tại.",
     "imageSafetyReasonRequired": "Hãy ghi rõ lý do khi đánh dấu hình ảnh chưa phù hợp với trẻ em.",

@@ -23,9 +23,9 @@ from app.database.config import (
     SUPABASE_PRIVATE_BOOKS_BUCKET,
     SUPABASE_STORAGE_BUCKET,
 )
-from app.database.role_cache import get_cached_profile_role
 from app.models import Book, BookPresentationAsset, SmartStudioJob
 from app.policies.book_access import is_book_private
+from app.services.ocr_ai.artwork_review import require_cover_review, reviewed_artwork
 from app.repositories.book_assets_repository import (
     BookAssetsRepository,
     is_bundled_default_cover,
@@ -72,7 +72,6 @@ from app.services.storage_service import (
 logger = logging.getLogger(__name__)
 _ORIGINAL_CATALOG_IS_ELIGIBLE = CatalogRepository.is_eligible
 _ORIGINAL_DOWNLOAD_OBJECT = download_object
-_ORIGINAL_REPO_GET_ACTOR_ROLE = BookAssetsRepository.get_actor_role
 _ORIGINAL_REPO_GET_ASSET_BY_ID = BookAssetsRepository.get_asset_by_id
 _ORIGINAL_REPO_GET_BOOK = BookAssetsRepository.get_book
 
@@ -683,6 +682,20 @@ def _validate_relative_storage_path(path: str) -> str:
     return cleaned
 
 
+@dataclass(frozen=True)
+class _AssetMediaSource:
+    book_id: UUID
+    page_id: UUID | None
+    revision_id: UUID | None
+    role: str
+    actor_role: str
+    path: str
+    bucket: str
+    mime: str
+    private: bool
+    etag: str | None
+
+
 class BookCoverService:
     """Orchestrates Book Cover Studio operations with strict security & zero reading-page contamination."""
 
@@ -711,7 +724,7 @@ class BookCoverService:
         if degraded or not covers:
             return None, "METADATA_RENDER", degraded
         approved = [
-            c for c in covers if c.ModerationStatus == "APPROVED" and not is_bundled_default_cover(c)
+            c for c in covers if reviewed_artwork(c) and not is_bundled_default_cover(c)
         ]
         if not approved:
             return None, "METADATA_RENDER", False
@@ -929,6 +942,7 @@ class BookCoverService:
             rotation=rotation,
         )
 
+        review = await require_cover_review(processed.webp_bytes, private=private_book, allow_text=True)
         scope = f"private/{owner_id}" if private_book else "catalog"
         storage_path = _validate_relative_storage_path(
             f"studio/covers/{scope}/{resolved_book_id}/{processed.asset_hash[:16]}_{uuid4().hex[:8]}.webp"
@@ -964,6 +978,7 @@ class BookCoverService:
                 provider_name="user_upload",
                 model_id=None,
                 metadata_json={
+                    "artwork_review": review,
                     "original_format": processed.detected_format,
                     "rotation": rotation,
                     "crop": (
@@ -1129,6 +1144,7 @@ class BookCoverService:
 
         processed, restored = await asyncio.to_thread(_process_cover_sync)
 
+        review = await require_cover_review(processed.webp_bytes, private=private_book, allow_text=True)
         source_type = "ENHANCED_CROP" if restored else "ORIGINAL_CROP"
         scope = f"private/{owner_id}" if private_book else "catalog"
         storage_path = _validate_relative_storage_path(
@@ -1166,6 +1182,7 @@ class BookCoverService:
                 provider_name="opencv_local",
                 model_id="cover-page-crop-v2",
                 metadata_json={
+                    "artwork_review": review,
                     "source_page_id": str(page_id_val),
                     "source_page_number": page_number_val,
                     "rotation": rotation,
@@ -1274,6 +1291,7 @@ class BookCoverService:
             )
             if not verification.text_free_verified:
                 return None, False
+        review = await require_cover_review(processed.webp_bytes, private=private_book, allow_text=False)
         scope = f"private/{owner_id}" if private_book else "catalog"
         storage_path = _validate_relative_storage_path(
             f"studio/covers/{scope}/{resolved_book_id}/ai_{processed.asset_hash[:16]}_{uuid4().hex[:8]}.webp"
@@ -1324,6 +1342,7 @@ class BookCoverService:
                 metadata_json={
                     "prompt_summary": (prompt_summary or "")[:300],
                     **gate_meta,
+                    "artwork_review": review,
                 },
                 deactivate_existing=True,
             )
@@ -1956,18 +1975,11 @@ class BookCoverService:
 
     async def _authorize_and_prepare_asset_media(
         self, actor_id: UUID, asset_id: UUID
-    ) -> tuple[str, str, str, bool, str | None]:
+    ) -> _AssetMediaSource:
         """Verify authorization, snapshot Storage/ETag metadata, and release DB transaction."""
-        can_use_cached_role = (
-            isinstance(self.repo, BookAssetsRepository)
-            and hasattr(self.db, "execute")
-            and "get_actor_role" not in self.repo.__dict__
-            and type(self.repo).get_actor_role is _ORIGINAL_REPO_GET_ACTOR_ROLE
-        )
-        if can_use_cached_role:
-            role = await get_cached_profile_role(self.db, actor_id)
-        else:
-            role = await self.repo.get_actor_role(actor_id)
+        # A disabled account or a revoked moderation role must take effect
+        # even if the profile cache still describes the previous session.
+        role = await self.repo.get_actor_role(actor_id)
         if role not in ("admin", "parent"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
@@ -2022,7 +2034,10 @@ class BookCoverService:
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail="Asset not found",
                     )
-                if book.LifecycleStatus != "ACTIVE" or (book.ModerationStatus or "ACTIVE") != "ACTIVE":
+                if (
+                    book.LifecycleStatus != "ACTIVE" or book.ModerationStatus != "ACTIVE"
+                    or not await CatalogRepository(self.db).is_readable(book.Id, actor_id)
+                ):
                     raise HTTPException(
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail="Sách riêng đang tạm khóa kiểm duyệt hoặc không còn khả dụng.",
@@ -2037,11 +2052,17 @@ class BookCoverService:
                         status_code=status.HTTP_403_FORBIDDEN,
                         detail="Access denied",
                     )
-            if asset.AssetRole == "PAGE_ILLUSTRATION" and not bool(asset.TextFreeVerified):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied",
-                )
+            if not reviewed_artwork(asset):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+            if asset.AssetRole == "PAGE_ILLUSTRATION":
+                if not asset.TextFreeVerified or not asset.BookPageId or not asset.SourceRevisionId:
+                    raise HTTPException(status_code=403, detail="Access denied")
+                page = await self.repo.get_page(book.Id, asset.BookPageId)
+                if (
+                    page is None or page.LifecycleStatus != "ACTIVE"
+                    or page.CurrentVerifiedRevisionId != asset.SourceRevisionId
+                ):
+                    raise HTTPException(status_code=404, detail="Asset not found")
 
         safe_path = _validate_relative_storage_path(asset.StoragePath)
         bucket = _bucket_for_book(book)
@@ -2056,12 +2077,17 @@ class BookCoverService:
             if isinstance(raw_hash, str) and raw_hash.strip()
             else None
         )
+        snapshot = _AssetMediaSource(
+            book.Id, getattr(asset, "BookPageId", None), getattr(asset, "SourceRevisionId", None),
+            asset.AssetRole, role,
+            safe_path, bucket, mime_type, private_book, etag,
+        )
         rollback = getattr(self.db, "rollback", None)
         if callable(rollback):
             res = rollback()
             if inspect.isawaitable(res):
                 await res
-        return safe_path, bucket, mime_type, private_book, etag
+        return snapshot
 
     async def get_authorized_asset_media_response(
         self,
@@ -2071,17 +2097,50 @@ class BookCoverService:
         if_none_match: str | None = None,
     ) -> tuple[bytes | None, str, bool, str | None]:
         """Authorize, support 304 ETag after auth, and stream asset bytes off the event loop."""
-        safe_path, bucket, mime_type, private_book, etag = (
-            await self._authorize_and_prepare_asset_media(actor_id, asset_id)
-        )
-        if self._etag_matches(if_none_match, etag):
-            return None, mime_type, private_book, etag
+        source = await self._authorize_and_prepare_asset_media(actor_id, asset_id)
+        if self._etag_matches(if_none_match, source.etag):
+            return None, source.mime, source.private, source.etag
 
+        content = await self._download_authorized_asset(actor_id, asset_id, source)
+        return content, source.mime, source.private, source.etag
+
+    async def get_reviewed_artwork(
+        self, actor_id: UUID, book_id: UUID, asset_id: UUID,
+        page_id: UUID | None, revision_id: UUID | None,
+    ) -> tuple[bytes, str]:
+        """Bind the reader to its book and, for an illustration, its exact page."""
+        source = await self._authorize_and_prepare_asset_media(actor_id, asset_id)
+        cover = page_id is None and revision_id is None and source.role == "COVER"
+        illustration = (
+            page_id is not None and revision_id is not None
+            and source.role == "PAGE_ILLUSTRATION"
+            and source.page_id == page_id and source.revision_id == revision_id
+        )
+        if (
+            source.actor_role != "parent" or source.book_id != book_id
+            or not (cover or illustration) or not source.etag
+        ):
+            raise HTTPException(status_code=404, detail="Asset not found")
+        content = await self._download_authorized_asset(actor_id, asset_id, source)
+        mime = {"WEBP": "image/webp", "PNG": "image/png", "JPEG": "image/jpeg"}.get(
+            detect_magic_image_format(content)
+        )
+        if mime != source.mime:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return content, source.mime
+
+    async def _download_authorized_asset(
+        self, actor_id: UUID, asset_id: UUID, source: _AssetMediaSource,
+    ) -> bytes:
         if download_object is not _ORIGINAL_DOWNLOAD_OBJECT:
-            content = await asyncio.to_thread(download_object, safe_path, bucket_name=bucket)
+            content = await asyncio.to_thread(download_object, source.path, bucket_name=source.bucket)
         else:
-            content = await download_object_async(safe_path, bucket_name=bucket)
-        return content, mime_type, private_book, etag
+            content = await download_object_async(source.path, bucket_name=source.bucket)
+        if source.etag and source.etag != f'"{hashlib.sha256(content).hexdigest()}"':
+            raise HTTPException(status_code=404, detail="Asset not found")
+        if await self._authorize_and_prepare_asset_media(actor_id, asset_id) != source:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return content
 
     async def get_authorized_asset_media(
         self, actor_id: UUID, asset_id: UUID

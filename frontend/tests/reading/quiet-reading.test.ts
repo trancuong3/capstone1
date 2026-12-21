@@ -7,6 +7,10 @@ import {
 import { ServiceError } from "@/lib/api/service-error";
 import * as offline from "@/lib/offline/offline-reading-pack";
 import {
+  currentEdition,
+  withholdEdition,
+} from "@/lib/offline/reviewed-edition";
+import {
   createQuietPageReader,
   loadQuietBookStart,
   loadQuietReadingPages,
@@ -38,7 +42,7 @@ function stored(): offline.StoredOfflineReadingPack {
       [pagePreviewFixture.page_id]: "data:audio/mpeg;base64,AAAA",
     },
     pack: {
-      pack_version: 1,
+      pack_version: 2,
       generated_at: "2026-12-01",
       book: {
         book_id: bookFixture.id,
@@ -105,6 +109,191 @@ describe("opening a book from its cover", () => {
   const open = (signal = new AbortController().signal) =>
     loadQuietBookStart(selection(), signal);
   const ref = () => selection().range[0];
+
+  it("does not turn a missing cover scope into a shared catalog book", async () => {
+    const pack = publicPack();
+    const read = () =>
+      loadQuietBookStart(catalog(), new AbortController().signal);
+    const request = vi.spyOn(api, "requestApi").mockResolvedValue({
+      pack,
+      page_refs: [ref()],
+    });
+    await read();
+    const schema = request.mock.calls[0][1];
+    expect(
+      schema.safeParse({
+        pack: { ...pack, book: { ...pack.book, visibility_scope: undefined } },
+        page_refs: [ref()],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a different family's response on both cover open and page turn", async () => {
+    const pack = { ...stored().pack, parent_account_id: "other-family" };
+    vi.spyOn(api, "requestApi")
+      .mockResolvedValueOnce({ pack, page_refs: [ref()] })
+      .mockResolvedValueOnce(pack);
+    await expect(open()).rejects.toThrow();
+    await expect(
+      loadQuietReadingPages(selection(), 0, new AbortController().signal),
+    ).rejects.toThrow();
+  });
+
+  it.each(["PARENT_PRIVATE", "CATALOG"] as const)(
+    "opens just the freshly matched %s page and keeps the exact Vietnamese text",
+    async (scope) => {
+      const { pack } = stored();
+      pack.book = { ...pack.book, visibility_scope: scope };
+      const request = vi.spyOn(api, "requestApi").mockResolvedValue(pack);
+      const device = vi.spyOn(offline, "getStoredOfflineReadingPack");
+      const context = {
+        ...selection(),
+        book: { id: bookFixture.id, title: "Mở trang" },
+        singlePage: ref(),
+        matchedText: "Học.".normalize("NFD"),
+      };
+      const read = () =>
+        loadQuietBookStart(context, new AbortController().signal);
+      const opened = await read();
+      expect(opened.book.visibility_scope).toBe(scope);
+      expect(opened.range).toEqual([ref()]);
+      expect(opened.initialPages.get(ref().page_id)?.text).toBe("Học.");
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0][0]).toContain(
+        "page_revision_id=" + ref().current_verified_revision_id,
+      );
+      const page = pack.pages[0];
+      for (const text of ["Hoc.", "Học!", "học."]) {
+        const before = currentEdition(context.ownerId!, context.book.id);
+        request.mockResolvedValueOnce({
+          ...pack,
+          pages: [{ ...page, text, words: [{ ...page.words[0], text }] }],
+        });
+        await expect(read()).rejects.toThrow();
+        const after = currentEdition(context.ownerId!, context.book.id);
+        expect(after).toMatch(/^held:/);
+        expect(after).not.toBe(before);
+      }
+      request.mockResolvedValueOnce({
+        ...pack,
+        parent_account_id: "different-family",
+      });
+      await expect(read()).rejects.toThrow();
+      const conflict = new ServiceError({
+        code: "CONTENT_INACTIVE",
+        status: 409,
+        message: "held",
+        retryable: false,
+        request_id: "fixture",
+      });
+      request.mockRejectedValueOnce(conflict);
+      await expect(read()).rejects.toBe(conflict);
+      expect(request).toHaveBeenCalledTimes(6);
+      expect(device).not.toHaveBeenCalled();
+    },
+  );
+
+  it("resumes exactly one freshly authorized page with no cached or cover fallback", async () => {
+    const context = { ...selection(), singlePage: ref() };
+    const { pack } = stored();
+    const device = vi
+      .spyOn(offline, "getStoredOfflineReadingPack")
+      .mockResolvedValue(stored());
+    const request = vi.spyOn(api, "requestApi").mockResolvedValue(pack);
+    const resume = () =>
+      loadQuietBookStart(context, new AbortController().signal);
+    const open = await resume();
+    expect(open.book.title).toBe(pack.book.title);
+    expect(open.range).toEqual([ref()]);
+    expect(open.initialPages.get(ref().page_id)?.text).toBe("Học.");
+    expect(request.mock.calls[0][0]).toContain("/offline-pack?");
+    expect(request.mock.calls[0][0]).toContain(
+      "page_revision_id=" + ref().current_verified_revision_id,
+    );
+    expect(request.mock.calls[0][3]).toMatchObject({ bypassCache: true });
+    for (const page of [
+      { ...pack.pages[0], text: "Hoc." },
+      { ...pack.pages[0], page_revision_id: TEST_WORD_ID },
+      { ...pack.pages[0], page_number: ref().page_number + 1 },
+      { ...pack.pages[0], words: [] },
+    ]) {
+      request.mockResolvedValueOnce({ ...pack, pages: [page] });
+      await expect(resume()).rejects.toThrow();
+    }
+    request.mockResolvedValueOnce({
+      ...pack,
+      pages: [...pack.pages, ...pack.pages],
+    });
+    await expect(resume()).rejects.toThrow();
+    request.mockRejectedValueOnce(new Error("read access changed"));
+    await expect(resume()).rejects.toThrow();
+    expect(device).not.toHaveBeenCalled();
+  });
+
+  it("resolves a superseded scanner position once and pins the new approved reading", async () => {
+    const context = {
+      ...selection(),
+      resumeChildId: childFixture.id,
+      singlePage: { ...ref(), page_id: TEST_WORD_ID },
+    };
+    const changed = new ServiceError({
+      status: 409,
+      code: "PAGE_NOT_VERIFIED",
+      message: "Changed",
+      request_id: "test",
+      retryable: false,
+    });
+    const position = {
+      child_id: childFixture.id,
+      book_id: bookFixture.id,
+      page_id: ref().page_id,
+      page_number: ref().page_number,
+      page_revision_id: ref().current_verified_revision_id,
+      visibility_scope: "PARENT_PRIVATE",
+    };
+    const request = vi
+      .spyOn(api, "requestApi")
+      .mockRejectedValueOnce(changed)
+      .mockResolvedValueOnce(position)
+      .mockResolvedValueOnce(stored().pack);
+    const resume = () =>
+      loadQuietBookStart(context, new AbortController().signal);
+    const opened = await resume();
+    expect(request.mock.calls[1][0]).toContain(
+      "/last-reviewed?child_id=" + childFixture.id,
+    );
+    expect(request.mock.calls[2][0]).toContain(
+      "page_revision_id=" + position.page_revision_id,
+    );
+    expect(opened.range).toEqual([
+      {
+        page_id: position.page_id,
+        page_number: position.page_number,
+        current_verified_revision_id: position.page_revision_id,
+      },
+    ]);
+    expect(opened.initialPages.get(ref().page_id)?.text).toBe("Học.");
+    for (const bad of [
+      null,
+      { ...position, child_id: "sibling" },
+      { ...position, page_revision_id: undefined },
+      { ...position, page_id: TEST_WORD_ID },
+    ]) {
+      request
+        .mockClear()
+        .mockRejectedValueOnce(changed)
+        .mockResolvedValueOnce(bad);
+      await expect(resume()).rejects.toThrow();
+      expect(request).toHaveBeenCalledTimes(2);
+    }
+    request
+      .mockClear()
+      .mockRejectedValueOnce(changed)
+      .mockResolvedValueOnce(position)
+      .mockRejectedValueOnce(changed);
+    await expect(resume()).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(3);
+  });
 
   it("reads the first page once, strips media and keeps the remaining page references", async () => {
     const next = {
@@ -193,6 +382,18 @@ describe("opening a book from its cover", () => {
     expect(retry.initialPages.size).toBe(1);
     expect(request).toHaveBeenCalledOnce();
     expect(saved).not.toHaveBeenCalled();
+  });
+
+  it("drops even a successful first page if another tab withdrew the book during the request", async () => {
+    const start = selection();
+    const { pack } = stored();
+    vi.spyOn(api, "requestApi").mockResolvedValue({ pack, page_refs: [ref()] });
+    const pending = open();
+    withholdEdition(childFixture.parent_id, start.book.id);
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    // A new request may receive a fresh server authorization.
+    const current = await open();
+    expect(current.initialPages.size).toBe(1);
   });
 
   it("never reuses saved text on a denial, abort or account change", async () => {
@@ -344,6 +545,18 @@ describe("quiet reading access and fallback", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("holds old offline pages that predate image and spelling review", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const copy = stored();
+    vi.spyOn(offline, "getStoredOfflineReadingPack").mockResolvedValue({
+      ...copy,
+      pack: { ...copy.pack, pack_version: 1 },
+    } as unknown as typeof copy);
+    await expect(
+      loadQuietReadingPages(selection(), 0, new AbortController().signal),
+    ).rejects.toThrow();
+  });
+
   it("refuses an anonymous, foreign, mismatched or outdated offline copy", async () => {
     vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
     const getStored = vi.spyOn(offline, "getStoredOfflineReadingPack");
@@ -386,6 +599,9 @@ describe("quiet reading access and fallback", () => {
   });
 
   it("does not fall back to an offline copy after a server refusal", async () => {
+    const retire = vi
+      .spyOn(offline, "removeStoredOfflineReadingPack")
+      .mockResolvedValue();
     const getStored = vi
       .spyOn(offline, "getStoredOfflineReadingPack")
       .mockResolvedValue(stored());
@@ -402,6 +618,10 @@ describe("quiet reading access and fallback", () => {
       loadQuietReadingPages(selection(), 0, new AbortController().signal),
     ).rejects.toMatchObject({ status: 403 });
     expect(getStored).not.toHaveBeenCalled();
+    expect(retire).toHaveBeenCalledExactlyOnceWith(
+      childFixture.parent_id,
+      bookFixture.id,
+    );
   });
 
   it("drops a late offline read after the account changes and rejects invalid page indices before I/O", async () => {

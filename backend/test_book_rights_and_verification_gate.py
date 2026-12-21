@@ -23,6 +23,7 @@ from app.schemas.book_content_quality import (
     BookRightsEvidenceUpsert,
 )
 from app.services.admin_ai_workflow_service import AdminAiWorkflowService
+from tests.page_review_fixtures import admin_report, receipt_for
 from app.services.admin_ocr_service import AdminOcrService, safety_content_hash
 from app.services.book_content_quality_service import BookContentQualityService
 
@@ -92,12 +93,10 @@ def _valid_workflow(text: str = "Bé học bài.", **overrides):
         "Stage": "READY_FOR_ADMIN_REVIEW",
         "Suitability": "SUITABLE",
         "Findings": [],
+        "UncertainWordIndices": [],
         "SafetyMetadata": {
-            "chunks_total": 1,
-            "chunks_completed": 1,
-            "all_chunks_completed": True,
+            **admin_report(receipt_for(text, IMAGE_SHA, "Sách")),
             "text_safety_status": "CONFIRMED",
-            "image_safety_status": "UNASSESSED_NO_VISION_MODEL",
         },
         "ImageSafetyStatus": "ADMIN_CONFIRMED_SAFE",
         "ImageSafetyImageSha256": IMAGE_SHA,
@@ -166,6 +165,8 @@ class _RightsRepoFake:
             ProcessingMeta={"source_image_sha256": IMAGE_SHA},
         )
         self.workflow_row = _valid_workflow()
+        from tests.page_review_fixtures import bind_reviewed_fixture
+        bind_reviewed_fixture(self.book_row, self.page_row, self.revision_row, self.workflow_row, ACTOR_ID)
         self.rights_by_scope: dict[tuple[str, UUID | None], object] = {}
         self.history: list[object] = []
         self.decisions: list[object] = []
@@ -390,6 +391,15 @@ class RightsEvidenceServiceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class VerificationGateHardeningTests(unittest.IsolatedAsyncioTestCase):
+    def test_scan_hold_requires_an_identifiable_source_and_never_matches_a_null_revision(self):
+        from sqlalchemy import true
+        from app.policies.book_access import unsafe_image_flag
+
+        for sha in (None, "", "not-a-sha", "0" * 63):
+            with self.subTest(sha=sha):
+                self.assertTrue(unsafe_image_flag(None, sha).compare(true()))
+        self.assertNotIn("pagerevisionid IS NULL", str(unsafe_image_flag(None, IMAGE_SHA)))
+
     def _service(self, *, workflow=None, rights=None, revision_meta=None):
         db = MagicMock()
         db.commit = AsyncMock()
@@ -398,6 +408,8 @@ class VerificationGateHardeningTests(unittest.IsolatedAsyncioTestCase):
 
         async def scalar_side_effect(query):
             sql = str(query)
+            if "select exists" in sql.lower() and "adminaiworkflows" in sql.lower():
+                return False
             if "adminaiworkflows" in sql.lower():
                 return workflow
             if "bookrightsevidences" in sql.lower():
@@ -436,6 +448,9 @@ class VerificationGateHardeningTests(unittest.IsolatedAsyncioTestCase):
             VerifiedAt=None,
             ContentHash=None,
         )
+        service.repo.book = AsyncMock(return_value=SimpleNamespace(
+            Id=BOOK_ID, Title="Sách", Author=None, IsDeleted=False, LifecycleStatus="ACTIVE",
+        ))
         service.repo.page = AsyncMock(return_value=page)
         service.repo.revision = AsyncMock(return_value=revision)
         service.repo.words = AsyncMock(return_value=[])
@@ -487,12 +502,12 @@ class VerificationGateHardeningTests(unittest.IsolatedAsyncioTestCase):
 
         # 3. Unassessed image safety
         s3, _, _, _ = self._service(
-            workflow=_valid_workflow(ImageSafetyStatus="UNASSESSED_NO_VISION_MODEL"),
+            workflow=_valid_workflow(ImageSafetyStatus="UNASSESSED_NO_VISION_MODEL", SafetyMetadata={}),
             rights=_valid_rights(),
         )
         with self.assertRaises(HTTPException) as e3:
             await s3.verify(ACTOR_ID, PAGE_ID, _verify_payload())
-        self.assertEqual(e3.exception.detail["code"], "IMAGE_SAFETY_UNASSESSED")
+        self.assertEqual(e3.exception.detail["code"], "PAGE_REVIEW_REQUIRED")
 
         # 4. Flagged unsafe image
         s4, _, _, _ = self._service(
@@ -564,7 +579,7 @@ class VerificationGateHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wf.SafetyConfirmedBy, ACTOR_ID)
         meta_wf = revision.ProcessingMeta["admin_ai_workflow"]
         self.assertEqual(meta_wf["rights_evidence_version"], 3)
-        self.assertEqual(meta_wf["image_safety_status"], "ADMIN_CONFIRMED_SAFE")
+        self.assertEqual(meta_wf["image_safety_status"], "AI_CONFIRMED_SAFE")
         self.assertEqual(meta_wf["source_image_sha256"], IMAGE_SHA)
         db.commit.assert_awaited_once()
 

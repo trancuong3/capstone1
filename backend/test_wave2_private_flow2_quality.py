@@ -587,8 +587,8 @@ class Group2ServiceAndRouteHardeningTests(unittest.IsolatedAsyncioTestCase):
             ADMIN_ID,
             SUB_ID,
             AdminUserBookDecisionRequest(
-                decision="APPROVE",
-                reason="Đã kiểm tra nội dung an toàn cho học sinh tiểu học.",
+                decision="REQUEST_CHANGES",
+                reason="Cần đối chiếu lại văn bản và ảnh trước khi mở cho học sinh.",
                 expected_submission_version=1,
                 expected_snapshot_hash="h" * 64,
                 expected_lock_version=1,
@@ -599,14 +599,26 @@ class Group2ServiceAndRouteHardeningTests(unittest.IsolatedAsyncioTestCase):
     async def test_add_page_to_book_rolls_back_before_storage_and_cleans_up_on_error(self):
         events: list[str] = []
         book = _make_book()
+        from hashlib import sha256
+        from app.services.parent_private_book_service import compute_candidate_hash
+        from app.services.ocr_ai.page_review import reviewed_scope, book_context
+        from tests.page_review_fixtures import receipt_for
+
+        digest = sha256(b"PNG").hexdigest()
+        candidate_hash = compute_candidate_hash("Mèo con", source_sha256=digest)
         sub = _make_submission(
+            SourceSha256=digest,
+            ToolCheckScopeJson=reviewed_scope(
+                receipt_for("Mèo con", digest, book_context(book.Title, book.Author)),
+                local_ai_enforced=True,
+            ),
             WorkflowStatus="PASSED_READY_TO_ADD",
             OcrStatus="COMPLETED",
             ProofreadStatus="COMPLETED",
             ToolCheckStatus="PASSED",
             ToolCheckSuitability="SUITABLE",
-            ToolCheckInputHash="h" * 64,
-            CandidateHash="h" * 64,
+            ToolCheckInputHash=candidate_hash,
+            CandidateHash=candidate_hash,
             CandidateText="Mèo con",
             CandidateWordsJson=[
                 {"word_index": 0, "line_index": 0, "text": "Mèo", "bounding_box": [0.1, 0.1, 0.2, 0.05]},
@@ -658,7 +670,7 @@ class Group2ServiceAndRouteHardeningTests(unittest.IsolatedAsyncioTestCase):
                     SUB_ID,
                     ParentAddPageRequest(
                         expected_submission_version=1,
-                        expected_candidate_hash="h" * 64,
+                        expected_candidate_hash=candidate_hash,
                     ),
                 )
 
@@ -1103,6 +1115,8 @@ class Group4BookContentQualityTests(unittest.IsolatedAsyncioTestCase):
             ReviewEvents=[],
         )
         book_row = SimpleNamespace(Id=BOOK_ID, Title="Sách", Author="TG", LifecycleStatus="DRAFT")
+        from tests.page_review_fixtures import bind_reviewed_fixture
+        bind_reviewed_fixture(book_row, page, revision, workflow, ADMIN_ID)
         row = (page, revision, workflow, "fh", "sh")
         decisions: list = []
 

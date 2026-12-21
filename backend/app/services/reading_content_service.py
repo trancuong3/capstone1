@@ -1,21 +1,16 @@
 from __future__ import annotations
 
-import asyncio
 import inspect
 import math
-import os
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-import httpx
 from fastapi import HTTPException, status
 
-from app.database.config import APP_ENVIRONMENT, SUPABASE_STORAGE_BUCKET
 from app.models import BookPage, FluencyAssessment, ReadingEvent, ReadingSession, ReadingSessionPage
 from app.policies.book_access import (
     is_book_private,
-    private_page_image_url,
-    private_page_image_urls_async,
+    reviewed_page_image_url,
 )
 from app.repositories.reading_content_repository import ReadingContentRepository, ReportSession
 from app.schemas.reading import (
@@ -35,19 +30,8 @@ from app.services.catalog_tts_cache import (
     get_catalog_tts_default_voice_id,
     resolve_verified_catalog_tts_url,
 )
-from app.services import storage_service as _storage_service_module
-from app.services.storage_service import (
-    create_cached_signed_image_urls,
-    create_cached_signed_image_urls_async,
-    create_signed_image_url,
-    is_local_storage_enabled,
-)
 from app.services.word_box_geometry import has_verified_geometry
-
-_ORIGINAL_CREATE_SIGNED_IMAGE_URL = create_signed_image_url
-_ORIGINAL_PRIVATE_PAGE_IMAGE_URL = private_page_image_url
-_ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS = create_cached_signed_image_urls
-_ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS_ASYNC = create_cached_signed_image_urls_async
+from app.services.reviewed_reading_words import require_reviewed_words, words_match_review
 
 
 class ReadingContentService:
@@ -146,7 +130,7 @@ class ReadingContentService:
         self, session_id: UUID, page_id: UUID, revision_id: UUID, actor_id: UUID,
     ) -> ReadingPageDTO:
         session = await self.require_report_session(session_id, actor_id)
-        snapshot = await self.repository.report_page(session, page_id, revision_id)
+        snapshot = await self.repository.report_page(session, page_id, revision_id, actor_id=actor_id)
         if snapshot is None:
             raise HTTPException(status_code=404, detail="Reading report page not found")
         page, revision, original_number = snapshot
@@ -264,7 +248,7 @@ class ReadingContentService:
                 [report.PageId for report, _, _ in candidate_reports]
             )
             revisions_map = await self.repository.revision_snapshots(
-                [key for _, _, key in candidate_reports]
+                [key for _, _, key in candidate_reports], book_id=session.BookId, actor_id=actor_id,
             )
             word_ids_map = await self.repository.revision_word_ids_by_revisions(
                 [report.PageRevisionId for report, _, _ in candidate_reports]
@@ -291,7 +275,10 @@ class ReadingContentService:
                     valid_words = await self.repository.revision_words(report.PageRevisionId)
                     valid_word_ids = {word.Id for word in valid_words}
                 if (not snapshot or len({word.word_id for word in snapshot}) != len(snapshot)
-                        or {word.word_id for word in snapshot} != valid_word_ids):
+                        or {word.word_id for word in snapshot} != valid_word_ids
+                        or not words_match_review(
+                            revision.VerifiedText, ((word.word_index, word.text) for word in snapshot)
+                        )):
                     raise ValueError("Invalid saved word identity")
                 saved_page = PracticePageRead(page_id=report.PageId, page_revision_id=report.PageRevisionId,
                     page_number=page.PageNumber, transcript=report.Transcript, initial_assessment=snapshot)
@@ -690,22 +677,12 @@ class ReadingContentService:
             word_rows = await self.repository.revision_word_validation_rows(
                 [rev.Id for _, rev in verified_snapshots]
             )
-            valid_revision_ids: set[UUID] = set()
-            for rev_id, word_text, bbox in word_rows:
-                if rev_id in valid_revision_ids:
-                    continue
-                if isinstance(word_text, str) and word_text.strip() and self._valid_bbox(bbox) is not None:
-                    valid_revision_ids.add(rev_id)
-
-            for candidate_page, revision in verified_snapshots:
-                if revision.Id not in valid_revision_ids:
-                    raise HTTPException(
-                        status_code=409,
-                        detail={
-                            "code": "CONTENT_NOT_READY",
-                            "message": f"Trang {candidate_page.PageNumber} không có dữ liệu từ và vị trí hợp lệ.",
-                        },
-                    )
+            visible_words: dict[UUID, list[tuple[int, str]]] = {}
+            for rev_id, index, word_text, bbox in word_rows:
+                if self._valid_bbox(bbox) is not None:
+                    visible_words.setdefault(rev_id, []).append((index, word_text))
+            for _, revision in verified_snapshots:
+                require_reviewed_words(revision.VerifiedText, visible_words.get(revision.Id, []))
         else:
             await self.require_owned_child(child_id, actor_id)
             if not await self._repo_book_is_eligible(book_id, actor_id):
@@ -801,17 +778,11 @@ class ReadingContentService:
                         },
                     )
                 revision_words = await self.repository.revision_words(revision.Id)
-                if not any(
-                    row.Text.strip() and self._valid_bbox(row.BoundingBox) is not None
-                    for row in revision_words
-                ):
-                    raise HTTPException(
-                        status_code=409,
-                        detail={
-                            "code": "CONTENT_NOT_READY",
-                            "message": f"Trang {candidate_page.PageNumber} không có dữ liệu từ và vị trí hợp lệ.",
-                        },
-                    )
+                require_reviewed_words(
+                    revision.VerifiedText,
+                    ((row.WordIndex, row.Text) for row in revision_words
+                     if self._valid_bbox(row.BoundingBox) is not None),
+                )
                 verified_snapshots.append((candidate_page, revision))
 
         state = payload.state or payload.State or "CREATED"
@@ -1456,15 +1427,8 @@ class ReadingContentService:
                 )
             )
 
-        if not words:
-            # Never invent fake normalized boxes for missing OCR alignment.
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "CONTENT_NOT_READY",
-                    "message": "The verified page has no valid word-position data. Ask an administrator to review the page.",
-                },
-            )
+        # Check the actual output after invalid geometry has been excluded.
+        require_reviewed_words(text_content, ((word.word_index, word.text) for word in words))
 
         processing_meta = getattr(revision, "ProcessingMeta", None)
         if not isinstance(processing_meta, dict):
@@ -1496,11 +1460,10 @@ class ReadingContentService:
                 indented_line_indices=safe_line_indices("indented_line_indices"),
             )
 
-        # Copy all ORM values needed for the response before ending the read
-        # transaction. Supabase Storage signed-URL creation is an external call and
-        # must not retain a PostgreSQL connection or transaction.
+        # Keep only scalar values for the response after ending the read transaction.
         page_id = page.Id
         page_revision_id = revision.Id
+        current_revision_id = page.CurrentVerifiedRevisionId
         page_number = page.PageNumber
         page_width = int(page.Width)
         page_height = int(page.Height)
@@ -1665,14 +1628,13 @@ class ReadingContentService:
                         tts_cached_speed = expected_speed
 
         ill_id: UUID | None = None
-        ill_storage_path: str | None = None
-        ill_owner_id = None
         illustration_text_free = False
         extracted_page_kind: str | None = None
         extracted_blocks_json: list[dict] | None = None
         try:
             from sqlalchemy import desc, select
             from app.models.smart_book_studio import BookPresentationAsset
+            from app.services.ocr_ai.artwork_review import reviewed_artwork
 
             db_session = getattr(self.repository, "db", None)
             if db_session is not None and callable(getattr(db_session, "begin_nested", None)):
@@ -1681,6 +1643,7 @@ class ReadingContentService:
                         select(BookPresentationAsset)
                         .where(
                             BookPresentationAsset.BookPageId == page_id,
+                            BookPresentationAsset.SourceRevisionId == page_revision_id,
                             BookPresentationAsset.AssetRole == "PAGE_ILLUSTRATION",
                             BookPresentationAsset.IsActive.is_(True),
                             BookPresentationAsset.ModerationStatus == "APPROVED",
@@ -1689,17 +1652,11 @@ class ReadingContentService:
                         .order_by(desc(BookPresentationAsset.AssetVersion), desc(BookPresentationAsset.UpdatedAt))
                         .limit(1)
                     )
-                    if ill_asset is not None:
+                    if ill_asset is not None and reviewed_artwork(ill_asset):
                         ill_id = ill_asset.Id
-                        raw_ill_path = getattr(ill_asset, "StoragePath", None)
-                        if isinstance(raw_ill_path, str) and raw_ill_path.strip():
-                            ill_storage_path = raw_ill_path.strip()
-                        ill_owner_id = getattr(ill_asset, "OwnerId", None)
                         illustration_text_free = True
         except Exception:
             ill_id = None
-            ill_storage_path = None
-            ill_owner_id = None
             illustration_text_free = False
 
         try:
@@ -1735,96 +1692,13 @@ class ReadingContentService:
             if inspect.isawaitable(res):
                 await res
 
-        image_url = None
+        # Reading text never waits for Storage. The image request revalidates
+        # the same book, page, revision and bytes at the time of display.
+        image_url = (
+            reviewed_page_image_url(book_id_value, page_id, page_revision_id, base_url=base_url)
+            if image_path and book_id_value and page_revision_id == current_revision_id else None
+        )
         illustration_url = f"/studio/assets/{ill_id}/media" if ill_id is not None else None
-        if book_is_private and book_id_value is not None:
-            if private_page_image_url is not _ORIGINAL_PRIVATE_PAGE_IMAGE_URL:
-                image_url = await asyncio.to_thread(
-                    private_page_image_url,
-                    book_id_value,
-                    page_id,
-                    revision_id=page_revision_id,
-                    base_url=base_url,
-                    storage_path=image_path,
-                    owner_id=owner_parent_id,
-                )
-            else:
-                image_url = (
-                    await private_page_image_urls_async(
-                        book_id_value,
-                        [(page_id, page_revision_id, image_path)],
-                        base_url=base_url,
-                        owner_id=owner_parent_id,
-                    )
-                )[0]
-        elif not book_is_private:
-            skip_unpatched_ill_signing = (
-                APP_ENVIRONMENT == "test"
-                and (os.getenv("SUPABASE_KEY") or "").strip() == "isolated-test-key"
-                and not _storage_service_module.SUPABASE_ADMIN_KEY
-                and create_cached_signed_image_urls is _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS
-                and create_cached_signed_image_urls_async is _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS_ASYNC
-                and _storage_service_module.create_signed_image_urls is _storage_service_module._ORIGINAL_CREATE_SIGNED_IMAGE_URLS
-                and _storage_service_module.get_supabase_admin_client is _storage_service_module._ORIGINAL_GET_SUPABASE_ADMIN_CLIENT
-                and httpx.AsyncClient is _storage_service_module._ORIGINAL_HTTPX_ASYNC_CLIENT
-            )
-            can_sign_ill = (
-                ill_id is not None
-                and ill_owner_id is None
-                and ill_storage_path is not None
-                and not is_local_storage_enabled()
-                and not skip_unpatched_ill_signing
-            )
-
-            async def _sign_paths(paths: list[str]) -> list[str]:
-                if create_cached_signed_image_urls is not _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS:
-                    return await asyncio.to_thread(create_cached_signed_image_urls, paths)
-                return await create_cached_signed_image_urls_async(paths)
-
-            if create_signed_image_url is not _ORIGINAL_CREATE_SIGNED_IMAGE_URL:
-                if image_path:
-                    try:
-                        image_url = await asyncio.to_thread(create_signed_image_url, image_path)
-                    except Exception:
-                        # Keep reading text available if Storage preview URLs are temporarily unavailable.
-                        image_url = None
-                if can_sign_ill and ill_storage_path is not None:
-                    try:
-                        signed_ill = (await _sign_paths([ill_storage_path]))[0]
-                        if signed_ill:
-                            illustration_url = signed_ill
-                    except Exception:
-                        pass
-            elif image_path and can_sign_ill and ill_storage_path is not None:
-                try:
-                    signed_pair = await _sign_paths([image_path, ill_storage_path])
-                    image_url = signed_pair[0]
-                    if signed_pair[1]:
-                        illustration_url = signed_pair[1]
-                except Exception:
-                    try:
-                        image_url = (await _sign_paths([image_path]))[0]
-                    except Exception:
-                        image_url = None
-                    try:
-                        signed_ill = (await _sign_paths([ill_storage_path]))[0]
-                        if signed_ill:
-                            illustration_url = signed_ill
-                    except Exception:
-                        pass
-            elif image_path:
-                try:
-                    image_url = (await _sign_paths([image_path]))[0]
-                except Exception:
-                    image_url = None
-            elif can_sign_ill and ill_storage_path is not None:
-                try:
-                    signed_ill = (await _sign_paths([ill_storage_path]))[0]
-                    if signed_ill:
-                        illustration_url = signed_ill
-                except Exception:
-                    pass
-
         para_start_lines = safe_line_indices("paragraph_start_line_indices")
         from app.services.duet_reading import build_duet_segments_for_page
 

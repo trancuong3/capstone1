@@ -125,6 +125,9 @@ class MicroStoryFakeSession(FakeStudioAsyncSession):
     async def flush(self, objects: Any = None) -> None:
         targets = list(objects) if objects is not None else list(self._pending_adds)
         for obj in targets:
+            # The fake session does not apply SQLAlchemy column defaults.
+            if isinstance(obj, Book) and obj.IsDeleted is None:
+                obj.IsDeleted = False
             self._validate_check_constraints(obj)
         await super().flush()
 
@@ -149,6 +152,35 @@ class MicroStoryFakeSession(FakeStudioAsyncSession):
             for crit in getattr(query, "_where_criteria", ()):
                 rows = [r for r in rows if _eval_clause(r, crit)]
             return _ScalarResult([r.Role for r in rows])
+
+        if len(col_descs) == 4 and col_descs[0].get("name") == "ImagePath":
+            # Resolve the post-download scalar query from the current fixture
+            # rows. An image URL by itself does not authorize a previous revision.
+            ids = {v for v in query.compile().params.values() if isinstance(v, UUID)}
+            books = {b.Id: b for b in self.state.tables.get(Book, [])}
+            profiles = {p.Id: p for p in self.state.tables.get(Profile, [])}
+            versions = {r.Id: r for r in self.state.tables.get(PageRevision, [])}
+            rows = []
+            for page in self.state.tables.get(BookPage, []):
+                book = books.get(page.BookId)
+                revision = versions.get(page.CurrentVerifiedRevisionId)
+                if book is None or revision is None:
+                    continue
+                owner = profiles.get(book.OwnerParentId)
+                if (
+                    owner is not None and owner.Active == 1 and owner.Role == "parent"
+                    and {book.Id, page.Id, revision.Id, owner.Id} <= ids
+                    and book.VisibilityScope == "PARENT_PRIVATE" and not book.IsDeleted
+                    and book.ModerationStatus == "ACTIVE" and book.LifecycleStatus == "ACTIVE"
+                    and page.LifecycleStatus == "ACTIVE" and revision.VerificationStatus == "VERIFIED"
+                    and revision.PageId == page.Id
+                    and revision.ProcessingMeta.get("source_image_path") == page.ImagePath
+                ):
+                    rows.append((page.ImagePath, revision.ProcessingMeta.get("source_image_sha256"),
+                                 book.VisibilityScope, owner.Id))
+            result = _ScalarResult(rows)
+            setattr(result, "one_or_none", lambda: rows[0] if len(rows) == 1 else None)
+            return result
 
         if (
             len(col_descs) == 2
@@ -306,6 +338,8 @@ def _build_test_app(
 
 class TestFeat4PersonalizedMicroStory(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        from tests.page_review_fixtures import simulate_story_models
+        self.image_check = simulate_story_models(self)
         self._tmp_dir = tempfile.TemporaryDirectory()
         self._env_patcher = patch.dict(
             os.environ,
@@ -370,6 +404,7 @@ class TestFeat4PersonalizedMicroStory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body2["recommended_words"][0]["source"], "WEAK_WORD")
         self.assertTrue(any(w["source"] == "COLD_START_GRADE" for w in body2["recommended_words"]))
 
+    @patch.dict(os.environ, {"PRIVATE_BOOK_ALLOW_CLOUD_AI": "true"})
     async def test_generate_4_page_story_with_cloudflare_flux_tokenized_words_and_comprehension(
         self,
     ) -> None:
@@ -480,6 +515,45 @@ class TestFeat4PersonalizedMicroStory(unittest.IsolatedAsyncioTestCase):
         avg_words_g1 = sum(p.word_count for p in result.pages) / 4.0
         avg_words_g4 = sum(p.word_count for p in res_g4.pages) / 4.0
         self.assertGreater(avg_words_g4, avg_words_g1)
+
+    @patch.dict(os.environ, {"PRIVATE_BOOK_ALLOW_CLOUD_AI": ""})
+    async def test_image_provider_cannot_infer_permission_from_its_own_credentials(self) -> None:
+        state = StudioDbState()
+        session = MicroStoryFakeSession(state)
+        parent, _, _, child, _ = _seed_household(state)
+        router = AiCapabilityRouter(env={
+            "SMART_AI_IMAGE_GEN_ENABLED": "true",
+            "CLOUDFLARE_ACCOUNT_ID": "fixture",
+            "CLOUDFLARE_API_TOKEN": "fixture",
+        })
+        svc = PersonalizedMicroStoryService(session, ai_router=router)
+        with patch.object(router, "generate_image", side_effect=RuntimeError("no local image model")) as generate:
+            result = await svc.generate_micro_story(
+                parent, child, MicroStoryGenerateRequest(selected_words=["lung linh", "chim sẻ", "rộn ràng"]),
+            )
+        self.assertEqual(generate.await_count, 4)
+        self.assertTrue(all(call.args[0].allow_cloud is False for call in generate.await_args_list))
+        self.assertTrue(result.illustration_fallback_used)
+        self.assertEqual(self.image_check.await_count, 4)
+
+    async def test_unapproved_last_illustration_never_creates_book_session_or_quota(self) -> None:
+        state = StudioDbState()
+        session = MicroStoryFakeSession(state)
+        parent, _, _, child, _ = _seed_household(state)
+        clean = {"image_safety": "SAFE", "text_presence": "NONE", "printed_text": ""}
+        self.image_check.side_effect = [clean, clean, clean, {**clean, "image_safety": "UNCERTAIN"}]
+        uploaded = []
+        svc = PersonalizedMicroStoryService(session, storage_upload_fn=lambda *args: uploaded.append(args))
+        with self.assertRaises(HTTPException) as caught:
+            await svc.generate_micro_story(
+                parent, child, MicroStoryGenerateRequest(selected_words=["lung linh", "chim sẻ", "rộn ràng"]),
+            )
+        self.assertEqual(caught.exception.status_code, 422)
+        self.assertEqual(self.image_check.await_count, 4)
+        self.assertFalse(uploaded)
+        self.assertFalse(state.tables[Book])
+        self.assertFalse(state.tables[ReadingSession])
+        self.assertEqual((await svc.get_quota(parent, child)).used_today, 0)
 
     async def test_child_safety_rejects_unsafe_input_and_sanitizes_unsafe_llm_output(self) -> None:
         state = StudioDbState()

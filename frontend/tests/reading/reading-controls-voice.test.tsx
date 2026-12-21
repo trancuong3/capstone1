@@ -17,6 +17,33 @@ const handlers = {
   onPause: vi.fn(),
 };
 
+describe("microphone feedback", () => {
+  it("respects the recorder's 0–100 scale, including quiet input, without a looping ping", () => {
+    const renderLevel = (audioLevel: number) => (
+      <ReadingControls {...handlers} isListening audioLevel={audioLevel} />
+    );
+    const { rerender } = render(renderLevel(0));
+    const indicator = screen.getByTestId("reading-mic-indicator");
+    expect(indicator.className).not.toContain("animate-ping");
+    expect(indicator.className).toContain("motion-reduce:transform-none!");
+    for (const [level, expected] of [
+      [0, 1],
+      [1, 1.004],
+      [20, 1.08],
+      [50, 1.2],
+      [100, 1.4],
+      [150, 1.4],
+      [-5, 1],
+      [NaN, 1],
+    ]) {
+      rerender(renderLevel(level));
+      expect(indicator.style.transform).toBe(`scale(${expected})`);
+    }
+    rerender(<ReadingControls {...handlers} audioLevel={60} />);
+    expect(screen.queryByTestId("reading-mic-indicator")).toBeNull();
+  });
+});
+
 describe("voice settings in the reading controls", () => {
   it("shows a visible Giọng đọc button right after the sample button", () => {
     render(

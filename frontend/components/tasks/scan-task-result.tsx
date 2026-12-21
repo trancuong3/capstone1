@@ -7,6 +7,9 @@ import { StatusMessage } from "@/components/common/status-message";
 import { tokenizeScannedTextToWords } from "@/components/reading/instant-scan-readalong-panel";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import { scanVerdict } from "@/lib/reading/scan-verdict";
+import { watchMatchedPage } from "@/lib/reading/recheck-open-book";
+import { watchReviewedScan } from "@/lib/reading/recheck-scan";
 import { getScanPageOcrJob } from "@/lib/api/page-match-service";
 
 // Task history belongs to the parent. Viewing an old result must not start
@@ -14,30 +17,76 @@ import { getScanPageOcrJob } from "@/lib/api/page-match-service";
 export function ScanTaskResult({ scanId }: { readonly scanId: string }) {
   const auth = useAuthRuntime();
   const actorId = auth.session?.user?.id ?? auth.initialUserId ?? "";
-  return <ScanTaskText key={actorId + ":" + scanId} scanId={scanId} />;
+  return (
+    <ScanTaskText
+      key={actorId + ":" + scanId}
+      actorId={actorId}
+      scanId={scanId}
+    />
+  );
 }
 
-function ScanTaskText({ scanId }: { readonly scanId: string }) {
+function ScanTaskText({
+  actorId,
+  scanId,
+}: {
+  readonly actorId: string;
+  readonly scanId: string;
+}) {
   const { formatNumber } = useI18n();
   const common = useTranslations("common");
   const t = useTranslations("ocr");
   const [text, setText] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
+    let stopWatching: (() => void) | undefined;
     void getScanPageOcrJob(scanId, controller.signal)
       .then((job) => {
-        if (!controller.signal.aborted)
-          setText(
-            job.job_id === scanId && job.status === "SUCCEEDED"
-              ? job.result?.ocr_text?.trim() || ""
-              : "",
+        if (controller.signal.aborted) return;
+        const result = job.result;
+        const verdict = scanVerdict(result);
+        if (
+          !actorId ||
+          job.job_id !== scanId ||
+          job.status !== "SUCCEEDED" ||
+          result?.scan_job_id !== scanId ||
+          verdict === "hold"
+        ) {
+          setText("");
+          return;
+        }
+        if (verdict === "read") {
+          stopWatching = watchReviewedScan(
+            actorId,
+            scanId,
+            result.ocr_text,
+            job.child_id,
+            job.book_id,
+            () => setText(""),
           );
+        } else if (
+          verdict === "library" &&
+          result.matched_book_id &&
+          result.matched_page
+        ) {
+          stopWatching = watchMatchedPage(
+            actorId,
+            result.matched_book_id,
+            result.matched_page,
+            () => setText(""),
+            job.child_id,
+          );
+        }
+        setText(result.ocr_text.trim());
       })
       .catch(() => {
         if (!controller.signal.aborted) setText("");
       });
-    return () => controller.abort();
-  }, [scanId]);
+    return () => {
+      controller.abort();
+      stopWatching?.();
+    };
+  }, [actorId, scanId]);
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 py-6">
       <ButtonLink href="/studio/tasks" variant="quiet" className="self-start">

@@ -28,6 +28,7 @@ from app.services.ocr_executor import get_ocr_executor
 
 from app.diagnostic_logging import log_diagnostic
 from app.models import AdminAiWorkflow, Book, BookPage, BookRightsEvidence, PageRevision, PageRevisionWord
+from app.repositories.admin_ai_workflow_repository import AdminAiWorkflowRepository
 from app.repositories.admin_ocr_repository import AdminOcrRepository
 from app.repositories.book_content_quality_repository import BookContentQualityRepository
 from app.schemas.admin_ocr import (
@@ -97,6 +98,7 @@ from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.exceptions import OcrConfigurationError, OcrOrchestrationError
 from app.services.ocr_ai.orchestrator import OcrCorrectionOrchestrator
 from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
+from app.services.ocr_ai.page_review import admin_page_review, book_context
 from app.schemas.ocr_extraction import DocumentBoundaryResult
 from app.services.ocr_content_extraction import (
     extract_ocr_content,
@@ -1978,6 +1980,7 @@ class AdminOcrService:
                 )
                 self.repo.stage_page_revision_bundle(page, revision, draft_words)
                 await self.repo.flush()
+                self._stage_page_review(actor_id, page, revision, draft_words)
                 if smart_extraction is not None:
                     await persist_extraction_savepoint_safe(
                         self.db,
@@ -2509,6 +2512,7 @@ class AdminOcrService:
             )
             self.repo.stage_revision_bundle(revision, words)
             await self.repo.flush()
+            self._stage_page_review(actor_id, current_page, revision, words)
             result = await self.revision_detail(current_page, revision)
 
             commit_started = True
@@ -3083,14 +3087,28 @@ class AdminOcrService:
     # Đối chiếu bản sửa cần duyệt với trang và quyền quản trị trước khi ghi nội dung xác minh.
     async def verify(self, actor_id: UUID, page_id: UUID, payload: AdminOcrVerifyRequest) -> AdminRevisionDetailRead:
         await self.require_admin(actor_id)
+        # Take the same locks in the same order as the automatic and batch paths.
+        probe = await self.repo.page(page_id)
+        if probe is None:
+            raise HTTPException(status_code=404, detail="Page not found")
+        book = await self.repo.book(probe.BookId, lock=True)
+        if book is None or book.IsDeleted or book.LifecycleStatus != "ACTIVE":
+            raise HTTPException(status_code=409, detail="Book is not active")
         page = await self.repo.page(page_id, lock=True)
-        if page is None:
+        if page is None or page.BookId != book.Id:
             raise HTTPException(status_code=404, detail="Page not found")
         if page.LifecycleStatus != "ACTIVE":
             raise HTTPException(status_code=409, detail="Cannot verify a retired page")
         revision = await self.repo.revision(page_id, payload.page_revision_id, lock=True)
         if revision is None:
             raise HTTPException(status_code=404, detail="Revision does not belong to this page")
+        meta = revision.ProcessingMeta if isinstance(revision.ProcessingMeta, dict) else {}
+        if await AdminAiWorkflowRepository(self.db).image_is_held(revision.Id, meta.get("source_image_sha256")):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "IMAGE_SAFETY_FLAGGED_UNSAFE",
+                        "message": "Ảnh này đã bị đánh dấu không phù hợp cho trẻ em. Hãy thay ảnh trước khi xác minh."},
+            )
         if revision.VerificationStatus != "NEEDS_REVIEW":
             if revision.VerificationStatus == "VERIFIED":
                 replay = await self._verified_retry_response(
@@ -3109,7 +3127,7 @@ class AdminOcrService:
                 status_code=409,
                 detail={
                     "code": "AI_AUTO_VERIFY_DISABLED",
-                    "message": "Không thể tự xác minh một trang bằng AI. Hãy duyệt thủ công hoặc xác nhận an toàn trong quy trình duyệt hàng loạt.",
+                    "message": "Chỉ bộ xử lý kiểm duyệt của ViRead mới có thể hoàn tất tự động sau khi kiểm tra đầy đủ.",
                 },
             )
         response_page_id = page.Id
@@ -3203,11 +3221,24 @@ class AdminOcrService:
         checked_text = unicodedata.normalize("NFC", proofread.checked_text.strip())
         decisions = self._validate_proofread_final(proofread, corrected_text)
         workflow_text_hash = safety_content_hash(corrected_text)
-        self._validate_ai_workflow_for_verification(
+        book = await self.repo.book(page.BookId, lock=True)
+        if (
+            book is None or book.IsDeleted or book.LifecycleStatus != "ACTIVE"
+            or workflow.BookId != page.BookId or workflow.PageId != page.Id
+            or revision.PageId != page.Id or workflow.PageRevisionId != revision.Id
+        ):
+            raise HTTPException(status_code=409, detail="Trang đã thay đổi. Hãy kiểm tra lại sách.")
+        # Normalized token equality alone ignores punctuation, case and symbols.
+        # Every word used in speech and highlighting must come from the checked text.
+        checked_words = [token for token in corrected_text.split() if normalize_word(token)]
+        if [item["text"] for item in words] != checked_words:
+            raise HTTPException(status_code=422, detail="Danh sách từ phải khớp chính xác với phần chữ đã kiểm tra.")
+        receipt = self._validate_ai_workflow_for_verification(
             workflow,
             workflow_text_hash,
             revision=revision,
             expected_image_sha256=payload.expected_image_sha256,
+            context=book_context(book.Title, book.Author),
         )
         rights_evidence = await self._validate_rights_for_verification(
             page.BookId,
@@ -3251,6 +3282,7 @@ class AdminOcrService:
                 ),
             })
             admin_verified_evidence.append(evidence)
+        verification_metadata["page_review"] = receipt
         verification_metadata["word_review_statuses"] = ["verified"] * len(words)
         verification_metadata["word_evidence_v2"] = admin_verified_evidence
         verification_metadata["word_evidence_v2_authoritative"] = True
@@ -3283,18 +3315,16 @@ class AdminOcrService:
         }
         now = datetime.now(timezone.utc)
         if workflow.SafetyStatus == "PROVISIONAL":
-            workflow.SafetyStatus = "CONFIRMED"
+            workflow.SafetyStatus = "AUTO_CONFIRMED" if automatic_verification else "CONFIRMED"
             workflow.SafetyConfirmedAt = now
-            workflow.SafetyConfirmedBy = actor_id
+            workflow.SafetyConfirmedBy = None if automatic_verification else actor_id
         revision_meta = revision.ProcessingMeta if isinstance(revision.ProcessingMeta, dict) else {}
         verification_metadata["admin_ai_workflow"] = {
             "workflow_id": str(workflow.Id),
             "candidate_hash": workflow_text_hash,
             "safety_status": workflow.SafetyStatus,
             "safety_input_hash": workflow.SafetyInputHash,
-            "image_safety_status": getattr(
-                workflow, "ImageSafetyStatus", "ADMIN_CONFIRMED_SAFE"
-            ),
+            "image_safety_status": "AI_CONFIRMED_SAFE",
             "source_image_sha256": revision_meta.get("source_image_sha256")
             or getattr(workflow, "SourceImageSha256", None),
             "rights_evidence_id": str(rights_evidence.Id) if rights_evidence is not None else None,
@@ -3309,9 +3339,7 @@ class AdminOcrService:
             "actor_id": str(actor_id),
             "content_hash": workflow_text_hash,
             "rights_evidence_version": int(rights_evidence.Version) if rights_evidence is not None else None,
-            "image_safety_status": getattr(
-                workflow, "ImageSafetyStatus", "ADMIN_CONFIRMED_SAFE"
-            ),
+            "image_safety_status": "AI_CONFIRMED_SAFE",
             "created_at": now.isoformat(),
         }]
         workflow.UpdatedAt = now
@@ -3339,8 +3367,10 @@ class AdminOcrService:
             self.repo.set_page_image_source(
                 page, image_path=source_path, width=source_width, height=source_height
             )
-        if page.LifecycleStatus == "ACTIVE":
-            self.repo.set_current_verified_revision(page, revision.Id)
+        if page.ImagePath != workflow.ImagePath or page.LifecycleStatus != "ACTIVE":
+            raise HTTPException(status_code=409, detail={"code": "IMAGE_REVISION_MISMATCH",
+                "message": "Ảnh hiển thị không khớp với bản AI đã kiểm tra."})
+        self.repo.set_current_verified_revision(page, revision.Id)
         return content_hash
 
     async def _verified_retry_response(
@@ -3547,7 +3577,8 @@ class AdminOcrService:
         *,
         revision: PageRevision | None = None,
         expected_image_sha256: str | None = None,
-    ) -> None:
+        context: str = "",
+    ) -> dict[str, object]:
         revision_meta = (
             revision.ProcessingMeta
             if revision is not None and isinstance(revision.ProcessingMeta, dict)
@@ -3628,24 +3659,13 @@ class AdminOcrService:
                         "message": "Kiểm tra an toàn văn bản chưa hoàn tất đủ mọi đoạn (chunks); chưa thể xác minh.",
                     },
                 )
-        manually_confirmed = (
-            workflow.SafetyStatus == "CONFIRMED"
-            and workflow.SafetyInputHash == candidate_hash
-            and getattr(workflow, "SafetyConfirmedBy", None) is not None
-        )
-        clean_provisional_for_admin_verify = (
-            workflow.SafetyStatus == "PROVISIONAL"
-            and workflow.SafetyInputHash == candidate_hash
-            and workflow.Suitability == "SUITABLE"
-            and not workflow.Findings
-        )
-        if not (manually_confirmed or clean_provisional_for_admin_verify):
+        if (
+            workflow.SafetyStatus not in {"PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED"}
+            or workflow.SafetyInputHash != candidate_hash
+        ):
             raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "TEXT_SAFETY_NOT_READY",
-                    "message": "Kết quả kiểm tra an toàn văn bản chưa hoàn tất, đã cũ (stale) hoặc cần Admin xác nhận trước khi xác minh.",
-                },
+                status_code=409, detail={"code": "TEXT_SAFETY_NOT_READY",
+                    "message": "Kết quả kiểm tra nội dung chưa đầy đủ hoặc đã cũ."},
             )
         if workflow.Suitability == "NOT_RECOMMENDED" or any(
             isinstance(finding, dict) and finding.get("severity") == "HIGH"
@@ -3669,23 +3689,20 @@ class AdminOcrService:
                     "message": "Hình ảnh trang đã bị Admin gắn cờ không phù hợp cho trẻ em; không thể xác minh.",
                 },
             )
-        if image_safety_status != "ADMIN_CONFIRMED_SAFE":
+        if image_safety_status == "ADMIN_CONFIRMED_SAFE" and (
+            not revision_sha or getattr(workflow, "ImageSafetyImageSha256", None) != revision_sha
+        ):
             raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "IMAGE_SAFETY_UNASSESSED",
-                    "message": "Chưa có AI kiểm tra hình ảnh; Admin bắt buộc xem ảnh và xác nhận an toàn hình ảnh trước khi xác minh.",
-                },
+                status_code=409, detail={"code": "IMAGE_SAFETY_STALE",
+                    "message": "Xác nhận ảnh đã cũ. Cần kiểm tra lại."},
             )
-        reviewed_sha = getattr(workflow, "ImageSafetyImageSha256", None)
-        if revision_sha and reviewed_sha != revision_sha:
+        receipt = admin_page_review(workflow, revision, context=context) if revision is not None else None
+        if not receipt:
             raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "IMAGE_SAFETY_STALE",
-                    "message": "Xác nhận an toàn hình ảnh thuộc về ảnh cũ; hãy kiểm tra lại ảnh hiện tại trước khi xác minh.",
-                },
+                status_code=409, detail={"code": "PAGE_REVIEW_REQUIRED",
+                    "message": "AI phải kiểm tra đầy đủ chính tả, nội dung và hình ảnh của đúng phiên bản trang này."},
             )
+        return receipt
 
     async def reprocess(self, actor_id: UUID, page_id: UUID) -> AdminRevisionDetailRead:
         await self.require_admin(actor_id)
@@ -3889,6 +3906,7 @@ class AdminOcrService:
             )
             self.repo.stage_revision_bundle(revision, words)
             await self.repo.flush()
+            self._stage_page_review(actor_id, current_page, revision, words)
             result = await self.revision_detail(current_page, revision)
             await self.db.commit()
             return result
@@ -4054,6 +4072,52 @@ class AdminOcrService:
         await self._rollback_if_possible()
         corrected_text = await self.run_prepared_ai_correction(prepared)
         return {"corrected_text": corrected_text}
+
+    def _stage_page_review(
+        self, actor_id: UUID, page: BookPage, revision: PageRevision, words: list[dict[str, object]],
+    ) -> bool:
+        """Persist the review in the new OCR revision's transaction, including cache hits.
+
+        A worker can only supply a draft. Missing text, bad geometry or an
+        unavailable AI configuration leave this revision closed to readers.
+        """
+        import re
+        meta = dict(revision.ProcessingMeta or {})
+        for key in ("page_review", "admin_ai_workflow", "ai_proofread_audit"):
+            meta.pop(key, None)
+        revision.ProcessingMeta = meta
+        draft = unicodedata.normalize("NFC", revision.DraftText or "").strip()
+        sha = meta.get("source_image_sha256")
+        if not (
+            actor_id and draft and words and meta.get("source_image_path")
+            and isinstance(sha, str) and re.fullmatch("[0-9a-f]{64}", sha)
+        ):
+            return False
+        try:
+            inputs = [AdminOcrWordInput.model_validate(word) for word in words]
+            clean = self._validated_words(inputs)
+            if normalize_text_tokens(draft) != [word["normalized_text"] for word in clean]:
+                return False
+            config = OcrCorrectionConfig.from_environment()
+            plan = chunk_ocr_text(draft, config.local.chunking, word_normalizer=normalize_word)
+            if not plan.chunks or len(inputs) != len(plan.tokens):
+                return False
+        except (ChunkingError, OcrConfigurationError, HTTPException, ValueError, TypeError):
+            return False
+        now = datetime.now(timezone.utc)
+        source_text = revision.OriginalOcrText or draft
+        AdminAiWorkflowRepository(self.db).stage_new_page_review(AdminAiWorkflow(
+            Id=uuid4(), PageId=page.Id, BookId=page.BookId, PageRevisionId=revision.Id,
+            ActorId=actor_id, IdempotencyKey=revision.Id,
+            OriginalText=source_text, InputText=draft,
+            InputWords=[item.model_dump(mode="json") for item in inputs],
+            ImagePath=meta["source_image_path"], SourceImageSha256=sha,
+            OriginalOcrHash=safety_content_hash(source_text), AdminInputHash=safety_content_hash(draft),
+            Status="QUEUED", Stage="PROOFREADING", TotalChunks=len(plan.chunks), CompletedChunks=0,
+            SafetyStatus="PENDING", ImageSafetyStatus="UNASSESSED_NO_VISION_MODEL",
+            CreatedAt=now, UpdatedAt=now,
+        ))
+        return True
 
     async def prepare_ai_correction(
         self,
@@ -4978,6 +5042,7 @@ class AdminOcrService:
             )
             self.repo.stage_page_revision_bundle(page, revision, draft_words)
             await self.repo.flush()
+            self._stage_page_review(getattr(job, "OwnerUserId", None), page, revision, draft_words)
             if smart_extraction is not None:
                 await persist_extraction_savepoint_safe(
                     self.db,
@@ -5031,6 +5096,7 @@ class AdminOcrService:
         )
         self.repo.stage_revision_bundle(revision, draft_words)
         await self.repo.flush()
+        self._stage_page_review(getattr(job, "OwnerUserId", None), page, revision, draft_words)
         if smart_extraction is not None:
             await persist_extraction_savepoint_safe(
                 self.db,

@@ -68,7 +68,7 @@ PRIORITY_RETRY = 60
 DEFAULT_LEASE_SECONDS = 120
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_MAX_POST_OCR_ATTEMPTS = 6
-DEFAULT_POST_OCR_LEASE_SECONDS = 180
+DEFAULT_POST_OCR_LEASE_SECONDS = 12 * 60
 DEFAULT_WORKER_HEARTBEAT_TTL_SECONDS = 75
 DEFAULT_MAX_ACTIVE_QUEUE_JOBS = 250
 DEFAULT_MAX_ACTIVE_JOBS_PER_USER = 60
@@ -93,6 +93,23 @@ _POST_OCR_TASKS: set[asyncio.Task[Any]] = set()
 _POST_OCR_SEMAPHORE: asyncio.Semaphore | None = None
 _POST_OCR_WAKEUP_TASK: asyncio.Task[Any] | None = None
 _POST_OCR_WAKEUP_DEADLINE: float = 0.0
+
+
+def scan_matches_upload(
+    job: OcrInferenceJob, *, owner_user_id: UUID | None, book_id: UUID | None,
+    image_sha256: str, processing_meta: dict[str, Any] | None,
+) -> bool:
+    """JPEG compression is many-to-one. A job also belongs to its original file and reader."""
+    previous = job.ProcessingMeta
+    expected = processing_meta or {}
+    return bool(
+        job.JobKind == JOB_KIND_LOCAL_SCAN and job.OwnerUserId == owner_user_id
+        and job.BookId == book_id and job.ImageSha256 == image_sha256
+        and isinstance(previous, dict)
+        and all(previous.get(key) == expected.get(key) for key in (
+            "submitted_sha256", "child_id", "review_policy", "verified_reference",
+        ))
+    )
 
 
 def max_post_ocr_attempts() -> int:
@@ -532,7 +549,6 @@ _TRANSIENT_POST_OCR_ERROR_CODES = {
     "ALL_PROVIDERS_FAILED",
     "CHILD_SAFETY_TIMEOUT",
     "DOCUMENT_TIMEOUT",
-    "INCOMPLETE_CHUNK_COVERAGE",
     "BUDGET_EXHAUSTED",
 }
 
@@ -546,6 +562,9 @@ _NON_DEFERRABLE_POST_OCR_ERROR_CODES = {
     "EMPTY_PROOFREAD_OUTPUT",
     "INVALID_SAFETY_RESPONSE",
     "INVALID_SAFETY_FINDINGS",
+    # A report claiming success without evidence for every text segment
+    # is a failed check. Transient provider failures have their own codes.
+    "INCOMPLETE_CHUNK_COVERAGE",
     "SOURCE_IMAGE_HASH_MISMATCH",
 }
 
@@ -759,9 +778,12 @@ async def run_parent_submission_post_ocr(
     )
     from app.services.ocr_ai.config import OcrCorrectionConfig
     from app.services.ocr_ai.orchestrator import OcrCorrectionOrchestrator, OcrOrchestrationError
+    from app.services.ocr_ai.page_review import (
+        UNAVAILABLE, book_context, complete_text_report, current_review, review_page, reviewed_scope,
+    )
 
     local_ai_enforced = not OcrCorrectionConfig.private_book_allow_cloud_ai()
-    lease_worker_id = f"web-post-ocr-{os.getpid()}"
+    lease_worker_id = f"web-post-ocr-{os.getpid()}-{uuid4().hex}"
     lease_acquired = False
     lease_cleared = False
 
@@ -803,6 +825,7 @@ async def run_parent_submission_post_ocr(
         snapshot_ocr_meta = dict(row.OcrMetaJson or {}) if isinstance(row.OcrMetaJson, dict) else {}
         snapshot_is_image_only = bool(row.IsImageOnly)
         snapshot_proofread_status = str(row.ProofreadStatus)
+        snapshot_uncertain = row.UncertainWordIndicesJson
         snapshot_tool_status = str(row.ToolCheckStatus)
         snapshot_candidate_text = str(row.CandidateText or "")
         snapshot_candidate_words = list(row.CandidateWordsJson or [])
@@ -885,6 +908,8 @@ async def run_parent_submission_post_ocr(
                     type(exc).__name__,
                 )
 
+        image_bytes: bytes | None = None
+        review_context: str | None = None
         # Stage 2: AI proofreading (privacy-safe local default; respects PRIVATE_BOOK_ALLOW_CLOUD_AI)
         if (
             not snapshot_is_image_only
@@ -990,7 +1015,7 @@ async def run_parent_submission_post_ocr(
                         snapshot_attempts, cb_cooldown
                     )
                     retry_after = await _persist_parent_post_ocr_deferral(
-                        submission_id=submission_id,
+                        submission_id=submission_id, expected_worker_id=lease_worker_id,
                         expected_version=snapshot_version,
                         expected_candidate_hash=snapshot_candidate_hash,
                         stage="PROOFREADING",
@@ -1009,7 +1034,7 @@ async def run_parent_submission_post_ocr(
                         "retry_after_seconds": round(delay_seconds, 2),
                     }
                 await _persist_parent_post_ocr_failure(
-                    submission_id=submission_id,
+                    submission_id=submission_id, expected_worker_id=lease_worker_id,
                     expected_version=snapshot_version,
                     expected_candidate_hash=snapshot_candidate_hash,
                     stage="PROOFREADING",
@@ -1031,6 +1056,10 @@ async def run_parent_submission_post_ocr(
                     or int(locked.SubmissionVersion) != snapshot_version
                     or locked.CandidateHash != snapshot_candidate_hash
                     or locked.SourceSha256 != snapshot_source_sha256
+                    or locked.SourceStoragePath != snapshot_storage_path
+                    or locked.BookId != snapshot_book_id or locked.OwnerParentId != snapshot_owner_parent_id
+                    or locked.WorkerId != lease_worker_id
+                    or not locked.LeaseExpiresAt or locked.LeaseExpiresAt <= datetime.now(timezone.utc)
                 ):
                     await db.rollback()
                     return {"status": "STALE_DISCARDED", "submission_id": str(submission_id)}
@@ -1072,12 +1101,12 @@ async def run_parent_submission_post_ocr(
                         extraction=computed_smart_extraction_obj,
                         source_words=computed_smart_source_words,
                     )
-                await db.commit()
-
                 snapshot_candidate_text = proofread_text
                 snapshot_candidate_hash = new_candidate_hash
                 snapshot_proofread_status = "COMPLETED"
+                snapshot_uncertain = sorted(uncertain_set)
                 snapshot_tool_status = str(locked.ToolCheckStatus)
+                await db.commit()
 
         # Stage 3: Deterministic rules + Duplicate detection + Child Safety + Rights check (fail-closed!)
         if snapshot_tool_status in ("PENDING", "RUNNING", "FAILED"):
@@ -1130,21 +1159,65 @@ async def run_parent_submission_post_ocr(
                     raw_events = safety_result.get("provider_events")
                     if isinstance(raw_events, list):
                         safety_events = compact_provider_events(list(raw_events)[:20])
-                    successful_chunks = sorted(
-                        {
-                            int(evt.get("chunk_id", 0))
-                            for evt in safety_events
-                            if evt.get("availability") is True
-                        }
-                    )
-                    if safety_events and not successful_chunks:
+                    # Never infer chunk coverage from a truncated event log or
+                    # manufacture a successful chunk when the provider sent none.
+                    if not complete_text_report(safety_result, text_to_check):
                         raise ChildSafetyError("INCOMPLETE_CHUNK_COVERAGE", safety_events)
-                    chunks_checked = len(successful_chunks) if successful_chunks else 1
-                    total_chunks = max(1, chunks_checked)
+                    chunks_checked = safety_result["chunks_completed"]
+                    total_chunks = safety_result["chunks_total"]
                     formatted_safety, has_high_safety = format_safety_findings(
                         raw_findings, suitability=suitability
                     )
                     findings_payload.extend(formatted_safety)
+
+                    # Run the same mandatory, independent review as local uploads.
+                    # On a resumed job the original pixels must be fetched again.
+                    review = None
+                    if suitability == "SUITABLE" and not raw_findings and not findings_payload:
+                        if (
+                            snapshot_proofread_status != "COMPLETED" or snapshot_uncertain != []
+                            or snapshot_candidate_hash != compute_candidate_hash(
+                                text_to_check, source_sha256=snapshot_source_sha256
+                            )
+                        ):
+                            raise ChildSafetyError("UNCERTAIN_SPELLING", safety_events)
+                        async with AsyncSessionLocal() as lookup:
+                            book = await ParentPrivateBookRepository(lookup).get_owned_private_book(
+                                snapshot_book_id, snapshot_owner_parent_id,
+                            )
+                            if book is None or book.ModerationStatus != "ACTIVE" or book.IsDeleted:
+                                raise ChildSafetyError("SOURCE_BOOK_UNAVAILABLE", safety_events)
+                            review_context = book_context(book.Title, book.Author)
+                            await lookup.rollback()
+                        if image_bytes is None:
+                            fetch_image = download_bytes or (
+                                lambda path: storage_service.download_object(
+                                    path, bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET
+                                )
+                            )
+                            image_bytes = await _run_with_transient_retry(
+                                lambda: asyncio.to_thread(fetch_image, snapshot_storage_path),
+                            )
+                        review = await review_page(
+                            image_bytes=image_bytes, expected_sha256=snapshot_source_sha256,
+                            text=text_to_check, private=True, context=review_context,
+                            text_report=safety_result,
+                        )
+                        if review.status == UNAVAILABLE:
+                            raise ChildSafetyError(review.reason, safety_events)
+                        if not review.approved or not current_review(
+                            review.receipt, image_sha256=snapshot_source_sha256,
+                            text=text_to_check, context=review_context,
+                        ):
+                            suitability = "REVIEW_REQUIRED"
+                            has_high_safety = review.reason in {"CHECK_IMAGE", "CHECK_CONTENT"}
+                            findings_payload.append({
+                                "finding_id": workflow_id.hex, "source": "RULE",
+                                "category": review.reason, "severity": "HIGH" if has_high_safety else "MEDIUM",
+                                "content_type": "DESCRIPTION", "excerpt": "",
+                                "explanation": "Chưa xác minh được đầy đủ chữ và hình ảnh của trang này.",
+                                "recommendation": "Hãy kiểm tra lại ảnh và nội dung rồi gửi lại.",
+                            })
                 except Exception as exc:
                     error_code = (
                         getattr(exc, "code", None)
@@ -1161,7 +1234,7 @@ async def run_parent_submission_post_ocr(
                             snapshot_attempts, cb_cooldown
                         )
                         retry_after = await _persist_parent_post_ocr_deferral(
-                            submission_id=submission_id,
+                            submission_id=submission_id, expected_worker_id=lease_worker_id,
                             expected_version=snapshot_version,
                             expected_candidate_hash=snapshot_candidate_hash,
                             stage="TOOL_CHECK",
@@ -1181,7 +1254,7 @@ async def run_parent_submission_post_ocr(
                             "retry_after_seconds": round(delay_seconds, 2),
                         }
                     await _persist_parent_post_ocr_failure(
-                        submission_id=submission_id,
+                        submission_id=submission_id, expected_worker_id=lease_worker_id,
                         expected_version=snapshot_version,
                         expected_candidate_hash=snapshot_candidate_hash,
                         stage="TOOL_CHECK",
@@ -1200,19 +1273,18 @@ async def run_parent_submission_post_ocr(
                 if rights_finding is not None:
                     findings_payload.append(rights_finding)
 
-                scope = build_tool_check_scope(
-                    chunks_checked=chunks_checked,
-                    total_chunks=total_chunks,
-                    requires_admin_visual_review=False,
-                    local_ai_enforced=local_ai_enforced,
-                )
                 policy_blocked = bool(has_high_safety)
-                is_clean = (
-                    suitability == "SUITABLE"
-                    and len(findings_payload) == 0
-                    and not policy_blocked
-                    and not bool(scope.get("requires_admin_visual_review"))
+                is_clean = bool(
+                    review and review.approved and review.receipt
+                    and suitability == "SUITABLE" and not findings_payload and not policy_blocked
                 )
+                if is_clean:
+                    scope = reviewed_scope(review.receipt, local_ai_enforced=local_ai_enforced)
+                else:
+                    scope = build_tool_check_scope(
+                        chunks_checked=chunks_checked, total_chunks=total_chunks,
+                        requires_admin_visual_review=True, local_ai_enforced=local_ai_enforced,
+                    )
                 tool_check_status = (
                     "PASSED"
                     if is_clean
@@ -1220,6 +1292,16 @@ async def run_parent_submission_post_ocr(
                 )
 
             async with AsyncSessionLocal() as db:
+                if is_clean:
+                    book = await ParentPrivateBookRepository(db).get_owned_private_book(
+                        snapshot_book_id, snapshot_owner_parent_id, lock=True,
+                    )
+                    if (
+                        book is None or book.IsDeleted or book.ModerationStatus != "ACTIVE"
+                        or book_context(book.Title, book.Author) != review_context
+                    ):
+                        await db.rollback()
+                        return {"status": "STALE_DISCARDED", "submission_id": str(submission_id)}
                 locked = await db.scalar(
                     select(ParentBookPageSubmission)
                     .where(ParentBookPageSubmission.Id == submission_id)
@@ -1231,6 +1313,10 @@ async def run_parent_submission_post_ocr(
                     or int(locked.SubmissionVersion) != snapshot_version
                     or locked.CandidateHash != snapshot_candidate_hash
                     or locked.SourceSha256 != snapshot_source_sha256
+                    or locked.SourceStoragePath != snapshot_storage_path
+                    or locked.BookId != snapshot_book_id or locked.OwnerParentId != snapshot_owner_parent_id
+                    or locked.WorkerId != lease_worker_id
+                    or not locked.LeaseExpiresAt or locked.LeaseExpiresAt <= datetime.now(timezone.utc)
                 ):
                     await db.rollback()
                     return {"status": "STALE_DISCARDED", "submission_id": str(submission_id)}
@@ -1249,6 +1335,16 @@ async def run_parent_submission_post_ocr(
                     )
                     updated_ocr_meta["smart_ocr_extraction"] = computed_smart_extraction_meta
                     locked.OcrMetaJson = updated_ocr_meta
+                if is_clean and (
+                    locked.UncertainWordIndicesJson != [] or locked.ProofreadStatus != "COMPLETED"
+                    or locked.IsImageOnly or locked.OcrStatus != "COMPLETED"
+                    or not current_review(
+                        scope["page_review"], image_sha256=locked.SourceSha256,
+                        text=locked.CandidateText, context=review_context,
+                    )
+                ):
+                    await db.rollback()
+                    return {"status": "STALE_DISCARDED", "submission_id": str(submission_id)}
                 locked.ToolCheckStatus = tool_check_status
                 locked.ToolCheckInputHash = snapshot_candidate_hash
                 locked.ToolCheckSuitability = suitability
@@ -1259,7 +1355,8 @@ async def run_parent_submission_post_ocr(
                 locked.ToolCheckPolicyBlocked = policy_blocked
                 locked.ToolCheckWorkflowId = workflow_id
                 locked.ToolCheckCompletedAt = now
-                locked.WorkflowStatus = "PASSED_READY_TO_ADD" if is_clean else "NEEDS_ADMIN_REVIEW"
+                final_status = "PASSED_READY_TO_ADD" if is_clean else "NEEDS_ADMIN_REVIEW"
+                locked.WorkflowStatus = final_status
                 locked.WorkerId = None
                 locked.LeaseExpiresAt = None
                 locked.RetryAfter = None
@@ -1267,7 +1364,7 @@ async def run_parent_submission_post_ocr(
                 locked.UpdatedAt = now
                 await db.commit()
                 lease_cleared = True
-                return {"status": locked.WorkflowStatus, "submission_id": str(submission_id)}
+                return {"status": final_status, "submission_id": str(submission_id)}
 
         return {"status": "COMPLETED", "submission_id": str(submission_id)}
     finally:
@@ -1283,6 +1380,7 @@ async def run_parent_submission_post_ocr(
 async def _persist_parent_post_ocr_deferral(
     *,
     submission_id: UUID,
+    expected_worker_id: str,
     expected_version: int,
     expected_candidate_hash: str | None,
     stage: str,
@@ -1300,6 +1398,7 @@ async def _persist_parent_post_ocr_deferral(
         if (
             locked is None
             or locked.WorkflowStatus != "CHECKING"
+            or locked.WorkerId != expected_worker_id
             or int(locked.SubmissionVersion) != expected_version
             or locked.CandidateHash != expected_candidate_hash
         ):
@@ -1333,6 +1432,7 @@ async def _persist_parent_post_ocr_deferral(
 async def _persist_parent_post_ocr_failure(
     *,
     submission_id: UUID,
+    expected_worker_id: str,
     expected_version: int,
     expected_candidate_hash: str | None,
     stage: str,
@@ -1349,6 +1449,7 @@ async def _persist_parent_post_ocr_failure(
         if (
             locked is None
             or locked.WorkflowStatus != "CHECKING"
+            or locked.WorkerId != expected_worker_id
             or int(locked.SubmissionVersion) != expected_version
             or locked.CandidateHash != expected_candidate_hash
         ):
@@ -1521,6 +1622,15 @@ class OcrInferenceJobService:
         self.db = db
         self.repo = OcrInferenceJobRepository(db)
 
+    async def persist_completed_scan(self, job: OcrInferenceJob) -> tuple[OcrInferenceJob, bool]:
+        """Use the same retry boundary for local OCR and exact library references."""
+        if job.JobKind != JOB_KIND_LOCAL_SCAN or job.Status not in {"SUCCEEDED", "DEAD_LETTER"}:
+            raise ValueError("Expected a completed local scan")
+        return await self._persist_job_with_idempotency_recovery(
+            job, clean_idem=job.IdempotencyKey, job_kind=job.JobKind,
+            owner_user_id=job.OwnerUserId, image_sha256=job.ImageSha256, page_id=None,
+        )
+
     async def _persist_job_with_idempotency_recovery(
         self,
         job: OcrInferenceJob,
@@ -1547,8 +1657,13 @@ class OcrInferenceJobService:
             )
             if existing is None:
                 raise
-            if existing.ImageSha256 != image_sha256 or (
-                page_id is not None and existing.PageId not in (None, page_id)
+            if (
+                existing.ImageSha256 != image_sha256
+                or (page_id is not None and existing.PageId not in (None, page_id))
+                or (job_kind == JOB_KIND_LOCAL_SCAN and not scan_matches_upload(
+                    existing, owner_user_id=owner_user_id, book_id=job.BookId,
+                    image_sha256=image_sha256, processing_meta=job.ProcessingMeta,
+                ))
             ):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -1773,8 +1888,13 @@ class OcrInferenceJobService:
                 job_kind, owner_user_id, clean_idem, lock=True
             )
             if existing is not None:
-                if existing.ImageSha256 != image_sha256 or (
-                    page_id is not None and existing.PageId not in (None, page_id)
+                if (
+                    existing.ImageSha256 != image_sha256
+                    or (page_id is not None and existing.PageId not in (None, page_id))
+                    or (job_kind == JOB_KIND_LOCAL_SCAN and not scan_matches_upload(
+                        existing, owner_user_id=owner_user_id, book_id=book_id,
+                        image_sha256=image_sha256, processing_meta=processing_meta,
+                    ))
                 ):
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
@@ -1790,7 +1910,12 @@ class OcrInferenceJobService:
                 page_id=page_id,
                 submission_id=submission_id,
             )
-            if active_dup is not None:
+            if active_dup is not None and (
+                job_kind != JOB_KIND_LOCAL_SCAN or scan_matches_upload(
+                    active_dup, owner_user_id=owner_user_id, book_id=book_id,
+                    image_sha256=image_sha256, processing_meta=processing_meta,
+                )
+            ):
                 setattr(active_dup, "should_schedule_post_ocr", False)
                 return active_dup
 
@@ -1834,6 +1959,9 @@ class OcrInferenceJobService:
 
         if cached_hit is not None and isinstance(cached_hit.ResultPayload, dict):
             cached_payload = dict(cached_hit.ResultPayload)
+            # OCR output is reusable. A child review is tied to its exact job,
+            # owner, image and final text and must never travel as worker data.
+            cached_payload.pop("reading_review", None)
             cached_words = _normalize_worker_words(list(cached_payload.get("words") or []))
             cached_text = unicodedata.normalize(
                 "NFC", str(cached_payload.get("full_text") or "")
@@ -2097,7 +2225,8 @@ class OcrInferenceJobService:
             return False
         return False
 
-    async def has_online_worker(self) -> bool:
+    async def has_online_worker(self, *, probe_remote: bool = True) -> bool:
+        """Use known heartbeat/cache state when this response no longer depends on OCR."""
         was_in_tx = _session_in_transaction(self.db)
         now = datetime.now(timezone.utc)
         ttl = timedelta(seconds=worker_heartbeat_ttl_seconds())
@@ -2135,6 +2264,8 @@ class OcrInferenceJobService:
             return bool(cached_probe and cached_probe.get("online") and cached_probe.get("ready", True))
 
         await _release_clean_self_opened_transaction(self.db, was_in_tx=was_in_tx)
+        if not probe_remote:
+            return False
         probe = await probe_configured_remote_ocr_worker_health()
         return bool(probe and probe.get("online") and probe.get("ready", True))
 
@@ -2881,7 +3012,12 @@ class OcrInferenceJobService:
         await self.db.commit()
 
         if job.JobKind == JOB_KIND_LOCAL_SCAN:
-            await self._cleanup_local_scan_temp_object(job)
+            from app.jobs.scan_page_review import review_pending, schedule_scan_review
+
+            if review_pending(job):
+                schedule_scan_review(job)
+            else:
+                await self._cleanup_local_scan_temp_object(job)
 
         if schedule_post_ocr and should_schedule_post_ocr_submission_id is not None:
             schedule_parent_submission_post_ocr(should_schedule_post_ocr_submission_id)
@@ -3587,7 +3723,11 @@ class OcrInferenceJobService:
 
     async def _cleanup_local_scan_temp_object(self, job: OcrInferenceJob) -> None:
         image_path = str(getattr(job, "ImagePath", "") or "")
-        if not image_path.startswith("local-scans/"):
+        if (
+            not job.OwnerUserId or not image_path.startswith(f"local-scans/{job.OwnerUserId}/")
+            or ".." in image_path or "\\" in image_path
+            or job.ImageBucket not in {None, SUPABASE_PRIVATE_BOOKS_BUCKET}
+        ):
             return
         meta = dict(getattr(job, "ProcessingMeta", None) or {})
         if meta.get("temp_image_cleaned"):
@@ -3634,8 +3774,15 @@ class OcrInferenceJobService:
             if job is not None:
                 await self.db.rollback()
             raise HTTPException(status_code=404, detail="OCR inference job not found.")
-        if job.Status not in ("SUCCEEDED", "CANCELLED"):
+        from app.jobs.scan_page_review import review_pending
+
+        if job.Status not in ("SUCCEEDED", "CANCELLED") or (
+            job.JobKind == JOB_KIND_LOCAL_SCAN and review_pending(job)
+        ):
             now = datetime.now(timezone.utc)
+            if job.JobKind == JOB_KIND_LOCAL_SCAN:
+                job.FencingToken = int(job.FencingToken or 0) + 1
+                job.ResultPayload = None
             job.Status = "CANCELLED"
             job.CancelledReason = reason[:80]
             job.LeaseExpiresAt = None

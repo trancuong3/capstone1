@@ -141,7 +141,11 @@ class Wave2SmartStudioAndLifespanTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         from app.schemas.book_assets import BookStyleBibleRead, StyleBibleContentRead
         from test_durable_workflows_and_router import FakeStudioAsyncSession, StudioDbState
+        from tests.page_review_fixtures import simulate_artwork_model
 
+        # Exercise cancellation after the generated cover has passed review
+        # without depending on a workstation's installed vision model.
+        simulate_artwork_model(self)
         state = StudioDbState()
         db = FakeStudioAsyncSession(state)
         parent_id = uuid4()

@@ -130,6 +130,32 @@ const isPlaywrightDev =
   process.env.NODE_ENV === "development" &&
   process.env.PLAYWRIGHT_AUTH_FIXTURES === "1";
 
+// Keep the asset URL and the worker's integrity check identical across encodings.
+// Only complete requests with a positive, explicit Brotli preference qualify.
+const acceptsBrotli = {
+  has: [
+    {
+      type: "header" as const,
+      key: "accept-encoding",
+      value: String.raw`(?:[^,]*,)*\s*[bB][rR]\s*(?:;\s*[qQ]\s*=\s*(?:1(?:\.0{0,3})?|0\.(?:[1-9]\d{0,2}|0[1-9]\d?|00[1-9]))\s*)?(?:,.*)?`,
+    },
+  ],
+  missing: [{ type: "header" as const, key: "range" }],
+};
+const visionFiles = [
+  {
+    source: "/reading-comfort/v1/face_landmarker_reader.task",
+    mime: "application/octet-stream",
+  },
+  {
+    source: "/reading-comfort/v1/wasm/vision_wasm_module_internal.wasm",
+    mime: "application/wasm",
+  },
+];
+const packedVisionFiles = visionFiles.filter(({ source }) =>
+  fs.existsSync(path.join(process.cwd(), "public", source + ".br")),
+);
+
 const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR ?? ".next",
   allowedDevOrigins: ["127.0.0.1"],
@@ -150,6 +176,9 @@ const nextConfig: NextConfig = {
         }
       : undefined,
   reactStrictMode: true,
+  // The floating development badge covers the previous-phrase button on
+  // narrow screens. Build and runtime errors are still shown by Next.
+  devIndicators: false,
   poweredByHeader: false,
   images: {
     formats: ["image/avif", "image/webp"],
@@ -168,7 +197,6 @@ const nextConfig: NextConfig = {
   },
   ...(isPlaywrightDev
     ? {
-        devIndicators: false,
         onDemandEntries: {
           maxInactiveAge: 60 * 60 * 1000,
           pagesBufferLength: 100,
@@ -176,6 +204,17 @@ const nextConfig: NextConfig = {
       }
     : {}),
   ...(turbopackRoot ? { turbopack: { root: turbopackRoot } } : {}),
+  async rewrites() {
+    return {
+      beforeFiles: packedVisionFiles.map(({ source }) => ({
+        source,
+        ...acceptsBrotli,
+        destination: source + ".br",
+      })),
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   async redirects() {
     // Trình duyệt phải vào đúng origin đã được Render cho phép trước khi tạo phiên.
     return [
@@ -285,6 +324,22 @@ const nextConfig: NextConfig = {
           { key: "Cache-Control", value: "private, max-age=86400" },
         ],
       },
+      ...visionFiles.map(({ source }) => ({
+        source,
+        headers: [{ key: "Vary", value: "Accept-Encoding" }],
+      })),
+      ...packedVisionFiles.map(({ source, mime }) => ({
+        source,
+        ...acceptsBrotli,
+        headers: [
+          { key: "Content-Type", value: mime },
+          { key: "Content-Encoding", value: "br" },
+          {
+            key: "Cache-Control",
+            value: "private, max-age=86400, no-transform",
+          },
+        ],
+      })),
     ];
   },
 };

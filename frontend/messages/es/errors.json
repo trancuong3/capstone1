@@ -43,7 +43,7 @@
     "textSafetyIncompleteChunks": "La revisión de seguridad no analizó toda la página. Vuelve a ejecutarla.",
     "textSafetyNotReady": "La revisión de seguridad está incompleta o desactualizada. Vuelve a comprobar.",
     "textSafetyHighRiskBlocked": "El contenido tiene alertas de seguridad infantil y no puede confirmarse.",
-    "imageSafetyUnassessed": "Las imágenes deben revisarse para confirmar que son seguras antes de aprobar.",
+    "imageSafetyUnassessed": "La página queda bloqueada hasta completar la revisión del texto y la imagen.",
     "imageSafetyFlaggedUnsafe": "La imagen fue marcada como no apta para niños y no puede confirmarse.",
     "imageSafetyStale": "La revisión anterior corresponde a una imagen antigua; verifica la imagen actual.",
     "imageSafetyReasonRequired": "Indica un motivo claro al marcar la imagen como no apta para niños.",

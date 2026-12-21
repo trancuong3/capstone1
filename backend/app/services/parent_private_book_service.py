@@ -35,11 +35,13 @@ from app.policies.book_access import (
     admin_submission_image_url,
     admin_submission_image_url_async,
     is_private_book_readable_by,
+    is_private_storage_path_owned_by,
     private_page_image_url,
     private_page_image_urls_async,
     private_submission_image_url,
     private_submission_image_urls_async,
 )
+from app.repositories.book_repository import CatalogRepository
 from app.repositories.parent_private_book_repository import ParentPrivateBookRepository
 from app.services.tts_audio_cache_service import invalidate_tts_cache_best_effort
 from app.schemas.parent_private_book import (
@@ -85,6 +87,9 @@ from app.services.document_rasterizer_service import (
     spool_upload_file,
 )
 from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
+from app.services.ocr_ai.page_review import (
+    UNAVAILABLE, book_context, current_private_review, current_review, review_page, reviewed_scope,
+)
 from app.services.parent_private_book_post_ocr import (
     build_tool_check_scope,
     normalize_private_book_text,
@@ -389,12 +394,34 @@ def _build_provider_events(sub: ParentBookPageSubmission) -> list[ProviderEventS
     return combined
 
 
+def _reviewed_submission(book: Book, sub: ParentBookPageSubmission) -> bool:
+    scope = sub.ToolCheckScopeJson
+    candidate = sub.CandidateText or ""
+    return bool(
+        isinstance(scope, dict)
+        and scope.get("image_visual_safety_checked") is True
+        and scope.get("covers_all_chunks") is True
+        and scope.get("requires_admin_visual_review") is False
+        and sub.ToolCheckInputHash == sub.CandidateHash
+        and sub.CandidateHash == compute_candidate_hash(candidate, source_sha256=sub.SourceSha256)
+        and sub.UncertainWordIndicesJson == []
+        and not sub.IsImageOnly
+        and sub.OcrStatus == "COMPLETED" and sub.ProofreadStatus == "COMPLETED"
+        and sub.ToolCheckStatus == "PASSED"
+        and sub.ToolCheckSuitability == "SUITABLE" and sub.ToolCheckFindingsJson == []
+        and current_review(
+            scope.get("page_review"), image_sha256=sub.SourceSha256, text=candidate,
+            context=book_context(book.Title, book.Author),
+        )
+    )
+
+
 def _can_add_submission(book: Book, sub: ParentBookPageSubmission) -> bool:
     if book.LifecycleStatus != "ACTIVE" or book.ModerationStatus != MODERATION_ACTIVE:
         return False
     if sub.ToolCheckPolicyBlocked:
         return False
-    if not sub.CandidateHash:
+    if not sub.CandidateHash or not _reviewed_submission(book, sub):
         return False
     if sub.WorkflowStatus == "PASSED_READY_TO_ADD":
         return (
@@ -873,6 +900,7 @@ class ParentPrivateBookService:
 
         now = datetime.now(timezone.utc)
         resolved_title = ""
+        resolved_author = None
         if clean_mode == "create_book":
             stripped_title = (title or "").strip()
             if stripped_title and len(stripped_title) > 200:
@@ -896,6 +924,7 @@ class ParentPrivateBookService:
                     detail="Sách riêng đang bị đình chỉ hoặc ngừng hoạt động nên không thể thêm trang.",
                 )
             resolved_title = str(existing_book.Title)
+            resolved_author = existing_book.Author
 
         raw_mime = (upload.content_type or "").lower().split(";", 1)[0].strip()
         if raw_mime not in _ALLOWED_SCAN_IMAGE_MIMES:
@@ -969,6 +998,23 @@ class ParentPrivateBookService:
             clean_text, source_sha256=img_sha, is_image_only=False
         )
         clean_note = (source_note or "").strip()[:1000] or None
+        if source_type == "OTHER" and len(clean_note or "") < 10:
+            raise HTTPException(status_code=422, detail="Cần bổ sung nguồn sử dụng trang sách.")
+        # The form is untrusted. Review the exact stored raster and the final text,
+        # including edits, before any permanent upload or readable row is created.
+        context = book_context(resolved_title, resolved_author)
+        review = await review_page(
+            image_bytes=page_img.image_bytes, expected_sha256=img_sha, text=clean_text,
+            context=context, private=True,
+        )
+        if not review.approved or not current_review(
+            review.receipt, image_sha256=img_sha, text=clean_text, context=context,
+        ):
+            raise HTTPException(
+                status_code=503 if review.status == UNAVAILABLE else 422,
+                detail="Chưa thể xác minh đầy đủ chính tả, nội dung và hình ảnh. Trang chưa được thêm vào sách của bé.",
+            )
+        assert review.receipt is not None
         book_uuid = uuid4() if clean_mode == "create_book" else target_book_id
         assert book_uuid is not None
         page_uuid = uuid4()
@@ -1026,6 +1072,8 @@ class ParentPrivateBookService:
                         status_code=status.HTTP_409_CONFLICT,
                         detail="Sách riêng đang bị đình chỉ hoặc ngừng hoạt động nên không thể thêm trang.",
                     )
+                if book_context(locked_book.Title, locked_book.Author) != context:
+                    raise HTTPException(status_code=409, detail="Thông tin sách đã đổi. Vui lòng kiểm tra lại.")
                 book_row = locked_book
                 resolved_title = str(locked_book.Title)
                 page_number = (await self.repo.max_page_number(locked_book.Id)) + 1
@@ -1063,6 +1111,8 @@ class ParentPrivateBookService:
                 ContentHash=cand_hash,
                 ProcessingMeta={
                     "source_image_path": permanent_path,
+                    "source_image_sha256": img_sha,
+                    "page_review": review.receipt,
                     "source_image_width": int(page_img.width),
                     "source_image_height": int(page_img.height),
                     "parent_submission_id": str(sub_uuid),
@@ -1131,11 +1181,8 @@ class ParentPrivateBookService:
                 ToolCheckStatus="PASSED",
                 ToolCheckInputHash=cand_hash,
                 ToolCheckSuitability="SUITABLE",
-                ToolCheckScopeJson=build_tool_check_scope(
-                    chunks_checked=1,
-                    total_chunks=1,
-                    requires_admin_visual_review=False,
-                    local_ai_enforced=_default_local_ai_enforced(),
+                ToolCheckScopeJson=reviewed_scope(
+                    review.receipt, local_ai_enforced=_default_local_ai_enforced(),
                 ),
                 ToolCheckFindingsJson=[],
                 ToolCheckPolicyBlocked=False,
@@ -2553,10 +2600,10 @@ class ParentPrivateBookService:
                 status_code=409,
                 detail="Phiên bản trang đã thay đổi. Hãy tải lại trước khi chấp nhận chính tả.",
             )
-        if sub.ProofreadStatus != "COMPLETED":
+        if sub.ProofreadStatus != "COMPLETED" or sub.UncertainWordIndicesJson != []:
             raise HTTPException(
                 status_code=409,
-                detail="Bước rà chính tả chưa hoàn tất.",
+                detail="Còn chữ chưa chắc chắn. Hãy đối chiếu với ảnh và kiểm tra lại trang.",
             )
         now = datetime.now(timezone.utc)
         sub.SpellingAcceptedAt = now
@@ -3178,6 +3225,11 @@ class ParentPrivateBookService:
                     detail="Trang có nội dung vi phạm mức chặn theo chính sách an toàn trẻ em nên không thể thêm vào sách.",
                 )
 
+            if not _reviewed_submission(book_row, sub_row):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cần kiểm tra lại chính tả, nội dung và hình ảnh của phiên bản hiện tại.",
+                )
             verified_actor: UUID = actor_id
             mode: str = "PARENT_CLEAN_TOOL_CHECK"
             if sub_row.WorkflowStatus == "PASSED_READY_TO_ADD":
@@ -3232,35 +3284,9 @@ class ParentPrivateBookService:
                 )
 
             v_text = (sub_row.CandidateText or "").strip()
-            r_words = list(sub_row.CandidateWordsJson or [])
-            if not v_text and sub_row.IsImageOnly and mode == "ADMIN_APPROVED_REVISION":
-                v_text = "Trang minh họa"
-                r_words = [
-                    {
-                        "word_index": 0,
-                        "line_index": 0,
-                        "text": "Trang",
-                        "normalized_text": "trang",
-                        "bounding_box": [0.08, 0.08, 0.25, 0.06],
-                        "ocr_confidence": None,
-                    },
-                    {
-                        "word_index": 1,
-                        "line_index": 0,
-                        "text": "minh",
-                        "normalized_text": "minh",
-                        "bounding_box": [0.35, 0.08, 0.22, 0.06],
-                        "ocr_confidence": None,
-                    },
-                    {
-                        "word_index": 2,
-                        "line_index": 0,
-                        "text": "họa",
-                        "normalized_text": "họa",
-                        "bounding_box": [0.59, 0.08, 0.22, 0.06],
-                        "ocr_confidence": None,
-                    },
-                ]
+            # Derive displayed words from the exact assessed text. Stored
+            # coordinates cannot substitute a different reading for the child.
+            r_words = align_edited_text_to_words(v_text, list(sub_row.CandidateWordsJson or []))
             if not v_text:
                 raise HTTPException(status_code=409, detail="Trang không có văn bản hợp lệ để thêm vào sách.")
             if not r_words:
@@ -3302,6 +3328,7 @@ class ParentPrivateBookService:
 
         await _validate_add_preconditions(book_snap, sub_snap, mutate_accept=False)
         staging_path = str(sub_snap.SourceStoragePath)
+        staging_sha = str(sub_snap.SourceSha256)
         ext = "jpg" if staging_path.lower().endswith((".jpg", ".jpeg")) else (
             "webp" if staging_path.lower().endswith(".webp") else "png"
         )
@@ -3316,6 +3343,8 @@ class ParentPrivateBookService:
             image_bytes = await asyncio.to_thread(
                 download_object, staging_path, bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET
             )
+            if hashlib.sha256(image_bytes).hexdigest() != staging_sha:
+                raise HTTPException(status_code=409, detail="Ảnh đã đổi sau lúc kiểm tra. Vui lòng tải lại.")
             await asyncio.to_thread(
                 upload_object,
                 permanent_path,
@@ -3366,7 +3395,7 @@ class ParentPrivateBookService:
                         pass
                 return idempotent_resp
 
-            if str(sub.SourceStoragePath) != staging_path:
+            if str(sub.SourceStoragePath) != staging_path or sub.SourceSha256 != staging_sha:
                 raise HTTPException(
                     status_code=409,
                     detail="Ảnh nguồn của trang vừa thay đổi. Vui lòng tải lại và thử lại.",
@@ -3420,6 +3449,8 @@ class ParentPrivateBookService:
                 ContentHash=sub.CandidateHash,
                 ProcessingMeta={
                     "source_image_path": permanent_path,
+                    "source_image_sha256": staging_sha,
+                    "page_review": sub.ToolCheckScopeJson["page_review"],
                     "source_image_width": int(sub.ImageWidth),
                     "source_image_height": int(sub.ImageHeight),
                     "parent_submission_id": str(sub.Id),
@@ -3553,20 +3584,37 @@ class ParentPrivateBookService:
             raise HTTPException(status_code=404, detail="Resource not found")
         page, current_rev = row
         storage_path = page.ImagePath
-        if revision_id is not None:
-            rev = await self.repo.get_page_revision(page.Id, revision_id)
-            if rev is None or rev.VerificationStatus != "VERIFIED":
-                raise HTTPException(status_code=404, detail="Resource not found")
-            meta = rev.ProcessingMeta if isinstance(rev.ProcessingMeta, dict) else {}
-            if isinstance(meta.get("source_image_path"), str) and meta["source_image_path"].strip():
-                storage_path = meta["source_image_path"].strip()
-        elif current_rev is None or current_rev.VerificationStatus != "VERIFIED":
+        if (
+            current_rev is None or current_rev.Id != page.CurrentVerifiedRevisionId
+            or current_rev.PageId != page.Id or page.BookId != book_id
+            or page.LifecycleStatus != "ACTIVE" or current_rev.VerificationStatus != "VERIFIED"
+            or (revision_id is not None and revision_id != current_rev.Id)
+            or not is_private_storage_path_owned_by(storage_path, actor_id, book_id=book_id)
+        ):
+            raise HTTPException(status_code=404, detail="Resource not found")
+        meta = current_rev.ProcessingMeta if isinstance(current_rev.ProcessingMeta, dict) else {}
+        expected = meta.get("source_image_sha256")
+        if meta.get("source_image_path") != storage_path or not current_private_review(
+            page.ProcessingMeta, meta, text=current_rev.VerifiedText,
+            context=book_context(book.Title, book.Author),
+        ):
             raise HTTPException(status_code=404, detail="Resource not found")
 
+        committed_id = current_rev.Id
         await self.repo.rollback()
         data = await asyncio.to_thread(
             download_object, storage_path, bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET
         )
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        # A page shown to its owner uses the same live book decision as
+        # the reader, even when the management URL did not specify a revision.
+        latest = await CatalogRepository(self.db).reviewed_image_source(
+            actor_id, book_id, page_id, committed_id,
+        )
+        await self.repo.rollback()
+        if latest != (storage_path, expected, VISIBILITY_PARENT_PRIVATE, actor_id):
+            raise HTTPException(status_code=404, detail="Resource not found")
         return data, _safe_media_type(storage_path)
 
     async def read_owner_submission_image(
@@ -3819,15 +3867,14 @@ class ParentPrivateBookService:
         elif sub.ToolCheckPolicyBlocked:
             can_approve = False
             approve_blocked_reason = (
-                "Nội dung vi phạm mức chặn theo chính sách an toàn trẻ em (HIGH / NOT_RECOMMENDED). "
-                "Admin không thể duyệt bỏ qua; phải yêu cầu chỉnh sửa hoặc từ chối."
+                "AI chưa xác nhận trang phù hợp với trẻ. Hãy yêu cầu chỉnh sửa hoặc từ chối."
             )
         elif sub.WorkflowStatus not in ("PENDING_ADMIN", "NEEDS_ADMIN_REVIEW"):
             can_approve = False
             approve_blocked_reason = "Phiên bản trang hiện không ở trạng thái chờ Admin duyệt."
-        elif not sub.CandidateHash:
+        elif not _reviewed_submission(book, sub):
             can_approve = False
-            approve_blocked_reason = "Trang chưa có snapshot hash hợp lệ."
+            approve_blocked_reason = "Trang cần được AI kiểm tra lại chính tả, nội dung và hình ảnh."
 
         findings_dto = [
             ToolCheckFindingRead.model_validate(item)
@@ -4059,6 +4106,11 @@ class ParentPrivateBookService:
                 raise HTTPException(
                     status_code=409,
                     detail="Nội dung vi phạm mức chặn theo chính sách an toàn trẻ em không thể duyệt trực tiếp; phải yêu cầu chỉnh sửa hoặc từ chối.",
+                )
+            if not _reviewed_submission(book, sub):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Không thể duyệt thay AI. Cần kiểm tra lại chính tả, nội dung và hình ảnh.",
                 )
             if sub.WorkflowStatus not in ("PENDING_ADMIN", "NEEDS_ADMIN_REVIEW"):
                 raise HTTPException(

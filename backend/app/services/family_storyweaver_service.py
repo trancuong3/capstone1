@@ -42,6 +42,9 @@ from app.services.book_style_bible import analyze_book_style_deterministic
 from app.services.child_progress.metrics import VIETNAM_TZ, compute_window, top_difficult_words
 from app.services.cloud_ai_defaults import read_secret_env
 from app.services.ocr_ai.config import OcrCorrectionConfig
+from app.services.ocr_ai.page_review import book_context
+from app.services.ocr_ai.story_review import review_story_pages
+from app.services.reviewed_reading_words import require_reviewed_words
 from app.services.storyweaver_content import StoryBrief, practice_words_used, unsafe_story_text
 from app.services.storyweaver_generation import generate_story, storyweaver_config
 from app.services.ocr_inference_job_service import (
@@ -60,8 +63,9 @@ from app.services.storage_service import delete_object, upload_object
 logger = logging.getLogger(__name__)
 HTTP_422 = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
 
-_PAGE_WIDTH = 1200
-_PAGE_HEIGHT = 1600
+_PAGE_WIDTH = 960
+_PAGE_HEIGHT = 1280
+_AUTHOR = "Gia đình & Trạm Sáng Tạo ViRead"
 
 
 def _render_storyweaver_page_webp(page_number: int, total_pages: int) -> bytes:
@@ -270,14 +274,23 @@ class FamilyStoryweaverService:
         page_specs: list[tuple[UUID, int, str, str, str]] = []
         uploaded_paths: list[str] = []
 
-        async def _render_and_upload_page(
-            idx: int, page_text: str
+        # The signed text preview cannot authorize a book until its actual
+        # generated images and every page of the final story have been checked.
+        images = await asyncio.gather(*(
+            asyncio.to_thread(_render_storyweaver_page_webp, idx, len(story_pages))
+            for idx in range(1, len(story_pages) + 1)
+        ))
+        reviews = await review_story_pages(
+            source="storyweaver", context=book_context(final_title, _AUTHOR),
+            pages=list(zip(story_pages, images, strict=True)),
+            config=storyweaver_config(writing=False), transport=self._transport,
+        )
+
+        async def _upload_page(
+            idx: int, page_text: str, img_bytes: bytes,
         ) -> tuple[UUID, int, str, str, str]:
             page_id = uuid4()
             permanent_path = f"private-books/{actor_id}/{book_id}/pages/{page_id}/rev-1.webp"
-            img_bytes = await asyncio.to_thread(
-                _render_storyweaver_page_webp, idx, len(story_pages)
-            )
             img_sha = hashlib.sha256(img_bytes).hexdigest()
             await asyncio.to_thread(
                 self._upload_fn,
@@ -293,7 +306,7 @@ class FamilyStoryweaverService:
         try:
             upload_results = await asyncio.gather(
                 *(
-                    _render_and_upload_page(idx, page_text)
+                    _upload_page(idx, page_text, images[idx - 1])
                     for idx, page_text in enumerate(story_pages, start=1)
                 ),
                 return_exceptions=True,
@@ -307,12 +320,14 @@ class FamilyStoryweaverService:
             # Phase 3: Atomic PostgreSQL commit (Book + BookPage + PageRevision + Words)
             # ------------------------------------------------------------------
             repo = ParentPrivateBookRepository(self.db)
+            if not await repo.story_images_clear([spec[-1] for spec in page_specs]):
+                raise HTTPException(status_code=HTTP_422, detail="STORYWEAVER_REVIEW_REQUIRED")
             now = datetime.now(timezone.utc)
             book = Book(
                 Id=book_id,
                 Name=final_title[:250],
                 Title=final_title,
-                Author="Gia đình & Trạm Sáng Tạo ViRead",
+                Author=_AUTHOR,
                 MinGrade=resolved_grade,
                 MaxGrade=resolved_grade,
                 ExpectedPageCount=len(page_specs),
@@ -329,6 +344,7 @@ class FamilyStoryweaverService:
             committed_revisions: list[tuple[UUID, UUID, int, str, list[dict[str, Any]], str]] = []
             for page_id, page_num, page_text, permanent_path, img_sha in page_specs:
                 raw_words = align_edited_text_to_words(page_text, [])
+                require_reviewed_words(page_text, ((i, word["text"]) for i, word in enumerate(raw_words)))
                 cand_hash = compute_candidate_hash(
                     page_text, source_sha256=img_sha, is_image_only=False
                 )
@@ -360,6 +376,8 @@ class FamilyStoryweaverService:
                     ContentHash=cand_hash,
                     ProcessingMeta={
                         "source_image_path": permanent_path,
+                        "source_image_sha256": img_sha,
+                        "page_review": reviews[page_num - 1],
                         "source_image_width": _PAGE_WIDTH,
                         "source_image_height": _PAGE_HEIGHT,
                         "storyweaver": True,

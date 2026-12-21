@@ -113,14 +113,15 @@ def resolve_verified_catalog_tts_url(
     expected_sha = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
     meta = processing_meta if isinstance(processing_meta, dict) else {}
     tts_meta = meta.get("catalog_tts")
-    if isinstance(tts_meta, dict):
-        recorded_sha = str(tts_meta.get("text_sha256") or "").strip().lower()
-        if not recorded_sha or recorded_sha == expected_sha:
-            recorded_path = tts_meta.get("object_path")
-            if isinstance(recorded_path, str) and recorded_path.strip():
-                resolved = build_public_catalog_tts_url(recorded_path)
-                if resolved is not None:
-                    return resolved
+    if tts_meta is not None:
+        # Stale precomputed metadata can otherwise pair a previous recording
+        # and its word timings with the latest approved text.
+        if not isinstance(tts_meta, dict) or tts_meta.get("text_sha256") != expected_sha:
+            return None
+        recorded_path = tts_meta.get("object_path")
+        if not isinstance(recorded_path, str) or recorded_path.rsplit("/", 1)[-1] != f"{expected_sha}.mp3":
+            return None
+        return build_public_catalog_tts_url(recorded_path)
 
     if not is_catalog_tts_public_enabled():
         return None

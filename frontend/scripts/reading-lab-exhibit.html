@@ -143,7 +143,7 @@
       }
       nav {
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 6px;
         border: 1px solid var(--line);
         background: var(--paper);
@@ -423,7 +423,70 @@
       details p {
         margin: 8px 0;
       }
+      #sceneNoise {
+        appearance: auto;
+        min-height: 48px;
+        max-width: 100%;
+        border-radius: 14px;
+        padding: 8px 12px;
+        font: inherit;
+        color: var(--deep);
+        background: white;
+        border: 1px solid #96bfae;
+      }
+      #sceneNoise:focus-visible {
+        outline: 3px solid #89450e;
+      }
+      .trials {
+        display: grid;
+        gap: 10px;
+      }
+      .trials h3:not(:first-child) {
+        margin-top: 10px;
+      }
+      .track {
+        display: grid;
+        grid-template-columns: 6em minmax(32px, 1fr) 5.5em;
+        gap: 8px;
+        align-items: center;
+        font-size: clamp(14px, 1.4vw, 16px);
+      }
+      .track div,
+      .track i {
+        display: block;
+        height: 15px;
+        border-radius: 8px;
+        background: #e3ede7;
+      }
+      .track i {
+        background: var(--green);
+      }
+      .track.alternate i {
+        background: #a3551c;
+      }
+      .track strong {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      #positionOptions {
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      #evidencePanel .fact {
+        display: grid;
+        gap: 8px;
+      }
+      #evidencePanel details {
+        font-size: 15px;
+        line-height: 1.55;
+      }
+      #evidencePanel .fact strong {
+        color: var(--ink);
+      }
       @media (max-width: 820px) {
+        nav {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
         .panel {
           grid-template-columns: 1fr;
         }
@@ -627,6 +690,9 @@
         <button aria-pressed="false" data-section="rest">
           <span>03</span>Tư thế đọc
         </button>
+        <button aria-pressed="false" data-section="evidence">
+          <span>04</span>Đối chiếu
+        </button>
       </nav>
       <section id="paperPanel" class="panel" aria-label="Thước đọc">
         <article class="main">
@@ -774,6 +840,8 @@
             <button data-mode="near" aria-pressed="true">Ghé gần</button
             ><button data-mode="narrow" aria-pressed="false">Nheo mắt</button
             ><button data-mode="blink" aria-pressed="false">Chớp mắt</button
+            ><button data-mode="down" aria-pressed="false">Cúi đọc</button
+            ><button data-mode="partial" aria-pressed="false">Sát khung</button
             ><button data-mode="tilted" aria-pressed="false">Nghiêng đầu</button
             ><button data-mode="multiple" aria-pressed="false">Hai người</button
             ><button data-mode="lighting" aria-pressed="false">
@@ -814,6 +882,115 @@
               Sau ba lần cùng dấu hiệu hợp lệ trong mười phút. Lời nhắn có thể
               xóa và tự hết hạn sau hai giờ trong thẻ hiện tại.
             </p>
+          </div>
+        </aside>
+      </section>
+      <section
+        id="evidencePanel"
+        class="panel"
+        hidden
+        aria-label="Đối chiếu kết quả"
+      >
+        <article class="main">
+          <h2>Máy nghe được hay đoán theo câu?</h2>
+          <p class="hint">
+            Ví dụ, sách in “Mây <b>nghỉ</b> chân”. Nếu giọng mẫu đổi thành
+            “nghĩ”, máy vẫn có thể chép “nghỉ”. Hãy đổi điều kiện để so số lượt
+            khớp với chữ in.
+          </p>
+          <div class="bar">
+            <div
+              class="choices"
+              id="positionOptions"
+              role="group"
+              aria-label="Vị trí tiếng trong cụm"
+            >
+              <button data-place="middle" aria-pressed="true">Ở giữa</button>
+              <button data-place="edges" aria-pressed="false">
+                Đầu hoặc cuối
+              </button>
+            </div>
+            <select aria-label="Tiếng ồn nền" id="sceneNoise">
+              <option value="all">Tất cả môi trường</option>
+              <option value="clean">Không thêm ồn</option>
+              <option value="cafeteria10">Căng tin · 10 dB</option>
+              <option value="cafeteria0">Căng tin · 0 dB</option>
+              <option value="hum0">Tiếng ù · 0 dB</option>
+            </select>
+          </div>
+          <div class="trials" aria-live="polite" aria-atomic="true">
+            <h3>Giọng mẫu đọc đúng chữ</h3>
+            <div class="track">
+              <span>Đọc riêng</span>
+              <div><i id="singleBar"></i></div>
+              <strong id="singleCount"></strong>
+            </div>
+            <div class="track">
+              <span>Trong cụm</span>
+              <div><i id="phraseBar"></i></div>
+              <strong id="phraseCount"></strong>
+            </div>
+            <h3>Giọng mẫu đã đổi dấu hoặc âm đầu</h3>
+            <div class="track alternate">
+              <span>Đọc riêng</span>
+              <div><i id="otherBar"></i></div>
+              <strong id="otherCount"></strong>
+            </div>
+            <div class="track alternate">
+              <span>Trong cụm</span>
+              <div><i id="otherPhraseBar"></i></div>
+              <strong id="otherPhraseCount"></strong>
+            </div>
+            <p class="hint">
+              Khi bỏ hẳn tiếng đó, số lượt máy vẫn chép chữ in là
+              <strong id="missingSyllable"></strong>.
+            </p>
+          </div>
+          <p class="hint">
+            Mỗi bộ có 16 cụm, hai giọng tổng hợp cùng cách phát âm miền Bắc.
+            Biểu đồ dùng bản chép có sẵn. Không đo khả năng đọc của trẻ hay so
+            trình độ giữa các vùng.
+          </p>
+        </article>
+        <aside class="aside">
+          <h2>Hai nguồn nhầm khác</h2>
+          <div class="fact">
+            <h3>Ảnh sách có bóng đổ</h3>
+            <p class="hint">
+              Trên __PHOTOS__ ảnh chụp đối chiếu của MDPBench, bộ dự phòng tìm
+              lại từ <strong>__PHOTO_BEFORE__ lên __PHOTO_AFTER__</strong> trong
+              __PHOTO_TOTAL__ cụm ba tiếng. Phép đo không phạt chữ chèn.
+            </p>
+            <details>
+              <summary>Chữ và thời gian chờ</summary>
+              <p>
+                Trên 48 ảnh dựng chữ dày có đáp án, lỗi ký tự giảm từ
+                __DENSE_BEFORE__ xuống __DENSE_AFTER__. Có __DENSE_WORSE__ ảnh
+                tăng lỗi.
+              </p>
+              <p>
+                Với 45 ảnh chụp, trung vị khoảng khựng dài nhất giảm từ
+                __OLD_GAP__ xuống __NEW_GAP__ ms. Chuẩn bị tệp mất __PREP_OLD__
+                rồi __PREP_NEW__ ms, chưa gồm máy chủ.
+              </p>
+            </details>
+          </div>
+          <div class="fact">
+            <h3>Chớp mắt hay nheo mắt?</h3>
+            <p class="hint">
+              Trong __BLINK_FRAMES__ khung lấy mẫu khi chớp mắt,
+              __BLINK_ALERTS__ khung hiện nhắc về mí mắt. Có __EYE_ALERTS__ lần
+              nhắc ngoài lúc chớp chưa đủ dữ kiện để kết luận.
+            </p>
+            <details>
+              <summary>Camera bỏ sót gì?</summary>
+              <p>
+                EyeBlink8 có 8 video từ 4 người. So được __USABLE__/__VISIBLE__
+                khung nhìn rõ với mốc. Máy vẫn nhận dữ kiện ở
+                __OCCLUDED_ACCEPTED__/__OCCLUDED__ khung có nhãn khuất. Không có
+                nhãn bệnh hay nheo mắt kéo dài.
+              </p>
+            </details>
           </div>
         </aside>
       </section>

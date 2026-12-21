@@ -43,7 +43,7 @@
     "textSafetyIncompleteChunks": "文本安全检查未覆盖全部段落，请重新检查。",
     "textSafetyNotReady": "内容安全检查结果尚未完成或已过期，请重新检查。",
     "textSafetyHighRiskBlocked": "内容存在不适合儿童的风险提示，系统已禁止确认。",
-    "imageSafetyUnassessed": "确认前需要先由审核人员查看图片并确认适合儿童。",
+    "imageSafetyUnassessed": "文字和图片尚未全部检查完毕，孩子暂时无法阅读此页。",
     "imageSafetyFlaggedUnsafe": "书页图片被标记为不适合儿童，无法确认。",
     "imageSafetyStale": "图片安全确认记录对应的是旧图片，请核对当前图片。",
     "imageSafetyReasonRequired": "标记图片不适合儿童时，请写明具体原因。",

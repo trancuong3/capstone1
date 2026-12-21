@@ -1,3 +1,5 @@
+import { scanWords } from "@/test/fixtures/scan-words";
+import { withSignedInParent } from "@/test/fixtures/auth-service-fixture";
 import {
   act,
   fireEvent,
@@ -96,23 +98,17 @@ function makePageFile(name = "trang-1.png", type = "image/png") {
   });
 }
 
+const scanText = "Chú mèo con chạy ra sân đón nắng mai.";
+const scanTokens = scanWords(scanText);
 const completedScanResult = {
   scan_job_id: SCAN_JOB_ID,
+  review_status: "APPROVED" as const,
   request_id: "req-offline-recovery-01",
   idempotency_key: null,
   status: "SUCCEEDED" as const,
-  ocr_text: "Chú mèo con chạy ra sân đón nắng mai.",
-  word_count: 9,
-  words: [
-    {
-      word_index: 0,
-      line_index: 0,
-      text: "Chú",
-      normalized_text: "chú",
-      bbox: [0.1, 0.1, 0.1, 0.05] as [number, number, number, number],
-      ocr_confidence: 0.99,
-    },
-  ],
+  ocr_text: scanText,
+  word_count: scanTokens.length,
+  words: scanTokens,
   provenance: {
     engine: "paddleocr_vietocr_dual",
     device: "cuda" as const,
@@ -184,6 +180,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
               ? [
                   {
                     job_id: SCAN_JOB_ID,
+                    child_id: TEST_CHILD_ID,
                     status: "QUEUED",
                     worker_online: workerOnline,
                     created_at: TIMESTAMP,
@@ -203,6 +200,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         return Response.json(
           {
             job_id: SCAN_JOB_ID,
+            child_id: TEST_CHILD_ID,
             status: "QUEUED",
             worker_online: false,
             created_at: TIMESTAMP,
@@ -223,6 +221,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         pollCalls += 1;
         return Response.json({
           job_id: SCAN_JOB_ID,
+          child_id: TEST_CHILD_ID,
           status: jobCompleted ? "SUCCEEDED" : "QUEUED",
           worker_online: workerOnline,
           created_at: TIMESTAMP,
@@ -241,6 +240,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         cancelCalls += 1;
         return Response.json({
           job_id: SCAN_JOB_ID,
+          child_id: TEST_CHILD_ID,
           status: "CANCELLED",
           worker_online: workerOnline,
           created_at: TIMESTAMP,
@@ -258,7 +258,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     const firstRender = render(
       <WithSelectedChild childId={TEST_CHILD_ID}>
         <AppServicesProvider>
-          <BookScannerScreen />
+          {withSignedInParent(<BookScannerScreen />)}
         </AppServicesProvider>
       </WithSelectedChild>,
     );
@@ -289,7 +289,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     render(
       <WithSelectedChild childId={TEST_CHILD_ID}>
         <AppServicesProvider>
-          <BookScannerScreen />
+          {withSignedInParent(<BookScannerScreen />)}
         </AppServicesProvider>
       </WithSelectedChild>,
     );
@@ -908,6 +908,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         if (job2Status === "QUEUED") {
           jobs.push({
             job_id: JOB_2,
+            child_id: TEST_CHILD_ID,
             status: "QUEUED",
             worker_online: false,
             created_at: TIMESTAMP,
@@ -922,6 +923,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         if (enqueueCount >= 1 && job1Status === "QUEUED") {
           jobs.push({
             job_id: JOB_1,
+            child_id: TEST_CHILD_ID,
             status: "QUEUED",
             worker_online: false,
             created_at: TIMESTAMP,
@@ -941,6 +943,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         return Response.json(
           {
             job_id: isFirst ? JOB_1 : JOB_2,
+            child_id: TEST_CHILD_ID,
             status: "QUEUED",
             worker_online: false,
             created_at: TIMESTAMP,
@@ -957,6 +960,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       if (path === `/reading/scan-page-ocr/jobs/${JOB_2}` && method === "GET") {
         return Response.json({
           job_id: JOB_2,
+          child_id: TEST_CHILD_ID,
           status: job2Status,
           worker_online: job2Status === "SUCCEEDED",
           created_at: TIMESTAMP,
@@ -965,12 +969,16 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
           queue_position: job2Status === "SUCCEEDED" ? null : 2,
           error_code: null,
           error_message: null,
-          result: job2Status === "SUCCEEDED" ? completedScanResult : null,
+          result:
+            job2Status === "SUCCEEDED"
+              ? { ...completedScanResult, scan_job_id: JOB_2 }
+              : null,
         });
       }
       if (path === `/reading/scan-page-ocr/jobs/${JOB_1}` && method === "GET") {
         return Response.json({
           job_id: JOB_1,
+          child_id: TEST_CHILD_ID,
           status: job1Status,
           worker_online: false,
           created_at: TIMESTAMP,
@@ -989,6 +997,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         job2Status = "CANCELLED";
         return Response.json({
           job_id: JOB_2,
+          child_id: TEST_CHILD_ID,
           status: "CANCELLED",
           worker_online: false,
           created_at: TIMESTAMP,
@@ -1007,7 +1016,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       render(
         <WithSelectedChild childId={TEST_CHILD_ID}>
           <AppServicesProvider>
-            <BookScannerScreen />
+            {withSignedInParent(<BookScannerScreen />)}
           </AppServicesProvider>
         </WithSelectedChild>,
       );

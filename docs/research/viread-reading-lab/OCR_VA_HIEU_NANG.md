@@ -4,6 +4,8 @@
 
 ## Điều quan trọng với một lượt đọc
 
+Xem [thử nghiệm lọc đốm](#lọc-đốm-trên-chữ-in) và [kịch bản trình diễn](THI_NGHIEM_DOC_TIEP.md) để phân biệt các kết quả mới với số liệu lịch sử bên dưới.
+
 Một chữ “nghỉ” thành “nghĩ” có thể khiến trẻ bị chấm sai dù đọc đúng sách. Một khung chữ lệch có thể hướng mắt trẻ sang tiếng kế bên. Vì vậy, ViRead cần kiểm tra riêng chữ, dấu, vị trí và nguồn xác nhận. Khi chỉ có Tesseract, mọi từ vẫn phải chờ duyệt. Không dùng việc hai dạng tiếng Việt trùng nhau sau khi bỏ dấu để xác nhận từ đúng. Không lấy điểm tin cậy thô của máy để chấm trẻ.
 
 Đề xuất vận hành là cho trẻ mở trang đã được kiểm tra gần nhất ngay khi sách sẵn sàng. Việc nhận dạng sách mới diễn ra ở bước chuẩn bị nội dung. Khi máy đang bận, cho phép quay lại thư viện và tiếp tục đọc sách đã có. Không sửa câu đang đọc giữa chừng theo một kết quả mới đến. Phần này là quyết định thiết kế, cần kiểm tra riêng trong luồng xuất bản sách.
@@ -211,6 +213,59 @@ Sau khi người dùng bật camera quét sách và khi tự quét còn bật, [
 | Hạ tầng | Bật mặc định oneDNN cho bộ dò trên CPU | Chưa bật. Thử xen kẽ trên 8 trang cho trung vị riêng phần phát hiện và nhận dạng PaddleOCR từ 1.186 lên 1.496 ms. Máy hoặc cấu hình khác cần đo lại. |
 | Kiểm thử | Loại ba ảnh thiếu ký tự khỏi mọi báo cáo | Giữ kết quả đầy đủ và báo riêng độ nhạy khi tách nhóm, đồng thời cho phép dựng lại đúng chữ. |
 | Sư phạm | Phạt trẻ khi kết quả OCR chưa chắc chắn | Giữ duyệt nội dung, tách bất định của máy khỏi điểm đọc và cho phép đọc tiếp trang đã duyệt. |
+
+## Lọc đốm trên chữ in
+
+Gặp ảnh có đốm trắng đen li ti, xóa mọi điểm nhỏ có thể làm mất dấu nặng, chấm trên chữ i, nét chữ và dấu câu. ViRead thử cách chỉ thay điểm cực trị cô lập hoặc dính thành cặp, giữ đầu nét nối với phần mực còn lại. Tham khảo [Chan và cộng sự](https://pubmed.ncbi.nlm.nih.gov/16238054/), [Wang và Zhang](https://research.polyu.edu.hk/en/publications/progressive-switching-median-filter-for-the-removal-of-impulse-no/) và [hướng dẫn cải thiện đầu vào của Tesseract](https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html). Các ngưỡng dưới đây do nhóm tự đặt để thử nghiệm.
+
+### Vị trí đặt bộ lọc
+
+- Giới hạn cạnh ngắn từ 96 điểm ảnh và diện tích tối đa 2.048² điểm ảnh. Cần từ 1 đến 30 điểm đen bất thường trên 1.000 điểm ảnh và phân bố đủ rộng ở ít nhất 12 trong 16 ô. Ảnh không đạt ngưỡng được trả nguyên vẹn. Xử lý theo dải có lề hai hàng, luôn đọc từ bản gốc để đầu nét qua ranh giới không bị cắt.
+- PaddleOCR vẫn tìm dòng và phân xử vùng chữ trên ảnh gốc. Bản thử lọc từ trước khi tìm dòng từng sinh thêm “1” hoặc “-1” trên hai ảnh trong bộ chọn thuật toán. Bản đã chọn chỉ cấp ảnh cùng kích thước đã sửa cho bước đọc dòng và đối chiếu trang. Không tăng số lượt chạy mô hình hoặc tự sửa từ theo từ điển.
+- Tesseract dự phòng vẫn giữ các nhánh xử lý nét đậm. Chỉ thử lọc điểm khi nét mảnh, sau chuẩn hóa nền. Toàn bộ từ dự phòng vẫn chờ duyệt.
+
+### Thiết kế đối chứng
+
+[Mã thực nghiệm](../../../backend/scripts/benchmark_ocr_impulses.py) chạy tại máy với dữ liệu tự soạn. Trong từng cặp, tắt hoặc bật đúng hàm lọc trên cùng ảnh, đảo thứ tự A/B theo lượt sau một lần làm nóng. Mã báo lỗi nếu đường chính âm thầm đổi sang dự phòng. Kiểm tra mảng ảnh đầu vào của 174 đối chứng không gắn nhiễu đốm gồm 60 ảnh chuẩn, 48 ảnh đa phông, 36 ảnh chụp giả lập và 30 ảnh số. Cả hai đường không thay đổi điểm ảnh ở 174 đối chứng. Đây là kiểm tra đầu vào, không phải chạy thêm 174 lần nhận chữ.
+
+| Bộ ảnh | Vai trò | Lỗi ký tự của bộ chính | Lỗi ký tự của bộ dự phòng |
+| --- | --- | ---: | ---: |
+| 3 ảnh nhiễu đã có, 225 ký tự | Hồi quy | 8 → 7 | 0 → 0 |
+| 48 ảnh, 8 phông, 3.600 ký tự | Phát triển | 194 → 79 | 158 → 30 |
+| 48 ảnh, 6 đoạn mới, 3.176 ký tự | Chọn thuật toán | 187 → 154 | 194 → 74 |
+| **96 ảnh, 16 đoạn khác, 5.940 ký tự** | **Xác nhận sau khi chọn** | **328 → 271** | **468 → 130** |
+
+Mốc 389 → 158 ở nghiên cứu trước là thay đổi tiền xử lý sớm hơn trên bộ phát triển. Không cộng kết quả của hai giai đoạn hoặc coi các bộ chọn thuật toán là kiểm tra độc lập.
+
+### Kết quả trên 96 ảnh xác nhận
+
+Mỗi đoạn được dựng với hai phông và ba điều kiện gồm mực nhạt, bóng nếp gấp, phối cảnh chụp xiên. Tất cả đều có nhiễu đốm do chương trình thêm. Chuẩn hóa Unicode NFC và khoảng trắng, giữ dấu, chữ hoa và dấu câu khi tính khoảng cách sửa ký tự. Khi kiểm tra khung tô, cặp tiếng phải đúng chữ theo bộ so tiếng và có tỷ lệ diện tích giao trên hợp ít nhất 0,5. [Số đếm, khoảng ước lượng và mã băm đầu vào](ocr-impulses.json).
+
+| Thước đo | Bộ chính trước → sau | Dự phòng trước → sau |
+| --- | ---: | ---: |
+| Tỷ lệ lỗi ký tự | 5,52% → 4,56% | 7,88% → 2,19% |
+| Tiếng đúng trên 1.470 | 1.362 → 1.389 | 1.196 → 1.403 |
+| Tiếng có dấu đúng trên 1.152 | 1.046 → 1.072 | 967 → 1.100 |
+| Đúng cả chữ và vị trí trên 1.470 | 1.086 → 1.237 | 1.090 → 1.384 |
+| Đúng dãy số trên 96 ảnh | 95 → 96 | 89 → 93 |
+| Đúng ranh giới câu trên 288 | 132 → 154 | 214 → 274 |
+| Ảnh ít lỗi hơn / bằng / nhiều hơn | 46 / 43 / 7 | 89 / 6 / 1 |
+| Thời gian trung vị trên máy đo | 3.367 → 2.816 ms | 289 → 287 ms |
+| Phân vị 95 | 4.446 → 4.012 ms | 332 → 343 ms |
+
+Lấy mẫu lại theo **16 đoạn**, giữ sáu biến thể ảnh và cả hai phía của cùng cặp, 10.000 lần, hạt giống 7412. Khoảng phân vị 95% của thay đổi tỷ lệ lỗi ký tự là −1,314 đến −0,609 điểm phần trăm ở bộ chính và −6,660 đến −4,852 ở dự phòng. Khoảng này chỉ mô tả mức dao động giữa các đoạn tự soạn. Đối chứng số của bộ chính có khoảng từ 0 đến 3,125 điểm phần trăm, chưa đủ để khẳng định cải thiện chữ số nói chung.
+
+**Điểm yếu còn lại** · Một lần chạy lại độc lập trên cùng bộ ảnh cho số lỗi và vị trí giống hệt. Bảy ảnh kém hơn của bộ chính đều tăng một lỗi ký tự. Hai ảnh chụp xiên mất dấu chấm cuối, hai ảnh chữ nhạt có sai khác ở “đò” hoặc “đỏ” và dấu câu, ba ảnh bóng gấp liên quan đến “gọi”, “Vịt”, “tổ” hoặc dấu câu. Ảnh dự phòng kém hơn đổi “câu đố” thành “câu đồ”. Không dùng bộ xác nhận để chỉnh theo đáp án. Thời gian thay đổi theo tải máy, đặc biệt ở phân vị 95. Lần chạy lại cho trung vị chính 3.355 → 2.847 ms và dự phòng 292 → 298 ms. Không hứa tăng tốc trên mọi thiết bị.
+
+### Tái lập
+
+Dùng tài nguyên OCR đã chuẩn bị ở máy, Tesseract tiếng Việt, hai luồng OCR và các phông trong mã tạo mẫu. Từ thư mục backend, chạy các lệnh sau. Bộ `controls` chỉ cần chạy một lần vì so cả hai đường. Thay `confirmation` bằng `legacy`, `development` hoặc `evaluation` để kiểm tra ba bộ trước. Thêm `--audit` với một đường dẫn cục bộ khi cần đối chiếu từng ảnh của bộ xác nhận tự soạn.
+
+~~~powershell
+python -B scripts/benchmark_ocr_impulses.py --engine fallback --set controls
+python -B scripts/benchmark_ocr_impulses.py --engine hybrid --set confirmation
+python -B scripts/benchmark_ocr_impulses.py --engine fallback --set confirmation
+~~~
 
 ## Cách đo lại
 

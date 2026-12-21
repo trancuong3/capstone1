@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -11,6 +12,7 @@ import { createPortal } from "react-dom";
 import {
   Camera,
   CameraOff,
+  RotateCcw,
   Glasses,
   Type,
   X,
@@ -36,7 +38,8 @@ export interface ComfortProps {
   cameraBusy?: boolean;
   cameraChecking?: boolean;
   humEnabled?: boolean;
-  enlarge: () => void;
+  /** Restore the prior display choice without changing the reading position. */
+  enlarge: () => () => void;
   canEnlarge: boolean;
   onHumChange?: (enabled: boolean) => void;
 }
@@ -44,9 +47,14 @@ export interface ComfortProps {
 const action =
   "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-2xl px-3 text-sm font-bold focus-visible:outline-3 focus-visible:outline-primary disabled:opacity-50";
 const isError = (step: Status) =>
-  ["unsupported", "slow", "denied", "unavailable", "hidden"].includes(step);
+  ["unsupported", "slow", "denied", "unavailable", "hidden", "frozen"].includes(
+    step,
+  );
 const isHint = (step: Status) =>
-  step === "near" || step === "tilted" || step === "narrow";
+  step === "near" ||
+  step === "tilted" ||
+  step === "lowered" ||
+  step === "narrow";
 
 export function ReadingComfort(props: ComfortProps) {
   const generation = useApiActorGeneration();
@@ -85,6 +93,7 @@ function SessionComfort({
   const [auto, setAuto] = useState(false);
   const [step, setStep] = useState<Status>("off");
   const [larger, setLarger] = useState(false);
+  const restore = useRef<(() => void) | null>(null);
   const [leftNote, setLeftNote] = useState(false);
   const latest = useRef({ canEnlarge, enlarge });
   useLayoutEffect(() => {
@@ -99,8 +108,9 @@ function SessionComfort({
   const stop = useCallback((reason: Status = "off") => {
     disposer.current?.();
     disposer.current = null;
+    // The child can keep the larger print or undo it even after the camera
+    // stops. The undo only holds a display preference for this reader.
     setStep(reason);
-    setLarger(false);
     setLeftNote(false);
   }, []);
   useLayoutEffect(() => {
@@ -175,6 +185,13 @@ function SessionComfort({
             update(next) {
               if (!active()) return;
               setStep(next);
+              if (!isHint(next)) setLeftNote(false);
+              // Moving back can resolve a hint before the reader has time
+              // to undo. Retain undo until a manual size or mode change.
+              if (restore.current && latest.current.canEnlarge) {
+                restore.current = null;
+                setLarger(false);
+              }
               if (
                 automatic &&
                 !enlarged &&
@@ -182,7 +199,7 @@ function SessionComfort({
               ) {
                 enlarged = true;
                 if (latest.current.canEnlarge) {
-                  latest.current.enlarge();
+                  restore.current = latest.current.enlarge();
                   setLarger(true);
                 }
               }
@@ -203,25 +220,28 @@ function SessionComfort({
         if (!stopped) stop("unavailable");
       });
   }
+  useEffect(() => {
+    if (step !== "untracked") return;
+    // The camera is already released. Leave the book and focus untouched.
+    const timer = window.setTimeout(() => {
+      setStep((now) => (now === "untracked" ? "off" : now));
+    }, 6_000);
+    return () => window.clearTimeout(timer);
+  }, [step]);
   const failed = isError(step);
-  const watching = step !== "off" && !failed;
+  const watching = step !== "off" && step !== "untracked" && !failed;
+  // Keep the camera switch visible, but never show live classification,
+  // tracking gaps or cooldowns in the child's book. The lab owns those.
+  const setup =
+    step === "loading" || step === "starting" || step === "permission";
+  const showMessage = failed || setup || isHint(step) || step === "untracked";
   const statusKey = failed
-    ? step === "denied"
-      ? "denied"
-      : step === "hidden"
-        ? "hidden"
-        : "unavailable"
+    ? step === "denied" || step === "hidden"
+      ? step
+      : "unavailable"
     : step === "loading" || step === "starting"
       ? "loading"
-      : step === "permission"
-        ? "permission"
-        : step === "calibrating"
-          ? "calibrate"
-          : step === "multiple" || step === "lighting" || step === "missing"
-            ? "unclear"
-            : isHint(step)
-              ? step
-              : "on";
+      : step;
   const title = watching ? t("comfort.stop") : t("comfort.open");
   return (
     <>
@@ -255,6 +275,23 @@ function SessionComfort({
           <AudioLines aria-label={t("comfort.hum")} className="size-4" />
         ) : null}
       </button>
+      {larger && !canEnlarge ? (
+        <button
+          type="button"
+          className={action + " bg-sky px-1.5 text-primary-hover"}
+          aria-label={t("comfort.undo")}
+          title={t("comfort.undo")}
+          onClick={() => {
+            restore.current?.();
+            restore.current = null;
+            setLarger(false);
+            opener.current?.focus({ preventScroll: true });
+          }}
+        >
+          <RotateCcw aria-hidden="true" className="size-4" />
+          <span className="hidden lg:inline">{t("comfort.undo")}</span>
+        </button>
+      ) : null}
       <video
         ref={video}
         muted
@@ -262,18 +299,20 @@ function SessionComfort({
         aria-hidden="true"
         className="pointer-events-none absolute size-px opacity-0"
       />
-      {step !== "off" && host
+      {showMessage && host
         ? createPortal(
             <div
               data-testid="comfort-status"
-              className={`flex w-full min-w-0 flex-wrap items-center gap-2 rounded-2xl border px-3 py-1 text-sm font-semibold ${isHint(step) ? "border-amber-300 bg-amber-50 text-amber-950" : "border-teal-200 bg-teal-50 text-teal-950"}`}
+              className={`flex min-h-14 w-full min-w-0 flex-wrap items-center gap-2 rounded-2xl border px-2.5 py-1 text-sm font-semibold ${isHint(step) ? "border-amber-300 bg-amber-50 text-amber-950" : "border-teal-200 bg-teal-50 text-teal-950"}`}
             >
               {watching ? (
                 <Camera aria-hidden="true" className="size-5 shrink-0" />
               ) : null}
               <span role="status" className="min-w-0 flex-1 basis-32 leading-5">
                 {t(`comfort.${statusKey}`)}
-                {larger && isHint(step) ? " " + t("comfort.larger") : ""}
+                {larger && !canEnlarge && isHint(step)
+                  ? " " + t("comfort.larger")
+                  : ""}
                 {leftNote && isHint(step) ? " " + t("comfort.sent") : ""}
               </span>
               {canEnlarge &&
@@ -281,9 +320,14 @@ function SessionComfort({
                 <button
                   type="button"
                   className={action + " bg-white text-primary-hover"}
-                  onClick={enlarge}
+                  onClick={() => {
+                    restore.current = enlarge();
+                    setLarger(true);
+                    opener.current?.focus({ preventScroll: true });
+                  }}
                 >
-                  {t("comfort.enlarge")}
+                  <Type aria-hidden="true" className="size-4" />
+                  {t("comfort.bigger")}
                 </button>
               ) : null}
               {failed ? (
@@ -334,7 +378,8 @@ function SessionComfort({
             disabled={!canEnlarge}
             onClick={() => {
               close();
-              enlarge();
+              restore.current = enlarge();
+              setLarger(true);
             }}
             className={
               action +

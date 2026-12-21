@@ -105,93 +105,132 @@ describe("OCR pipeline UX & polling hardening", () => {
     }
   });
 
-  it("BookScannerScreen marks /health network failures as unreachable (never ready), survives transient poll 503, and cancels on unmount", async () => {
-    const user = userEvent.setup();
-    const cancelledJobIds: string[] = [];
-    let pollCalls = 0;
+  it.each(["leave", "cancel"])(
+    "keeps review running after leaving and only cancels on request (%s)",
+    async (action) => {
+      const user = userEvent.setup();
+      const cancelledJobIds: string[] = [];
+      let pollCalls = 0;
 
-    apiFetchFixture.mockImplementation(async (input, init) => {
-      const url = new URL(String(input));
-      if (url.pathname === "/health") {
-        throw new TypeError("Failed to fetch");
-      }
-      if (url.pathname === `/profiles/children/${TEST_CHILD_ID}`) {
-        return Response.json(childFixture);
-      }
-      if (url.pathname === "/reading/scan-page-ocr/jobs") {
-        return Response.json(
-          {
+      apiFetchFixture.mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/health") {
+          throw new TypeError("Failed to fetch");
+        }
+        if (url.pathname === `/profiles/children/${TEST_CHILD_ID}`) {
+          return Response.json(childFixture);
+        }
+        if (url.pathname === "/reading/scan-page-ocr/jobs") {
+          if ((init?.method ?? "GET").toUpperCase() === "GET") {
+            return Response.json({ worker_online: true, jobs: [] });
+          }
+          return Response.json(
+            {
+              job_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              child_id: TEST_CHILD_ID,
+              status: "QUEUED",
+              worker_online: true,
+              created_at: "2026-11-26T00:00:00Z",
+              updated_at: "2026-11-26T00:00:00Z",
+              error_code: null,
+              error_message: null,
+              result: null,
+            },
+            { status: 202 },
+          );
+        }
+        if (
+          url.pathname ===
+          "/reading/scan-page-ocr/jobs/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ) {
+          if ((init?.method ?? "GET").toUpperCase() === "DELETE") {
+            cancelledJobIds.push("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+            return Response.json({
+              job_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              child_id: TEST_CHILD_ID,
+              status: "CANCELLED",
+              worker_online: true,
+              created_at: "2026-11-26T00:00:00Z",
+              updated_at: "2026-11-26T00:00:05Z",
+              result: null,
+            });
+          }
+          pollCalls += 1;
+          if (pollCalls === 1) {
+            return Response.json(
+              { detail: "Database temporarily unavailable" },
+              { status: 503 },
+            );
+          }
+          return Response.json({
             job_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-            status: "QUEUED",
+            child_id: TEST_CHILD_ID,
+            status: "RUNNING",
             worker_online: true,
             created_at: "2026-11-26T00:00:00Z",
-            updated_at: "2026-11-26T00:00:00Z",
+            updated_at: "2026-11-26T00:00:02Z",
             error_code: null,
             error_message: null,
             result: null,
-          },
-          { status: 202 },
-        );
-      }
-      if (
-        url.pathname ===
-        "/reading/scan-page-ocr/jobs/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-      ) {
-        if ((init?.method ?? "GET").toUpperCase() === "DELETE") {
-          cancelledJobIds.push("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
-          return Response.json({ status: "CANCELLED" });
+          });
         }
-        pollCalls += 1;
-        if (pollCalls === 1) {
-          return Response.json(
-            { detail: "Database temporarily unavailable" },
-            { status: 503 },
-          );
-        }
-        return Response.json({
-          job_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          status: "RUNNING",
-          worker_online: true,
-          created_at: "2026-11-26T00:00:00Z",
-          updated_at: "2026-11-26T00:00:02Z",
-          error_code: null,
-          error_message: null,
-          result: null,
+        return Response.json({}, { status: 404 });
+      });
+
+      const { unmount } = render(
+        <WithSelectedChild childId={TEST_CHILD_ID}>
+          <AppServicesProvider>
+            <BookScannerScreen />
+          </AppServicesProvider>
+        </WithSelectedChild>,
+      );
+
+      expect(
+        await screen.findByTestId("ocr-worker-offline-banner"),
+      ).toBeInTheDocument();
+
+      const input = screen.getByTestId(
+        "local-ocr-file-input",
+      ) as HTMLInputElement;
+      const file = new File(
+        [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])],
+        "page.png",
+        { type: "image/png" },
+      );
+      await user.upload(input, file);
+
+      expect(
+        await screen.findByTestId("async-ocr-job-card"),
+      ).toBeInTheDocument();
+
+      vi.useFakeTimers();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("check-queued-ocr-now"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(pollCalls).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(pollCalls).toBe(2);
+      expect(screen.getByTestId("async-ocr-job-card")).toBeInTheDocument();
+      if (action === "cancel") {
+        await act(async () => {
+          fireEvent.click(screen.getByTestId("cancel-queued-ocr-job"));
+          await vi.advanceTimersByTimeAsync(0);
         });
+        expect(
+          screen.queryByTestId("async-ocr-job-card"),
+        ).not.toBeInTheDocument();
       }
-      return Response.json({}, { status: 404 });
-    });
-
-    const { unmount } = render(
-      <WithSelectedChild childId={TEST_CHILD_ID}>
-        <AppServicesProvider>
-          <BookScannerScreen />
-        </AppServicesProvider>
-      </WithSelectedChild>,
-    );
-
-    expect(
-      await screen.findByTestId("ocr-worker-offline-banner"),
-    ).toBeInTheDocument();
-
-    const input = screen.getByTestId(
-      "local-ocr-file-input",
-    ) as HTMLInputElement;
-    const file = new File(
-      [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])],
-      "page.png",
-      { type: "image/png" },
-    );
-    await user.upload(input, file);
-
-    expect(await screen.findByTestId("async-ocr-job-card")).toBeInTheDocument();
-
-    // Unmount mid-queue -> must issue cancel request for activeJobIdRef.
-    unmount();
-    await waitFor(() => {
-      expect(cancelledJobIds).toContain("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
-    });
-  });
+      unmount();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(pollCalls).toBe(2);
+      expect(cancelledJobIds).toEqual(
+        action === "cancel" ? ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] : [],
+      );
+    },
+  );
 
   it("CameraPreview pauses autoScan and shows clear banner on 503 remote OCR offline (stopping 1.8s upload storm)", async () => {
     const scanCalls: number[] = [];

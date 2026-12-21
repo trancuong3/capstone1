@@ -11,6 +11,7 @@ import json
 import math
 import unicodedata
 from typing import Any
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
@@ -38,8 +39,9 @@ from app.policies.book_access import (
     VISIBILITY_CATALOG,
     VISIBILITY_PARENT_PRIVATE,
     is_book_private,
+    is_private_book_readable_by,
     is_private_page_readable,
-    private_page_image_url,
+    reviewed_page_image_url,
 )
 from app.repositories.book_repository import CatalogRepository
 from app.schemas.offline_reading_pack import (
@@ -56,27 +58,21 @@ from app.schemas.reading import ReadingPageWordTimingDTO
 from app.services.reading_assessment import build_initial_snapshot
 from app.services.text_alignment import align_text, summarize_alignment
 from app.services.book_service import _resolve_cover_map
-from app.services.catalog_tts_cache import (
-    get_catalog_tts_default_voice_id,
-    resolve_verified_catalog_tts_url,
-)
+from app.services.catalog_tts_cache import get_catalog_tts_default_voice_id
 from app.services.reading_content_service import ReadingContentService
-from app.services.storage_service import (
-    create_cached_signed_image_urls,
-    create_signed_image_url,
-    is_local_storage_enabled,
-)
+from app.services.ocr_ai.page_review import book_context
+from app.services.reviewed_reading_words import require_reviewed_source, require_reviewed_words
 from app.services.tts_audio_cache_service import (
+    CachedTtsHit,
     ResolvedCacheTarget,
     TtsAudioCacheService,
     canonical_tts_sha256,
     canonical_tts_text,
-    folded_catalog_tts_text,
     is_tts_cache_enabled,
+    matches_reviewed_page_audio,
 )
 from app.services.vietnamese_phonics import normalize_vietnamese_word
 
-_ORIGINAL_CREATE_SIGNED_IMAGE_URL = create_signed_image_url
 
 MAX_OFFLINE_PACK_PAGES = 40
 MAX_PAGE_PHONICS_KEYTERMS = 48
@@ -128,6 +124,7 @@ class _PageSnapshot:
     width: int
     height: int
     image_path: str | None
+    image_sha256: str
     verified_text: str
     processing_meta: dict[str, Any]
     words: list[OfflinePackWordDTO]
@@ -143,6 +140,17 @@ class _CachedTtsMetaSnapshot:
     byte_size: int
     duration_seconds: float | None
     word_timings: list[ReadingPageWordTimingDTO] | None
+
+
+def _valid_recording(
+    hit: CachedTtsHit | None, target: ResolvedCacheTarget, text: str, voice_id: str,
+) -> bool:
+    return bool(
+        hit and hit.content and hit.scope == target.scope
+        and hit.normalized_text == canonical_tts_text(text)
+        and hit.resolved_voice_id == voice_id
+        and hit.content_type.startswith("audio/")
+    )
 
 
 def _extract_child_voice_preferences(settings: Any) -> tuple[str, float]:
@@ -322,6 +330,13 @@ class OfflineReadingPackService:
                     status_code=status.HTTP_409_CONFLICT,
                     detail={"code": "CONTENT_INACTIVE"},
                 )
+            if not await self.db.scalar(
+                select(Book.Id).where(Book.Id == book_id, is_private_book_readable_by(actor_id))
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"code": "BOOK_BLOCKED_BY_CHILD_SAFETY"},
+                )
             scope: str = VISIBILITY_PARENT_PRIVATE
         else:
             if book.LifecycleStatus != "ACTIVE":
@@ -350,10 +365,52 @@ class OfflineReadingPackService:
             getattr(book, "OwnerParentId", None),
         )
 
+    async def _assert_pack_current(
+        self, *, actor_id: UUID, child_id: UUID, book_id: UUID, visibility_scope: str,
+        expected: dict[UUID, tuple[UUID, str, str]], title: str, author: str | None,
+        page_numbers: dict[UUID, int] | None = None,
+    ) -> None:
+        """Re-check the whole snapshot in one statement after external media I/O."""
+        try:
+            rows = (await self.db.execute(
+                select(
+                    BookPage.Id, BookPage.PageNumber, PageRevision.Id, PageRevision.VerifiedText,
+                    PageRevision.ProcessingMeta["source_image_sha256"].as_string(),
+                )
+                .select_from(BookPage)
+                .join(Book, Book.Id == BookPage.BookId)
+                .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+                .where(
+                    Book.Id == book_id, Book.Title == title, Book.Author == author,
+                    Book.VisibilityScope == visibility_scope,
+                    # A single audio request pins one page. A whole-book
+                    # manifest must also notice newly added pages.
+                    BookPage.Id.in_(list(expected)) if page_numbers is None else True,
+                    select(ChildProfile.Id).join(Profile, Profile.Id == ChildProfile.ParentId)
+                    .where(
+                        ChildProfile.Id == child_id, Profile.Id == actor_id,
+                        Profile.Active == 1, Profile.Role == "parent",
+                    ).exists(),
+                    CatalogRepository.readable_book(actor_id), CatalogRepository.eligible_page(),
+                    is_private_page_readable() if visibility_scope == VISIBILITY_PARENT_PRIVATE else True,
+                )
+                .limit(len(expected) + 1)
+            )).all()
+            current = {
+                pid: (rid, unicodedata.normalize("NFC", str(text or "")).strip(), sha)
+                for pid, _, rid, text, sha in rows
+            }
+            if (not expected or len(rows) != len(expected) or current != expected or
+                    (page_numbers is not None and {pid: n for pid, n, *_ in rows} != page_numbers)):
+                raise HTTPException(status_code=409, detail={"code": "CONTENT_NOT_READY"})
+        finally:
+            await _release_db(self.db)
+
     async def _query_cached_tts_by_page(
         self,
         *,
         pages: list[_PageSnapshot],
+        book_id: UUID,
         is_private: bool,
         actor_id: UUID,
         voice_id: str,
@@ -370,17 +427,14 @@ class OfflineReadingPackService:
                 continue
             sha = canonical_tts_sha256(norm)
             sha_to_pages.setdefault(sha, []).append(snap)
-            if not is_private:
-                folded = folded_catalog_tts_text(norm)
-                if folded and folded != norm:
-                    folded_sha = canonical_tts_sha256(folded)
-                    sha_to_pages.setdefault(folded_sha, []).append(snap)
 
         if not sha_to_pages:
             return {}
 
         filters = [
             TtsAudioCacheEntry.Status == "ACTIVE",
+            TtsAudioCacheEntry.BookId == book_id,
+            TtsAudioCacheEntry.PageRevisionId.in_([page.page_revision_id for page in pages]),
             TtsAudioCacheEntry.Scope == scope,
             TtsAudioCacheEntry.ContentSha256.in_(list(sha_to_pages.keys())),
             TtsAudioCacheEntry.VoiceId == voice_id,
@@ -404,11 +458,20 @@ class OfflineReadingPackService:
             for page_snap in sha_to_pages.get(cand_sha, []):
                 if page_snap.page_id in matched:
                     continue
+                target = ResolvedCacheTarget(
+                    scope=scope, owner_parent_id=actor_id if is_private else None,
+                    book_id=book_id, page_id=page_snap.page_id,
+                    page_revision_id=page_snap.page_revision_id, can_store_on_miss=False,
+                )
+                if not matches_reviewed_page_audio(entry, target, canonical_tts_text(page_snap.verified_text)):
+                    continue
                 entry_speed = (
                     round(float(entry.Speed), 2)
                     if getattr(entry, "Speed", None) is not None
                     else speed
                 )
+                if entry_speed != round(speed, 2) or int(entry.ByteSize or 0) <= 0:
+                    continue
                 timings = _parse_word_timings(
                     getattr(entry, "WordTimingsJson", None),
                     len(page_snap.words),
@@ -461,10 +524,8 @@ class OfflineReadingPackService:
 
         page_criteria = [
             BookPage.BookId == resolved_book_id,
-            BookPage.LifecycleStatus == "ACTIVE",
-            PageRevision.Id == BookPage.CurrentVerifiedRevisionId,
-            PageRevision.PageId == BookPage.Id,
-            PageRevision.VerificationStatus == "VERIFIED",
+            CatalogRepository.eligible_page(),
+            CatalogRepository.readable_book(actor_id),
         ]
         if is_private:
             page_criteria.append(is_private_page_readable())
@@ -472,13 +533,21 @@ class OfflineReadingPackService:
         page_rows = (
             await self.db.execute(
                 select(BookPage, PageRevision)
+                .join(Book, Book.Id == BookPage.BookId)
                 .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
                 .where(*page_criteria)
                 .order_by(BookPage.PageNumber.asc())
-                .limit(MAX_OFFLINE_PACK_PAGES)
+                .limit(MAX_OFFLINE_PACK_PAGES + 1)
             )
         ).all()
 
+        if len(page_rows) > MAX_OFFLINE_PACK_PAGES:
+            # This is a device pack limit, not a withdrawal of an otherwise
+            # approved book. Do not invalidate a complete quiet reading copy.
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "OFFLINE_BOOK_TOO_LONG", "max_pages": MAX_OFFLINE_PACK_PAGES},
+            )
         if not page_rows:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -507,13 +576,14 @@ class OfflineReadingPackService:
             raw_text = unicodedata.normalize("NFC", str(w_row.Text or "")).strip()
             if box is None or not raw_text:
                 continue
-            norm_text = unicodedata.normalize(
-                "NFC", str(w_row.NormalizedText or "")
-            ).strip() or normalize_vietnamese_word(raw_text)
+            if type(w_row.WordIndex) is not int or w_row.WordIndex < 0:
+                raise HTTPException(status_code=409, detail="Thứ tự từ trên trang chưa được xác minh.")
+            # Pronunciation hints must not introduce a second, unreviewed spelling.
+            norm_text = normalize_vietnamese_word(raw_text)
             words_by_rev.setdefault(w_row.PageRevisionId, []).append(
                 OfflinePackWordDTO(
                     word_id=w_row.Id,
-                    word_index=max(0, int(w_row.WordIndex or 0)),
+                    word_index=w_row.WordIndex,
                     line_index=max(0, int(getattr(w_row, "LineIndex", 0) or 0)),
                     text=raw_text,
                     normalized_text=norm_text,
@@ -522,13 +592,13 @@ class OfflineReadingPackService:
             )
 
         page_snapshots: list[_PageSnapshot] = []
+        context = book_context(book_title, book_author)
         for page_orm, rev_orm in page_rows:
             verified_text = unicodedata.normalize(
                 "NFC", str(rev_orm.VerifiedText or "")
             ).strip()
             words_for_page = words_by_rev.get(rev_orm.Id, [])
-            if not verified_text or not words_for_page:
-                continue
+            require_reviewed_words(verified_text, ((word.word_index, word.text) for word in words_for_page))
 
             proc_meta = (
                 dict(rev_orm.ProcessingMeta)
@@ -536,6 +606,12 @@ class OfflineReadingPackService:
                 else {}
             )
             source_path = proc_meta.get("source_image_path")
+            source_sha = proc_meta.get("source_image_sha256")
+            # Recheck the materialized revision before preparing media. A
+            # previously loaded ORM object may predate the eligible-page query.
+            require_reviewed_source(
+                page_orm, rev_orm, text=verified_text, context=context, private=is_private,
+            )
             source_w = proc_meta.get("source_image_width")
             source_h = proc_meta.get("source_image_height")
             if (
@@ -566,6 +642,7 @@ class OfflineReadingPackService:
                     width=width,
                     height=height,
                     image_path=img_path,
+                    image_sha256=source_sha,
                     verified_text=verified_text,
                     processing_meta=proc_meta,
                     words=words_for_page,
@@ -584,6 +661,7 @@ class OfflineReadingPackService:
 
         cached_tts_map = await self._query_cached_tts_by_page(
             pages=page_snapshots,
+            book_id=resolved_book_id,
             is_private=is_private,
             actor_id=actor_id,
             voice_id=voice_id,
@@ -593,50 +671,19 @@ class OfflineReadingPackService:
         cover_map = await _resolve_cover_map(
             self.db,
             [resolved_book_id],
-            private_book_ids={resolved_book_id} if is_private else set(),
             require_begin_nested=False,
         )
         cover_url = cover_map.get(resolved_book_id, (None, ""))[0]
 
-        # Snapshot complete -> release DB transaction BEFORE Storage URL signing or TTS lookup I/O.
+        # Snapshot complete. Do not retain a database connection for TTS I/O.
         await _release_db(self.db)
 
-        image_urls_by_page: dict[UUID, str | None] = {}
-        if is_private:
-            for snap in page_snapshots:
-                image_urls_by_page[snap.page_id] = await asyncio.to_thread(
-                    private_page_image_url,
-                    resolved_book_id,
-                    snap.page_id,
-                    revision_id=snap.page_revision_id,
-                    base_url=base_url,
-                    storage_path=snap.image_path,
-                    owner_id=owner_parent_id,
-                )
-        else:
-            paths_with_ids = [
-                (snap.page_id, snap.image_path)
-                for snap in page_snapshots
-                if snap.image_path
-            ]
-            if paths_with_ids:
-                try:
-                    if create_signed_image_url is not _ORIGINAL_CREATE_SIGNED_IMAGE_URL:
-                        signed = [
-                            await asyncio.to_thread(create_signed_image_url, p)
-                            for _, p in paths_with_ids
-                        ]
-                    else:
-                        signed = await asyncio.to_thread(
-                            create_cached_signed_image_urls,
-                            [p for _, p in paths_with_ids],
-                        )
-                    for (pid, _), url in zip(paths_with_ids, signed):
-                        image_urls_by_page[pid] = url
-                except Exception:
-                    for pid, _ in paths_with_ids:
-                        image_urls_by_page[pid] = None
-
+        image_urls_by_page = {
+            snap.page_id: reviewed_page_image_url(
+                resolved_book_id, snap.page_id, snap.page_revision_id, base_url=base_url,
+            )
+            for snap in page_snapshots if snap.image_path
+        }
         bounded_tts_cap = max(64 * 1024, min(MAX_OFFLINE_PACK_TTS_BYTES, int(max_tts_bytes)))
         used_tts_bytes = 0
         used_inline_bytes = 0
@@ -651,28 +698,21 @@ class OfflineReadingPackService:
 
             cache_scope_literal = "PRIVATE" if is_private else "CATALOG"
             cached_meta = cached_tts_map.get(snap.page_id)
-            public_catalog_audio_url = (
-                None
-                if is_private
-                else resolve_verified_catalog_tts_url(
-                    is_public_catalog=True,
-                    is_verified=True,
-                    text=snap.verified_text,
-                    processing_meta=snap.processing_meta,
-                    voice_id=voice_id,
-                    speed=preferred_speed,
-                )
-            )
 
             tts_dto: OfflinePackPageTtsDTO | None = None
+            clip_query = urlencode({
+                "page_revision_id": str(snap.page_revision_id),
+                "voice_id": voice_id, "speed": f"{preferred_speed:.2f}",
+            })
             authenticated_clip_path = (
                 f"{clean_base}/offline/children/{child_id}/books/{resolved_book_id}"
-                f"/pages/{snap.page_id}/tts-audio?voice_id={voice_id}&speed={preferred_speed:.2f}"
+                f"/pages/{snap.page_id}/tts-audio?{clip_query}"
             )
 
             if cached_meta is not None and (used_tts_bytes + cached_meta.byte_size) <= bounded_tts_cap:
                 used_tts_bytes += cached_meta.byte_size
                 inline_b64: str | None = None
+                audio_sha256: str | None = None
                 if (
                     include_inline_tts
                     and 0 < cached_meta.byte_size <= MAX_INLINE_TTS_CLIP_BYTES
@@ -692,17 +732,19 @@ class OfflineReadingPackService:
                         voice_id=voice_id,
                         speed=preferred_speed,
                         accept="audio/mpeg",
+                        exact_page=True,
+                        allow_speed_fallback=False,
                     )
-                    if hit is not None and len(hit.content) <= MAX_INLINE_TTS_CLIP_BYTES:
+                    if (
+                        hit is not None and _valid_recording(hit, target, snap.verified_text, voice_id)
+                        and len(hit.content) <= MAX_INLINE_TTS_CLIP_BYTES
+                        and used_inline_bytes + len(hit.content) <= MAX_INLINE_TTS_TOTAL_BYTES
+                    ):
                         inline_b64 = base64.b64encode(hit.content).decode("ascii")
+                        audio_sha256 = hashlib.sha256(hit.content).hexdigest()
                         used_inline_bytes += len(hit.content)
 
-                # Private books NEVER expose public storage URLs; always use owner-authenticated route.
-                resolved_audio_url = (
-                    authenticated_clip_path
-                    if is_private
-                    else (public_catalog_audio_url or authenticated_clip_path)
-                )
+                # Both scopes need a revision-bound response and the actual audio digest.
                 tts_dto = OfflinePackPageTtsDTO(
                     cached=True,
                     cache_scope=cache_scope_literal,
@@ -712,27 +754,11 @@ class OfflineReadingPackService:
                     audio_format=cached_meta.audio_format,
                     byte_size=cached_meta.byte_size,
                     duration_seconds=cached_meta.duration_seconds,
-                    audio_url=resolved_audio_url,
+                    audio_url=authenticated_clip_path,
+                    audio_sha256=audio_sha256,
                     inline_audio_base64=inline_b64,
                     word_timings=cached_meta.word_timings,
                 )
-            elif public_catalog_audio_url and not is_private:
-                est_clip_bytes = max(12 * 1024, min(96 * 1024, len(snap.words) * 900))
-                if (used_tts_bytes + est_clip_bytes) <= bounded_tts_cap:
-                    used_tts_bytes += est_clip_bytes
-                    tts_dto = OfflinePackPageTtsDTO(
-                        cached=True,
-                        cache_scope="CATALOG",
-                        voice_id=voice_id,
-                        model_version=None,
-                        speed=preferred_speed,
-                        audio_format="audio/mpeg",
-                        byte_size=est_clip_bytes,
-                        duration_seconds=None,
-                        audio_url=public_catalog_audio_url,
-                        inline_audio_base64=None,
-                        word_timings=None,
-                    )
             else:
                 tts_dto = OfflinePackPageTtsDTO(
                     cached=False,
@@ -757,16 +783,27 @@ class OfflineReadingPackService:
                     width=snap.width,
                     height=snap.height,
                     verified_text=snap.verified_text,
+                    text_sha256=snap.processing_meta["page_review"]["text_sha256"],
                     words=snap.words,
                     phonics_keyterms=snap.phonics_keyterms,
+                    # Signed storage links can outlive a revision. Only the
+                    # digest from its accepted review binds the downloaded pixels.
+                    image_sha256=snap.image_sha256,
                     image_url=img_url,
                     tts_audio=tts_dto,
                 )
             )
 
+        await self._assert_pack_current(
+            actor_id=actor_id, child_id=child_id, book_id=resolved_book_id,
+            visibility_scope=visibility_scope, title=book_title, author=book_author,
+            expected={p.page_id: (p.page_revision_id, p.verified_text, p.image_sha256) for p in page_snapshots},
+            page_numbers={p.page_id: p.page_number for p in page_snapshots},
+        )
         effective_grade = max(min_grade, min(max_grade, child_grade))
         return OfflineReadingPackManifestResponse(
-            manifest_version=1,
+            manifest_version=2,
+            context_sha256=page_snapshots[0].processing_meta["page_review"]["context_sha256"],
             parent_account_id=actor_id,
             child_profile_id=child_id,
             book_id=resolved_book_id,
@@ -791,6 +828,7 @@ class OfflineReadingPackService:
         child_id: UUID,
         book_id: UUID,
         page_id: UUID,
+        page_revision_id: UUID | None,
         voice_id: str | None = None,
         speed: float = 1.0,
     ) -> tuple[bytes, str]:
@@ -799,7 +837,7 @@ class OfflineReadingPackService:
         resolved_voice = (voice_id or default_voice).strip() or default_voice
         resolved_speed = round(max(0.7, min(1.3, float(speed or default_speed))), 2)
 
-        _, _, _, _, _, visibility_scope, _ = await self._require_pack_readable_book(
+        _, title, author, _, _, visibility_scope, _ = await self._require_pack_readable_book(
             book_id, actor_id
         )
         is_private = visibility_scope == VISIBILITY_PARENT_PRIVATE
@@ -810,13 +848,19 @@ class OfflineReadingPackService:
                     BookPage.Id,
                     BookPage.CurrentVerifiedRevisionId,
                     PageRevision.VerifiedText,
+                    PageRevision.ProcessingMeta["source_image_sha256"].as_string().label("image_sha"),
                 )
                 .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+                .join(Book, Book.Id == BookPage.BookId)
                 .where(
                     BookPage.Id == page_id,
                     BookPage.BookId == book_id,
-                    BookPage.LifecycleStatus == "ACTIVE",
-                    PageRevision.VerificationStatus == "VERIFIED",
+                    # A download can outlive its manifest. Never resolve an old
+                    # link to a different, even newly approved, version.
+                    PageRevision.Id == page_revision_id,
+                    CatalogRepository.readable_book(actor_id),
+                    CatalogRepository.eligible_page(),
+                    is_private_page_readable() if is_private else True,
                 )
             )
         ).first()
@@ -827,8 +871,11 @@ class OfflineReadingPackService:
                 detail="Page audio not found",
             )
 
-        norm_text = canonical_tts_text(str(row.VerifiedText))
+        approved_text = unicodedata.normalize("NFC", str(row.VerifiedText)).strip()
+        norm_text = canonical_tts_text(approved_text)
         rev_id = row.CurrentVerifiedRevisionId
+        image_sha = row.image_sha
+        await _release_db(self.db)
         target = ResolvedCacheTarget(
             scope="PRIVATE" if is_private else "CATALOG",
             owner_parent_id=actor_id if is_private else None,
@@ -843,12 +890,19 @@ class OfflineReadingPackService:
             voice_id=resolved_voice,
             speed=resolved_speed,
             accept="audio/mpeg",
+            exact_page=True,
+            allow_speed_fallback=False,
         )
-        if hit is None:
+        if hit is None or not _valid_recording(hit, target, norm_text, resolved_voice):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Cached TTS audio unavailable for this page",
             )
+        await self._assert_pack_current(
+            actor_id=actor_id, child_id=child_id, book_id=book_id,
+            visibility_scope=visibility_scope, title=title, author=author,
+            expected={page_id: (rev_id, approved_text, image_sha)},
+        )
         return hit.content, hit.content_type
 
     # Sự kiện mở trang cũng có loại PAGE_READ. Chỉ lưu kết quả lần đầu khi có cả lời đọc,

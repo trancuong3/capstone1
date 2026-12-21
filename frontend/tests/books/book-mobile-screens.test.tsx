@@ -218,6 +218,12 @@ describe("F10 mobile screens (< 768px)", () => {
     expect(startButtons[0].className).toContain("w-full");
     expect(startButtons[0].className).toContain("min-h-12");
 
+    const offlinePanel = screen.getByTestId("offline-pack-detail-controls");
+    expect(
+      within(offlinePanel).getByTestId("offline-pack-download-btn"),
+    ).toHaveClass("min-h-12");
+    expect(offlinePanel.closest(".fixed")).toBeNull();
+
     // Report actions all >= 44px
     const myReportsLink = screen.getByRole("link", { name: "Báo cáo của tôi" });
     const reportBookBtn = screen.getByRole("button", { name: "Báo lỗi sách" });

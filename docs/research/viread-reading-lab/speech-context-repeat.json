@@ -1,0 +1,706 @@
+{
+  "study": "Synthetic Vietnamese retries. Variants refer to input spellings, not verified pronunciations. Descriptive, dependent draws.",
+  "model": "sherpa-onnx-zipformer-vi-30M-int8-2026-02-09",
+  "browser": "153.0.8010.12",
+  "position": "middle",
+  "promptCount": 16,
+  "total": 768,
+  "inputs": {
+    "cases": "4605231ea0f8856b7d34732d2d788ac6e950c6dc54bc04f37b0ac3ad10483991",
+    "noise": "854dd0e5ef334a66abdd02d6d2b3e9d01b685df033d0acd1cd06e471c062550b",
+    "voiceWorker": "d4570b8257e2f96de993f2b051071e0c33040b146113e7ac9b25c36c08a63b9f",
+    "recognizer": "8bc6ba9a10d83e7978379b4be2c53b15fec2aba2c8ff757d4bd0da96e3fa5048",
+    "conditionAudio": "f05fcd84f51af53cf842c502bdff45d24d52aa577aeea34a949d69ecc72b4660",
+    "synthesized": "23ee0fcbfc37b99d05302dfba5d8d0187448e97bd5ed4a3bcf57f67a5471ffbc"
+  },
+  "all": {
+    "roles": {
+      "single": {
+        "n": 128,
+        "matched": 29,
+        "verbatim": 27,
+        "differs": 99,
+        "unclear": 0,
+        "empty": 0,
+        "removed": 0,
+        "asksForContext": 20
+      },
+      "phrase": {
+        "n": 128,
+        "matched": 103,
+        "verbatim": 74,
+        "differs": 25,
+        "unclear": 0,
+        "empty": 0,
+        "removed": 0,
+        "asksForContext": 0
+      },
+      "other": {
+        "n": 128,
+        "matched": 12,
+        "verbatim": 11,
+        "differs": 114,
+        "unclear": 2,
+        "empty": 0,
+        "removed": 0,
+        "asksForContext": 22
+      },
+      "otherPhrase": {
+        "n": 128,
+        "matched": 46,
+        "verbatim": 32,
+        "differs": 82,
+        "unclear": 0,
+        "empty": 0,
+        "removed": 0,
+        "asksForContext": 0
+      },
+      "omitted": {
+        "n": 128,
+        "matched": 0,
+        "verbatim": 0,
+        "differs": 73,
+        "unclear": 55,
+        "empty": 0,
+        "removed": 0,
+        "asksForContext": 0
+      },
+      "background": {
+        "n": 128,
+        "matched": 0,
+        "verbatim": 0,
+        "differs": 53,
+        "unclear": 11,
+        "empty": 64,
+        "removed": 64,
+        "asksForContext": 0
+      }
+    },
+    "pairs": {
+      "single": {
+        "gained": 75,
+        "lost": 1,
+        "afterPrompt": 18
+      },
+      "other": {
+        "gained": 35,
+        "lost": 1,
+        "afterPrompt": 6
+      }
+    }
+  },
+  "byNoise": {
+    "clean": {
+      "roles": {
+        "single": {
+          "n": 32,
+          "matched": 10,
+          "verbatim": 10,
+          "differs": 22,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 7
+        },
+        "phrase": {
+          "n": 32,
+          "matched": 27,
+          "verbatim": 21,
+          "differs": 5,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "other": {
+          "n": 32,
+          "matched": 3,
+          "verbatim": 3,
+          "differs": 28,
+          "unclear": 1,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 7
+        },
+        "otherPhrase": {
+          "n": 32,
+          "matched": 13,
+          "verbatim": 10,
+          "differs": 19,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "omitted": {
+          "n": 32,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 16,
+          "unclear": 16,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "background": {
+          "n": 32,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 0,
+          "unclear": 0,
+          "empty": 32,
+          "removed": 32,
+          "asksForContext": 0
+        }
+      },
+      "pairs": {
+        "single": {
+          "gained": 17,
+          "lost": 0,
+          "afterPrompt": 6
+        },
+        "other": {
+          "gained": 10,
+          "lost": 0,
+          "afterPrompt": 3
+        }
+      }
+    },
+    "cafeteria10": {
+      "roles": {
+        "single": {
+          "n": 32,
+          "matched": 9,
+          "verbatim": 7,
+          "differs": 23,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 6
+        },
+        "phrase": {
+          "n": 32,
+          "matched": 27,
+          "verbatim": 20,
+          "differs": 5,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "other": {
+          "n": 32,
+          "matched": 3,
+          "verbatim": 3,
+          "differs": 29,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 4
+        },
+        "otherPhrase": {
+          "n": 32,
+          "matched": 10,
+          "verbatim": 8,
+          "differs": 22,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "omitted": {
+          "n": 32,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 17,
+          "unclear": 15,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "background": {
+          "n": 32,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 26,
+          "unclear": 6,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        }
+      },
+      "pairs": {
+        "single": {
+          "gained": 19,
+          "lost": 1,
+          "afterPrompt": 6
+        },
+        "other": {
+          "gained": 7,
+          "lost": 0,
+          "afterPrompt": 1
+        }
+      }
+    },
+    "cafeteria0": {
+      "roles": {
+        "single": {
+          "n": 32,
+          "matched": 2,
+          "verbatim": 2,
+          "differs": 30,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 1
+        },
+        "phrase": {
+          "n": 32,
+          "matched": 22,
+          "verbatim": 12,
+          "differs": 10,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "other": {
+          "n": 32,
+          "matched": 2,
+          "verbatim": 1,
+          "differs": 30,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 2
+        },
+        "otherPhrase": {
+          "n": 32,
+          "matched": 10,
+          "verbatim": 4,
+          "differs": 22,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "omitted": {
+          "n": 32,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 23,
+          "unclear": 9,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "background": {
+          "n": 32,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 27,
+          "unclear": 5,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        }
+      },
+      "pairs": {
+        "single": {
+          "gained": 20,
+          "lost": 0,
+          "afterPrompt": 1
+        },
+        "other": {
+          "gained": 9,
+          "lost": 1,
+          "afterPrompt": 0
+        }
+      }
+    },
+    "hum0": {
+      "roles": {
+        "single": {
+          "n": 32,
+          "matched": 8,
+          "verbatim": 8,
+          "differs": 24,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 6
+        },
+        "phrase": {
+          "n": 32,
+          "matched": 27,
+          "verbatim": 21,
+          "differs": 5,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "other": {
+          "n": 32,
+          "matched": 4,
+          "verbatim": 4,
+          "differs": 27,
+          "unclear": 1,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 9
+        },
+        "otherPhrase": {
+          "n": 32,
+          "matched": 13,
+          "verbatim": 10,
+          "differs": 19,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "omitted": {
+          "n": 32,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 17,
+          "unclear": 15,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "background": {
+          "n": 32,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 0,
+          "unclear": 0,
+          "empty": 32,
+          "removed": 32,
+          "asksForContext": 0
+        }
+      },
+      "pairs": {
+        "single": {
+          "gained": 19,
+          "lost": 0,
+          "afterPrompt": 5
+        },
+        "other": {
+          "gained": 9,
+          "lost": 0,
+          "afterPrompt": 2
+        }
+      }
+    }
+  },
+  "byContrast": {
+    "tone": {
+      "roles": {
+        "single": {
+          "n": 64,
+          "matched": 16,
+          "verbatim": 15,
+          "differs": 48,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 8
+        },
+        "phrase": {
+          "n": 64,
+          "matched": 50,
+          "verbatim": 34,
+          "differs": 14,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "other": {
+          "n": 64,
+          "matched": 7,
+          "verbatim": 6,
+          "differs": 55,
+          "unclear": 2,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 11
+        },
+        "otherPhrase": {
+          "n": 64,
+          "matched": 22,
+          "verbatim": 15,
+          "differs": 42,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "omitted": {
+          "n": 64,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 39,
+          "unclear": 25,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "background": {
+          "n": 64,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 24,
+          "unclear": 8,
+          "empty": 32,
+          "removed": 32,
+          "asksForContext": 0
+        }
+      },
+      "pairs": {
+        "single": {
+          "gained": 35,
+          "lost": 1,
+          "afterPrompt": 6
+        },
+        "other": {
+          "gained": 16,
+          "lost": 1,
+          "afterPrompt": 3
+        }
+      }
+    },
+    "onset": {
+      "roles": {
+        "single": {
+          "n": 64,
+          "matched": 13,
+          "verbatim": 12,
+          "differs": 51,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 12
+        },
+        "phrase": {
+          "n": 64,
+          "matched": 53,
+          "verbatim": 40,
+          "differs": 11,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "other": {
+          "n": 64,
+          "matched": 5,
+          "verbatim": 5,
+          "differs": 59,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 11
+        },
+        "otherPhrase": {
+          "n": 64,
+          "matched": 24,
+          "verbatim": 17,
+          "differs": 40,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "omitted": {
+          "n": 64,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 34,
+          "unclear": 30,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "background": {
+          "n": 64,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 29,
+          "unclear": 3,
+          "empty": 32,
+          "removed": 32,
+          "asksForContext": 0
+        }
+      },
+      "pairs": {
+        "single": {
+          "gained": 40,
+          "lost": 0,
+          "afterPrompt": 12
+        },
+        "other": {
+          "gained": 19,
+          "lost": 0,
+          "afterPrompt": 3
+        }
+      }
+    }
+  },
+  "byVoice": {
+    "female": {
+      "roles": {
+        "single": {
+          "n": 64,
+          "matched": 5,
+          "verbatim": 4,
+          "differs": 59,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 6
+        },
+        "phrase": {
+          "n": 64,
+          "matched": 47,
+          "verbatim": 23,
+          "differs": 17,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "other": {
+          "n": 64,
+          "matched": 2,
+          "verbatim": 2,
+          "differs": 60,
+          "unclear": 2,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 4
+        },
+        "otherPhrase": {
+          "n": 64,
+          "matched": 20,
+          "verbatim": 10,
+          "differs": 44,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "omitted": {
+          "n": 64,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 46,
+          "unclear": 18,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "background": {
+          "n": 64,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 29,
+          "unclear": 3,
+          "empty": 32,
+          "removed": 32,
+          "asksForContext": 0
+        }
+      },
+      "pairs": {
+        "single": {
+          "gained": 42,
+          "lost": 0,
+          "afterPrompt": 6
+        },
+        "other": {
+          "gained": 18,
+          "lost": 0,
+          "afterPrompt": 0
+        }
+      }
+    },
+    "male": {
+      "roles": {
+        "single": {
+          "n": 64,
+          "matched": 24,
+          "verbatim": 23,
+          "differs": 40,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 14
+        },
+        "phrase": {
+          "n": 64,
+          "matched": 56,
+          "verbatim": 51,
+          "differs": 8,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "other": {
+          "n": 64,
+          "matched": 10,
+          "verbatim": 9,
+          "differs": 54,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 18
+        },
+        "otherPhrase": {
+          "n": 64,
+          "matched": 26,
+          "verbatim": 22,
+          "differs": 38,
+          "unclear": 0,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "omitted": {
+          "n": 64,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 27,
+          "unclear": 37,
+          "empty": 0,
+          "removed": 0,
+          "asksForContext": 0
+        },
+        "background": {
+          "n": 64,
+          "matched": 0,
+          "verbatim": 0,
+          "differs": 24,
+          "unclear": 8,
+          "empty": 32,
+          "removed": 32,
+          "asksForContext": 0
+        }
+      },
+      "pairs": {
+        "single": {
+          "gained": 33,
+          "lost": 1,
+          "afterPrompt": 12
+        },
+        "other": {
+          "gained": 17,
+          "lost": 1,
+          "afterPrompt": 6
+        }
+      }
+    }
+  }
+}

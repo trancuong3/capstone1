@@ -16,7 +16,7 @@ export interface SpeechRecorder {
   readonly isRecording: boolean;
   readonly isSpeaking: boolean;
   readonly audioLevel: number;
-  prepare(): Promise<void>;
+  prepare(mode?: AudioQualityMode): Promise<void>;
   start(options?: SpeechRecorderStartOptions): Promise<void>;
   stop(): Promise<Blob | null>;
   cancel(options?: { retainStream?: boolean }): void;

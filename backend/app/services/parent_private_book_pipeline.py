@@ -36,6 +36,10 @@ from app.services.book_quality_analyzer import (
     content_fingerprint,
     duplicate_page_finding,
 )
+from app.services.ocr_ai.page_review import (
+    UNAVAILABLE, book_context, complete_text_report, current_review, review_page, reviewed_scope,
+)
+from app.services.ocr_ai.page_vision import PageVision
 from app.services.ocr_ai.child_safety import (
     ChildSafetyError,
     build_private_book_child_safety_orchestrator,
@@ -318,6 +322,7 @@ class PipelineHooks:
     proofread_orchestrator_factory: Callable[[], OcrCorrectionOrchestrator] | None = None
     safety_orchestrator_factory: Callable[[], Any] | None = None
     download_fn: Callable[[str], bytes] | None = None
+    vision: PageVision | None = None
 
 
 def _default_download(storage_path: str) -> bytes:
@@ -368,6 +373,8 @@ async def process_submission_stages(
     ocr_words = list(row.OcrWordsJson or [])
     candidate_text = row.CandidateText
     candidate_hash = row.CandidateHash
+    uncertain = bool(row.UncertainWordIndicesJson)
+    owner_id = row.OwnerParentId
     candidate_page_num = int(row.TargetPageNumber or row.SourcePageNumber or 1)
     committed_texts = await repo.list_committed_page_texts(book_id)
     local_ai_enforced = not OcrCorrectionConfig.private_book_allow_cloud_ai()
@@ -718,6 +725,7 @@ async def process_submission_stages(
 
         proofread_status = "COMPLETED"
         candidate_text = corrected_text
+        uncertain = bool(uncertain_global)
         candidate_hash = new_candidate_hash
         await db.rollback()
 
@@ -887,37 +895,7 @@ async def process_submission_stages(
         suitability = str(safety_result.get("suitability") or "REVIEW_REQUIRED")
         raw_safety_findings = list(safety_result.get("findings") or [])
         safety_events = _compact_provider_events(list(safety_result.get("provider_events") or []))
-        successful_chunks = sorted({
-            int(evt.get("chunk_id", 0))
-            for evt in safety_events
-            if evt.get("availability") is True
-        })
-        all_event_chunks = {
-            int(evt.get("chunk_id", 0))
-            for evt in safety_events
-            if evt.get("chunk_id") is not None
-        }
-        raw_chunks_total = safety_result.get("chunks_total")
-        if isinstance(raw_chunks_total, int) and not isinstance(raw_chunks_total, bool):
-            total_chunks = raw_chunks_total
-        else:
-            total_chunks = max(len(all_event_chunks), len(successful_chunks), 1)
-        raw_chunks_completed = safety_result.get("chunks_completed")
-        raw_all_completed = safety_result.get("all_chunks_completed")
-        all_chunks_flag_ok = (
-            raw_all_completed is True if raw_all_completed is not None else True
-        )
-        completed_count_ok = (
-            raw_chunks_completed >= total_chunks
-            if isinstance(raw_chunks_completed, int) and not isinstance(raw_chunks_completed, bool)
-            else True
-        )
-        covers_all_chunks = bool(
-            all_chunks_flag_ok
-            and completed_count_ok
-            and total_chunks > 0
-            and len(successful_chunks) >= total_chunks
-        )
+        covers_all_chunks = complete_text_report(safety_result, text_to_check)
         if not covers_all_chunks:
             return await _persist_stage_failure(
                 db,
@@ -961,16 +939,53 @@ async def process_submission_stages(
                 "recommendation": "Bổ sung rõ nguồn gốc hoặc gửi Admin xem xét.",
             })
 
-        scope = {
-            "modality": "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD",
-            "covers_all_chunks": covers_all_chunks,
-            "chunks_checked": len(successful_chunks),
-            "total_chunks": total_chunks,
-            "image_visual_safety_checked": False,
-            "requires_admin_visual_review": False,
-            "copyright_scanner_status": "NOT_CONFIGURED",
-            "local_ai_enforced": local_ai_enforced,
-        }
+        # No text-only pass. A later admin decision cannot replace the missing
+        # evidence either. Release the metadata lookup before downloading or
+        # running any model, then verify the snapshot again at commit time.
+        book = await repo.get_owned_private_book(book_id, owner_id)
+        if book is None:
+            await db.rollback()
+            return None
+        context = book_context(book.Title, book.Author)
+        await db.rollback()
+        if image_bytes is None:
+            try:
+                image_bytes = await asyncio.to_thread(download_fn, storage_path)
+            except Exception:
+                return await _persist_stage_failure(
+                    db, submission_id, expected_version=captured_version, expected_sha=captured_sha,
+                    expected_candidate_hash=expected_candidate_hash, expected_worker_id=worker_id,
+                    stage="TOOL_CHECK", error_code="SOURCE_IMAGE_UNAVAILABLE", workflow_id=workflow_id,
+                )
+        review = await review_page(
+            image_bytes=image_bytes, expected_sha256=captured_sha, text=text_to_check,
+            context=context, private=True, text_report=safety_result, vision=hooks.vision,
+        )
+        if review.status == UNAVAILABLE:
+            return await _persist_stage_failure(
+                db, submission_id, expected_version=captured_version, expected_sha=captured_sha,
+                expected_candidate_hash=expected_candidate_hash, expected_worker_id=worker_id,
+                stage="TOOL_CHECK", error_code=review.reason, provider_events=safety_events,
+                workflow_id=workflow_id,
+            )
+        if review.approved and review.receipt and not uncertain:
+            scope = reviewed_scope(review.receipt, local_ai_enforced=local_ai_enforced)
+        else:
+            scope = build_tool_check_scope(
+                chunks_checked=safety_result["chunks_completed"], total_chunks=safety_result["chunks_total"],
+                requires_admin_visual_review=True, local_ai_enforced=local_ai_enforced,
+            )
+            reason = "UNCERTAIN_SPELLING" if uncertain else review.reason
+            has_high_safety = has_high_safety or reason in {"CHECK_IMAGE", "CHECK_CONTENT"}
+            if suitability == "SUITABLE":
+                suitability = "REVIEW_REQUIRED"
+            combined_findings.append({
+                "finding_id": hashlib.sha256(f"PAGE:{reason}:{captured_sha}".encode()).hexdigest()[:32],
+                "source": "RULE", "category": reason, "severity": "MEDIUM",
+                "content_type": "DESCRIPTION", "excerpt": "",
+                "explanation": "Chưa xác minh được đầy đủ chữ và hình ảnh của trang này.",
+                "recommendation": "Đối chiếu ảnh với văn bản và gửi lại phiên bản rõ, đúng, phù hợp với trẻ.",
+            })
 
         return await _persist_tool_check_result(
             db,
@@ -985,6 +1000,7 @@ async def process_submission_stages(
             provider_events=safety_events,
             scope=scope,
             policy_blocked=has_high_safety,
+            review_context=context,
         )
 
     return await repo.get_submission(submission_id)
@@ -1096,6 +1112,7 @@ async def _persist_tool_check_result(
     provider_events: list[dict[str, Any]],
     scope: dict[str, Any],
     policy_blocked: bool,
+    review_context: str = "",
 ) -> ParentBookPageSubmission | None:
     repo = ParentPrivateBookRepository(db)
     locked = await repo.get_submission(submission_id, lock=True)
@@ -1127,7 +1144,13 @@ async def _persist_tool_check_result(
         suitability == "SUITABLE"
         and len(findings) == 0
         and not policy_blocked
-        and not bool(scope.get("requires_admin_visual_review"))
+        and scope.get("requires_admin_visual_review") is False
+        and scope.get("image_visual_safety_checked") is True
+        and scope.get("covers_all_chunks") is True
+        and current_review(
+            scope.get("page_review"), image_sha256=locked.SourceSha256,
+            text=locked.CandidateText or "", context=review_context,
+        )
     )
     if is_clean:
         locked.ToolCheckStatus = "PASSED"

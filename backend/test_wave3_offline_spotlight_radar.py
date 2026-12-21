@@ -248,11 +248,15 @@ class Wave3BackendTests(unittest.IsolatedAsyncioTestCase):
             Height=1120,
             CurrentVerifiedRevisionId=rev1_id,
         )
+        from tests.page_review_fixtures import receipt_for
         fake_rev = SimpleNamespace(
             Id=rev1_id,
             PageId=page1_id,
-            VerifiedText="Công cha như núi Thái Sơn",
-            ProcessingMeta={},
+            VerifiedText="Công cha",
+            ProcessingMeta={
+                "source_image_path": fake_page.ImagePath, "source_image_sha256": "e" * 64,
+                "page_review": receipt_for("Công cha", "e" * 64, "Ca dao Lục Bát\nDân gian"),
+            },
         )
         fake_words = [
             SimpleNamespace(
@@ -302,7 +306,7 @@ class Wave3BackendTests(unittest.IsolatedAsyncioTestCase):
                     page_id=page1_id,
                     page_revision_id=rev1_id,
                     completed=True,
-                    transcript="Công cha như núi Thái Sơn",
+                    transcript="Công cha",
                 ),
                 OfflineReadingSyncPageInput(
                     page_id=stale_page_id,
@@ -332,7 +336,7 @@ class Wave3BackendTests(unittest.IsolatedAsyncioTestCase):
                 book_id,  # accessible book
             ],
             execute_queue=[
-                [(page1_id, 1, rev1_id, "Công cha như núi Thái Sơn")],
+                [(page1_id, 1, rev1_id, "Công cha")],
                 [(rev1_id, word1_id, "Công"), (rev1_id, word2_id, "cha")],
             ],
         )

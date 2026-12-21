@@ -1632,7 +1632,7 @@ test.describe("F-09 Camera Page Match & Local Scan (Opaque-Box)", () => {
       await expect(ocrText).toContainText("mốt Mèo con đi");
       await expect(
         resultSection.getByRole("button", {
-          name: "Mở Trang 1 để bắt đầu đọc",
+          name: "Đọc trang 1",
         }),
       ).toBeVisible();
 

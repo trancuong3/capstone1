@@ -19,7 +19,9 @@ jobs:
   frontend-verification:
     name: Frontend format, lint, typecheck, tests, build and E2E
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # The two browser projects run sequentially after the full build.
+    # Leave time to publish diagnostics and finish runner cleanup.
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: frontend

@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookDetailScreen } from "@/components/books/book-detail-screen";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
+import * as runtime from "@/hooks/use-auth-runtime";
+import * as api from "@/lib/api/api-client";
+import { withholdEdition } from "@/lib/offline/reviewed-edition";
 import * as voice from "@/lib/reading/voice-preloader";
 import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
 import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
@@ -78,6 +81,51 @@ beforeEach(() => {
   searchParamsMock.mockReset().mockReturnValue(new URLSearchParams());
 });
 describe("BookDetailScreen with real API adapters", () => {
+  it("closes the whole gallery on a withdrawal for this household and ignores late thumbnails", async () => {
+    const owner = "fc000000-0000-4000-8000-000000000001";
+    vi.spyOn(runtime, "useAuthRuntime").mockReturnValue({
+      status: "ready",
+      mode: "supabase",
+      initializationFailure: null,
+      isPasswordRecovery: false,
+      lastEvent: null,
+      session: {
+        user: { id: owner, email: null, display_name: null },
+        expires_at: null,
+      },
+    });
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    let resolveSecond!: (value: string) => void;
+    const load = vi
+      .spyOn(api, "fetchAuthenticatedBlobUrl")
+      .mockResolvedValueOnce("blob:visible")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    const release = vi
+      .spyOn(api, "revokePrivateBlobUrl")
+      .mockImplementation(() => {});
+    const { container } = renderDetail();
+    const choose = await screen.findByRole("button", { name: "Chọn trang 2" });
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(
+      container.querySelector('img[src="blob:visible"]'),
+    ).toBeInTheDocument();
+    act(() => withholdEdition("other-household", TEST_BOOK_ID));
+    expect(choose).toBeInTheDocument();
+    act(() => withholdEdition(owner, TEST_BOOK_ID));
+    expect(choose).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Chuẩn bị đọc" })).toBeNull();
+    expect(load.mock.calls[1]?.[1]?.aborted).toBe(true);
+    await act(async () => resolveSecond("blob:late"));
+    expect(container.querySelector('img[src^="blob:"]')).toBeNull();
+    expect(release).toHaveBeenCalledWith("blob:visible");
+    expect(release).toHaveBeenCalledWith("blob:late");
+  });
+
   it("opens just the chosen verified text in one tap, restores the selection and clears it on account change", async () => {
     const loaded: string[] = [];
     const preload = vi
@@ -88,10 +136,12 @@ describe("BookDetailScreen with real API adapters", () => {
       if (!url.pathname.endsWith("/offline-pack")) return readyResponse(input);
       loaded.push(url.search);
       return Response.json({
+        pack_version: 2,
         generated_at: "2026-12-01T00:00:00Z",
         book: {
           book_id: TEST_BOOK_ID,
           title: bookFixture.title,
+          visibility_scope: "CATALOG",
           min_grade: 1,
           max_grade: 3,
           page_count: 1,

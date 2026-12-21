@@ -137,6 +137,7 @@ export const adminAiWorkflowSchema = z.object({
     .nullable()
     .optional(),
   all_chunks_completed: z.boolean().optional(),
+  page_review_complete: z.boolean().optional(),
   findings: z.array(z.record(z.string(), z.unknown())),
   provider_events: z.array(z.record(z.string(), z.unknown())),
   ocr_approved_at: z.iso.datetime({ offset: true }).nullable(),

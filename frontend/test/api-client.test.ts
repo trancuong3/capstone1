@@ -1,9 +1,11 @@
+import { createHash, webcrypto } from "node:crypto";
 import { z } from "zod";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   apiQuery,
   fetchAuthenticatedBlobUrl,
+  isPrivateApiMediaUrl,
   requestApi,
   revokePrivateBlobUrl,
 } from "@/lib/api/api-client";
@@ -12,6 +14,11 @@ import {
   setApiReadCacheEnabled,
 } from "@/lib/api/read-cache";
 import { ServiceError } from "@/lib/api/service-error";
+import {
+  enqueueScanPageOcrJob,
+  reviewEditedScan,
+  scanPageImageWithLocalOcr,
+} from "@/lib/api/page-match-service";
 
 const { getSession, initialize, fetchMock } = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -375,6 +382,72 @@ describe("real API client", () => {
     });
   });
 
+  it.each(["enqueue", "edit", "synchronous"] as const)(
+    "keeps a slow %s scan alive past the upload deadline without resending the photo",
+    async (operation) => {
+      vi.useFakeTimers();
+      try {
+        const file = new File(["fixture"], "page.jpg", { type: "image/jpeg" });
+        const { signal } = new AbortController();
+        // A local printed-page review can exceed the ordinary file upload
+        // deadline. A late hold must reach the caller exactly once.
+        fetchMock.mockImplementation((_url, init: RequestInit) => {
+          return new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(
+              () => resolve(Response.json({}, { status: 409 })),
+              123_000,
+            );
+            init.signal?.addEventListener("abort", () => {
+              clearTimeout(timer);
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        });
+        const pending = (
+          operation === "enqueue"
+            ? enqueueScanPageOcrJob(file, { signal })
+            : operation === "edit"
+              ? reviewEditedScan("job", file, "Bé đọc sách.", signal)
+              : scanPageImageWithLocalOcr(file, { signal })
+        ).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(124_000);
+        expect(await pending).toMatchObject({ status: 409 });
+        expect(fetchMock).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("cancels a long parent review immediately and never retries the upload", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      fetchMock.mockImplementation(
+        (_url, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) =>
+            init.signal?.addEventListener("abort", () =>
+              reject(new DOMException("Aborted", "AbortError")),
+            ),
+          ),
+      );
+      const result = reviewEditedScan(
+        "job",
+        new File(["fixture"], "page.jpg"),
+        "Bé đọc sách.",
+        controller.signal,
+      ).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(95_000);
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(false);
+      controller.abort();
+      expect(await result).toMatchObject({ name: "AbortError" });
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("aborts stalled fetches after timeoutMs and surfaces a retryable ServiceError", async () => {
     vi.useFakeTimers();
     try {
@@ -641,6 +714,127 @@ describe("real API client", () => {
 });
 
 describe("fetchAuthenticatedBlobUrl", () => {
+  const revision = "33333333-3333-4333-8333-333333333333";
+  const route =
+    "/books/catalog/11111111-1111-4111-8111-111111111111/pages/22222222-2222-4222-8222-222222222222/image?revision_id=" +
+    revision;
+  const bytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const checkedHeaders = {
+    "Content-Type": "image/png",
+    "X-ViRead-Page-Revision": revision,
+    "X-ViRead-Image-SHA256": createHash("sha256").update(bytes).digest("hex"),
+  };
+
+  it("validates cover and illustration bytes before giving the reader an object URL", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    const cover =
+      "/books/catalog/11111111-1111-4111-8111-111111111111/artwork/44444444-4444-4444-8444-444444444444";
+    const art =
+      cover +
+      "?page_id=22222222-2222-4222-8222-222222222222&revision_id=" +
+      revision;
+    const coverHeaders = new Headers(checkedHeaders);
+    coverHeaders.delete("X-ViRead-Page-Revision");
+    for (const [path, headers] of [
+      [cover, coverHeaders],
+      [art, checkedHeaders],
+    ] as const) {
+      expect(isPrivateApiMediaUrl(path)).toBe(true);
+      fetchMock.mockResolvedValueOnce(
+        new Response(Uint8Array.of(1, 2, 3), { headers }),
+      );
+      await expect(fetchAuthenticatedBlobUrl(path)).rejects.toMatchObject({
+        status: 409,
+      });
+      fetchMock.mockResolvedValueOnce(new Response(bytes, { headers }));
+      const url = await fetchAuthenticatedBlobUrl(path);
+      revokePrivateBlobUrl(url);
+    }
+    fetchMock.mockResolvedValueOnce(
+      new Response(bytes, { headers: coverHeaders }),
+    );
+    await expect(fetchAuthenticatedBlobUrl(art)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a reviewed original only after checking the API revision and the received bytes", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    fetchMock.mockResolvedValueOnce(
+      new Response(bytes, { headers: checkedHeaders }),
+    );
+    const blob = await fetchAuthenticatedBlobUrl(
+      "https://untrusted.example/api" + route,
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:8000" + route,
+      expect.objectContaining({
+        redirect: "error",
+        cache: "no-store",
+        credentials: "omit",
+      }),
+    );
+    expect(URL.createObjectURL).toHaveBeenCalledOnce();
+    revokePrivateBlobUrl(blob);
+  });
+
+  it.each([
+    [
+      "stale revision",
+      { ...checkedHeaders, "X-ViRead-Page-Revision": "old" },
+      bytes,
+    ],
+    ["missing evidence", { "Content-Type": "image/png" }, bytes],
+    ["wrong file", checkedHeaders, Uint8Array.of(1, 2, 3)],
+    [
+      "unexpected MIME",
+      { ...checkedHeaders, "Content-Type": "text/html" },
+      bytes,
+    ],
+  ] as const)(
+    "withholds a reviewed original with %s before creating a blob URL",
+    async (_, headers, body) => {
+      vi.stubGlobal("crypto", webcrypto);
+      fetchMock.mockResolvedValueOnce(new Response(body, { headers }));
+      await expect(fetchAuthenticatedBlobUrl(route)).rejects.toMatchObject({
+        status: 409,
+      });
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+    },
+  );
+
+  it("discards in-flight private media across an account switch", async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      resetAllApiCachesForTests();
+      return new Response(bytes, { headers: { "Content-Type": "image/png" } });
+    });
+    await expect(
+      fetchAuthenticatedBlobUrl("/books/my-books/b1/cover"),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("only treats a specific reviewed page and revision as an authenticated catalog image", () => {
+    const book = "11111111-1111-4111-8111-111111111111";
+    const page = "22222222-2222-4222-8222-222222222222";
+    const revision = "33333333-3333-4333-8333-333333333333";
+    const path = `/books/catalog/${book}/pages/${page}/image`;
+    const expected = `${path}?revision_id=${revision}`;
+    expect(isPrivateApiMediaUrl(expected)).toBe(true);
+    expect(isPrivateApiMediaUrl("http://127.0.0.1:8000" + expected)).toBe(true);
+    for (const other of [
+      path,
+      path + "?revision_id=",
+      expected + "&revision_id=" + revision,
+      path + ".webp",
+      path.replace("/image", "/other"),
+      "/books/catalog/" + book,
+      "https://cdn.test/image?redirect=" + expected,
+    ])
+      expect(isPrivateApiMediaUrl(other)).toBe(false);
+  });
+
   const originalCreateObjectURL = URL.createObjectURL;
   const originalRevokeObjectURL = URL.revokeObjectURL;
 

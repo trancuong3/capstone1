@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -20,6 +20,41 @@ from app.models import (
 )
 from app.repositories.book_repository import CatalogRepository
 from app.repositories.reading_comparison_repository import ReadingComparisonRepository
+from app.policies.book_access import has_current_page_review
+from app.services.ocr_ai.page_review import ILLUSTRATED_POLICY
+from app.services.ocr_ai.story_review import DraftComprehensionQuestion
+from app.services.reviewed_reading_words import require_reviewed_words
+from app.services.tutor_questions.text_utils import normalize_text
+
+
+def _current_revision():
+    return and_(
+        BookPage.Id == PageRevision.PageId,
+        BookPage.CurrentVerifiedRevisionId == PageRevision.Id,
+        BookPage.LifecycleStatus == "ACTIVE",
+        PageRevision.VerificationStatus == "VERIFIED",
+        has_current_page_review(),
+    )
+
+
+def _reviewed_question(row) -> bool:
+    question, mode, page_number, receipt = row
+    if mode != "MICRO_STORY_SEED":
+        return True
+    span = question.SourceSpan
+    choices = span.get("choices") if isinstance(span, dict) else None
+    if (
+        not isinstance(receipt, dict) or receipt.get("policy") != ILLUSTRATED_POLICY
+        or receipt.get("source") != "micro_story" or not isinstance(receipt.get("question_sha256"), list)
+        or not isinstance(choices, list) or not all(isinstance(choice, str) for choice in choices)
+        or not isinstance(question.Prompt, str) or not isinstance(question.ExpectedAnswer, str)
+        or question.AcceptedAnswers != [normalize_text(question.ExpectedAnswer)]
+    ):
+        return False
+    digest = DraftComprehensionQuestion(
+        page_number, question.Prompt, tuple(choices), question.ExpectedAnswer,
+    ).digest()
+    return digest in receipt["question_sha256"]
 
 
 class TutorQuestionRepository:
@@ -73,7 +108,8 @@ class TutorQuestionRepository:
 
     async def revision(self, revision_id: UUID) -> PageRevision | None:
         return await self.db.scalar(
-            select(PageRevision).where(PageRevision.Id == revision_id)
+            select(PageRevision).join(BookPage, BookPage.Id == PageRevision.PageId)
+            .where(PageRevision.Id == revision_id, _current_revision())
         )
 
     async def verified_source_revision(
@@ -85,7 +121,7 @@ class TutorQuestionRepository:
             .where(
                 PageRevision.Id == revision_id,
                 PageRevision.PageId == page_id,
-                PageRevision.VerificationStatus == "VERIFIED",
+                _current_revision(),
                 BookPage.BookId == book_id,
             )
         )
@@ -101,11 +137,16 @@ class TutorQuestionRepository:
 
     async def revision_words(self, revision_id: UUID) -> list[tuple[UUID, str]]:
         result = await self.db.execute(
-            select(PageRevisionWord.Id, PageRevisionWord.Text)
-            .where(PageRevisionWord.PageRevisionId == revision_id)
+            select(PageRevisionWord.Id, PageRevisionWord.Text, PageRevisionWord.WordIndex, PageRevision.VerifiedText)
+            .join(PageRevision, PageRevision.Id == PageRevisionWord.PageRevisionId)
+            .join(BookPage, BookPage.Id == PageRevision.PageId)
+            .where(PageRevisionWord.PageRevisionId == revision_id, _current_revision())
             .order_by(PageRevisionWord.WordIndex, PageRevisionWord.Id)
         )
-        return [(word_id, text) for word_id, text in result.all()]
+        rows = result.all()
+        if rows:
+            require_reviewed_words(rows[0][3], ((index, text) for _, text, index, _ in rows))
+        return [(word_id, text) for word_id, text, _, _ in rows]
 
     async def page_extractions_by_page_ids(
         self, page_ids: list[UUID]
@@ -156,35 +197,45 @@ class TutorQuestionRepository:
         except Exception:
             return None
 
-    async def questions(self, session_id: UUID) -> list[ComprehensionQuestion]:
-        result = await self.db.execute(
-            select(ComprehensionQuestion)
-            .where(ComprehensionQuestion.SessionId == session_id)
-            .order_by(ComprehensionQuestion.CreatedAt, ComprehensionQuestion.Id)
-        )
-        return list(result.scalars().all())
-
-    async def question(self, session_id: UUID, question_id: UUID) -> ComprehensionQuestion | None:
-        return await self.db.scalar(
-            select(ComprehensionQuestion).where(
-                ComprehensionQuestion.Id == question_id,
-                ComprehensionQuestion.SessionId == session_id,
+    @staticmethod
+    def _question_query(session_id: UUID):
+        # Access to today's book does not authorize an old question or hint
+        # derived from a withdrawn revision of that book.
+        return (
+            select(ComprehensionQuestion, ReadingSession.Mode, BookPage.PageNumber,
+                   PageRevision.ProcessingMeta["page_review"])
+            .select_from(ComprehensionQuestion)
+            .join(ReadingSession, ReadingSession.Id == ComprehensionQuestion.SessionId)
+            .join(BookPage, BookPage.Id == ComprehensionQuestion.PageId)
+            .join(PageRevision, PageRevision.Id == ComprehensionQuestion.PageRevisionId)
+            .where(
+                ComprehensionQuestion.SessionId == session_id, ReadingSession.BookId == BookPage.BookId,
+                _current_revision(),
             )
         )
+
+    async def questions(self, session_id: UUID) -> list[ComprehensionQuestion]:
+        result = await self.db.execute(self._question_query(session_id).order_by(
+            ComprehensionQuestion.CreatedAt, ComprehensionQuestion.Id,
+        ))
+        return [row[0] for row in result.all() if _reviewed_question(row)]
+
+    async def question(self, session_id: UUID, question_id: UUID) -> ComprehensionQuestion | None:
+        row = (await self.db.execute(
+            self._question_query(session_id).where(ComprehensionQuestion.Id == question_id)
+        )).one_or_none()
+        return row[0] if row and _reviewed_question(row) else None
 
     # Thao tác trả lời và thao tác bỏ qua cùng khóa dòng câu hỏi. Chỉ thao tác đầu tiên có
     # thể đóng câu hỏi chưa chấm.
     async def question_for_update(
         self, session_id: UUID, question_id: UUID
     ) -> ComprehensionQuestion | None:
-        return await self.db.scalar(
-            select(ComprehensionQuestion)
-            .where(
-                ComprehensionQuestion.Id == question_id,
-                ComprehensionQuestion.SessionId == session_id,
-            )
+        row = (await self.db.execute(
+            self._question_query(session_id).where(ComprehensionQuestion.Id == question_id)
             .with_for_update(of=ComprehensionQuestion)
-        )
+        )).one_or_none()
+        return row[0] if row and _reviewed_question(row) else None
 
     # Sắp theo thời điểm tạo và mã bản ghi để kết quả của các lần gửi lại luôn được xét theo
     # một thứ tự ổn định.

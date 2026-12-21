@@ -3,6 +3,7 @@
 import {
   ArrowLeft,
   BookOpen,
+  Bot,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -29,9 +30,11 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
+import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
 import { Button, ButtonLink } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
 import { Skeleton } from "@/components/common/skeleton";
@@ -131,9 +134,12 @@ import {
   classifyRetryTranscript,
   classifyYesNoVoiceIntent,
   hasConfusableShortCoda,
+  heardOnlyNeighbours,
   isAssistantPromptBleed,
+  needsSpokenContext,
   normalizeShortWordTranscript,
   shortWordContext,
+  retrySentenceContext,
   stripNonSpeechAnnotations,
 } from "@/lib/reading/retry-word-recognition";
 import {
@@ -196,6 +202,12 @@ import { StatusBanner } from "@/components/reading/status-banner";
 import { OfflineOutboxStatusPill } from "@/components/offline/offline-pack-controls";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
+import { watchReadingReturn } from "@/lib/reading/recheck-open-book";
+import { withCurrentAccess } from "@/lib/reading/with-current-access";
+import {
+  hasCurrentEdition,
+  watchOpenedEdition,
+} from "@/lib/offline/reviewed-edition";
 import { invalidateSessionHistoryCache } from "@/lib/cache/user-query-cache";
 import {
   buildOfflineCompletedCurrentPageProgress,
@@ -212,7 +224,10 @@ import {
   installOfflineOutboxReconnectAutoDrain,
   subscribeOfflineSessionOutbox,
 } from "@/lib/offline/offline-session-outbox";
-import { saveOfflineSessionDescriptor } from "@/lib/offline/reading-pack-store";
+import {
+  releaseOfflineImages,
+  saveOfflineSessionDescriptor,
+} from "@/lib/offline/reading-pack-store";
 import { useReadingServices } from "@/hooks/use-reading-services";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { useRecordingPlayback } from "@/hooks/use-recording-playback";
@@ -235,6 +250,7 @@ import {
   type RetryWordRecord,
 } from "@/lib/reading/retry-recognition";
 import { isServiceError } from "@/lib/api/service-error";
+import { reviewedArtworkPath } from "@/lib/api/reviewed-page-image";
 import { isSttFallbackEligibleError } from "@/lib/api/speech-error";
 import { createSpeechService } from "@/lib/api/speech-service";
 import { useAutomationPreferences } from "@/hooks/use-automation-preferences";
@@ -624,21 +640,82 @@ const ReadingPagePickerModal = dynamic(
   },
 );
 
-const ReadingVoiceSettings = dynamic(
+const VoiceSettingsDialog = dynamic(
   () =>
     import("@/components/reading/reading-voice-settings").then(
       (mod) => mod.ReadingVoiceSettings,
     ),
-  {
-    ssr: false,
-    loading: () => (
-      <span
-        aria-hidden="true"
-        className="min-h-11 rounded-control bg-cream/80 lg:min-h-14"
-      />
-    ),
-  },
+  { ssr: false, loading: () => null },
 );
+
+// The trigger must keep its DOM identity from the first paint until the
+// modal restores focus. Never substitute a disabled button while importing.
+function ReadingVoiceSettings({
+  disabled,
+  onOpen,
+  buttonClassName,
+  ...props
+}: ComponentProps<typeof VoiceSettingsDialog>) {
+  const t = useTranslations("speech");
+  const [requested, setRequested] = useState(false);
+  const [ready, setReady] = useState(false);
+  const loading = requested && !ready;
+  const opened = useCallback(() => setReady(true), []);
+  return (
+    <>
+      <Button
+        aria-haspopup="dialog"
+        aria-expanded={requested}
+        aria-busy={loading}
+        aria-label={t("settings.buttonLabel")}
+        disabled={disabled}
+        className={buttonClassName}
+        size="compact"
+        variant="quiet"
+        onClick={() => {
+          if (!requested) onOpen?.();
+          setReady(false);
+          setRequested(!requested);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") setRequested(false);
+        }}
+        onBlur={(event) => {
+          // A different control won the race with a slow chunk.
+          if (
+            loading &&
+            event.relatedTarget instanceof Element &&
+            !event.relatedTarget.closest('[role="dialog"]')
+          ) {
+            setRequested(false);
+          }
+        }}
+      >
+        {loading ? (
+          <RefreshCw
+            aria-hidden="true"
+            className="size-4.5 shrink-0 motion-safe:animate-spin sm:size-5 @4xl:size-6"
+          />
+        ) : (
+          <SlidersHorizontal
+            aria-hidden="true"
+            className="size-4.5 shrink-0 sm:size-5 @4xl:size-6"
+          />
+        )}
+        <span className="max-w-full text-center whitespace-normal [overflow-wrap:anywhere]">
+          {t("settings.buttonLabel")}
+        </span>
+      </Button>
+      {requested ? (
+        <VoiceSettingsDialog
+          {...props}
+          onDialogReady={opened}
+          onDialogClose={() => setRequested(false)}
+        />
+      ) : null}
+    </>
+  );
+}
 
 const TutorMessage = dynamic(
   () =>
@@ -1035,15 +1112,35 @@ function resolveWordArrayIndex(
 }
 
 export function ReadingScreen(props: ReadingScreenProps) {
-  return <ReadingSessionScreen key={props.sessionId} {...props} />;
+  return <ReadingSessionBoundary key={props.sessionId} {...props} />;
+}
+
+function ReadingSessionBoundary(props: ReadingScreenProps) {
+  const t = useTranslations("reading");
+  const [withdrawn, setWithdrawn] = useState(false);
+  const closeEdition = useCallback(() => setWithdrawn(true), []);
+  // Unmount the session to use the same speech, timer and camera cleanup
+  // as leaving the reader. A later grant must not revive a stale session.
+  if (withdrawn) {
+    return (
+      <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 p-4">
+        <p role="alert">{t("preparation.quietUnavailable")}</p>
+        <ButtonLink href="/books" variant="quiet">
+          {t("session.backToLibrary")}
+        </ButtonLink>
+      </section>
+    );
+  }
+  return <ReadingSessionScreen {...props} closeEdition={closeEdition} />;
 }
 
 function ReadingSessionScreen({
+  closeEdition,
   initialPageId,
   initialUiState,
   reconnectMode,
   sessionId,
-}: ReadingScreenProps) {
+}: ReadingScreenProps & { closeEdition: () => void }) {
   const { formatNumber, locale } = useI18n();
   const coReadingCopy = locale === "vi" ? coReadingVi : coReadingEn;
   const t = useTranslations("reading");
@@ -1100,6 +1197,7 @@ function ReadingSessionScreen({
   const [prevMobileExclusiveModalOpen, setPrevMobileExclusiveModalOpen] =
     useState(false);
   const pageOptionsRef = useRef<HTMLDivElement>(null);
+  const pageOptionsButtonRef = useRef<HTMLButtonElement>(null);
   const [coReadingOpen, setCoReadingOpen] = useState(false);
   const [duetModeEnabled, setDuetModeEnabled] = useState(false);
   const pickerShouldReturnToReading = useRef(false);
@@ -1206,6 +1304,9 @@ function ReadingSessionScreen({
     rawReadingAiWait && (isSavingReports || aiWaitLongRunning);
   const [isMicRecording, setIsMicRecording] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
+  // A child's explicit mic action supersedes a scheduled start immediately,
+  // including the task queued at zero before React runs effect cleanup.
+  const micIntent = useRef(0);
   const [isReadingWord, setIsReadingWord] = useState(false);
   const [isPlayingPageSample, setIsPlayingPageSample] = useState(false);
   const [isPlayingTutorAudio, setIsPlayingTutorAudio] = useState(false);
@@ -1284,6 +1385,9 @@ function ReadingSessionScreen({
   const retryUnclearStreakRef = useRef(0);
   const retryHeardFailuresRef = useRef(0);
   const retryPhraseRef = useRef<string | null>(null);
+  // A phrase after a confusable isolated sound is guided practice.
+  // Keep it separate from a normal retry after a known error.
+  const guidedContrastRef = useRef(false);
   const [retryPhrase, setRetryPhrase] = useState<string | null>(null);
   const retryHelpRoundsRef = useRef(0);
   const retryBrowserFinalRef = useRef("");
@@ -1483,7 +1587,6 @@ function ReadingSessionScreen({
     readonly wordId: string | null;
     readonly plan: PhonicsLessonPlan;
   } | null>(null);
-  const [isAnalyzingPhonicsAi, setIsAnalyzingPhonicsAi] = useState(false);
   const [activePhonicsStepIndex, setActivePhonicsStepIndex] = useState<
     number | null
   >(null);
@@ -1539,6 +1642,12 @@ function ReadingSessionScreen({
     }
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
+        if (
+          event.target instanceof Node &&
+          pageOptionsRef.current?.contains(event.target)
+        ) {
+          pageOptionsButtonRef.current?.focus({ preventScroll: true });
+        }
         setPageOptionsOpen(false);
       }
     }
@@ -2371,9 +2480,10 @@ function ReadingSessionScreen({
 
   useEffect(() => {
     if (countdown === null) return;
+    const intent = micIntent.current;
     if (countdown > 0) {
       const timer = setTimeout(() => {
-        if (mountedRef.current) {
+        if (mountedRef.current && intent === micIntent.current) {
           setCountdown((c) => (c !== null ? c - 1 : null));
         }
       }, 1000);
@@ -2381,11 +2491,14 @@ function ReadingSessionScreen({
     }
     let cancelled = false;
     const settleCountdown = (ok: boolean) => {
-      if (cancelled || !mountedRef.current) return;
+      if (cancelled || !mountedRef.current || intent !== micIntent.current)
+        return;
       setCountdown(null);
       setIsMicRecording(ok && isListeningActiveRef.current);
     };
     const startTimer = window.setTimeout(() => {
+      if (cancelled || !mountedRef.current || intent !== micIntent.current)
+        return;
       void startListeningRef
         .current()
         .then(settleCountdown, () => settleCountdown(false));
@@ -2456,6 +2569,20 @@ function ReadingSessionScreen({
       ? loadState.data.child.id
       : activeChildProfileId;
   useEffect(() => {
+    if (!activeParentAccountId || !activeCacheBookId) return;
+    return watchReadingReturn(
+      activeParentAccountId,
+      activeCacheBookId,
+      () => {
+        const selected = pageProgressRef.current?.pages;
+        if (selected?.length) return selected;
+        const displayed = pageRef.current;
+        return displayed ? [displayed] : [];
+      },
+      readingChildId,
+    );
+  }, [activeParentAccountId, activeCacheBookId, readingChildId]);
+  useEffect(() => {
     // Khi kết nối trở lại, đọc tài khoản và hồ sơ đang hoạt động tại thời điểm gửi để chỉ
     // đồng bộ hàng đợi của đúng bé.
     return installOfflineOutboxReconnectAutoDrain(() => ({
@@ -2468,6 +2595,7 @@ function ReadingSessionScreen({
 
   useEffect(() => {
     let active = true;
+    let releaseEdition: (() => void) | undefined;
     // Dùng gói đã tải và thông tin phiên lưu trên thiết bị để dựng lại trang, phạm vi đọc
     // và dữ liệu bé khi không lấy được phiên trực tuyến.
     async function tryHydrateFromOfflinePack(): Promise<boolean> {
@@ -2484,7 +2612,34 @@ function ReadingSessionScreen({
         childProfileId: identity.childProfileId,
         knownChild: identity.knownChild,
       });
-      if (!offlineBootstrap || !active) return false;
+      if (!offlineBootstrap) return false;
+      const { parentAccountId, loadedPack } = offlineBootstrap.context;
+      if (
+        !active ||
+        navigator.onLine !== false ||
+        identity.parentAccountId !==
+          offlineIdentityRef.current.parentAccountId ||
+        identity.childProfileId !== offlineIdentityRef.current.childProfileId ||
+        !hasCurrentEdition(
+          parentAccountId,
+          loadedPack.book.id,
+          loadedPack.edition,
+        )
+      ) {
+        releaseOfflineImages(loadedPack.pages);
+        return false;
+      }
+      const detach = watchOpenedEdition(
+        parentAccountId,
+        loadedPack.book.id,
+        closeEdition,
+        loadedPack.edition,
+      );
+      releaseEdition?.();
+      releaseEdition = () => {
+        detach();
+        releaseOfflineImages(loadedPack.pages);
+      };
       offlineSessionCtxRef.current = offlineBootstrap.context;
       sessionStartedAtRef.current = Date.now();
       setIsOfflinePackMode(true);
@@ -2506,20 +2661,32 @@ function ReadingSessionScreen({
     }
 
     async function load() {
-      if (
-        (typeof navigator !== "undefined" && navigator.onLine === false) ||
-        sessionId.startsWith("offline-")
-      ) {
-        const loadedOffline = await tryHydrateFromOfflinePack();
-        if (loadedOffline) return;
-      }
-
       try {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          const loadedOffline = await tryHydrateFromOfflinePack();
+          if (loadedOffline) return;
+          if (active) setLoadState({ status: "error" });
+          return;
+        }
         // Check session access first (Wave 1) so rejected/404 sessions never
         // fetch page contents, then run all 6 session-dependent lookups in parallel (Wave 2).
         // Lấy phiên trước để xác định quyền truy cập, sách và hồ sơ bé. Sau đó mới có thể
         // tải trang, vị trí và lịch sử luyện của cùng phiên.
         const session = await services.readingService.get(sessionId);
+        if (!active) return;
+        const openingOwner = offlineIdentityRef.current.parentAccountId;
+        if (openingOwner) {
+          // A second tab can receive a refusal while the current page,
+          // book and progress requests are still in flight.
+          releaseEdition = watchOpenedEdition(
+            openingOwner,
+            session.book_id,
+            () => {
+              active = false;
+              closeEdition();
+            },
+          );
+        }
         sessionStartedAtRef.current = Date.parse(session.started_at);
         const needsInitialCompletion =
           initialUiState === "complete" ||
@@ -2533,13 +2700,21 @@ function ReadingSessionScreen({
           child,
           completion,
         ] = await Promise.all([
-          services.readingService.getCurrentPage(sessionId),
+          withCurrentAccess(
+            openingOwner,
+            session.book_id,
+            services.readingService.getCurrentPage(sessionId),
+          ),
           services.readingService.getPageProgress(sessionId),
           (
             services.readingService.getPracticeState?.(sessionId) ??
             Promise.resolve(null)
           ).catch(() => null),
-          services.bookService.get(session.book_id),
+          withCurrentAccess(
+            openingOwner,
+            session.book_id,
+            services.bookService.get(session.book_id),
+          ),
           services.childService.get(session.child_id),
           needsInitialCompletion
             ? services.readingService.getCompletionSummary(sessionId)
@@ -2554,6 +2729,15 @@ function ReadingSessionScreen({
 
         if (!active) return;
 
+        if (
+          (openingOwner &&
+            openingOwner !== offlineIdentityRef.current.parentAccountId) ||
+          book.id !== session.book_id ||
+          child.id !== session.child_id
+        ) {
+          closeEdition();
+          return;
+        }
         const hydratedChildVoice = hydrateTeacherVoiceFromChildProfile(child, {
           syncActiveServerSessionLock:
             typeof voiceStudio.updateSessionVoiceLock === "function"
@@ -2718,6 +2902,11 @@ function ReadingSessionScreen({
         const currentParentAccountId =
           offlineIdentityRef.current.parentAccountId;
         if (currentParentAccountId) {
+          releaseEdition ??= watchOpenedEdition(
+            currentParentAccountId,
+            book.id,
+            closeEdition,
+          );
           // Lưu liên kết giữa mã phiên, tài khoản, bé và gói sách. Nếu bị mất mạng, thiết
           // bị còn biết các trang thuộc phạm vi đã chọn.
           void saveOfflineSessionDescriptor({
@@ -2730,6 +2919,12 @@ function ReadingSessionScreen({
             startPageId: initialProgress.start_page_id,
             endPageId: initialProgress.end_page_id,
             currentPageId: currentPage.page_id,
+            pageRevisions: initialProgress.pages.map(
+              ({ page_id, page_revision_id }) => ({
+                page_id,
+                page_revision_id,
+              }),
+            ),
           }).catch(() => undefined);
         }
         setLoadState({
@@ -2743,10 +2938,18 @@ function ReadingSessionScreen({
       } catch (error) {
         const isExplicitNotFound =
           isServiceError(error) && error.code === "RESOURCE_NOT_FOUND";
-        // Tôn trọng phản hồi không tìm thấy phiên từ máy chủ. Chỉ thử dùng dữ liệu ngoại
-        // tuyến cho các lỗi tải khác.
-        if (!isExplicitNotFound) {
-          const recoveredOffline = await tryHydrateFromOfflinePack();
+        // Never bypass a server decision with a downloaded copy. Only a
+        // connection lost during this request may resume the same session.
+        if (
+          active &&
+          isServiceError(error) &&
+          error.status === 0 &&
+          error.code === "NETWORK_ERROR" &&
+          navigator.onLine === false
+        ) {
+          const recoveredOffline = await tryHydrateFromOfflinePack().catch(
+            () => false,
+          );
           if (recoveredOffline) return;
         }
         if (active) {
@@ -2760,8 +2963,10 @@ function ReadingSessionScreen({
     void load();
     return () => {
       active = false;
+      releaseEdition?.();
     };
   }, [
+    closeEdition,
     initialPageId,
     initialUiState,
     loadKey,
@@ -4214,14 +4419,13 @@ function ReadingSessionScreen({
       return;
     }
 
-    let plan = buildPhonicsLesson(target.text);
+    const plan = buildPhonicsLesson(target.text);
     clearPhonicsAutoHideTimer();
     setCompanionBubble(null);
     setActivePhonicsLesson({ wordId: target.word_id, plan });
     setActivePhonicsStepIndex(null);
     setActivePhonicsUnitIndex(null);
     setPhonicsStatusHint(null);
-    setIsAnalyzingPhonicsAi(false);
     if (resumeRetryAfter && retryModeRef.current) {
       setRetryFeedback("playing-sample");
     }
@@ -4248,35 +4452,8 @@ function ReadingSessionScreen({
       await playAssistantAudio(
         async () => {
           if (!isCurrent()) return;
-          if (
-            !plan.supported &&
-            plan.canPlayWholeWord &&
-            !requiresDeviceTeacherVoice() &&
-            typeof speechService.analyzePhonics === "function" &&
-            !offlineSessionCtxRef.current &&
-            (typeof navigator === "undefined" || navigator.onLine !== false)
-          ) {
-            setIsAnalyzingPhonicsAi(true);
-            try {
-              const aiPlan = await speechService.analyzePhonics(target.text, {
-                contextPhrase: capturePage?.words
-                  ? capturePage.words
-                      .slice(0, 12)
-                      .map((w) => w.text)
-                      .join(" ")
-                  : null,
-              });
-              if (!isCurrent()) return;
-              if (aiPlan && aiPlan.supported) {
-                plan = aiPlan;
-                setActivePhonicsLesson({ wordId: target.word_id, plan });
-              }
-            } finally {
-              if (isCurrent()) {
-                setIsAnalyzingPhonicsAi(false);
-              }
-            }
-          }
+          // If we cannot derive a spelling from the approved word, offer
+          // the word itself. Never submit a private page for a generated hint.
           if (!plan.supported) {
             setPhonicsStatusHint(plan.message);
             if (plan.canPlayWholeWord) {
@@ -6389,7 +6566,6 @@ function ReadingSessionScreen({
       phonicsAudioGenerationRef.current = null;
       setActivePhonicsStepIndex(null);
       setActivePhonicsUnitIndex(null);
-      setIsAnalyzingPhonicsAi(false);
       setIsPlayingPhonicsLesson(false);
       setIsReadingWord(false);
     }
@@ -6543,6 +6719,8 @@ function ReadingSessionScreen({
       return;
     }
     if (isBusy && !speechPlayer.isPlaying) return;
+    micIntent.current++;
+    setCountdown(null);
     if (speechPlayer.isPlaying) {
       preventAssistantAudioResume();
       speechPlayer.stop();
@@ -6678,7 +6856,12 @@ function ReadingSessionScreen({
       void awaitVoiceEnginesReadyBeforeListening(2_800).catch(() => undefined);
       if (!shouldPreferAndroidNativeStt()) {
         cancelSessionStandbyRecognizer(sessionId);
-        const prepPromise = speechRecorder.prepare().catch(() => undefined);
+        // start() joins this request. Bound the permission wait from the
+        // initial gesture, even if the browser keeps the prompt open.
+        const prepPromise = speechRecorder.prepare("child-passage").then(
+          () => speechRecorder.getStream?.()?.getAudioTracks()?.[0],
+          () => undefined,
+        );
         if (typeof window !== "undefined") {
           const win = window as unknown as WindowWithSpeech;
           const StandbyCtor = resolveLocalFirstSpeechRecognitionConstructor(
@@ -6717,16 +6900,15 @@ function ReadingSessionScreen({
             const candidate =
               new StandbyCtor() as LocalSegmentSpeechRecognition;
             setSessionStandbyRecognizer(sessionId, candidate);
-            void prepPromise.then(() => {
+            void prepPromise.then((track) => {
+              // A missing track would cause a second permission request.
               if (
+                track?.readyState === "live" &&
                 mountedRef.current &&
                 !document.hidden &&
                 !captureInterruptedRef.current &&
                 getSessionStandbyRecognizer(sessionId) === candidate
               ) {
-                const track = speechRecorder
-                  .getStream?.()
-                  ?.getAudioTracks()?.[0];
                 void candidate.armStandby(track).catch(() => undefined);
               }
             });
@@ -7099,7 +7281,12 @@ function ReadingSessionScreen({
           sessionId,
           target.page_id,
         );
-        nextPage = await services.readingService.getCurrentPage(sessionId);
+        if (loadState.status !== "ready") return;
+        nextPage = await withCurrentAccess(
+          activeParentAccountId,
+          loadState.data.book.id,
+          services.readingService.getCurrentPage(sessionId),
+        );
       }
       if (!mountedRef.current) return;
       setPageProgress(nextProgress);
@@ -7755,25 +7942,9 @@ function ReadingSessionScreen({
     const targetIdx = pageWords.findIndex(
       (item) => item.word_id === candidate.wordId,
     );
-    if (targetIdx < 0) return candidate.contextPhrase;
-    let start = targetIdx;
-    for (let i = targetIdx - 1; i >= Math.max(0, targetIdx - 4); i -= 1) {
-      if (/[.!?…]["”']?$/.test(pageWords[i].text)) break;
-      start = i;
-    }
-    let end = targetIdx;
-    for (
-      let i = targetIdx + 1;
-      i <= Math.min(pageWords.length - 1, targetIdx + 4);
-      i += 1
-    ) {
-      end = i;
-      if (/[.!?…]["”']?$/.test(pageWords[i].text)) break;
-    }
-    return pageWords
-      .slice(start, end + 1)
-      .map((item) => item.text)
-      .join(" ");
+    return (
+      retrySentenceContext(pageWords, targetIdx) ?? candidate.contextPhrase
+    );
   }
   function buildRetryCandidates(): RetryWordCandidate[] {
     return sortRetryWordRecords(retryWordsByIdRef.current.values())
@@ -7980,6 +8151,7 @@ function ReadingSessionScreen({
     const nextPosition = retryPositionRef.current + 1;
     retryPlayback.stop();
     retryPhraseRef.current = null;
+    guidedContrastRef.current = false;
     setRetryPhrase(null);
     setRetryRecording(null);
     cancelRetryRecognition();
@@ -8133,14 +8305,23 @@ function ReadingSessionScreen({
 
     if (meaningfulSpeech && !retryPhraseRef.current) {
       retryHeardFailuresRef.current += 1;
-      if (selectRetryPhrase(candidate)) {
+      const phrase = selectRetryPhrase(candidate);
+      if (phrase) {
+        guidedContrastRef.current = needsSpokenContext(
+          candidate.text,
+          transcript,
+          phrase,
+        );
         void playRetryInstructionAndListen(candidate);
         return;
       }
     }
 
     retryUnclearStreakRef.current += 1;
-    if (retryUnclearStreakRef.current < WORD_HELP_SILENCE_LIMIT) {
+    if (
+      retryUnclearStreakRef.current < WORD_HELP_SILENCE_LIMIT &&
+      !(meaningfulSpeech && guidedContrastRef.current)
+    ) {
       setRetryFeedback("not-recognized");
       setLatestTranscript(
         transcript || tooShort
@@ -8192,7 +8373,15 @@ function ReadingSessionScreen({
     pending: PendingRetryEvent,
   ): Promise<boolean> {
     if (retrySaveInFlightRef.current) return retrySaveInFlightRef.current;
-    const request = persistRetryOutcomeOnce(pending);
+    // Language context can make a recognizer produce the printed word even
+    // for a different sound. Apply this once at the common boundary for
+    // native, recorded, offline and retried saves. Never add a strike or
+    // award independent self-correction for this assisted turn.
+    const request = persistRetryOutcomeOnce(
+      guidedContrastRef.current && pending.status !== "UNCERTAIN"
+        ? { ...pending, status: "UNCERTAIN" }
+        : pending,
+    );
     retrySaveInFlightRef.current = request;
     try {
       return await request;
@@ -8446,7 +8635,22 @@ function ReadingSessionScreen({
     }
 
     const retryContextPhrase = resolveRetrySentenceContext(candidate);
-    const classifyOptions = { contextPhrase: retryContextPhrase };
+    const classifyOptions = {
+      contextPhrase: retryContextPhrase,
+      promptedPhrase: retryPhraseRef.current,
+    };
+    // A real second reading provides new evidence. A second decoder pass
+    // over the same isolated syllable does not. Do this once per target.
+    const offerPrintedContext = (heard: string) => {
+      if (
+        retryPhraseRef.current ||
+        retryHeardFailuresRef.current > 0 ||
+        !needsSpokenContext(candidate.text, heard, retryContextPhrase)
+      )
+        return false;
+      retryUnclearCapture(candidate, heard);
+      return true;
+    };
 
     if (!retryRecorderActiveRef.current) {
       try {
@@ -8565,6 +8769,7 @@ function ReadingSessionScreen({
             return;
           }
           if (nativeStatus === "INCORRECT") {
+            if (offerPrintedContext(browserTranscript)) return;
             advancePending = await persistRetryOutcome({
               candidate,
               status: "FAILED",
@@ -8722,7 +8927,28 @@ function ReadingSessionScreen({
       const browserDisagrees =
         browserStatus === "INCORRECT" &&
         (retryBrowserConfidenceRef.current ?? 0) >= 0.75;
+      if (guidedContrastRef.current) {
+        // No second decoding with the answer as a keyterm, and no third
+        // recording just because a neighbour or a competing tone was heard.
+        retryUnclearCapture(
+          candidate,
+          hasUsableTranscript(transcription) ? transcript : "",
+        );
+        return;
+      }
       if (status === "CORRECT" && browserDisagrees) {
+        retryUnclearCapture(candidate, transcript);
+        return;
+      }
+
+      if (
+        status === "UNCERTAIN" &&
+        heardOnlyNeighbours(
+          candidate.text,
+          transcript,
+          classifyOptions.promptedPhrase,
+        )
+      ) {
         retryUnclearCapture(candidate, transcript);
         return;
       }
@@ -8732,6 +8958,21 @@ function ReadingSessionScreen({
       const nonViLanguage =
         Boolean(transcription.language_code) &&
         !["vi", "vie", "vi-VN"].includes(transcription.language_code!);
+      // A faint but speech-like contrast is useful for choosing a prompt,
+      // not for scoring. Do not decode that same clip again with the answer
+      // as a keyterm, even if the browser guessed the printed syllable.
+      if (
+        !nonViLanguage &&
+        (status === "INCORRECT" ||
+          (status === "UNCERTAIN" &&
+            captureQuality?.status === "SPEECH_DETECTED")) &&
+        (!transcription.words?.length ||
+          transcription.words.some(
+            (word) => !word.type || word.type === "word",
+          )) &&
+        offerPrintedContext(transcript)
+      )
+        return;
       const unpromptedExact =
         Boolean(normalizeShortWordTranscript(transcript)) &&
         normalizeShortWordTranscript(transcript) ===
@@ -9568,6 +9809,7 @@ function ReadingSessionScreen({
       isActiveRetryCandidate(candidate) &&
       generation === retryAttemptIdRef.current;
     retryUnclearStreakRef.current = 0;
+    guidedContrastRef.current = false;
     retryHeardFailuresRef.current =
       retryIncorrectCountsRef.current.get(retryCandidateKey(candidate)) ?? 0;
     selectRetryPhrase(candidate);
@@ -9591,8 +9833,12 @@ function ReadingSessionScreen({
           sessionId,
           candidate.pageId,
         );
-        const retryPage =
-          await services.readingService.getCurrentPage(sessionId);
+        if (loadState.status !== "ready") return;
+        const retryPage = await withCurrentAccess(
+          activeParentAccountId,
+          loadState.data.book.id,
+          services.readingService.getCurrentPage(sessionId),
+        );
         if (!isCurrent()) return;
         if (
           retryPage.page_id !== candidate.pageId ||
@@ -10437,7 +10683,8 @@ function ReadingSessionScreen({
     ? (retryCandidates[retryWordPosition]?.text ?? null)
     : (page.words.find((w) => w.word_id === displayWordId)?.text ?? null);
   const pageHasVerifiedIllustration =
-    Boolean(page.illustration_url) && page.illustration_text_free === true;
+    page.illustration_text_free === true &&
+    Boolean(reviewedArtworkPath(book.id, page.illustration_url, page));
   const activeMobileReadingMode: ReadingViewMode =
     (readingMode === "FOCUS" && !page.words.length ? "TEXT" : readingMode) ??
     (pageHasVerifiedIllustration
@@ -10478,6 +10725,10 @@ function ReadingSessionScreen({
         enlarge={() => {
           setFocusSize(2);
           setReadingMode("FOCUS");
+          return () => {
+            setFocusSize(focusSize);
+            setReadingMode(readingMode);
+          };
         }}
       />
     ) : null;
@@ -10684,7 +10935,59 @@ function ReadingSessionScreen({
   const hasUtilityTools = Boolean(
     showProsodyCuesBar || showCoReadingTrigger || canUseDuetMode,
   );
+  const rangeLabel =
+    pageProgress && !singlePage
+      ? t("preparation.rangeSummary", {
+          start: formatNumber(pageProgress.start_page_number),
+          end: formatNumber(pageProgress.end_page_number),
+        })
+      : null;
+  const pagesRead = pageProgress
+    ? t("session.rangeCompletedSummary", {
+        completed: formatNumber(pageProgress.completed_pages),
+        total: formatNumber(pageProgress.total_pages),
+      })
+    : undefined;
+  const pageDetails =
+    pageOptionsOpen && pageProgress ? (
+      <div className="space-y-1.5 border-b border-border/70 pb-2 text-sm">
+        {rangeLabel ? (
+          <p className="font-semibold text-ink">{rangeLabel}</p>
+        ) : null}
+        <p data-reading-page-summary="true" className="text-muted">
+          {t("session.pageProgressDetail", {
+            page: formatNumber(pageProgress.current_page_number),
+            index: formatNumber(pageProgress.current_index + 1),
+            total: formatNumber(pageProgress.total_pages),
+            completed: formatNumber(pageProgress.completed_pages),
+          })}
+        </p>
+        {!singlePage &&
+        pageProgress.current_index === pageProgress.total_pages - 1 ? (
+          <p
+            data-reading-end-hint="true"
+            className="font-semibold text-primary"
+          >
+            {t("session.lastPageHint")}
+          </p>
+        ) : null}
+      </div>
+    ) : null;
 
+  const assistantAction = (
+    <button
+      type="button"
+      aria-label={tCommon("assistant.openAria")}
+      className="inline-flex min-h-11 items-center gap-2 rounded-control border border-border bg-white px-3 text-sm font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-primary"
+      onClick={() => {
+        setPageOptionsOpen(false);
+        openViReadAssistant();
+      }}
+    >
+      <Bot aria-hidden="true" className="size-4 shrink-0" />
+      {tCommon("assistant.launcherLabel")}
+    </button>
+  );
   const readingTopBar = (
     <div className="relative flex flex-col gap-1 border-b border-border/70 pb-1">
       {isOfflinePackMode ? (
@@ -10712,12 +11015,12 @@ function ReadingSessionScreen({
       {pageProgress || hasUtilityTools ? (
         <div className="flex flex-wrap items-center gap-1 sm:gap-2">
           {pageProgress ? (
-            <div className="flex min-w-0 flex-nowrap items-center gap-1 sm:gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {!singlePage ? (
                 <>
                   <Button
                     aria-label={t("session.previousPage")}
-                    className="h-9! min-h-9! w-auto! min-w-0 gap-1! px-2! py-1! text-xs! sm:h-10! sm:gap-1.5! sm:px-2.5! sm:text-sm!"
+                    className="min-h-11! w-auto! min-w-11 gap-1.5! px-2.5! py-1! text-sm!"
                     disabled={
                       (isBusy && !speechPlayer.isPlaying) ||
                       (uiState !== "reading" && uiState !== "tts-error") ||
@@ -10732,16 +11035,16 @@ function ReadingSessionScreen({
                       aria-hidden="true"
                       className="viread-rtl-flip size-4 shrink-0"
                     />
-                    <span className="hidden sm:inline">
+                    <span className="hidden xl:inline">
                       {t("session.previousPage")}
                     </span>
-                    <span className="sm:hidden">
+                    <span className="xl:hidden">
                       {t("session.prevPageShort")}
                     </span>
                   </Button>
                   <Button
                     aria-label={t("session.nextPage")}
-                    className="h-9! min-h-9! w-auto! min-w-0 gap-1! px-2! py-1! text-xs! sm:h-10! sm:gap-1.5! sm:px-2.5! sm:text-sm!"
+                    className="min-h-11! w-auto! min-w-11 gap-1.5! px-2.5! py-1! text-sm!"
                     disabled={
                       (isBusy && !speechPlayer.isPlaying) ||
                       (uiState !== "reading" && uiState !== "tts-error") ||
@@ -10752,10 +11055,10 @@ function ReadingSessionScreen({
                     }
                     variant="secondary"
                   >
-                    <span className="hidden sm:inline">
+                    <span className="hidden xl:inline">
                       {t("session.nextPage")}
                     </span>
-                    <span className="sm:hidden">
+                    <span className="xl:hidden">
                       {t("session.nextPageShort")}
                     </span>
                     <ChevronRight
@@ -10770,69 +11073,49 @@ function ReadingSessionScreen({
                 "COMPLETED" ? (
                 <Button
                   aria-label={t("session.markPageDoneAria")}
-                  className="h-9! min-h-9! w-auto! min-w-0 px-2! py-1! text-xs! sm:h-10! sm:px-2.5! sm:text-sm!"
+                  className="min-h-11! w-auto! min-w-11 px-2.5! py-1! text-sm!"
                   disabled={isBusy || uiState !== "reading"}
                   onClick={() => void confirmCurrentPageCompleted()}
                   variant="quiet"
                 >
-                  <span className="hidden md:inline">
-                    {t("session.markPageDone")}
-                  </span>
-                  <span className="md:hidden">
-                    {t("session.markPageDoneShort")}
-                  </span>
+                  {t("session.markPageDoneShort")}
                 </Button>
               ) : null}
             </div>
           ) : null}
 
-          {pageProgress ? (
-            <div className="hidden min-w-0 flex-1 items-center justify-end gap-x-2.5 text-xs md:flex">
-              <p
+          {rangeLabel ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              <span
                 data-reading-range-label="true"
-                className="truncate font-semibold text-ink"
+                className="hidden font-semibold text-ink lg:inline"
               >
-                {t("preparation.rangeSummary", {
-                  start: formatNumber(pageProgress.start_page_number),
-                  end: formatNumber(pageProgress.end_page_number),
-                })}
-              </p>
-              <p
-                data-reading-page-summary="true"
-                className="truncate tabular-nums text-muted"
+                {rangeLabel}
+              </span>
+              <span
+                data-reading-count="true"
+                className="tabular-nums text-muted"
                 aria-live="polite"
               >
-                {t("session.pageProgressDetail", {
-                  page: formatNumber(pageProgress.current_page_number),
-                  index: formatNumber(pageProgress.current_index + 1),
-                  total: formatNumber(pageProgress.total_pages),
-                  completed: formatNumber(pageProgress.completed_pages),
-                })}
-              </p>
-              {pageProgress.current_index === pageProgress.total_pages - 1 ? (
-                <span
-                  data-reading-end-hint="true"
-                  className="hidden min-w-0 max-w-full truncate rounded-full bg-sky px-2 py-0.5 text-[11px] font-bold text-primary xl:block"
-                  title={t("session.lastPageHint")}
-                  role="status"
-                >
-                  {t("session.lastPageHint")}
-                </span>
-              ) : null}
+                {pagesRead}
+              </span>
             </div>
           ) : null}
 
-          {hasUtilityTools || pageProgress ? (
+          <div className="ms-auto flex min-w-0 items-center justify-end gap-2">
+            {readingMode !== "FOCUS" ? (
+              <VoiceEngineBadge
+                className="justify-end max-lg:flex-col max-lg:gap-0.5!"
+                compact
+              />
+            ) : null}
             <div
               ref={pageOptionsRef}
               data-reading-utility-chips="true"
-              className={cn(
-                "relative shrink-0",
-                pageProgress ? "ms-auto md:ms-0" : "ms-auto",
-                !hasUtilityTools && "md:hidden",
-              )}
+              className="relative shrink-0"
             >
               <button
+                ref={pageOptionsButtonRef}
                 type="button"
                 aria-label={t("session.pageOptionsAria")}
                 aria-expanded={pageOptionsOpen}
@@ -10840,7 +11123,7 @@ function ReadingSessionScreen({
                 data-testid="reading-tools-toggle"
                 onClick={() => setPageOptionsOpen((open) => !open)}
                 className={cn(
-                  "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-control border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10 sm:px-3",
+                  "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-control border px-2.5 text-xs font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3",
                   pageOptionsOpen || duetModeEnabled
                     ? "border-primary/40 bg-sky/70 text-primary"
                     : "border-border bg-white text-ink hover:bg-sky/50",
@@ -10870,33 +11153,9 @@ function ReadingSessionScreen({
                 <div
                   id="reading-page-options"
                   data-testid="reading-tools-popover"
-                  className="absolute end-0 top-full z-30 mt-1.5 w-[min(92vw,360px)] space-y-2.5 rounded-2xl border border-border bg-white/98 p-3 shadow-lg"
+                  className="absolute end-0 top-full z-30 mt-1.5 max-h-[min(62dvh,28rem)] w-[min(92vw,360px)] space-y-2.5 overflow-y-auto overscroll-contain rounded-2xl border border-border bg-white/98 p-3 shadow-lg"
                 >
-                  {pageProgress ? (
-                    <div className="space-y-0.5 border-b border-border/70 pb-2 text-xs md:hidden">
-                      <p
-                        data-reading-range-label="true"
-                        className="font-semibold text-ink"
-                      >
-                        {t("preparation.rangeSummary", {
-                          start: formatNumber(pageProgress.start_page_number),
-                          end: formatNumber(pageProgress.end_page_number),
-                        })}
-                      </p>
-                      <p
-                        data-reading-page-summary="true"
-                        className="text-muted"
-                        aria-live="polite"
-                      >
-                        {t("session.pageProgressDetail", {
-                          page: formatNumber(pageProgress.current_page_number),
-                          index: formatNumber(pageProgress.current_index + 1),
-                          total: formatNumber(pageProgress.total_pages),
-                          completed: formatNumber(pageProgress.completed_pages),
-                        })}
-                      </p>
-                    </div>
-                  ) : null}
+                  {pageDetails}
 
                   {showProsodyCuesBar ? (
                     <ProsodyBreathingCuesBar
@@ -10952,17 +11211,16 @@ function ReadingSessionScreen({
                       ) : null}
                     </div>
                   ) : null}
+                  {assistantAction}
                 </div>
               ) : null}
             </div>
-          ) : null}
-          {readingMode !== "FOCUS" ? (
-            <VoiceEngineBadge className="shrink-0" compact />
-          ) : null}
+          </div>
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-end gap-2">
           <VoiceEngineBadge className="ms-auto shrink-0" compact />
+          {assistantAction}
         </div>
       )}
       {canUseLucBatGuide ? (
@@ -11157,14 +11415,7 @@ function ReadingSessionScreen({
           }
           unresolvedWordIds={unresolvedRetryWordIds}
           uncertainWordIds={uncertainWordIds}
-          progressLabel={
-            pageProgress
-              ? t("session.rangeCompletedSummary", {
-                  completed: formatNumber(pageProgress.completed_pages),
-                  total: formatNumber(pageProgress.total_pages),
-                })
-              : undefined
-          }
+          progressLabel={pagesRead}
           correctWordIds={
             retryConfirmedWordIds.size > 0
               ? new Set([...correctWordIds, ...retryConfirmedWordIds])
@@ -11189,7 +11440,7 @@ function ReadingSessionScreen({
                 childId={
                   loadState.status === "ready" ? loadState.data.child.id : null
                 }
-                disabled={isBusy}
+                disabled={isBusy || countdown === 0}
                 fallbackNotice={speechPlayer.fallbackNotice}
                 isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
                 onOpen={() => {
@@ -11199,6 +11450,11 @@ function ReadingSessionScreen({
                   }
                   if (isMicRecording) {
                     void handleToggleListening();
+                  } else if (countdown !== null) {
+                    micIntent.current++;
+                    setCountdown(null);
+                    cancelSessionStandbyRecognizer(sessionId);
+                    speechRecorder.cancel({ retainStream: false });
                   }
                 }}
                 onPreview={handleVoicePreview}
@@ -11316,7 +11572,6 @@ function ReadingSessionScreen({
                   childId={child.id}
                   compact
                   glossarySpeechPlayer={speechPlayer}
-                  isAnalyzingAi={isAnalyzingPhonicsAi}
                   isAutoHiding={isPhonicsAutoHiding}
                   isListeningRetry={isMicRecording}
                   isPlayingPhonics={isPlayingPhonicsLesson}
@@ -11548,40 +11803,7 @@ function ReadingSessionScreen({
               </div>
             </div>
 
-            {pageProgress ? (
-              <div className="space-y-1.5 rounded-card border border-border bg-white p-3.5 text-sm">
-                <p
-                  data-reading-range-label="true"
-                  className="font-semibold text-ink"
-                >
-                  {t("preparation.rangeSummary", {
-                    start: formatNumber(pageProgress.start_page_number),
-                    end: formatNumber(pageProgress.end_page_number),
-                  })}
-                </p>
-                <p
-                  data-reading-page-summary="true"
-                  className="text-muted"
-                  aria-live="polite"
-                >
-                  {t("session.pageProgressDetail", {
-                    page: formatNumber(pageProgress.current_page_number),
-                    index: formatNumber(pageProgress.current_index + 1),
-                    total: formatNumber(pageProgress.total_pages),
-                    completed: formatNumber(pageProgress.completed_pages),
-                  })}
-                </p>
-                {pageProgress.current_index === pageProgress.total_pages - 1 ? (
-                  <p
-                    data-reading-end-hint="true"
-                    className="pt-1 text-xs font-semibold text-primary"
-                    role="status"
-                  >
-                    {t("session.lastPageHint")}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
+            {pageDetails}
 
             {showProsodyCuesBar ? (
               <ProsodyBreathingCuesBar
@@ -11647,6 +11869,7 @@ function ReadingSessionScreen({
             ) : null}
 
             <div className="space-y-2">
+              {assistantAction}
               {!retryMode && !singlePage ? (
                 <Button
                   disabled={

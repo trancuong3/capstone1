@@ -62,6 +62,7 @@ class OfflinePackPageTtsDTO(BaseModel):
     byte_size: int = Field(default=0, ge=0)
     duration_seconds: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     audio_url: str | None = None
+    audio_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     inline_audio_base64: str | None = None
     word_timings: list[ReadingPageWordTimingDTO] | None = None
 
@@ -75,8 +76,10 @@ class OfflinePackPageManifestDTO(BaseModel):
     width: int = Field(default=1000, ge=1)
     height: int = Field(default=1000, ge=1)
     verified_text: str = Field(min_length=1)
+    text_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     words: list[OfflinePackWordDTO]
     phonics_keyterms: list[str] = Field(default_factory=list)
+    image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     image_url: str | None = None
     tts_audio: OfflinePackPageTtsDTO | None = None
 
@@ -84,7 +87,8 @@ class OfflinePackPageManifestDTO(BaseModel):
 class OfflineReadingPackManifestResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    manifest_version: int = 1
+    manifest_version: int = 2
+    context_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     parent_account_id: UUID
     child_profile_id: UUID
     book_id: UUID

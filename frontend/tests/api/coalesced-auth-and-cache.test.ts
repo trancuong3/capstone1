@@ -17,11 +17,13 @@ vi.mock("@/lib/supabase/config", () => ({
 import { requestApi } from "@/lib/api/api-client";
 import {
   clearApiReadCache,
+  runCoalescedApiGet,
   setApiReadCacheActorScope,
   setApiReadCacheEnabled,
 } from "@/lib/api/read-cache";
 import { createSpeechService } from "@/lib/api/speech-service";
 import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
+import { withholdEdition } from "@/lib/offline/reviewed-edition";
 
 const itemSchema = z.object({ id: z.string(), title: z.string() });
 
@@ -113,7 +115,7 @@ describe("coalesced browser auth and bounded user-scoped read cache", () => {
     clearApiReadCache();
   });
 
-  it("caches /books/catalog short-lived per user & locale, invalidates on /books or /studio mutations, and stays isolated from /reading mutations", async () => {
+  it("caches /books/categories short-lived per user & locale, invalidates on /books or /studio mutations, and stays isolated from /reading mutations", async () => {
     setApiReadCacheEnabled(true);
     setApiReadCacheActorScope("parent-a");
     document.cookie = "viread_locale=vi; path=/";
@@ -128,35 +130,65 @@ describe("coalesced browser auth and bounded user-scoped read cache", () => {
       });
     });
 
-    await requestApi("/books/catalog?include_private=true", itemSchema);
-    await requestApi("/books/catalog?include_private=true", itemSchema);
+    await requestApi("/books/categories?grade=2", itemSchema);
+    await requestApi("/books/categories?grade=2", itemSchema);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // /reading mutation must NOT wipe /books/catalog
+    // /reading mutation must NOT wipe /books/categories
     await requestApi("/reading/sessions/s1/events", itemSchema, undefined, {
       method: "POST",
       body: {},
     });
-    await requestApi("/books/catalog?include_private=true", itemSchema);
+    await requestApi("/books/categories?grade=2", itemSchema);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     // Switching locale isolates cached GETs cleanly
     document.cookie = "viread_locale=en; path=/";
-    await requestApi("/books/catalog?include_private=true", itemSchema);
+    await requestApi("/books/categories?grade=2", itemSchema);
     expect(fetchMock).toHaveBeenCalledTimes(3);
 
-    // /books mutation invalidates /books/catalog across locales
+    // /books mutation invalidates /books/categories across locales
     document.cookie = "viread_locale=vi; path=/";
     await requestApi("/books/my-books", itemSchema, undefined, {
       method: "POST",
       body: { title: "New" },
     });
-    await requestApi("/books/catalog?include_private=true", itemSchema);
+    await requestApi("/books/categories?grade=2", itemSchema);
     expect(fetchMock).toHaveBeenCalledTimes(5);
     clearApiReadCache();
   });
-
+  it("shares concurrent page checks only until a withdrawal", async () => {
+    const path = "/reading/sessions/session-7/page";
+    let finishOld!: (value: string) => void;
+    const load = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            finishOld = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error("withdrawn"));
+    const read = () =>
+      runCoalescedApiGet(path, "parent-token", undefined, load);
+    const first = read();
+    const same = read();
+    expect(load).toHaveBeenCalledOnce();
+    withholdEdition("parent-a", "book-7");
+    const newRequest = read();
+    finishOld("before");
+    await Promise.allSettled([first, same]);
+    await expect(newRequest).rejects.toThrow("withdrawn");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
   it.each([
+    "/books/catalog?include_private=true",
+    "/books/catalog/book-1",
+    "/books/catalog/book-1/preview",
+    "/reading/sessions/s1",
+    "/reading/sessions/s1/page",
+    "/reading/sessions/s1/progress",
+    "/reading/books/book-1/offline-pack?text_only=true",
     "/books/my-books?limit=10",
     "/karaoke/songs?child_id=child-a",
     "/karaoke/admin/songs/song-a",

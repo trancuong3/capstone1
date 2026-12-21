@@ -48,7 +48,7 @@ const explicitPaddingClassPattern = /(?:^|\s)p(?:[xytrblse])?-\S+/;
 const explicitTextSizeClassPattern =
   /(?:^|\s)text-(?:xs|sm|base|lg|xl|\d|body|button|label|heading|\[(?:\d|clamp|min|max))\S*/;
 const explicitTextColorClassPattern =
-  /(?:^|\s)text-(?!(?:xs|sm|base|lg|xl|[2-9]xl|body|button|label|heading|left|right|center|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip)(?=\s|$)|\[(?:\d|clamp|min|max))\S+/;
+  /(?:^|\s)text-(?!(?:xs|sm|base|lg|xl|[2-9]xl|body|button|label|heading|left|right|center|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip)!?(?=\s|$)|\[(?:\d|clamp|min|max))\S+/;
 
 function resolveBaseClassName(className: string | undefined): string {
   const hasExplicitRadius =

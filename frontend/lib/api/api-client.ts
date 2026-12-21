@@ -1,7 +1,11 @@
 import type { ZodType } from "zod";
 
 import { readingManagementMessageKeys } from "@/lib/api/reading-management-messages";
-import { ServiceError, type ServiceErrorCode } from "@/lib/api/service-error";
+import {
+  LocalSessionError,
+  ServiceError,
+  type ServiceErrorCode,
+} from "@/lib/api/service-error";
 import {
   getBrowserAccessToken,
   invalidateBrowserTokenCache,
@@ -39,6 +43,16 @@ import {
 import { readLocaleCookie } from "@/lib/i18n/persistence";
 import type { MessagesDictionary, TranslationParams } from "@/lib/i18n/types";
 import { getApiBaseUrl } from "@/lib/supabase/config";
+import {
+  isReviewedImageType,
+  reviewedBookMedia,
+  reviewedPageImage,
+  reviewedPagePath,
+} from "@/lib/api/reviewed-page-image";
+import {
+  deniesBookAccess,
+  matchesReviewedBytes,
+} from "@/lib/offline/review-proof";
 import { getCachedLocaleMessages } from "@/messages/loader";
 import { viMessages } from "@/messages/vi";
 
@@ -67,6 +81,7 @@ function tApiError(key: string, params?: TranslationParams): string {
 const safeBackendMessageKeys: Record<string, string> = {
   STORYWEAVER_UNAVAILABLE: "books.myBooks.storyweaver.unavailableError",
   STORYWEAVER_REVIEW_UNAVAILABLE: "books.myBooks.storyweaver.reviewError",
+  STORYWEAVER_REVIEW_REQUIRED: "books.myBooks.storyweaver.reviewError",
   STORYWEAVER_QUALITY_REJECTED: "books.myBooks.storyweaver.qualityError",
   STORYWEAVER_DRAFT_INVALID: "books.myBooks.storyweaver.draftError",
   "Copyright scanner is not configured. Admin must confirm rights before approving this book.":
@@ -510,6 +525,7 @@ function errorCode(status: number): ServiceErrorCode {
     case 404:
       return "RESOURCE_NOT_FOUND";
     case 409:
+    case 410:
       return "CONTENT_INACTIVE";
     case 422:
       return "VALIDATION_ERROR";
@@ -531,6 +547,66 @@ function failure(
     request_id: requestId,
     retryable,
   });
+}
+
+function localSessionFailure(requestId = "") {
+  return new LocalSessionError({
+    code: "AUTH_REQUIRED",
+    status: 401,
+    message: tApiError("errors.generic"),
+    request_id: requestId,
+    retryable: false,
+  });
+}
+
+// The server already sent a decision. A stalled token refresh or error
+// description must not turn a refusal into a presumed network outage.
+// Never apply an old response to a different view or account.
+function checkRejection(
+  response: Response,
+  actor: number,
+  signal: AbortSignal | undefined,
+  attempt: LinkedAttemptHandle | null,
+) {
+  if (signal?.aborted) throw getAbortReason(signal);
+  const id = response.headers.get("x-request-id") ?? "";
+  if (actor !== getApiActorGeneration()) throw localSessionFailure(id);
+  if (attempt?.didTimeout())
+    throw deniesBookAccess(response.status)
+      ? failure(response.status, id)
+      : failure(0, id, true);
+}
+
+// Text, page originals and artwork have one renewal budget per request.
+// Keep the response available for a safe error message on a final denial.
+async function renewAfterUnauthorized(
+  response: Response,
+  token: string,
+  actor: number,
+  signal: AbortSignal | undefined,
+  attempt: LinkedAttemptHandle,
+  mayRenew: boolean,
+) {
+  function discard() {
+    // A slow body cancellation must not block the access check.
+    void cancelResponseBodyQuietly(response);
+    attempt.cleanup();
+  }
+  try {
+    checkRejection(response, actor, signal, attempt);
+    invalidateBrowserTokenCache(token);
+    invalidateApiReadCache();
+    if (!mayRenew) return null;
+    const renewed = await refreshBrowserAccessToken(token, attempt.signal);
+    checkRejection(response, actor, signal, attempt);
+    if (!renewed || renewed === token) return null;
+    discard();
+    return renewed;
+  } catch (error) {
+    discard();
+    checkRejection(response, actor, signal, attempt);
+    throw error;
+  }
 }
 
 function resolveSafeMessageText(rawCodeOrText: string): string {
@@ -759,7 +835,7 @@ export async function requestApi<T>(
   try {
     token = await getBrowserAccessToken({
       signal: authHandle.signal,
-      onUnauthorized: () => failure(401),
+      onUnauthorized: localSessionFailure,
     });
   } catch (error) {
     if (signal?.aborted && !authHandle.didTimeout()) {
@@ -770,13 +846,13 @@ export async function requestApi<T>(
     }
     if (error instanceof ServiceError) throw error;
     if (isAbortOrTimeoutError(error)) throw error;
-    throw failure(401);
+    throw localSessionFailure();
   } finally {
     authHandle.cleanup();
   }
 
   if (requestGeneration !== getApiActorGeneration()) {
-    throw failure(401);
+    throw localSessionFailure();
   }
   const executeFetch = async (fetchSignal?: AbortSignal): Promise<T> => {
     const explicitLocale = resolveExplicitLocale();
@@ -793,7 +869,8 @@ export async function requestApi<T>(
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       // Retry sau 401/cold start vẫn phải thuộc phiên đã bắt đầu thao tác.
-      if (requestGeneration !== getApiActorGeneration()) throw failure(401);
+      if (requestGeneration !== getApiActorGeneration())
+        throw localSessionFailure();
       if (fetchSignal?.aborted) {
         throw getAbortReason(fetchSignal);
       }
@@ -851,10 +928,9 @@ export async function requestApi<T>(
       }
 
       if (requestGeneration !== getApiActorGeneration()) {
-        if (response)
-          await cancelResponseBodyQuietly(response, attemptHandle.signal);
+        if (response) void cancelResponseBodyQuietly(response);
         attemptHandle.cleanup();
-        throw failure(401);
+        throw localSessionFailure();
       }
       if (response !== null) {
         const requestId = response.headers.get("x-request-id") ?? "";
@@ -862,36 +938,20 @@ export async function requestApi<T>(
           // Nhiều yêu cầu đọc báo cáo có thể cùng nhận 401. Chỉ gửi lại một lần khi có
           // token khác và tài khoản vẫn là người khởi tạo yêu cầu.
           if (response.status === 401) {
-            invalidateBrowserTokenCache();
-            invalidateApiReadCache();
-            if (!hasRetriedAuth && !fetchSignal?.aborted) {
+            const renewed = await renewAfterUnauthorized(
+              response,
+              activeToken,
+              requestGeneration,
+              fetchSignal,
+              attemptHandle,
+              !hasRetriedAuth,
+            );
+            if (renewed) {
               hasRetriedAuth = true;
-              let refreshedToken: string | null = null;
-              try {
-                refreshedToken = await raceWithSignal(
-                  refreshBrowserAccessToken(activeToken),
-                  attemptHandle.signal,
-                );
-              } catch (error) {
-                timedOut = attemptHandle.didTimeout();
-                attemptHandle.cleanup();
-                if (fetchSignal?.aborted && !timedOut) {
-                  throw getAbortReason(fetchSignal);
-                }
-                if (timedOut) {
-                  throw failure(0, requestId, true);
-                }
-                throw error;
-              }
-              // Chỉ phát lại yêu cầu khi đã nhận token khác. Lượt làm mới quyền truy cập này
-              // tách khỏi số lần thử lại do mạng chậm.
-              if (refreshedToken && refreshedToken !== activeToken) {
-                await cancelResponseBodyQuietly(response, attemptHandle.signal);
-                attemptHandle.cleanup();
-                activeToken = refreshedToken;
-                attempt -= 1;
-                continue;
-              }
+              lastError = failure(response.status, requestId);
+              activeToken = renewed;
+              attempt -= 1;
+              continue;
             }
           }
 
@@ -910,25 +970,14 @@ export async function requestApi<T>(
                 coldStartStatuses,
               ));
             await cancelResponseBodyQuietly(response, attemptHandle.signal);
-          } catch (error) {
-            timedOut = attemptHandle.didTimeout();
+          } finally {
             attemptHandle.cleanup();
-            if (fetchSignal?.aborted && !timedOut) {
-              throw getAbortReason(fetchSignal);
-            }
-            if (timedOut) {
-              throw failure(0, requestId, true);
-            }
-            throw error;
-          }
-          timedOut = attemptHandle.didTimeout();
-          if (fetchSignal?.aborted && !timedOut) {
-            attemptHandle.cleanup();
-            throw getAbortReason(fetchSignal);
-          }
-          if (timedOut) {
-            attemptHandle.cleanup();
-            throw failure(0, requestId, true);
+            checkRejection(
+              response,
+              requestGeneration,
+              fetchSignal,
+              attemptHandle,
+            );
           }
 
           allowColdStartAutoRetry =
@@ -977,7 +1026,7 @@ export async function requestApi<T>(
           }
           attemptHandle.cleanup();
           if (requestGeneration !== getApiActorGeneration())
-            throw failure(401, requestId);
+            throw localSessionFailure(requestId);
           const parsed = schema.safeParse(payload);
 
           if (!parsed.success) {
@@ -1065,7 +1114,8 @@ export function isPrivateApiMediaUrl(url: string | null | undefined): boolean {
   if (!url) return false;
   return (
     url.includes("/books/my-books/") ||
-    url.includes("/books/admin/quality/user-books/")
+    url.includes("/books/admin/quality/user-books/") ||
+    reviewedBookMedia(url) !== null
   );
 }
 
@@ -1099,20 +1149,29 @@ export function revokePrivateBlobUrl(blobUrl: string | null | undefined): void {
 
 export function resolvePrivateApiMediaUrl(url: string): string {
   const apiBase = getApiBaseUrl();
-  if (url.startsWith("/")) {
-    return `${apiBase}${url}`;
+  const page = reviewedPageImage(url);
+  if (page) {
+    return `${apiBase.replace(/\/+$/, "")}${page.path}?revision_id=${page.revision}`;
   }
   try {
-    const parsed = new URL(url);
-    const baseParsed = new URL(apiBase);
+    const baseParsed = new URL(apiBase, window.location.href);
+    const parsed = new URL(url, baseParsed.origin);
+    if (
+      !["http:", "https:"].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password
+    ) {
+      throw new Error("Invalid media source");
+    }
     const basePrefix = baseParsed.pathname.replace(/\/+$/, "");
     const pathAndQuery = `${parsed.pathname}${parsed.search}`;
     if (basePrefix && pathAndQuery.startsWith(`${basePrefix}/`)) {
       return `${baseParsed.origin}${pathAndQuery}`;
     }
-    return `${apiBase}${pathAndQuery}`;
+    return `${baseParsed.origin}${basePrefix}${pathAndQuery}`;
   } catch {
-    return url;
+    // Do not send credentials to an unparsed or caller-supplied origin.
+    throw failure(409, "");
   }
 }
 
@@ -1125,6 +1184,46 @@ export async function fetchAuthenticatedBlobUrl(
   signal?: AbortSignal,
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
 ): Promise<string> {
+  const actor = getApiActorGeneration();
+  const blob = await fetchAuthenticatedBlob(url, signal, timeoutMs);
+  if (signal?.aborted) throw getAbortReason(signal);
+  if (actor !== getApiActorGeneration())
+    throw new DOMException("Account changed", "AbortError");
+  const objectUrl = URL.createObjectURL(blob);
+  activePrivateBlobUrls.add(objectUrl);
+  return objectUrl;
+}
+
+/** Never follow an old Storage link from a manifest. Re-open the exact
+ * approved original on the configured API and bind it to the manifest. */
+export function fetchReviewedPageBlob(
+  book: string,
+  page: string,
+  revision: string,
+  digest: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const path = reviewedPagePath(book, page, revision);
+  if (!path || !/^[0-9a-f]{64}$/.test(digest)) throw failure(409, "");
+  return fetchAuthenticatedBlob(
+    path,
+    signal,
+    DEFAULT_REQUEST_TIMEOUT_MS,
+    digest,
+  );
+}
+
+async function fetchAuthenticatedBlob(
+  url: string,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  expectedDigest?: string,
+): Promise<Blob> {
+  const actor = getApiActorGeneration();
+  function requireSameAccount() {
+    if (actor !== getApiActorGeneration())
+      throw new DOMException("Account changed", "AbortError");
+  }
   if (signal?.aborted) {
     throw getAbortReason(signal);
   }
@@ -1140,7 +1239,7 @@ export async function fetchAuthenticatedBlobUrl(
   try {
     token = await getBrowserAccessToken({
       signal: authHandle.signal,
-      onUnauthorized: () => failure(401),
+      onUnauthorized: localSessionFailure,
     });
   } catch (error) {
     if (signal?.aborted && !authHandle.didTimeout()) {
@@ -1151,25 +1250,28 @@ export async function fetchAuthenticatedBlobUrl(
     }
     if (error instanceof ServiceError) throw error;
     if (isAbortOrTimeoutError(error)) throw error;
-    throw failure(401);
+    throw localSessionFailure();
   } finally {
     authHandle.cleanup();
   }
 
   const explicitLocale = resolveExplicitLocale();
   const resolvedUrl = resolvePrivateApiMediaUrl(url);
+  const checkedImage = reviewedBookMedia(url);
 
   let response!: Response;
   let activeAttemptHandle: LinkedAttemptHandle | null = null;
+  let renewedAfter: ServiceError | null = null;
 
   try {
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      requireSameAccount();
       if (signal?.aborted) {
         throw getAbortReason(signal);
       }
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs <= 0) {
-        throw failure(0, "", true);
+        throw renewedAfter ?? failure(0, "", true);
       }
 
       const attemptHandle = createLinkedAttemptController(remainingMs, signal);
@@ -1187,6 +1289,7 @@ export async function fetchAuthenticatedBlobUrl(
             cache: "no-store",
             credentials: "omit",
             redirect: "error",
+            referrerPolicy: "no-referrer",
             signal: attemptHandle.signal,
           }),
           attemptHandle.signal,
@@ -1207,6 +1310,25 @@ export async function fetchAuthenticatedBlobUrl(
         throw failure(0, "", true);
       }
 
+      if (response.status === 401) {
+        const renewed = await renewAfterUnauthorized(
+          response,
+          token,
+          actor,
+          signal,
+          attemptHandle,
+          !!checkedImage && !renewedAfter,
+        );
+        if (renewed) {
+          renewedAfter = failure(
+            401,
+            response.headers.get("x-request-id") ?? "",
+          );
+          token = renewed;
+          attempt -= 1;
+          continue;
+        }
+      }
       let shouldRetry = false;
       if (attempt === 0 && !signal?.aborted) {
         try {
@@ -1246,12 +1368,9 @@ export async function fetchAuthenticatedBlobUrl(
       break;
     }
 
+    requireSameAccount();
     const requestId = response.headers.get("x-request-id") ?? "";
     if (!response.ok) {
-      if (response.status === 401) {
-        invalidateBrowserTokenCache();
-        invalidateApiReadCache();
-      }
       let backendMessage: string;
       try {
         backendMessage = await safeBackendMessage(
@@ -1259,21 +1378,8 @@ export async function fetchAuthenticatedBlobUrl(
           activeAttemptHandle?.signal,
         );
         await cancelResponseBodyQuietly(response, activeAttemptHandle?.signal);
-      } catch (error) {
-        const timedOut = activeAttemptHandle?.didTimeout() ?? false;
-        if (signal?.aborted && !timedOut) {
-          throw getAbortReason(signal);
-        }
-        if (timedOut) {
-          throw failure(0, requestId, true);
-        }
-        throw error;
-      }
-      if (signal?.aborted && !(activeAttemptHandle?.didTimeout() ?? false)) {
-        throw getAbortReason(signal);
-      }
-      if (activeAttemptHandle?.didTimeout()) {
-        throw failure(0, requestId, true);
+      } finally {
+        checkRejection(response, actor, signal, activeAttemptHandle);
       }
       const messageWithCorrelation =
         response.status >= 500 && requestId
@@ -1292,10 +1398,45 @@ export async function fetchAuthenticatedBlobUrl(
 
     let blob: Blob;
     try {
-      blob = activeAttemptHandle
-        ? await raceWithSignal(response.blob(), activeAttemptHandle.signal)
-        : await response.blob();
+      if (checkedImage) {
+        const type = response.headers
+          .get("Content-Type")
+          ?.split(";")[0]
+          .trim()
+          .toLowerCase();
+        const digest = response.headers.get("X-ViRead-Image-SHA256");
+        if (
+          response.status !== 200 ||
+          !type ||
+          !isReviewedImageType(type) ||
+          response.headers.get("X-ViRead-Page-Revision") !==
+            checkedImage.revision ||
+          !digest ||
+          (expectedDigest !== undefined && digest !== expectedDigest) ||
+          !/^[0-9a-f]{64}$/.test(digest)
+        ) {
+          await cancelResponseBodyQuietly(
+            response,
+            activeAttemptHandle?.signal,
+          );
+          throw failure(409, requestId);
+        }
+        const buffer = activeAttemptHandle
+          ? await raceWithSignal(
+              response.arrayBuffer(),
+              activeAttemptHandle.signal,
+            )
+          : await response.arrayBuffer();
+        if (!(await matchesReviewedBytes(new Uint8Array(buffer), digest)))
+          throw failure(409, requestId);
+        blob = new Blob([buffer], { type });
+      } else {
+        blob = activeAttemptHandle
+          ? await raceWithSignal(response.blob(), activeAttemptHandle.signal)
+          : await response.blob();
+      }
     } catch (error) {
+      if (error instanceof ServiceError) throw error;
       const timedOut = activeAttemptHandle?.didTimeout() ?? false;
       if (signal?.aborted && !timedOut) throw error;
       throw failure(0, requestId, true);
@@ -1308,9 +1449,8 @@ export async function fetchAuthenticatedBlobUrl(
       throw failure(0, requestId, true);
     }
 
-    const objectUrl = URL.createObjectURL(blob);
-    activePrivateBlobUrls.add(objectUrl);
-    return objectUrl;
+    requireSameAccount();
+    return blob;
   } finally {
     activeAttemptHandle?.cleanup();
   }

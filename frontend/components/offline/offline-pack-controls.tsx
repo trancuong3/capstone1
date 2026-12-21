@@ -620,7 +620,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <CloudOff aria-hidden="true" className="size-5 text-primary" />
           <span className="text-sm font-extrabold text-ink sm:text-base">
             {currentPack
@@ -650,7 +650,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-canvas/70 px-3 py-2 text-xs text-muted">
         <span
           data-testid="offline-wasm-stt-status"
-          className="inline-flex items-center gap-1.5 font-semibold text-ink"
+          className="inline-flex min-w-0 flex-wrap items-center gap-1.5 font-semibold text-ink"
         >
           <Cpu aria-hidden="true" className="size-4 text-primary" />
           <span>{wasmLabel}</span>
@@ -669,7 +669,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
             data-testid="offline-warm-wasm-btn"
             disabled={isWarmingWasm}
             onClick={() => void handleWarmWasmModel()}
-            className="min-h-9 rounded-control border border-border bg-white px-2.5 py-1 text-xs font-bold text-primary hover:bg-sky"
+            className="min-h-11 rounded-control border border-border bg-white px-2.5 py-1 text-xs font-bold text-primary hover:bg-sky"
           >
             {isWarmingWasm
               ? t("offlinePack.wasmStt.warming")

@@ -11,10 +11,12 @@ import {
   getOfflineBookPack,
   getOfflinePageMediaBlob,
   getOfflineSessionDescriptor,
-  listOfflineBookPacks,
+  releaseOfflineImages,
   type LoadedOfflineBookPack,
 } from "@/lib/offline/reading-pack-store";
+import { hasCurrentEdition } from "@/lib/offline/reviewed-edition";
 import type { BookDetailDTO } from "@/types/book";
+import { reviewedWordsMatch } from "@/lib/reading/scan-verdict";
 import type { ChildProfileDTO } from "@/types/child";
 import type {
   ReadingCompletionSummaryUI,
@@ -59,7 +61,15 @@ export async function resolveOfflineReadingSessionFallback(options: {
   const parentId = options.parentAccountId?.trim() || "";
   const childId =
     options.childProfileId?.trim() || options.knownChild?.id?.trim() || "";
-  if (!parentId || !childId) {
+  if (
+    typeof navigator === "undefined" ||
+    navigator.onLine !== false ||
+    !parentId ||
+    !childId ||
+    (options.knownChild &&
+      (options.knownChild.id !== childId ||
+        options.knownChild.parent_id !== parentId))
+  ) {
     return null;
   }
 
@@ -68,35 +78,49 @@ export async function resolveOfflineReadingSessionFallback(options: {
     childId,
     options.sessionId,
   );
-  let targetBookId = descriptor?.bookId ?? options.queryBookId?.trim() ?? "";
-
-  if (!targetBookId) {
-    const availablePacks = await listOfflineBookPacks(parentId, childId);
-    if (availablePacks.length === 1) {
-      targetBookId = availablePacks[0].bookId;
-    } else if (options.initialPageId) {
-      for (const candidate of availablePacks) {
-        const loaded = await getOfflineBookPack(
-          parentId,
-          childId,
-          candidate.bookId,
-        );
-        if (loaded?.pages.some((p) => p.page_id === options.initialPageId)) {
-          targetBookId = candidate.bookId;
-          break;
-        }
-      }
-    }
-  }
-
-  if (!targetBookId) {
+  // A route, an initial page or a single cached book cannot establish access.
+  if (
+    !descriptor ||
+    descriptor.sessionId !== options.sessionId ||
+    descriptor.parentAccountId !== parentId ||
+    descriptor.childProfileId !== childId ||
+    descriptor.child?.id !== childId ||
+    descriptor.child.parent_id !== parentId ||
+    !descriptor.bookId ||
+    (options.queryBookId && options.queryBookId.trim() !== descriptor.bookId)
+  ) {
     return null;
   }
 
-  const loadedPack = await getOfflineBookPack(parentId, childId, targetBookId);
-  if (!loadedPack || loadedPack.pages.length === 0) {
+  const pack = await getOfflineBookPack(parentId, childId, descriptor.bookId);
+  if (!pack) return null;
+  const discard = () => {
+    releaseOfflineImages(pack.pages);
     return null;
+  };
+  if (!pack.pages.length || navigator.onLine !== false) return discard();
+  const start = descriptor.startPageId
+    ? pack.pages.findIndex((p) => p.page_id === descriptor.startPageId)
+    : 0;
+  const end = descriptor.endPageId
+    ? pack.pages.findIndex((p) => p.page_id === descriptor.endPageId)
+    : pack.pages.length - 1;
+  if (start < 0 || end < start) return discard();
+  const pages = pack.pages.slice(start, end + 1);
+  const revisions = descriptor.pageRevisions;
+  if (
+    (!options.sessionId.startsWith("offline-") && !revisions) ||
+    (revisions &&
+      (revisions.length !== pages.length ||
+        pages.some(
+          (page, index) =>
+            page.page_id !== revisions[index]?.page_id ||
+            page.page_revision_id !== revisions[index]?.page_revision_id,
+        )))
+  ) {
+    return discard();
   }
+  const loadedPack = { ...pack, pages };
 
   // Ưu tiên mã phiên trong bản lưu trên máy, sau đó tới mã phiên trực tuyến hợp lệ. Chỉ tạo
   // mã mới nếu không có mã nào dùng lại được.
@@ -113,11 +137,9 @@ export async function resolveOfflineReadingSessionFallback(options: {
     descriptor?.startPageId ||
     loadedPack.pages[0].page_id;
 
-  const currentIdx = Math.max(
-    0,
-    loadedPack.pages.findIndex((p) => p.page_id === preferredPageId),
-  );
-  const currentPage = loadedPack.pages[currentIdx] ?? loadedPack.pages[0];
+  const currentIdx = pages.findIndex((p) => p.page_id === preferredPageId);
+  if (currentIdx < 0) return discard();
+  const currentPage = pages[currentIdx];
   const nowIso = new Date().toISOString();
 
   // Dựng trạng thái ban đầu từ các trang của gói. Vị trí mở lại không chứng minh các trang
@@ -148,15 +170,7 @@ export async function resolveOfflineReadingSessionFallback(options: {
     pages: progressItems,
   };
 
-  const child: ChildProfileDTO = descriptor?.child ??
-    options.knownChild ?? {
-      id: childId,
-      parent_id: parentId,
-      alias: "Bé",
-      grade: loadedPack.manifest.grade,
-      settings: {},
-      created_at: nowIso,
-    };
+  const child = descriptor.child;
 
   const completion: ReadingCompletionSummaryUI = {
     duration_minutes: 0,
@@ -183,6 +197,13 @@ export async function resolveOfflineReadingSessionFallback(options: {
     eventKind: "SESSION_START",
   }).catch(() => undefined);
 
+  if (
+    navigator.onLine !== false ||
+    !hasCurrentEdition(parentId, descriptor.bookId, pack.edition)
+  )
+    return discard();
+  releaseOfflineImages(pack.pages.slice(0, start));
+  releaseOfflineImages(pack.pages.slice(end + 1));
   return {
     context: {
       parentAccountId: parentId,
@@ -284,12 +305,18 @@ export async function playOfflineCachedPageAudio(options: {
   readonly onWordChange?: (index: number) => void;
   readonly onEnded?: () => void;
 }): Promise<boolean> {
+  if (
+    !options.page.page_revision_id ||
+    !reviewedWordsMatch(options.page.text, options.page.words)
+  )
+    return false;
   const blob = await getOfflinePageMediaBlob(
     options.parentAccountId,
     options.childProfileId,
     options.bookId,
     options.page.page_id,
     "tts",
+    options.page.page_revision_id,
   );
   if (
     !blob ||

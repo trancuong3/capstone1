@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET, SUPABASE_STORAGE_BUCKET
 from app.models import Book, BookPage, SmartStudioJob
 from app.policies.book_access import is_book_private
+from app.services.ocr_ai.artwork_review import check_artwork, reviewed_artwork
 from app.repositories.book_assets_repository import BookAssetsRepository
 from app.schemas.book_assets import (
     BookPresentationAssetRead,
@@ -1060,6 +1061,11 @@ class BookIllustrationService:
                 total=3,
             )
 
+        review = None
+        if extraction.verification.text_free_verified:
+            review = await check_artwork(extraction.webp_bytes, private=private_book, role="PAGE_ILLUSTRATION")
+            if not review:
+                raise HTTPException(status_code=HTTP_422, detail="Tranh chưa qua kiểm tra an toàn hình ảnh.")
         scope = f"private/{owner_id}" if private_book else "catalog"
         storage_path = _validate_relative_storage_path(
             f"studio/illustrations/{scope}/{resolved_book_id}/{resolved_page_id}/{extraction.asset_hash[:16]}_{uuid4().hex[:8]}.webp"
@@ -1123,6 +1129,7 @@ class BookIllustrationService:
                 model_id="opencv-clahe-textfree-v2",
                 job_id=existing_job_id,
                 metadata_json={
+                    "artwork_review": review,
                     "crop_bbox_norm": extraction.crop_bbox_norm,
                     "artwork_area_ratio": extraction.artwork_area_ratio,
                     "text_density_score": extraction.verification.text_density_score,
@@ -1420,7 +1427,7 @@ class BookIllustrationService:
                     existing_ills, _ = await self.repo.list_page_illustrations(
                         resolved_book_id, page_id=resolved_page_id
                     )
-                    current_ill = next((item for item in existing_ills if item.IsActive), None)
+                    current_ill = next((item for item in existing_ills if reviewed_artwork(item)), None)
                     return PageIllustrationGenerateResponse(
                         status=(
                             "SUCCEEDED"
@@ -1585,6 +1592,11 @@ class BookIllustrationService:
         if callable(getattr(self.db, "rollback", None)):
             await self.db.rollback()
 
+        review = None
+        if verification.text_free_verified:
+            review = await check_artwork(webp_bytes, private=private_book, role="PAGE_ILLUSTRATION")
+            if not review:
+                raise HTTPException(status_code=HTTP_422, detail="Tranh chưa qua kiểm tra an toàn hình ảnh.")
         scope = f"private/{owner_id}" if private_book else "catalog"
         storage_path = _validate_relative_storage_path(
             f"studio/illustrations/{scope}/{resolved_book_id}/{resolved_page_id}/ai_{asset_hash[:16]}_{uuid4().hex[:8]}.webp"
@@ -1643,6 +1655,7 @@ class BookIllustrationService:
                 model_id=resolved_model,
                 job_id=effective_job_id,
                 metadata_json={
+                    "artwork_review": review,
                     "text_density_score": verification.text_density_score,
                     "ocr_overlap_score": verification.ocr_overlap_score,
                     "ocr_gate_mode": verification.ocr_gate_mode,
@@ -1779,6 +1792,8 @@ class BookIllustrationService:
                 detail="Không thể kích hoạt tranh minh họa chưa vượt qua kiểm tra không chứa chữ.",
             )
 
+        if payload.action in ("APPROVE", "RESTORE") and not reviewed_artwork(asset, require_active=False):
+            raise HTTPException(status_code=409, detail="Tranh cần được AI kiểm tra lại trước khi mở cho trẻ.")
         updated = await self.repo.moderate_page_illustration(
             asset,
             action=payload.action,

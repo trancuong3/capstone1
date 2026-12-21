@@ -239,7 +239,7 @@ class SignedImageBatchingTests(unittest.IsolatedAsyncioTestCase):
 
             mock_client.assert_not_called()
 
-    async def test_catalog_previews_uses_batched_create_signed_image_urls(self) -> None:
+    async def test_catalog_previews_avoid_storage_io_for_all_pages(self) -> None:
         book_id = uuid.uuid4()
         repo = MagicMock()
         repo.db = MagicMock()
@@ -274,15 +274,17 @@ class SignedImageBatchingTests(unittest.IsolatedAsyncioTestCase):
 
         service = CatalogService(repository=repo)
         with patch(
-            "app.services.book_service.create_signed_image_urls",
+            "app.services.storage_service.create_signed_image_urls",
             return_value=["https://signed/p1.png", "https://signed/p2.png"],
         ) as mock_batch:
             result = await service.previews(book_id)
 
-        mock_batch.assert_called_once_with(["books/1/p1.png", "books/1/p2.png"])
+        mock_batch.assert_not_called()
         self.assertEqual(len(result), 2)
-        self.assertEqual(result[0].preview_url, "https://signed/p1.png")
-        self.assertEqual(result[1].preview_url, "https://signed/p2.png")
+        for dto, page in zip(result, repo.previews.return_value):
+            self.assertTrue(dto.preview_url.endswith(
+                f"/books/catalog/{book_id}/pages/{page.Id}/image?revision_id={page.CurrentVerifiedRevisionId}"
+            ))
 
 
 class BookContentQualityBatchingTests(unittest.IsolatedAsyncioTestCase):
@@ -500,7 +502,10 @@ class ReadingContentBatchingTests(unittest.IsolatedAsyncioTestCase):
             LifecycleStatus="ACTIVE",
             ModerationStatus="ACTIVE",
         )
-        word_rows = [(rev.Id, "Trang", [0.1, 0.1, 0.2, 0.05]) for rev in revisions]
+        word_rows = [
+            (rev.Id, index, token, [0.1 + index * 0.25, 0.1, 0.2, 0.05])
+            for rev in revisions for index, token in enumerate(rev.VerifiedText.split())
+        ]
 
         with patch.object(repo, "profile_role", AsyncMock(return_value="parent")), patch.object(
             repo, "session_start_context", AsyncMock(return_value=(True, book, True))
@@ -545,14 +550,13 @@ class ReadingContentBatchingTests(unittest.IsolatedAsyncioTestCase):
             PageNumber=1,
             Status="IN_PROGRESS",
         )
-        word_row = SimpleNamespace(
-            Id=uuid.uuid4(),
-            PageRevisionId=revisions[0].Id,
-            WordIndex=1,
-            Text="Trang",
-            BoundingBox=[0.1, 0.1, 0.2, 0.05],
-            LineIndex=0,
-        )
+        page_words = [
+            SimpleNamespace(
+                Id=uuid.uuid4(), PageRevisionId=rev_id, WordIndex=index, Text=token,
+                BoundingBox=box, LineIndex=0,
+            )
+            for rev_id, index, token, box in word_rows if rev_id == revisions[0].Id
+        ]
         with patch.object(repo, "profile_role", AsyncMock(return_value="parent")), patch.object(
             repo, "session_with_ownership_and_book", AsyncMock(return_value=(session_row, book, True))
         ) as m_sess_ctx, patch.object(
@@ -560,9 +564,9 @@ class ReadingContentBatchingTests(unittest.IsolatedAsyncioTestCase):
             "session_pages_with_content",
             AsyncMock(return_value=[(session_page_row, pages[0], revisions[0])]),
         ) as m_sess_pages, patch.object(
-            repo, "revision_words", AsyncMock(return_value=[word_row])
+            repo, "revision_words", AsyncMock(return_value=page_words)
         ), patch(
-            "app.services.reading_content_service.create_signed_image_url",
+            "app.services.storage_service.create_signed_image_url",
             return_value="https://signed/p1.png",
         ):
             page_dto = await service.get_session_page(session.Id, actor_id)
@@ -570,7 +574,7 @@ class ReadingContentBatchingTests(unittest.IsolatedAsyncioTestCase):
         m_sess_ctx.assert_awaited_once_with(session.Id, actor_id)
         m_sess_pages.assert_awaited_once_with(session.Id)
         self.assertEqual(page_dto.page_id, pages[0].Id)
-        self.assertEqual(page_dto.image_url, "https://signed/p1.png")
+        self.assertTrue(page_dto.image_url.endswith(f"/pages/{pages[0].Id}/image?revision_id={revisions[0].Id}"))
 
 
 class DatabaseDnsCacheTests(unittest.IsolatedAsyncioTestCase):

@@ -1,10 +1,14 @@
+import { scanWords } from "@/test/fixtures/scan-words";
+import { installDialogFixture } from "@/test/fixtures/dialog-fixture";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { ScanTaskResult } from "@/components/tasks/scan-task-result";
 import { BookScannerScreen } from "@/components/reading/book-scanner-screen";
+import { writeStoredScanJobId } from "@/lib/cache/scan-job-storage";
 import {
   apiFetchFixture,
   installApiFetchFixture,
@@ -19,6 +23,10 @@ const { pushMock, replaceMock } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   replaceMock: vi.fn(),
 }));
+vi.mock("@/hooks/use-auth-runtime", () => ({
+  useAuthRuntime: () => ({ initialUserId: "parent-a", session: null }),
+}));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: pushMock, replace: replaceMock }),
 }));
@@ -40,25 +48,17 @@ vi.mock("@/lib/supabase/config", () => ({
 const MATCHED_BOOK_ID = "60ffdba4-1790-482a-963a-a7351e5ea58a";
 const MATCHED_PAGE_ID = "77777777-7777-4777-8777-777777777777";
 const MATCHED_REV_ID = "88888888-8888-4888-8888-888888888888";
-const WORD_ID = "99999999-9999-4999-8999-999999999991";
 
+const scanText = "Buổi sáng mùa thu trời trong xanh.";
+const scanTokens = scanWords(scanText);
 const ocrSuccessPayload = {
   scan_job_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   request_id: "req-local-ocr-001",
   idempotency_key: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
   status: "SUCCEEDED",
-  ocr_text: "Buổi sáng mùa thu trời trong xanh.",
-  word_count: 7,
-  words: [
-    {
-      word_index: 0,
-      line_index: 0,
-      text: "Buổi",
-      normalized_text: "buổi",
-      bbox: [0.1, 0.1, 0.1, 0.05],
-      ocr_confidence: 0.98,
-    },
-  ],
+  ocr_text: scanText,
+  word_count: scanTokens.length,
+  words: scanTokens,
   provenance: {
     engine: "paddleocr_vietocr_dual",
     device: "cuda",
@@ -74,25 +74,19 @@ const ocrSuccessPayload = {
     cloud_ocr_used: false,
     elapsed_ms: 4200,
   },
+  review_status: "VERIFIED_IMAGE" as const,
   matched: true,
   matched_book_id: MATCHED_BOOK_ID,
   matched_book_title: "NHỮNG NGƯỜI KHỐN KHỔ",
-  match_confidence: 0.92,
+  match_confidence: 1,
   matched_page: {
     page_id: MATCHED_PAGE_ID,
     page_revision_id: MATCHED_REV_ID,
     page_number: 2,
-    confidence: 0.92,
+    confidence: 1,
     width: 1000,
     height: 1400,
-    words: [
-      {
-        word_id: WORD_ID,
-        word_index: 0,
-        text: "Buổi",
-        bbox: [0.1, 0.1, 0.1, 0.05],
-      },
-    ],
+    words: scanTokens,
   },
   message:
     "Đã nhận diện tiếng Việt bằng OCR cục bộ và khớp Trang 2 của sách “NHỮNG NGƯỜI KHỐN KHỔ”.",
@@ -126,6 +120,58 @@ afterEach(() => {
 });
 
 describe("BookScannerScreen local OCR photo upload", () => {
+  it("resumes an approved job once when React replays the initial effects", async () => {
+    const jobId = ocrSuccessPayload.scan_job_id;
+    writeStoredScanJobId("parent-a", jobId, TEST_CHILD_ID);
+    let lookups = 0;
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/profiles/children/${TEST_CHILD_ID}`)
+        return Response.json(childFixture);
+      if (path === "/reading/scan-page-ocr/jobs")
+        return Response.json({ worker_online: true, jobs: [] });
+      if (path === `/reading/scan-page-ocr/jobs/${jobId}`) {
+        lookups++;
+        return Response.json({
+          job_id: jobId,
+          child_id: TEST_CHILD_ID,
+          status: "SUCCEEDED",
+          worker_online: true,
+          created_at: "2026-12-14T04:00:00Z",
+          updated_at: "2026-12-14T04:00:02Z",
+          result: {
+            ...ocrSuccessPayload,
+            review_status: "APPROVED",
+            matched: false,
+            matched_book_id: null,
+            matched_book_title: null,
+            matched_page: null,
+            match_confidence: 0,
+          },
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    try {
+      render(
+        <StrictMode>
+          <WithSelectedChild childId={TEST_CHILD_ID}>
+            <AppServicesProvider>
+              <BookScannerScreen />
+            </AppServicesProvider>
+          </WithSelectedChild>
+        </StrictMode>,
+      );
+      await waitFor(() => expect(lookups).toBe(1));
+      expect(
+        await screen.findByTestId("instant-scan-readalong-cta"),
+      ).toBeVisible();
+      expect(lookups).toBe(1);
+    } finally {
+      writeStoredScanJobId("parent-a", null, TEST_CHILD_ID);
+    }
+  });
+
   it("opens the selected OCR history item without a selected child or a new scan", async () => {
     const jobId = ocrSuccessPayload.scan_job_id;
     apiFetchFixture.mockImplementation(async (input) => {
@@ -156,6 +202,10 @@ describe("BookScannerScreen local OCR photo upload", () => {
       "/studio/tasks",
     );
     expect(replaceMock).not.toHaveBeenCalled();
+    // A privileged history view can outlive a withdrawn library edition.
+    fireEvent(document, new Event("viread:android-resume"));
+    expect(await screen.findByText("Không thể tải thông tin")).toBeVisible();
+    expect(screen.queryByTestId("scan-task-text")).toBeNull();
   });
 
   it("does not show a previous scan after a link to an unavailable result", async () => {
@@ -184,12 +234,14 @@ describe("BookScannerScreen local OCR photo upload", () => {
         return Response.json(
           {
             job_id: ocrSuccessPayload.scan_job_id,
+            child_id: TEST_CHILD_ID,
             status: "SUCCEEDED",
             worker_online: true,
             created_at: "2026-12-14T04:00:00Z",
             updated_at: "2026-12-14T04:00:02Z",
             result: {
               ...ocrSuccessPayload,
+              review_status: "APPROVED",
               matched: false,
               matched_book_id: null,
               matched_book_title: null,
@@ -197,6 +249,7 @@ describe("BookScannerScreen local OCR photo upload", () => {
               match_confidence: 0,
               ocr_text: "- Con thích đọc sách không?\n- Có ạ!",
               word_count: 9,
+              words: scanWords("- Con thích đọc sách không?\n- Có ạ!"),
             },
           },
           { status: 202 },
@@ -222,17 +275,38 @@ describe("BookScannerScreen local OCR photo upload", () => {
     ).toBeInTheDocument();
   });
 
-  it("uploads a selected image, renders Vietnamese OCR text + provenance, and navigates to matched page", async () => {
+  it("opens the matched Vietnamese page in one tap without leaving the scanner or loading another page", async () => {
     const user = userEvent.setup();
-    apiFetchFixture.mockImplementation(async (input) => {
+    installDialogFixture();
+    const opened: URL[] = [];
+    apiFetchFixture.mockImplementation(async (input, init) => {
       const path = new URL(String(input)).pathname;
+      if (path === `/reading/books/${MATCHED_BOOK_ID}/offline-pack`) {
+        opened.push(new URL(String(input)));
+        return Response.json({
+          pack_version: 2,
+          generated_at: "2026-12-01",
+          book: {
+            book_id: MATCHED_BOOK_ID,
+            title: "Khu vườn mùa thu",
+            min_grade: 1,
+            max_grade: 3,
+            visibility_scope: "PARENT_PRIVATE",
+            page_count: 1,
+          },
+          pages: [{ ...ocrSuccessPayload.matched_page, text: scanText }],
+        });
+      }
       if (path === `/profiles/children/${TEST_CHILD_ID}`) {
         return Response.json(childFixture);
       }
       if (path === "/reading/scan-page-ocr/jobs") {
+        if (init?.method !== "POST")
+          return Response.json({ worker_online: true, jobs: [] });
         return Response.json(
           {
             job_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            child_id: TEST_CHILD_ID,
             status: "SUCCEEDED",
             worker_online: true,
             created_at: "2026-11-25T10:00:00Z",
@@ -264,12 +338,15 @@ describe("BookScannerScreen local OCR photo upload", () => {
     expect(screen.queryByText("CUDA")).not.toBeInTheDocument();
     expect(screen.queryByText("req-local-ocr-001")).not.toBeInTheDocument();
 
-    await user.click(
-      screen.getByRole("button", { name: /Mở Trang 2 để bắt đầu đọc/i }),
-    );
-    expect(pushMock).toHaveBeenCalledWith(
-      `/books/${MATCHED_BOOK_ID}?pageId=${MATCHED_PAGE_ID}&confidence=0.92`,
-    );
+    await user.click(screen.getByRole("button", { name: "Đọc trang 2" }));
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(await screen.findByText("Khu vườn mùa thu")).toBeVisible();
+    expect(opened).toHaveLength(1);
+    expect(Object.fromEntries(opened[0].searchParams)).toEqual({
+      text_only: "true",
+      page_id: MATCHED_PAGE_ID,
+      page_revision_id: MATCHED_REV_ID,
+    });
   });
 
   it("shows processing state and allows canceling an in-flight OCR scan cleanly", async () => {
@@ -301,8 +378,11 @@ describe("BookScannerScreen local OCR photo upload", () => {
     await user.upload(input, makePageFile());
 
     expect(
-      await screen.findByText(
-        /Đang gửi ảnh tới hệ thống nhận diện trang sách tiếng Việt/i,
+      await screen.findByText(/Đang gửi ảnh để nhận diện chữ/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /kiểm tra chính tả, nội dung và hình ảnh trước khi mở bài đọc/i,
       ),
     ).toBeInTheDocument();
 
@@ -310,9 +390,7 @@ describe("BookScannerScreen local OCR photo upload", () => {
     expect(capturedSignal?.aborted).toBe(true);
     await waitFor(() => {
       expect(
-        screen.queryByText(
-          /Đang gửi ảnh tới hệ thống nhận diện trang sách tiếng Việt/i,
-        ),
+        screen.queryByText(/Đang gửi ảnh để nhận diện chữ/i),
       ).not.toBeInTheDocument();
     });
   });
@@ -402,10 +480,62 @@ describe("BookScannerScreen local OCR photo upload", () => {
     ).toHaveAttribute("href", "/login");
   });
 
+  it("only restores scans pinned to this child and book, even if the list mixes siblings", async () => {
+    const base = {
+      status: "QUEUED",
+      worker_online: false,
+      created_at: "2026-11-25T10:00:00Z",
+      updated_at: "2026-11-25T10:00:00Z",
+    };
+    let requestedChild: string | null = null;
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === `/profiles/children/${TEST_CHILD_ID}`)
+        return Response.json(childFixture);
+      if (url.pathname === "/reading/scan-page-ocr/jobs") {
+        requestedChild = url.searchParams.get("child_id");
+        return Response.json({
+          worker_online: false,
+          jobs: [
+            {
+              ...base,
+              job_id: "one",
+              file_name: "sibling.jpg",
+              child_id: "other",
+            },
+            { ...base, job_id: "two", file_name: "unknown.jpg" },
+            {
+              ...base,
+              job_id: "three",
+              file_name: "other-book.jpg",
+              child_id: TEST_CHILD_ID,
+              book_id: "other",
+            },
+            {
+              ...base,
+              job_id: "four",
+              file_name: "own.jpg",
+              child_id: TEST_CHILD_ID,
+            },
+          ],
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+    renderScanner();
+    const card = await screen.findByTestId("async-ocr-job-card");
+    expect(card).toHaveTextContent("own.jpg");
+    expect(
+      screen.queryByTestId("queued-scan-jobs-list"),
+    ).not.toBeInTheDocument();
+    expect(requestedChild).toBe(TEST_CHILD_ID);
+  });
+
   it("paginates queued scan jobs at 5 per page when many pages are queued", async () => {
     const user = userEvent.setup();
     const queuedList = Array.from({ length: 8 }, (_, index) => ({
       job_id: `aaaaaaaa-aaaa-4aaa-8aaa-${String(index + 1).padStart(12, "0")}`,
+      child_id: TEST_CHILD_ID,
       status: "QUEUED",
       worker_online: false,
       file_name: `trang-cho-${index + 1}.jpg`,

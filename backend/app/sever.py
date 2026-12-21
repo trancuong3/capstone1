@@ -1069,6 +1069,9 @@ app.add_middleware(
         "X-TTS-Provider",
         "X-TTS-Scope",
         "X-TTS-Cached-Speed",
+        "X-ViRead-Audio-SHA256",
+        "X-ViRead-Image-SHA256",
+        "X-ViRead-Page-Revision",
     ],
 )
 

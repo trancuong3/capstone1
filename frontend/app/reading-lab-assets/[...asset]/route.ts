@@ -10,7 +10,8 @@ import {
 // or expose the rest of the research cache through a generic file server.
 const files = new Set([
   "comfort-vision-worker.mjs",
-  "face_landmarker.task",
+  "face_landmarker_reader.task",
+  "FACE_LANDMARKER_CHANGES.txt",
   "LICENSE",
   "NOTICE",
   "vision_bundle.mjs",
@@ -104,20 +105,27 @@ export async function GET(
   )
     return new Response(null, { status: 404 });
   try {
-    const data = ocr
-      ? await ocrAsset(name)
-      : await readFile(
-          path.resolve(
-            process.cwd(),
-            "../.cache/reading-research/lab-assets",
-            name,
-          ),
-        );
+    const file = path.resolve(
+      process.cwd(),
+      "../.cache/reading-research/lab-assets",
+      name,
+    );
+    const runtime = name === "wasm/vision_wasm_module_internal.wasm";
+    // Only the two immutable binaries receive private browser caching. The
+    // worker checks their SHA-256 before opening the camera. No preview,
+    // script, OCR sample, sound or camera input is cached by this route.
+    const pinned = runtime || name === "face_landmarker_reader.task";
+    const data = ocr ? await ocrAsset(name) : await readFile(file);
     if (!data) return new Response(null, { status: 404 });
     return new Response(data, {
       headers: {
         "Content-Type": contentType(name),
-        "Cache-Control": "private, no-store",
+        // This endpoint only serves localhost. Streaming the runtime as is
+        // avoids compressing ~15 MB on the child's CPU during first setup.
+        "Cache-Control": pinned
+          ? "private, max-age=86400, no-transform"
+          : "private, no-store",
+
         "Cross-Origin-Resource-Policy": "same-origin",
         "X-Content-Type-Options": "nosniff",
       },

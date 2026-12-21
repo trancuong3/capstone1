@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils/cn";
 
 interface ReadingControlsProps {
   focused?: boolean;
+  openingMic?: boolean;
   audioLevel?: number;
   pauseDisabled?: boolean;
   disabled?: boolean;
@@ -33,6 +34,7 @@ const DOCK_LABEL_CLASS =
 
 export function ReadingControls({
   focused = false,
+  openingMic = false,
   audioLevel,
   pauseDisabled,
   disabled = false,
@@ -52,8 +54,10 @@ export function ReadingControls({
   const finishDisabled = disabled;
   // Mức âm lượng chỉ điều khiển hiệu ứng mic. Việc xác định có lời nói và chấm từ do bộ thu và
   // bộ nhận dạng xử lý.
-  const clampedAudioLevel = Math.min(1, Math.max(0, audioLevel ?? 0));
-  const micPulseScale = 1 + clampedAudioLevel * 0.4;
+  // The recorder publishes percentages. Keep the recording dot steady
+  // even when the child pauses, and let only the halo respond to sound.
+  const level = Number.isFinite(audioLevel) ? (audioLevel ?? 0) : 0;
+  const micPulseScale = 1 + Math.min(100, Math.max(0, level)) / 250;
 
   return (
     <div className="@container mx-auto w-full max-w-[1104px]">
@@ -66,11 +70,11 @@ export function ReadingControls({
             ? "grid-cols-4"
             : retryMode || !onChoosePage
               ? voiceSettings
-                ? "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-5"
-                : "grid-cols-2 @xs:grid-cols-4 @xl:grid-cols-4"
+                ? "grid-cols-3 @min-[17rem]:grid-cols-5 @xs:grid-cols-5 @xl:grid-cols-5"
+                : "grid-cols-2 @min-[14rem]:grid-cols-4 @xs:grid-cols-4 @xl:grid-cols-4"
               : voiceSettings
-                ? "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-6"
-                : "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-5",
+                ? "grid-cols-3 @min-[17rem]:grid-cols-5 @xs:grid-cols-5 @xl:grid-cols-6"
+                : "grid-cols-3 @min-[17rem]:grid-cols-5 @xs:grid-cols-5 @xl:grid-cols-5",
         )}
       >
         <Button
@@ -143,7 +147,8 @@ export function ReadingControls({
             READING_DOCK_BUTTON_CLASS,
             "order-3 font-extrabold shadow-sm ring-2 ring-primary/20 sm:order-none sm:shadow-none sm:ring-0",
           )}
-          disabled={disabled}
+          aria-busy={openingMic || undefined}
+          disabled={disabled || openingMic}
           onClick={onToggleListening}
           size="compact"
           variant="primary"
@@ -153,11 +158,7 @@ export function ReadingControls({
               <span
                 aria-hidden="true"
                 data-testid="reading-mic-indicator"
-                className="absolute inset-0 rounded-full bg-rose-300/60 motion-safe:animate-ping"
-              />
-              <span
-                aria-hidden="true"
-                className="absolute inset-0 rounded-full bg-white/25 transition-transform duration-150"
+                className="absolute inset-0 rounded-full bg-white/25 motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transform-none!"
                 style={{ transform: `scale(${micPulseScale})` }}
               />
               <span className="absolute -end-0.5 -top-0.5 size-2.5 rounded-full bg-rose-400 ring-2 ring-primary" />
