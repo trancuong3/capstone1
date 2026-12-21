@@ -160,9 +160,44 @@ test("Narrow phone allows large text and group navigation without window scrolli
   const panel = page.locator("[data-reading-scroll-container]").first();
   await page.getByRole("button", { name: "Tăng cỡ chữ" }).click();
   const initialY = await page.evaluate(() => window.scrollY);
+  await page.evaluate(() => document.fonts.ready);
+  // A visible first word is not enough. These two common twelve-word
+  // phrases should fit at the chosen size without a scroll to read the tail.
+  const wholePhrase = () =>
+    panel.evaluate((el) => {
+      const frame = el.getBoundingClientRect();
+      const words = Array.from(
+        el.querySelectorAll<HTMLElement>("[data-word-id]"),
+      );
+      const buttons = Array.from(
+        el.querySelectorAll("[data-focus-group] button"),
+      );
+      return {
+        visible: words.filter((word) => {
+          const box = word.getBoundingClientRect();
+          return (
+            box.top >= frame.top - 1 &&
+            box.bottom <= frame.bottom + 1 &&
+            box.left >= frame.left - 1 &&
+            box.right <= frame.right + 1
+          );
+        }).length,
+        large: words.every(
+          (word) => parseFloat(getComputedStyle(word).fontSize) >= 36,
+        ),
+        touch:
+          buttons.length >= 5 &&
+          buttons.every((button) => {
+            const { width, height } = button.getBoundingClientRect();
+            return width >= 44 && height >= 44;
+          }),
+      };
+    });
+  const fits = { visible: 12, large: true, touch: true };
   await page.screenshot({
     path: testInfo.outputPath("reading-focus-narrow.png"),
   });
+  await expect.poll(wholePhrase).toEqual(fits);
   await expect(panel.locator("[data-word-id]").first()).toBeInViewport();
   expect(
     await panel.evaluate((el) => el.scrollWidth - el.clientWidth),
@@ -171,6 +206,11 @@ test("Narrow phone allows large text and group navigation without window scrolli
     el.scrollTop = el.scrollHeight;
   });
   await panel.getByRole("button", { name: "Cụm tiếp theo" }).click();
+  await expect(panel.locator("[data-word-id]").first()).toHaveAttribute(
+    "aria-label",
+    "Dưới",
+  );
+  await expect.poll(wholePhrase).toEqual(fits);
   await expect(panel.locator("[data-word-id]").first()).toBeInViewport();
   expect(await page.evaluate(() => window.scrollY)).toBe(initialY);
   expect(

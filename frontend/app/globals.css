@@ -797,6 +797,33 @@
   }
 }
 
+/* Leave room for the end of a phrase without shrinking the chosen type
+   or hiding any controls. Longer phrases can still scroll in the leaf. */
+@media (max-width: 379px), (max-width: 639px) and (max-height: 520px) {
+  .reader-sheet[data-reading-mode="FOCUS"] .reader-leaf {
+    padding: 6px;
+  }
+  .reader-sheet[data-reading-mode="FOCUS"] [data-focus-group] {
+    padding-block: 0;
+  }
+  .reader-sheet[data-reading-mode="FOCUS"] [data-focus-tools] {
+    gap: 4px;
+    padding-bottom: 4px;
+  }
+  .reader-sheet[data-reading-mode="FOCUS"]
+    [data-focus-group]
+    .viread-learning-content {
+    padding-top: 4px;
+    line-height: 1.6;
+  }
+  .reader-sheet[data-reading-mode="FOCUS"] [data-focus-group] [data-word-id] {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 4px;
+    text-align: center;
+  }
+}
+
 @media (max-height: 440px) {
   .reader-bookplate,
   .reader-sheet:not([data-render-mode="image-overlay"]) .reader-bookplate,
