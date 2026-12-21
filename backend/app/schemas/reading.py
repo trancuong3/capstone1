@@ -520,6 +520,7 @@ class OfflineReadingPackResponse(BaseModel):
     parent_account_id: UUID | None = None
     context_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     reviewed_text_sha256: dict[UUID, str] | None = None
+    reviewed_image_sha256: dict[UUID, str] | None = None
     generated_at: datetime
     book: OfflineReadingPackBookRead
     pages: list[ReadingPageDTO]

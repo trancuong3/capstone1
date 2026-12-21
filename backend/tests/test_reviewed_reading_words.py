@@ -111,6 +111,7 @@ class ReviewedReadingWordsTests(unittest.IsolatedAsyncioTestCase):
             "source_image_width": 600, "source_image_height": 800, "page_review": receipt,
         }
         for update in ({}, {"page_review": {}}, {"source_image_path": "stale.png"},
+                       {"source_image_sha256": "a" * 64},
                        {"page_review": receipt_for("Bé ngu.", "f" * 64, "Thơ")},
                        {"page_review": receipt_for("Bé ngủ.", "f" * 64, "Sách khác")}):
             self.rev.ProcessingMeta = {**metadata, **update}
@@ -134,6 +135,7 @@ class ReviewedReadingWordsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(pack.parent_account_id, self.parent)
                     self.assertEqual(pack.context_sha256, receipt["context_sha256"])
                     self.assertEqual(pack.reviewed_text_sha256, {self.rev.Id: receipt["text_sha256"]})
+                    self.assertEqual(pack.reviewed_image_sha256, {self.rev.Id: receipt["image_sha256"]})
                     self.assertEqual(pack.pages[0].text, self.rev.VerifiedText)
                     self.assertIsNone(pack.pages[0].image_url)
                     self.assertIsNone(pack.pages[0].tts_audio_url)

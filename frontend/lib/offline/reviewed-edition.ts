@@ -181,19 +181,21 @@ export function watchOpenedEdition(
   return stop;
 }
 
-export async function recordReviewedEdition(
-  owner: string,
-  book: string,
-  previous: string | null,
+interface EditionPage {
+  readonly page_number: number;
+  readonly page_id: string;
+  readonly page_revision_id: string;
+  readonly text_sha256: string | undefined;
+  readonly image_sha256: string | undefined;
+}
+
+// Both stores describe the same reviewed source, even when quiet mode
+// downloads no media. A different rendering of the same words is a new
+// edition. Per-child audio preferences do not change the source.
+async function editionDigest(
   context: string | null | undefined,
   scope: string,
-  pages: readonly {
-    page_number: number;
-    page_id: string;
-    page_revision_id: string;
-    text_sha256: string | undefined;
-  }[],
-  stillActive: () => boolean,
+  pages: readonly EditionPage[],
 ) {
   const edition = JSON.stringify([
     context,
@@ -205,15 +207,42 @@ export async function recordReviewedEdition(
         p.page_id,
         p.page_revision_id,
         p.text_sha256,
+        p.image_sha256,
       ]),
   ]);
   const bytes = await globalThis.crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(edition),
   );
-  const digest = Array.from(new Uint8Array(bytes), (n) =>
+  return Array.from(new Uint8Array(bytes), (n) =>
     n.toString(16).padStart(2, "0"),
   ).join("");
+}
+
+export async function matchesEditionContents(
+  stamp: string | undefined,
+  context: string | null | undefined,
+  scope: string,
+  pages: readonly EditionPage[],
+) {
+  if (typeof stamp !== "string" || !stamp.startsWith("checked:")) return false;
+  try {
+    return stamp.endsWith(":" + (await editionDigest(context, scope, pages)));
+  } catch {
+    return false;
+  }
+}
+
+export async function recordReviewedEdition(
+  owner: string,
+  book: string,
+  previous: string | null,
+  context: string | null | undefined,
+  scope: string,
+  pages: readonly EditionPage[],
+  stillActive: () => boolean,
+) {
+  const digest = await editionDigest(context, scope, pages);
   if (!stillActive() || currentEdition(owner, book) !== previous)
     throw new Error("This book download is no longer current.");
   if (previous?.startsWith("checked:") && previous.endsWith(":" + digest))

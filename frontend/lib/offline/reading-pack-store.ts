@@ -29,6 +29,7 @@ import {
   currentEdition,
   forgetEditions,
   hasCurrentEdition,
+  matchesEditionContents,
   recordReviewedEdition,
   subscribeToEditionChanges,
   withholdEdition,
@@ -455,6 +456,7 @@ async function reviewedManifest(
   parentId: string,
   childId: string,
   bookId: string,
+  storedEdition?: string,
 ) {
   const pages = new Set<string>();
   const revisions = new Set<string>();
@@ -507,6 +509,13 @@ async function reviewedManifest(
   // Words and text can be internally consistent yet refer to an earlier
   // edition. The digest comes from the server's completed page review.
   const checks = await Promise.all([
+    storedEdition === undefined ||
+      matchesEditionContents(
+        storedEdition,
+        manifest.context_sha256,
+        manifest.visibility_scope,
+        manifest.pages,
+      ),
     matchesReviewedBook(
       manifest.title,
       manifest.author,
@@ -814,7 +823,13 @@ async function readPackRecord(
     mem.parentAccountId === parentId &&
     mem.childProfileId === childId &&
     isCurrent(mem) &&
-    (await reviewedManifest(mem.manifest, parentId, childId, bookId))
+    (await reviewedManifest(
+      mem.manifest,
+      parentId,
+      childId,
+      bookId,
+      mem.edition,
+    ))
   ) {
     return isCurrent(mem) ? mem : null;
   }
@@ -850,7 +865,13 @@ async function readPackRecord(
   });
   if (
     !stored ||
-    !(await reviewedManifest(stored.manifest, parentId, childId, bookId)) ||
+    !(await reviewedManifest(
+      stored.manifest,
+      parentId,
+      childId,
+      bookId,
+      stored.edition,
+    )) ||
     !isCurrent(stored)
   )
     return null;
@@ -1136,7 +1157,13 @@ export async function listOfflineBookPacks(
 
   const summaries = await Promise.all(
     Array.from(byBookKey.values()).map(async (r) =>
-      (await reviewedManifest(r.manifest, parentId, childId, r.bookId)) &&
+      (await reviewedManifest(
+        r.manifest,
+        parentId,
+        childId,
+        r.bookId,
+        r.edition,
+      )) &&
       hasCurrentEdition(parentId, r.bookId, r.edition) &&
       !unavailableBooks.has(r.partitionBookKey) &&
       memoryPacks.get(r.partitionBookKey) === r

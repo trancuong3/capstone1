@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
@@ -433,10 +433,7 @@ for (const fromBook of [false, true]) {
   });
 }
 
-test("a downloaded page opens on the first quiet tap after connectivity drops", async ({
-  page,
-  context,
-}) => {
+async function prepareQuietDownload(page: Page, changedImage = false) {
   const api = await installApiFixture(page);
   api.previewStatus = 200;
   await page.addInitScript(({ parent, child }) => {
@@ -449,10 +446,30 @@ test("a downloaded page opens on the first quiet tap after connectivity drops", 
   const entry = page.getByRole("button", { name: "Đọc thử không cần micro" });
   await expect(entry).toBeVisible();
   // Seed only this isolated browser context, using the application pack format.
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const contextHash = hash("Sách đã tải");
+  const textHash = hash("Nắng.");
+  const imageHash = hash("reviewed source page");
+  const editionHash = hash(
+    JSON.stringify([
+      contextHash,
+      "CATALOG",
+      [[1, ids.page, ids.revision, textHash, imageHash]],
+    ]),
+  );
   await page.evaluate(
-    ({ parent, book, page, revision, contextHash, textHash }) =>
+    ({
+      parent,
+      book,
+      page,
+      revision,
+      contextHash,
+      textHash,
+      imageHash,
+      editionHash,
+    }) =>
       new Promise<void>((resolve, reject) => {
-        const edition = "checked:" + crypto.randomUUID() + ":" + contextHash;
+        const edition = "checked:" + crypto.randomUUID() + ":" + editionHash;
         localStorage.setItem(
           `viread:offline-edition:${parent}:${book}`,
           edition,
@@ -480,6 +497,7 @@ test("a downloaded page opens on the first quiet tap after connectivity drops", 
               parent_account_id: parent,
               context_sha256: contextHash,
               reviewed_text_sha256: { [revision]: textHash },
+              reviewed_image_sha256: { [revision]: imageHash },
               generated_at: "2026-12-01",
               book: {
                 book_id: book,
@@ -523,8 +541,10 @@ test("a downloaded page opens on the first quiet tap after connectivity drops", 
       }),
     {
       ...ids,
-      contextHash: createHash("sha256").update("Sách đã tải").digest("hex"),
-      textHash: createHash("sha256").update("Nắng.").digest("hex"),
+      contextHash,
+      textHash,
+      imageHash: changedImage ? hash("different page, same text") : imageHash,
+      editionHash,
     },
   );
   const requests: string[] = [];
@@ -536,6 +556,36 @@ test("a downloaded page opens on the first quiet tap after connectivity drops", 
     )
       requests.push(new URL(req.url()).pathname);
   });
+  return { api, entry, requests };
+}
+
+test("a downloaded page with a mismatched image review stays hidden offline", async ({
+  page,
+  context,
+}) => {
+  const { api, entry, requests } = await prepareQuietDownload(page, true);
+  try {
+    await context.setOffline(true);
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+    await entry.click();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Chưa mở được trang này" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Nắng.", exact: true }),
+    ).toHaveCount(0);
+    expect(requests).toEqual([]);
+    expect(api.unexpected).toEqual([]);
+  } finally {
+    await context.setOffline(false);
+  }
+});
+
+test("a downloaded page opens on the first quiet tap after connectivity drops", async ({
+  page,
+  context,
+}) => {
+  const { api, entry, requests } = await prepareQuietDownload(page);
   try {
     await context.setOffline(true);
     await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);

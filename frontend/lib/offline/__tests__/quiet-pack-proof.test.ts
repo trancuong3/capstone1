@@ -18,6 +18,11 @@ import {
   saveOfflineBookPack,
   type OfflineReadingPackManifestDTO,
 } from "@/lib/offline/reading-pack-store";
+import {
+  currentEdition,
+  matchesEditionContents,
+  watchOpenedEdition,
+} from "@/lib/offline/reviewed-edition";
 
 const owner = "11111111-1111-4111-8111-111111111111";
 const book = "33333333-3333-4333-8333-333333333333";
@@ -32,6 +37,7 @@ function example() {
     generated_at: "2026-12-01",
     context_sha256: hash("Vườn nhà\nAn"),
     reviewed_text_sha256: { [revision]: hash("Ổi.") },
+    reviewed_image_sha256: { [revision]: hash("illustration") },
     book: {
       book_id: book,
       title: "Vườn nhà",
@@ -224,6 +230,88 @@ describe("quiet offline copies", () => {
     expect(await getOfflineBookPack(owner, child, book)).toBeTruthy();
   });
 
+  it("requires a stored edition to match the reviewed image as well as the printed words", async () => {
+    const { manifest } = mediaCopy();
+    const [sheet] = manifest.pages;
+    await saveOfflineBookPack(mediaCopy());
+    const stamp = currentEdition(owner, book)!;
+    const check = (image: string, marker = stamp) =>
+      matchesEditionContents(
+        marker,
+        manifest.context_sha256,
+        manifest.visibility_scope,
+        [{ ...sheet, image_sha256: image }],
+      );
+    expect(await check(sheet.image_sha256)).toBe(true);
+    expect(await check(hash("another image"))).toBe(false);
+    const textOnly = hash(
+      JSON.stringify([
+        manifest.context_sha256,
+        manifest.visibility_scope,
+        [[1, page, revision, sheet.text_sha256]],
+      ]),
+    );
+    expect(await check(sheet.image_sha256, "checked:old:" + textOnly)).toBe(
+      false,
+    );
+    vi.stubGlobal("crypto", {});
+    expect(await check(sheet.image_sha256)).toBe(false);
+  });
+
+  it("retires an open media copy when only the reviewed page image changes in quiet mode", async () => {
+    const request = vi.spyOn(api, "requestApi");
+    await saveOfflineBookPack(mediaCopy());
+    await saveOfflineBookPack(mediaCopy(other));
+    const old = currentEdition(owner, book);
+    const stop = vi.fn();
+    const dispose = watchOpenedEdition(owner, book, stop);
+    try {
+      request.mockResolvedValueOnce(example());
+      await fetchAndSaveOfflineReadingPack(owner, book);
+      expect(currentEdition(owner, book)).toBe(old);
+      expect(stop).not.toHaveBeenCalled();
+      const changed = example();
+      changed.reviewed_image_sha256[revision] = hash("second reviewed image");
+      request.mockResolvedValueOnce(changed);
+      await fetchAndSaveOfflineReadingPack(owner, book);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(currentEdition(owner, book)).not.toBe(old);
+      expect(await getOfflineBookPack(owner, child, book)).toBeNull();
+      expect(await listOfflineBookPacks(owner, child)).toEqual([]);
+      expect(await getStoredOfflineReadingPack(owner, book)).toBeTruthy();
+      expect(await getOfflineBookPack(other, child, book)).toBeTruthy();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("retires the old quiet and sibling copies on an image-only update in the media reader", async () => {
+    const sibling = "bbbbbbbb-1111-4111-8111-111111111111";
+    const copy = mediaCopy();
+    await saveOfflineBookPack({
+      ...copy,
+      childProfileId: sibling,
+      manifest: { ...copy.manifest, child_profile_id: sibling },
+    });
+    vi.spyOn(api, "requestApi").mockResolvedValueOnce(example());
+    await fetchAndSaveOfflineReadingPack(owner, book);
+    expect(await getOfflineBookPack(owner, sibling, book)).toBeTruthy();
+    await saveOfflineBookPack({
+      ...copy,
+      manifest: {
+        ...copy.manifest,
+        pages: copy.manifest.pages.map((p) => ({
+          ...p,
+          image_sha256: hash("second reviewed image"),
+        })),
+      },
+    });
+    expect(await getStoredOfflineReadingPack(owner, book)).toBeNull();
+    expect(await getOfflineBookPack(owner, sibling, book)).toBeNull();
+    expect(await getOfflineBookPack(owner, child, book)).toBeTruthy();
+  });
+
   it("stores only the owner's checked words and never requests or retains unused signed media", async () => {
     const source = example();
     const request = vi
@@ -251,6 +339,16 @@ describe("quiet offline copies", () => {
       { ...source, parent_account_id: "other" },
       { ...source, reviewed_text_sha256: undefined },
       { ...source, reviewed_text_sha256: { [revision]: "f".repeat(64) } },
+      { ...source, reviewed_image_sha256: undefined },
+      { ...source, reviewed_image_sha256: { [revision]: "" } },
+      { ...source, reviewed_image_sha256: { [page]: hash("wrong id") } },
+      {
+        ...source,
+        reviewed_image_sha256: {
+          ...source.reviewed_image_sha256,
+          extra: hash("other"),
+        },
+      },
       { ...source, book: { ...source.book, title: "Mới" } },
       {
         ...source,

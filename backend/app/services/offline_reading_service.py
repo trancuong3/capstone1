@@ -304,6 +304,7 @@ class OfflineReadingService:
 
         context = book_context(book_title, book_author)
         reviewed: dict[UUID, str] = {}
+        reviewed_images: dict[UUID, str] = {}
         text_pages: list[ReadingPageDTO] = []
         for page, rev in page_pairs:
             text = unicodedata.normalize("NFC", str(rev.VerifiedText or "")).strip()
@@ -311,6 +312,9 @@ class OfflineReadingService:
             require_reviewed_words(text, ((word.word_index, word.text) for word in words))
             receipt = require_reviewed_source(page, rev, text=text, context=context, private=book_is_priv)
             reviewed[rev.Id] = receipt["text_sha256"]
+            # Quiet reading downloads no picture. Its edition must still
+            # retire an older picture held by a sibling's audio reader.
+            reviewed_images[rev.Id] = receipt["image_sha256"]
             if not include_media:
                 text_pages.append(ReadingPageDTO(
                     page_id=page.Id, page_revision_id=rev.Id, page_number=page.PageNumber,
@@ -325,6 +329,7 @@ class OfflineReadingService:
             return OfflineReadingPackResponse(
                 pack_version=2,
                 parent_account_id=actor_id, context_sha256=context_sha, reviewed_text_sha256=reviewed,
+                reviewed_image_sha256=reviewed_images,
                 generated_at=datetime.now(timezone.utc),
                 book=OfflineReadingPackBookRead(
                     book_id=book_id,

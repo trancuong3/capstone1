@@ -10,6 +10,7 @@ import {
 import {
   currentEdition,
   hasCurrentEdition,
+  matchesEditionContents,
   recordReviewedEdition,
   subscribeToEditionChanges,
   withholdEdition,
@@ -42,6 +43,7 @@ export const offlineReadingPackResponseSchema = z.object({
   parent_account_id: z.string().nullish(),
   context_sha256: z.string().nullish(),
   reviewed_text_sha256: z.record(z.string(), z.string()).nullish(),
+  reviewed_image_sha256: z.record(z.string(), z.string()).nullish(),
   generated_at: z.string(),
   book: offlinePackBookSchema,
   pages: z.array(readingPageDtoSchema).min(1),
@@ -216,6 +218,16 @@ async function putPackRecord(
   });
 }
 
+function editionPages(pack: OfflineReadingPackDTO) {
+  return pack.pages.map(({ page_id, page_number, page_revision_id }) => ({
+    page_id,
+    page_number,
+    page_revision_id,
+    text_sha256: pack.reviewed_text_sha256?.[page_revision_id],
+    image_sha256: pack.reviewed_image_sha256?.[page_revision_id],
+  }));
+}
+
 // Version 1 could be saved before the page image was inspected. Keep the
 // progress outbox, but never list or open those books as reviewed copies.
 async function completeOfflineBook(
@@ -223,13 +235,16 @@ async function completeOfflineBook(
   userId: string,
 ) {
   const proof = pack?.reviewed_text_sha256;
+  const images = pack?.reviewed_image_sha256;
   const complete =
     pack?.pack_version === 2 &&
     pack.parent_account_id === userId &&
     !!proof &&
+    !!images &&
     Array.isArray(pack.pages) &&
     pack.pages.length <= 120 &&
     pack.pages.length === Object.keys(proof).length &&
+    pack.pages.length === Object.keys(images).length &&
     pack.pages.length > 0 &&
     pack.pages.length === pack.book?.page_count &&
     new Set(pack.pages.map((page) => page?.page_id)).size ===
@@ -242,6 +257,7 @@ async function completeOfflineBook(
       (page) =>
         !!page?.page_id &&
         !!page.page_revision_id &&
+        /^[0-9a-f]{64}$/.test(images[page.page_revision_id] ?? "") &&
         Number.isInteger(page.page_number) &&
         page.page_number > 0 &&
         reviewedWordsMatch(page.text, page.words),
@@ -283,6 +299,13 @@ async function reviewedCopy(
     !parsed.success ||
     parsed.data.book.book_id !== record.bookId ||
     !(await completeOfflineBook(parsed.data, userId)) ||
+    (!fresh &&
+      !(await matchesEditionContents(
+        record.edition,
+        parsed.data.context_sha256,
+        parsed.data.book.visibility_scope,
+        editionPages(parsed.data),
+      ))) ||
     (!fresh &&
       (blockedCopies.has(record.key) ||
         !hasCurrentEdition(userId, record.bookId, record.edition)))
@@ -465,10 +488,7 @@ export async function fetchAndSaveOfflineReadingPack(
     previous,
     stored.pack.context_sha256,
     stored.pack.book.visibility_scope,
-    stored.pack.pages.map((p) => ({
-      ...p,
-      text_sha256: stored.pack.reviewed_text_sha256?.[p.page_revision_id],
-    })),
+    editionPages(stored.pack),
     stillActive,
   );
   const checked = { ...stored, edition };
