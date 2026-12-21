@@ -26,28 +26,37 @@ Use the current ViRead visual language and dictionaries. No live accounts, permi
 
 ### 1. Karaoke import for adults
 
-- [ ] Cover the actual new-song route, list links and recovery with tests in frontend/test/karaoke-simple-admin.test.tsx and the karaoke browser specs.
-- [ ] Make quick import the default throughout frontend/app/admin/(protected)/karaoke and frontend/components/admin/karaoke. Simplify the drop and review flow. Support accompanying lyrics where possible without new manual steps, keep exact sync and recovery. Preserve the full editor for deliberate advanced work.
-- [ ] Verify the real upload and review branches with mocked data. Check validation, format, access and the admin dictionaries.
+- [x] Cover the actual new-song route, list links and recovery with tests in frontend/test/karaoke-simple-admin.test.tsx and the karaoke browser specs.
+- [x] Make quick import the default throughout frontend/app/admin/(protected)/karaoke and frontend/components/admin/karaoke. Simplify the drop and review flow. Support accompanying lyrics where possible without new manual steps, keep exact sync and recovery. Preserve the full editor for deliberate advanced work.
+- [x] Verify the real upload and review branches with mocked data. Check validation, format, access and the admin dictionaries.
+
+The single-file path reads ordinary MP3 lyrics and timed ID3 fields, reuses an exact matched recording, and uses available server processing. A guarded Vietnamese browser recognizer can finish eligible drafts when the server has no result. A human listens to the current revision and explicitly confirms suitability and rights. A backing track is a separate optional processing result. No claim is made that all singing can be transcribed.
 
 ### 2. Child navigation and return from reading
 
-- [ ] Test the mobile tabs, dashboard and completed reading actions. Keep existing routes available.
-- [ ] Improve the shared parent/child navigation in frontend/components/layout and access from dashboard and the reading summary, using /entertainment?practice=1 for immediate practice. Use the already-selected child, no names or words in new URLs. Keep quick scan and progress accessible. Do not edit the pending reading screen, OCR or global CSS from the other branch.
-- [ ] Verify different sizes, keyboard and locale behavior with the relevant navigation and dashboard tests.
+- [x] Test the mobile tabs, dashboard and completed reading actions. Keep existing routes available.
+- [x] Improve the shared parent/child navigation in frontend/components/layout and access from dashboard and the reading summary, using /entertainment?practice=1 for immediate practice. Use the already-selected child, no names or words in new URLs. Keep quick scan and progress accessible. Do not edit the pending reading screen, OCR or global CSS from the other branch.
+- [x] Verify different sizes, keyboard and locale behavior with the relevant navigation and dashboard tests.
 
 ### 3. Play hub and quick practice
 
-- [ ] Test a real short round, wrong then correct, repeat/exit, pending data, no words, profile switch and direct /entertainment?practice=1 entry.
-- [ ] Redesign frontend/components/entertainment/entertainment-screen.tsx and its local components. Group secondary actions, remove duplicated profile choices when the header already serves them, give one primary learning action. Use authorized due words and a genuine interaction with hints, sound and a no-microphone path. Retain standalone games and direct learning entry links. Use the entertainment dictionaries.
-- [ ] Verify targeted hub tests and browser navigation. Reject stale data across profiles and avoid using a game match as evidence of accurate oral reading.
+- [x] Test a real short round, wrong then correct, repeat/exit, pending data, no words, profile switch and direct /entertainment?practice=1 entry.
+- [x] Redesign frontend/components/entertainment/entertainment-screen.tsx and its local components. Group secondary actions, remove duplicated profile choices when the header already serves them, give one primary learning action. Use authorized due words and a genuine interaction with hints, sound and a no-microphone path. Retain standalone games and direct learning entry links. Use the entertainment dictionaries.
+- [x] Verify targeted hub tests and browser navigation. Reject stale data across profiles and avoid using a game match as evidence of accurate oral reading.
 
 ### 4. Generated memory scenes and language grounding
 
-- [ ] Add generator, evaluation and render regressions for concrete words absent from the original set, marked vowels, compounds, adjective combinations, unknown terms and old snapshots.
-- [ ] Build local Vietnamese-aware illustration composition in backend/app/services/games and frontend/components/entertainment/memory-game, preserving typed scene contracts and reliable question/answer alignment. Use permitted resources with attribution. Keep word and non-picture practice separate.
-- [ ] Check many seeds, geometry, old scenes, service flow, browser and unit coverage. Verify the assembled feature as one experience with the rest of the app.
+- [x] Add generator, evaluation and render regressions for concrete words absent from the original set, marked vowels, compounds, adjective combinations, unknown terms and old snapshots.
+- [x] Build local Vietnamese-aware illustration composition in backend/app/services/games and frontend/components/entertainment/memory-game, preserving typed scene contracts and reliable question/answer alignment. Use permitted resources with attribution. Keep word and non-picture practice separate.
+- [x] Check many seeds, geometry, old scenes, service flow, browser and unit coverage. Verify the assembled feature as one experience with the rest of the app.
 
 ### 5. Integrated review
 
-- [ ] Review changes independently, resolve issues, re-run checks, verify responsive screens and capture local evidence. No deployment or merge.
+- [x] Review changes independently, resolve issues, re-run checks, verify responsive screens and capture local evidence. No deployment or merge.
+
+Local verification on 21 December 2026 used test profiles and in-memory storage for the upload and playback flow.
+
+- Frontend verification passed all 351 test files with 4,911 tests passed and one optional reading benchmark skipped. The production build generated 38 pages. Eleven dictionaries passed validation. Lint reported nine existing unused imports.
+- Backend discovery ran 2,834 tests with 151 skipped. The five repository checks ran first to isolate their Git subprocesses from test environment changes. A separate final run of 75 targeted tests passed.
+- Chromium exercised the quick import, recovery, inline correction, explicit approval and playback with a test child profile. A second run restored 138 lines from a 298-second synthetic recording. The separate [recognition measurements](../../karaoke-auto-import/BROWSER-LYRICS-20261221.md) cover 30 short singing excerpts and include failed recognition.
+- The practice round used 373 local picture components with 591 names and aliases. Browser checks covered the reading shortcut, profile switch, picture choices, hints, retry and return. No camera branch changes, production accounts or live child sessions were involved.
