@@ -83,6 +83,7 @@
     "retryHint": "もう一度！最初の文字に注目するか、ことばを見てみよう。",
     "cueHint": "点ひとつが文字ひとつだよ。",
     "nextWord": "次のことば",
+    "retryRound": "{count}語をもう一度",
     "roundComplete": "{count}個のことばを当てたよ！",
     "trySentence": "ことばをひとつ選んで、文を作ってみよう。",
     "playAgain": "もう一度遊ぶ"
@@ -296,7 +297,13 @@
       },
       "autoplayPreparing": "曲を自動で準備しています…",
       "autoplayTapToStart": "1回タップして音楽を開始",
-      "autoplayTapHint": "音楽とマイクをオンにするには1回軽くタップしてください。"
+      "autoplayTapHint": "音楽とマイクをオンにするには1回軽くタップしてください。",
+      "listenFocus": "ことばをタップすると、その行をゆっくり聞けるよ",
+      "readingWords": "練習中のことば",
+      "readThisLine": "この一行を読んでみよう",
+      "hearAgain": "もう一度聞く",
+      "keepListening": "続きを聞く",
+      "listenFocusWord": "「{word}」がある行を聞く"
     },
     "score": {
       "regionAria": "歌詞の正確さ",

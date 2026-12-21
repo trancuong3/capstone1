@@ -38,10 +38,18 @@ flowchart TD
 
 ## 2. Hai hoạt động cùng dùng tranh
 
+### Ôn từ nhanh từ bài đọc
+
+Từ trang chủ hoặc màn hình hoàn tất bài đọc, bé chọn **Ôn từ nhanh**. Đường dẫn `/entertainment?practice=1` chỉ chứa yêu cầu mở hoạt động. [Dịch vụ gợi ý](../../backend/app/services/adaptive_learning_service.py) chọn tối đa năm từ đến hạn của đúng hồ sơ và trả về gợi ý tranh khi có thể. Đổi bé sẽ bỏ kết quả đang tải của hồ sơ trước. Khi chưa có từ đến hạn, màn hình cho bé quay về đọc hoặc chọn trò khác.
+
+Trong [lượt ôn](../../frontend/components/entertainment/word-practice.tsx), bé nghe từ, xem gợi ý rồi chọn thẻ. Có thể chơi không cần micro. Chọn nhầm hoặc xem đáp án thì từ đó được đưa vào lượt ôn lại. Chọn đúng thẻ không ghi nhận bé đã phát âm đúng.
+
+[Bộ ghép tranh](../../backend/app/services/games/memory_illustrations.py) đọc [tên gọi tiếng Việt](../../backend/app/services/games/illustration_words.tsv) và phối các thành phần có sẵn trên máy. Ví dụ, “hai con voi” dùng hai hình voi, còn “thỏ ăn cà rốt” dùng hai vật khác nhau trong một hành động. [Trình hiển thị](../../frontend/components/entertainment/memory-game/word-artwork.tsx) sử dụng [bộ ảnh cục bộ](../../frontend/public/images/play-learn/NOTICE.txt). ViRead không gửi từ của trẻ cho dịch vụ tạo ảnh. Từ còn mơ hồ hoặc chưa có cách minh họa phù hợp vẫn dùng được trong phần luyện bằng chữ và âm thanh.
+
 ### Nhìn tranh, nhớ chi tiết rồi kể chuyện
 
 1. [Bộ tạo cảnh](../../backend/app/services/games/memory_scene_generator.py) dùng chủ đề, lớp, độ khó, giá trị khởi tạo và từ trọng tâm. [Khung tranh](../../frontend/components/entertainment/memory-game/memory-scene-canvas.tsx) báo sẵn sàng rồi [màn hình](../../frontend/components/entertainment/memory-game/memory-game-screen.tsx) mới bắt đầu đếm giờ. Chế độ không giới hạn bỏ qua đồng hồ. Xin gợi ý và xem lại là hai thao tác riêng, chưa phải một lần nộp câu trả lời.
-2. Khi bé nhắc lại chi tiết, màn hình gửi `POST /games/memory/sessions/{sessionId}/attempts` với `stage=RECALL`, cách nhập và câu trả lời. [Bộ chấm](../../backend/app/services/games/memory_game_evaluator.py) tách các vật đã nhận ra, màu sắc, số lượng và vị trí. Mỗi tỷ lệ đều chia cho tổng số vật. Điểm thực tế là tổng có trọng số `72 × vật + 14 × màu + 7 × số lượng + 7 × vị trí`, làm tròn và giới hạn trong 0–100. Nếu nhận ra đủ vật và có ít nhất một chi tiết đúng, điểm tối thiểu là 82.
+2. Khi bé nhắc lại chi tiết, màn hình gửi `POST /games/memory/sessions/{sessionId}/attempts` với `stage=RECALL`, cách nhập và câu trả lời. [Bộ chấm](../../backend/app/services/games/memory_game_evaluator.py) tách các vật đã nhận ra, màu sắc, số lượng và vị trí. Mỗi vật có trọng số như nhau. Nhận ra vật được 72 điểm, đúng màu được thêm 14, số lượng và vị trí mỗi phần thêm 7. Nếu tranh có nhiều màu và không gán màu để chấm, số lượng và vị trí mỗi phần được tối đa 14 điểm. Điểm của lượt là trung bình các vật, làm tròn và giới hạn trong 0–100. Nếu nhận ra đủ vật và có ít nhất một chi tiết đúng, điểm tối thiểu là 82.
 3. Với `CREATIVE`, máy chủ đánh giá mức bám tranh, diễn biến, tưởng tượng, độ phong phú và từ đặc biệt. Điểm tối đa là 100. AI có thể bổ sung lời khen hoặc câu gợi mở sau khi bộ chấm đã có điểm và sao. Khi không dùng được AI, kết quả theo quy tắc vẫn còn.
 4. [Kho dữ liệu](../../backend/app/repositories/memory_game_repository.py) khóa dòng phiên khi cấp số lần thử kế tiếp. Mỗi lần có bản ghi riêng. Kỷ lục nhớ tranh, kỷ lục sáng tạo và sao lấy giá trị lớn hơn giữa lần cũ và lần mới. Lượt kể sáng tạo đưa phiên sang `COMPLETED`. [Dịch vụ](../../backend/app/services/games/memory_game_service.py) dùng mã lần đã lưu để ghi kỹ năng và, nếu đủ điều kiện, lượt luyện từ bằng giọng.
 

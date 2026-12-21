@@ -578,7 +578,7 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
   await expect(owlQuickPlay).toBeHidden();
   await expect(owlQuickPlay).toHaveAttribute(
     "href",
-    `/entertainment/picture-description?autoplay=1&focus=${encodeURIComponent("mèo mướp,lấp lánh")}`,
+    "/entertainment/picture-description?autoplay=1",
   );
   await expect(owlQuickPlay).toContainText("Chơi ngay cùng Cú Mèo");
 
@@ -694,7 +694,7 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
   );
   await expect(owlQuickPlay).toHaveAttribute(
     "href",
-    `/entertainment/memory-game?autoplay=1&focus=${encodeURIComponent("thành công,dịu dàng")}`,
+    "/entertainment/memory-game?autoplay=1",
   );
   expect(recommendedChildIds).toContain(SECOND_CHILD_ID);
 
@@ -2036,11 +2036,13 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   // Step 2: Auto metadata/lyrics extraction + Review by Exception
   await expect(
     page.getByRole("heading", {
-      name: /Bước 2 — Kiểm tra nhanh/,
+      name: "Nghe thử cùng lời",
     }),
   ).toBeVisible();
   await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
+  await page.getByText("Thông tin xử lý", { exact: true }).click();
   await expect(page.getByText("Đã tự tách ảnh bìa MP3")).toBeVisible();
+  await page.getByText("Thông tin xử lý", { exact: true }).click();
   const reviewSummary = page.getByText("Kiểm tra 2 câu", { exact: true });
   await expect(reviewSummary).toBeVisible();
   await expect(page.getByLabel("Sửa nhanh dòng 1")).toBeHidden();
@@ -2052,17 +2054,14 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
     "Ngôi sao sáng trên trời",
   );
 
-  // Step 3: Compliance checkboxes start UNCHECKED and block publish until both checked
-  const rightsBox = page.getByRole("checkbox", {
-    name: "Tôi xác nhận quyền sử dụng bài hát phù hợp",
+  // One explicit approval covers listening, rights, and suitability for the selected grades.
+  const publishBtn = page.getByRole("button", {
+    name: "Xác nhận và cho bé hát",
   });
-  const childSafeBox = page.getByRole("checkbox", {
-    name: "Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5",
-  });
-  const publishBtn = page.getByRole("button", { name: "Xuất bản ngay" });
-
-  await expect(rightsBox).not.toBeChecked();
-  await expect(childSafeBox).not.toBeChecked();
+  await expect(publishBtn).toHaveAccessibleDescription(
+    /đã nghe và kiểm tra lời.*có quyền sử dụng.*phù hợp với học sinh/,
+  );
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
   await expect(publishBtn).toBeDisabled();
   expect(imports).toBe(1);
   expect(publishes).toBe(0);
@@ -2072,12 +2071,8 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   ]);
   await saveAfterScreenshot(page, testInfo.project.name, "admin-karaoke");
 
-  await rightsBox.check();
-  await expect(publishBtn).toBeDisabled();
-  await childSafeBox.check();
-  await expect(publishBtn).toBeDisabled();
-  // Quyền sử dụng và nội dung phù hợp vẫn cần bước nghe duyệt riêng trước khi xuất bản.
-  await page.getByRole("checkbox", { name: /Tôi đã nghe duyệt/ }).check();
+  await page.getByRole("button", { name: "Nghe câu 1 cần kiểm tra" }).click();
+  expect(publishes).toBe(0);
   await expect(publishBtn).toBeEnabled();
 
   await publishBtn.click();
@@ -2446,6 +2441,7 @@ test("Flow 6: Memory Game V4 (theme/timer, SVG render, post-render timer start, 
     "aria-pressed",
     "true",
   );
+  await page.getByTestId("memory-customize").locator("summary").click();
   await page.getByRole("button", { name: /Khu vườn nắng ấm/ }).click();
   await page.getByTestId("timer-option-20S").click();
   await page.getByRole("button", { name: /Kể có câu hỏi gợi mở/ }).click();

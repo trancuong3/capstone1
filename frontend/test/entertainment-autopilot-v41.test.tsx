@@ -610,7 +610,7 @@ describe("Child Autopilot UX V4.1", () => {
     expect(launch.searchParams.get("autoplay")).toBe("1");
     expect(launch.searchParams.get("mode")).toBe("FILL_BLANK");
     expect(launch.searchParams.get("difficulty")).toBe("easy");
-    expect(launch.searchParams.getAll("focus")).toEqual(["con mèo,khủng long"]);
+    expect(launch.searchParams.has("focus")).toBe(false);
     expect(owlQuickPlay).toHaveTextContent("Chơi ngay cùng Cú Mèo");
 
     const misreadChips = owl.getByTestId("hub-misread-word-chips");

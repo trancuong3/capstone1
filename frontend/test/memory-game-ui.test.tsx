@@ -10,8 +10,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
+import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { MemoryGameScreen } from "@/components/entertainment/memory-game/memory-game-screen";
-import { MemorySceneCanvas } from "@/components/entertainment/memory-game/memory-scene-canvas";
+import {
+  MemorySceneCanvas,
+  MemoryWordIllustration,
+} from "@/components/entertainment/memory-game/memory-scene-canvas";
+import { createMemoryGameService } from "@/lib/api/memory-game-service";
 import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
 import {
   childFixture,
@@ -438,6 +443,109 @@ function renderScreen() {
 }
 
 describe("MemorySceneCanvas", () => {
+  const generated = {
+    ...sampleSceneSpec.objects[0]!,
+    name_vi: "voi",
+    sprite_key: "art_1f418",
+    focus_word_vi: "hai con voi",
+    color_vi: null,
+    count: 2,
+    illustration: { subject: "🐘", effect: "still", companion: null },
+  } as const;
+  const illustratedScene = { ...sampleSceneSpec, objects: [generated] };
+
+  it("keeps composited artwork and ungraded colors through the session API", async () => {
+    const response = { ...makeSession("10S"), scene_spec: illustratedScene };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json(response)),
+    );
+    try {
+      const session =
+        await createMemoryGameService().getSession(TEST_SESSION_ID);
+      expect(session.scene_spec.objects[0]).toMatchObject(generated);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("waits for local artwork before starting the timer and draws the right count again on the word card", async () => {
+    const ready = vi.fn();
+    const { container, rerender } = render(
+      <MemorySceneCanvas
+        mode="observe"
+        onSceneReady={ready}
+        sceneSpec={illustratedScene}
+      />,
+    );
+    const svg = screen.getByTestId("memory-scene-svg");
+    expect(svg).toHaveAttribute("data-scene-ready", "false");
+    const atlas = svg.querySelector("defs image")!;
+    expect(atlas.getAttribute("href")).toMatch(/^\/images\/play-learn\//);
+    expect(ready).not.toHaveBeenCalled();
+    fireEvent.load(atlas);
+    await waitFor(() =>
+      expect(ready).toHaveBeenCalledWith(illustratedScene.scene_seed),
+    );
+    expect(
+      [...svg.querySelectorAll("[data-subject]")].map((element) =>
+        element.getAttribute("data-subject"),
+      ),
+    ).toEqual(["🐘", "🐘"]);
+    expect(svg.querySelector("[data-object-id] [data-color-cue]")).toBeNull();
+    rerender(<MemoryWordIllustration object={generated} />);
+    expect(
+      [...container.querySelectorAll("[data-subject]")].map((element) =>
+        element.getAttribute("data-subject"),
+      ),
+    ).toEqual(["🐘", "🐘"]);
+    expect(container.textContent).not.toContain("voi");
+  });
+
+  it("does not add a decorative second sun when the child is counting suns", () => {
+    const sun = {
+      ...generated,
+      name_vi: "mặt trời",
+      count: 1,
+      illustration: { ...generated.illustration, subject: "☀" },
+    };
+    render(
+      <MemorySceneCanvas
+        mode="observe"
+        sceneSpec={{ ...sampleSceneSpec, objects: [sun] }}
+      />,
+    );
+    const svg = screen.getByTestId("memory-scene-svg");
+    expect(svg.querySelectorAll('[data-subject="☀"]')).toHaveLength(1);
+    expect(svg.querySelector('circle[fill="#FFE074"]')).toBeNull();
+  });
+
+  it("can still show an action and both characters without a network or an image service", async () => {
+    const ready = vi.fn();
+    const eating = {
+      ...generated,
+      name_vi: "thỏ",
+      count: 1,
+      illustration: { subject: "🐇", companion: "🥕", effect: "eat" as const },
+    };
+    render(
+      <MemorySceneCanvas
+        mode="observe"
+        onSceneReady={ready}
+        sceneSpec={{ ...sampleSceneSpec, objects: [eating] }}
+      />,
+    );
+    const svg = screen.getByTestId("memory-scene-svg");
+    const sheets = [...svg.querySelectorAll("defs image")];
+    expect(sheets).toHaveLength(2);
+    fireEvent.error(sheets[0]!);
+    expect(ready).not.toHaveBeenCalled();
+    fireEvent.error(sheets[1]!);
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    expect(svg.querySelector('[data-effect="eat"]')).toHaveTextContent("🐇🥕");
+    expect(svg.querySelector('image[href^="http"]')).toBeNull();
+  });
+
   it("renders deterministic SVG scene with all objects and fires onSceneReady post-render", async () => {
     const onSceneReady = vi.fn();
     render(
@@ -512,6 +620,95 @@ describe("MemoryGameScreen", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("offers the recommended round before optional manual controls", async () => {
+    renderScreen();
+    const quick = await screen.findByTestId("memory-quick-play-btn");
+    const settings = screen.getByTestId("memory-customize");
+    expect(quick).toBeVisible();
+    expect(settings).not.toHaveAttribute("open");
+    fireEvent.click(within(settings).getByText("Tự chọn tranh và thời gian"));
+    expect(settings).toHaveAttribute("open");
+    expect(screen.getByTestId("timer-option-20S")).toBeVisible();
+  });
+
+  it("discards a pending game and the first profile's link words when switching children", async () => {
+    const otherId = "22222222-2222-4222-8222-222222222251";
+    const pending = Promise.withResolvers<MemorySessionDTO>();
+    const service = {
+      ...createMemoryGameService(),
+      getThemes: vi.fn(async () => sampleCatalog),
+      listSessions: vi.fn(async () => []),
+      createSession: vi
+        .fn()
+        .mockImplementationOnce(() => pending.promise)
+        .mockResolvedValue({ ...makeSession(), child_id: otherId }),
+    };
+    window.history.replaceState(
+      null,
+      "",
+      "/entertainment/memory-game?focus=voi",
+    );
+    const game = (id: string) => (
+      <AppServicesProvider>
+        <AppStoreContext.Provider
+          value={{
+            selectedChildId: id,
+            validatedSelectedChild: { ...childFixture, id },
+            selectChild: vi.fn(),
+            clearSelectedChild: vi.fn(),
+            setValidatedSelectedChild: vi.fn(),
+          }}
+        >
+          <MemoryGameScreen service={service} />
+        </AppStoreContext.Provider>
+      </AppServicesProvider>
+    );
+    try {
+      const view = render(game(TEST_CHILD_ID));
+      fireEvent.click(await screen.findByTestId("memory-quick-play-btn"));
+      await waitFor(() =>
+        expect(service.createSession).toHaveBeenCalledTimes(1),
+      );
+      view.rerender(game(otherId));
+      await act(async () => {
+        pending.resolve(makeSession());
+        await pending.promise;
+      });
+      expect(screen.queryByTestId("observe-stage")).toBeNull();
+      fireEvent.click(await screen.findByTestId("memory-quick-play-btn"));
+      await waitFor(() =>
+        expect(service.createSession).toHaveBeenCalledTimes(2),
+      );
+      expect(service.createSession.mock.calls[1]?.[0].child_id).toBe(otherId);
+      expect(
+        service.createSession.mock.calls[1]?.[0].focus_words,
+      ).toBeUndefined();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("never opens a game response for another profile", async () => {
+    const service = {
+      ...createMemoryGameService(),
+      createSession: vi.fn(async () => ({
+        ...makeSession(),
+        child_id: "another-profile",
+      })),
+    };
+    render(
+      <AppServicesProvider>
+        <WithSelectedChild childId={TEST_CHILD_ID}>
+          <MemoryGameScreen service={service} />
+        </WithSelectedChild>
+      </AppServicesProvider>,
+    );
+    fireEvent.click(await screen.findByTestId("memory-quick-play-btn"));
+    await waitFor(() => expect(service.createSession).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("observe-stage")).toBeNull();
+    expect(await screen.findByRole("alert")).toBeVisible();
   });
 
   it("loads themes without waiting for optional history and can retry a failed catalog", async () => {

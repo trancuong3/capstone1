@@ -83,6 +83,7 @@
     "retryHint": "Versuch es noch einmal! Schau auf den ersten Buchstaben oder sieh dir das Wort noch einmal an.",
     "cueHint": "Jeder Punkt steht für einen Buchstaben.",
     "nextWord": "Nächstes Wort",
+    "retryRound": "Noch einmal üben ({count})",
     "roundComplete": "Richtig zugeordnete Wörter: {count}!",
     "trySentence": "Wähle ein Wort und bilde damit einen Satz.",
     "playAgain": "Noch mal spielen"
@@ -296,7 +297,13 @@
       },
       "autoplayPreparing": "Das Lied wird automatisch vorbereitet…",
       "autoplayTapToStart": "Einmal tippen für Musik",
-      "autoplayTapHint": "Dein Browser braucht ein kurzes Tippen, um Musik und Mikrofon zu starten."
+      "autoplayTapHint": "Dein Browser braucht ein kurzes Tippen, um Musik und Mikrofon zu starten.",
+      "listenFocus": "Tippe auf ein Wort, um die Zeile langsam zu hören",
+      "readingWords": "Deine Übungswörter",
+      "readThisLine": "Lies diese Zeile einmal vor",
+      "hearAgain": "Noch mal anhören",
+      "keepListening": "Weiterhören",
+      "listenFocusWord": "Zeile mit {word} anhören"
     },
     "score": {
       "regionAria": "Textgenauigkeit",

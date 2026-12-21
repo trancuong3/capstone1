@@ -1,3 +1,5 @@
+import type { WordArtworkDTO } from "./memory-game";
+
 export type SkillDomain =
   | "READING_WORDS"
   | "LANGUAGE_GRAMMAR"
@@ -57,6 +59,7 @@ export interface EntertainmentRecommendationsDTO {
   natural_break_reminder_vi: string;
   today_activities_count: number;
   focus_difficult_words: string[];
+  practice_pictures?: (WordArtworkDTO & { word: string })[];
   primary_recommendation: CrossGameRecommendationDTO;
   recommendations: CrossGameRecommendationDTO[];
 }

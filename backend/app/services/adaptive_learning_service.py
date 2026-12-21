@@ -22,6 +22,7 @@ from app.services.child_difficult_word_feed import (
     DifficultWordTarget,
 )
 from app.services.difficult_words_service import normalize_vietnamese_practice_word
+from app.services.games.memory_scene_generator import illustrate_practice_words
 from app.schemas.adaptive_learning import (
     AdaptiveProfileRead,
     CrossGameRecommendationRead,
@@ -953,6 +954,7 @@ class AdaptiveLearningService:
             )
 
         due_words = [w for w in profile.spaced_difficult_words if getattr(w, "is_due", True)]
+        practice_words = [w.display_text for w in due_words[:5]]
         return EntertainmentRecommendationsRead(
             child_id=profile.child_id,
             child_alias=profile.child_alias,
@@ -960,7 +962,8 @@ class AdaptiveLearningService:
             mascot_greeting_vi=greeting,
             natural_break_reminder_vi=break_msg,
             today_activities_count=today_count,
-            focus_difficult_words=[w.display_text for w in due_words[:5]],
+            focus_difficult_words=practice_words,
+            practice_pictures=illustrate_practice_words(practice_words),
             primary_recommendation=primary,
             recommendations=profile.recommendations,
         )

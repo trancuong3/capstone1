@@ -331,7 +331,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
     expect(z.uuid().safeParse(uuidA).success).toBe(true);
   });
 
-  it("renders Hub Magic Quest CTA, preserves ?focus= across all 4 Zone cards, and refreshes recommendations on visibility return", async () => {
+  it("renders Hub Magic Quest CTA, keeps private practice words out of all 4 Zone URLs, and refreshes recommendations on visibility return", async () => {
     const initialRecs: EntertainmentRecommendationsDTO = {
       child_id: TEST_CHILD_ID,
       child_alias: "Bé Mây",
@@ -405,26 +405,21 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
         "/entertainment/sentence-shooter?mode=magic-quest",
       ),
     );
-    expect(magicCta).toHaveAttribute(
-      "href",
-      expect.stringContaining("focus=lung+linh%2Cn%E1%BA%AFng+s%E1%BB%9Bm"),
-    );
-
-    // All 4 Zone CTAs preserve ?focus=
-    expect(screen.getByRole("link", { name: /Chọn tranh/i })).toHaveAttribute(
-      "href",
-      expect.stringContaining("focus="),
-    );
-    expect(screen.getByRole("link", { name: /Bắt đầu chơi/i })).toHaveAttribute(
-      "href",
-      expect.stringContaining("focus="),
-    );
-    expect(
+    // The receiving games resolve their own validated child. Even a legacy
+    // recommendation URL must not serialize another child's reading queue.
+    for (const link of [
+      magicCta,
+      screen.getByRole("link", { name: /Chọn tranh/i }),
+      screen.getByRole("link", { name: /Bắt đầu chơi/i }),
       screen.getByRole("link", { name: /Mở thư viện bài hát/i }),
-    ).toHaveAttribute("href", expect.stringContaining("focus="));
-    expect(
       screen.getByRole("link", { name: /Khám phá trí nhớ/i }),
-    ).toHaveAttribute("href", expect.stringContaining("focus="));
+      screen.getByTestId("hub-owl-quick-play"),
+    ]) {
+      const url = new URL(link.getAttribute("href")!, window.location.href);
+      expect(url.searchParams.has("focus")).toBe(false);
+      expect(url.searchParams.has("focusWords")).toBe(false);
+      expect(url.searchParams.has("targetWords")).toBe(false);
+    }
 
     // Returning to visible tab refreshes recommendations and clears graduated weak words
     Object.defineProperty(document, "visibilityState", {

@@ -4,7 +4,7 @@ import hashlib
 import random
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from app.schemas.memory_game import (
@@ -15,6 +15,7 @@ from app.schemas.memory_game import (
     MemoryThemesCatalogRead,
     ObjectHintTiers,
     PositionZone,
+    PracticePictureRead,
     SceneBackdropSpec,
     SceneBBox,
     SceneObjectSpec,
@@ -22,6 +23,14 @@ from app.schemas.memory_game import (
     ThemeKey,
     TimerMode,
     TimerOptionRead,
+    WordIllustration,
+)
+from app.services.games.memory_illustrations import (
+    PARTS,
+    Composition,
+    compose_phrase,
+    phrase_key,
+    split_quantity,
 )
 
 LayerKind = Literal["sky", "mid", "ground"]
@@ -105,6 +114,9 @@ class SpriteDefinition:
     allowed_colors: tuple[CanonicalColorVi, ...]
     supports_plural: bool = True
     focus_keywords: tuple[str, ...] = ()
+    illustration: WordIllustration | None = None
+    fixed_count: int | None = None
+    focus_word_vi: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -857,6 +869,31 @@ def default_difficulty_for_grade(child_grade: int) -> int:
     return grade
 
 
+def _picture_sprite(picture: Composition) -> SpriteDefinition:
+    part = picture.part
+    return SpriteDefinition(
+        sprite_key=f"art_{ord(part.symbol):x}",
+        theme_key=part.theme,
+        name_vi=part.name,
+        category_vi=part.category,
+        aliases_vi=part.aliases,
+        action_vi=picture.action or part.category,
+        preferred_layer="sky" if picture.effect == "fly" else part.layer,
+        allowed_colors=(picture.color,) if picture.color else (),
+        supports_plural=False,
+        illustration=picture.illustration(),
+        fixed_count=picture.count,
+    )
+
+
+# Store one inexpensive recipe per part. Actions and two-part expressions are
+# composed on demand rather than materialised as a large cross-product.
+PICTURES_BY_THEME = {
+    key: tuple(_picture_sprite(Composition(part)) for part in PARTS if part.theme == key)
+    for key in THEME_KEYS
+}
+
+
 def get_themes_catalog() -> MemoryThemesCatalogRead:
     theme_reads = [
         MemoryThemeRead(
@@ -865,7 +902,7 @@ def get_themes_catalog() -> MemoryThemesCatalogRead:
             description_vi=theme.description_vi,
             badge_vi=theme.badge_vi,
             accent_hex=theme.backdrop.accent_hex,
-            sprite_count=len(SPRITES_BY_THEME[theme.theme_key]),
+            sprite_count=len(SPRITES_BY_THEME[theme.theme_key]) + len(PICTURES_BY_THEME[theme.theme_key]),
             sample_items_vi=[s.name_vi for s in SPRITES_BY_THEME[theme.theme_key][:4]],
         )
         for theme in THEMES
@@ -874,7 +911,7 @@ def get_themes_catalog() -> MemoryThemesCatalogRead:
         themes=theme_reads,
         timer_options=list(TIMER_OPTIONS),
         grade_recommendations=list(GRADE_RECOMMENDATIONS),
-        total_sprites=len(SPRITE_CATALOG),
+        total_sprites=len(SPRITE_CATALOG) + len(PARTS),
     )
 
 
@@ -906,14 +943,10 @@ def recommend_theme_for_words(
             return candidate_themes[int.from_bytes(digest[:4], "big") % len(candidate_themes)].theme_key
         return resolve_theme_key("random", seed)
 
+    drawings = [_resolve_focus_sprite(word, list(SPRITE_CATALOG)) for word in normalized_focus]
     scored: list[tuple[int, int, ThemeKey]] = []
     for idx, theme in enumerate(candidate_themes):
-        sprites = SPRITES_BY_THEME[theme.theme_key]
-        sprite_hits = sum(
-            1
-            for fw in normalized_focus
-            if any(_sprite_matches_focus_word(sp, fw) for sp in sprites)
-        )
+        sprite_hits = sum(1 for drawing in drawings if drawing and drawing.theme_key == theme.theme_key)
         theme_text = unicodedata.normalize(
             "NFC",
             f"{theme.name_vi} {theme.description_vi} {theme.badge_vi} {theme.creative_prompt_vi}",
@@ -924,7 +957,7 @@ def recommend_theme_for_words(
             if f" {unicodedata.normalize('NFC', fw).casefold()} "
             in f" {' '.join(re.sub(r'[^\\w\\s]', ' ', theme_text, flags=re.UNICODE).split())} "
         )
-        score = sprite_hits * 2 + theme_hits
+        score = sprite_hits * 3 + theme_hits
         if score > 0:
             # Prefer gentle outdoor themes slightly for Grade 1-2 ties, richer exploration for older kids.
             grade_affinity = 1 if (child_grade <= 2 and idx < 3) or (child_grade >= 3 and idx >= 2) else 0
@@ -954,7 +987,8 @@ def _select_scene_focus_words(
 ) -> list[str]:
     ordered: list[str] = []
     seen: set[str] = set()
-    for word in [*matched_focus_words, *normalized_focus]:
+    # Keep the reading queue's order, including words that need a spoken clue.
+    for word in [*normalized_focus, *matched_focus_words]:
         key = unicodedata.normalize("NFC", word).casefold()
         if key and key not in seen:
             seen.add(key)
@@ -986,22 +1020,84 @@ def _normalize_focus_words(focus_words: list[str] | None) -> tuple[str, ...]:
 
 
 def _sprite_matches_focus_word(sprite: SpriteDefinition, focus_word: str) -> bool:
-    # Preserve Vietnamese tones: e.g. "diều" and "điều" are different words.
-    def normalized_tokens(value: str) -> str:
-        value = unicodedata.normalize("NFC", value).casefold()
-        return " ".join(re.sub(r"[^\w\s]", " ", value, flags=re.UNICODE).split())
+    # A visual association is not proof of a match ("giấy" is not "diều giấy").
+    focus = phrase_key(focus_word)
+    return bool(focus) and any(
+        phrase_key(candidate) == focus for candidate in (sprite.name_vi, *sprite.aliases_vi)
+    )
 
-    focus = normalized_tokens(focus_word)
-    if not focus or len(focus) < 2:
-        return False
-    haystacks = [sprite.name_vi, *sprite.aliases_vi, *sprite.focus_keywords]
-    for candidate in haystacks:
-        candidate_text = normalized_tokens(candidate)
-        if not candidate_text:
+
+def _resolve_focus_sprite(word: str, candidates: list[SpriteDefinition]) -> SpriteDefinition | None:
+    key = phrase_key(word)
+    exact = next((sp for sp in candidates if phrase_key(sp.name_vi) == key), None)
+    if exact:
+        return exact
+    picture = compose_phrase(word)
+    if picture:
+        return _picture_sprite(picture)
+    # Only recolour vector drawings, never a baked-in colour in a pictograph.
+    # Resolve the entire noun (including multiword aliases) before changing it.
+    quantity, noun = split_quantity(key)
+    color = next((c for c in ALL_COLOR_KEYS if noun.endswith(" " + c)), None)
+    if color:
+        noun = noun.removesuffix(" " + color).removesuffix(" màu")
+    matches = [sp for sp in candidates if _sprite_matches_focus_word(sp, noun)]
+    if not matches or (color and len(matches) != 1):
+        return None
+    sprite = matches[0]
+    if (color and color not in sprite.allowed_colors) or (
+        quantity and quantity > 1 and not sprite.supports_plural
+    ):
+        return None
+    return replace(
+        sprite,
+        allowed_colors=(color,) if color else sprite.allowed_colors,
+        fixed_count=quantity or (1 if color else None),
+    )
+
+
+# An example can illustrate a verb or a sound in the short game. Never put its
+# example noun in scored recall or report it as a word the child has mastered.
+_PRACTICE_EXAMPLES = {
+    "líu lo": "chim hót líu lo",
+    "ríu rít": "hai con chim hót ríu rít",
+    "lấp lánh": "ngôi sao lấp lánh",
+    "lung linh": "ba ngôi sao lung linh",
+    "bơi lội": "hai con cá bơi lội",
+    "bay lượn": "hai con bướm bay lượn",
+}
+
+
+def illustrate_practice_words(words: list[str]) -> list[PracticePictureRead]:
+    """Illustrate each supported word with a local composition or a concrete example."""
+    pictures = []
+    candidates = list(SPRITE_CATALOG)
+    for word in words:
+        sprite = _resolve_focus_sprite(_PRACTICE_EXAMPLES.get(phrase_key(word), word), candidates)
+        if sprite is None:
             continue
-        if f" {focus} " in f" {candidate_text} ":
+        palette = COLOR_BY_VI[sprite.allowed_colors[0] if sprite.allowed_colors else "xanh lá"]
+        pictures.append(PracticePictureRead(
+            word=word, sprite_key=sprite.sprite_key, count=sprite.fixed_count or 1,
+            color_hex=palette.hex_code, color_stroke_hex=palette.stroke_hex,
+            color_light_hex=palette.light_hex, illustration=sprite.illustration,
+        ))
+    return pictures
+
+
+def _names_collide(left: SpriteDefinition, right: SpriteDefinition) -> bool:
+    """Do not deal cards where a single short answer credits two objects."""
+    if left.sprite_key == right.sprite_key:
+        return True
+    if left.illustration and right.illustration:
+        if left.illustration.companion == right.illustration.subject or right.illustration.companion == left.illustration.subject:
             return True
-    return False
+    left_names = (left.name_vi, *left.aliases_vi)
+    right_names = (right.name_vi, *right.aliases_vi)
+    return any(
+        f" {a} " in f" {b} " or f" {b} " in f" {a} "
+        for a in left_names for b in right_names
+    )
 
 
 def _initial_clue_vi(name_vi: str) -> str:
@@ -1016,10 +1112,16 @@ def _initial_clue_vi(name_vi: str) -> str:
 
 def _build_hint_tiers(
     sprite: SpriteDefinition,
-    color_vi: CanonicalColorVi,
+    color_vi: CanonicalColorVi | None,
     position_zone: PositionZone,
     count: int,
 ) -> ObjectHintTiers:
+    if color_vi is None:
+        return ObjectHintTiers(
+            tier_1=f"Con thử nhớ một {sprite.category_vi} trong tranh nhé!",
+            tier_2=f"Nhìn lại vùng {position_zone} trong trí nhớ của con. Có {count} hình cùng loại ở đó.",
+            tier_3=f"Ở vùng {position_zone}, tên của hình bắt đầu bằng {_initial_clue_vi(sprite.name_vi)}.",
+        )
     count_phrase = "1 chi tiết" if count == 1 else f"{count} chi tiết giống nhau"
     tier_1 = f"Trong tranh có một {sprite.category_vi} rất quen thuộc đó bé!"
     tier_2 = (
@@ -1036,19 +1138,36 @@ def _build_hint_tiers(
 def _assign_slots(
     sprites: list[SpriteDefinition],
     rng: random.Random,
+    theme_key: ThemeKey,
 ) -> list[tuple[SpriteDefinition, LayoutSlot]]:
     free_slots: list[LayoutSlot] = list(LAYOUT_SLOTS)
     assignments: list[tuple[SpriteDefinition, LayoutSlot]] = []
 
-    # Place preferred layer sprites first so sky items go high and ground items sit low.
+    # The sea occupies the middle row and the pond occupies the lower row.
+    # Reserve these places first, so e.g. a swimming dolphin is not on the sand.
+    def water_subject(sp: SpriteDefinition) -> bool:
+        art = sp.illustration
+        return bool(
+            art and (art.effect == "swim" or art.subject in "🐋🐬🐟🐠🐡🦈🐙🪼🦐🦑⛵🚤🛶")
+        ) or sp.sprite_key in {"sailboat", "bamboo_boat"}
+
+    def layer(sp: SpriteDefinition) -> LayerKind:
+        if water_subject(sp):
+            if theme_key == "seaside_morning":
+                return "mid"
+            if theme_key == "countryside_pond":
+                return "ground"
+        return sp.preferred_layer
+
     layer_priority: dict[LayerKind, int] = {"sky": 0, "ground": 1, "mid": 2}
     ordered_sprites = sorted(
         sprites,
-        key=lambda sp: (layer_priority[sp.preferred_layer], sp.sprite_key),
+        key=lambda sp: (not water_subject(sp), layer_priority[layer(sp)], not sp.focus_word_vi, sp.sprite_key),
     )
 
     for sprite in ordered_sprites:
-        matching_layer = [slot for slot in free_slots if slot.layer == sprite.preferred_layer]
+        preferred = layer(sprite)
+        matching_layer = [slot for slot in free_slots if slot.layer == preferred]
         pool = matching_layer if matching_layer else free_slots
         chosen = pool[rng.randrange(len(pool))]
         free_slots.remove(chosen)
@@ -1067,6 +1186,8 @@ def _choose_count(
     plural_used: int,
     rng: random.Random,
 ) -> int:
+    if sprite.fixed_count is not None:
+        return sprite.fixed_count
     if not sprite.supports_plural:
         return 1
     if child_grade == 1:
@@ -1127,59 +1248,36 @@ def generate_scene_spec(
     ]
     all_candidates = theme_pool + [s for s in SPRITE_CATALOG if s.theme_key != theme_key]
 
-    # 1. Prioritize sprites that match the child's difficult reading words (`focus_words`)
     selected: list[SpriteDefinition] = []
-    selected_keys: set[str] = set()
     matched_focus_words: list[str] = []
-    focus_sprite_keys: set[str] = set()
 
-    if normalized_focus:
-        # Prefer theme sprites first, then any matching sprite in catalog
-        for focus_word in normalized_focus:
-            matched_sprite = next(
-                (
-                    sp
-                    for sp in theme_pool
-                    if sp.sprite_key not in selected_keys and _sprite_matches_focus_word(sp, focus_word)
-                ),
-                None,
-            )
-            if matched_sprite is None:
-                matched_sprite = next(
-                    (
-                        sp
-                        for sp in all_candidates
-                        if sp.sprite_key not in selected_keys and _sprite_matches_focus_word(sp, focus_word)
-                    ),
-                    None,
-                )
-            if matched_sprite is not None and len(selected) < target_count:
-                selected.append(matched_sprite)
-                selected_keys.add(matched_sprite.sprite_key)
-                focus_sprite_keys.add(matched_sprite.sprite_key)
-                matched_focus_words.append(focus_word)
+    def add(sprite: SpriteDefinition) -> bool:
+        if len(selected) >= target_count or any(_names_collide(sprite, other) for other in selected):
+            return False
+        selected.append(sprite)
+        return True
 
-    # 2. Fill remaining slots from the chosen theme's pool deterministically
-    remaining_theme = [sp for sp in theme_pool if sp.sprite_key not in selected_keys]
-    rng.shuffle(remaining_theme)
-    for sp in remaining_theme:
-        if len(selected) >= target_count:
+    for word in normalized_focus:
+        if len(selected) == target_count:
             break
-        selected.append(sp)
-        selected_keys.add(sp.sprite_key)
+        sprite = _resolve_focus_sprite(word, all_candidates)
+        if sprite and add(replace(sprite, focus_word_vi=word)):
+            matched_focus_words.append(word)
 
-    # 3. For Grade 4-5 scenes with 8-9 objects, fill remaining 1-2 objects with cross-theme guests
-    if len(selected) < target_count:
-        remaining_guests = [sp for sp in guest_pool if sp.sprite_key not in selected_keys]
-        rng.shuffle(remaining_guests)
-        for sp in remaining_guests:
-            if len(selected) >= target_count:
-                break
-            selected.append(sp)
-            selected_keys.add(sp.sprite_key)
+    # Keep the familiar Vietnamese scenery and mix in different illustrated
+    # vocabulary even when a new reader hasn't built a practice list yet.
+    pictures = list(PICTURES_BY_THEME[theme_key])
+    rng.shuffle(theme_pool)
+    rng.shuffle(pictures)
+    rng.shuffle(guest_pool)
+    mixed = [sp for pair in zip(pictures, theme_pool) for sp in pair]
+    for sp in [*mixed, *pictures[len(theme_pool):], *guest_pool, *all_candidates]:
+        if len(selected) == target_count:
+            break
+        add(sp)
 
     # Assign collision-free layout slots
-    slot_pairs = _assign_slots(selected, rng)
+    slot_pairs = _assign_slots(selected, rng, theme_key)
 
     # Maximize color contrast by spreading canonical colors across objects
     used_color_counts: dict[CanonicalColorVi, int] = {c: 0 for c in ALL_COLOR_KEYS}
@@ -1187,12 +1285,15 @@ def generate_scene_spec(
     objects: list[SceneObjectSpec] = []
 
     for index, (sprite, slot) in enumerate(slot_pairs, start=1):
-        allowed = list(sprite.allowed_colors)
-        min_use = min(used_color_counts[c] for c in allowed)
-        least_used_colors = [c for c in allowed if used_color_counts[c] == min_use]
-        chosen_color_vi = least_used_colors[rng.randrange(len(least_used_colors))]
-        used_color_counts[chosen_color_vi] += 1
-        palette = COLOR_BY_VI[chosen_color_vi]
+        chosen_color_vi: CanonicalColorVi | None = None
+        if sprite.allowed_colors:
+            min_use = min(used_color_counts[c] for c in sprite.allowed_colors)
+            choices = [c for c in sprite.allowed_colors if used_color_counts[c] == min_use]
+            chosen_color_vi = rng.choice(choices)
+            used_color_counts[chosen_color_vi] += 1
+        # Existing snapshots expect the three decorative swatches even if
+        # colour isn't a question. A null color_vi explicitly disables grading.
+        palette = COLOR_BY_VI[chosen_color_vi or "xanh lá"]
 
         count = _choose_count(
             sprite,
@@ -1220,7 +1321,7 @@ def generate_scene_spec(
                 name_vi=sprite.name_vi,
                 category_vi=sprite.category_vi,
                 aliases_vi=list(sprite.aliases_vi),
-                color_vi=palette.color_vi,
+                color_vi=chosen_color_vi,
                 color_hex=palette.hex_code,
                 color_stroke_hex=palette.stroke_hex,
                 color_light_hex=palette.light_hex,
@@ -1230,13 +1331,15 @@ def generate_scene_spec(
                 bbox=bbox,
                 action_vi=sprite.action_vi,
                 hint_tiers=hint_tiers,
-                is_focus_word=sprite.sprite_key in focus_sprite_keys,
+                is_focus_word=sprite.focus_word_vi is not None,
+                focus_word_vi=sprite.focus_word_vi,
+                illustration=sprite.illustration,
             )
         )
 
     observation_tips = [
         "Nhìn từ trên xuống dưới, từ trái sang phải để không bỏ sót chi tiết nào nhé!",
-        "Đếm nhẩm xem mỗi đồ vật hoặc con vật có mấy cái và mang màu gì.",
+        "Thử đếm từng nhóm và nhớ vị trí của mỗi hình nhé!",
         "Tưởng tượng một câu chuyện ngắn nối các nhân vật lại với nhau sẽ nhớ rất lâu!",
     ]
 
@@ -1282,13 +1385,14 @@ def _build_guided_questions(objects: list[SceneObjectSpec]) -> list[str]:
     else:
         first = objects[0]
         questions.append(
-            f"Ở phía {first.position_zone}, bé nhớ có chi tiết nào và màu gì không?"
+            f"Ở vùng {first.position_zone}, con nhớ đã nhìn thấy hình gì?"
         )
 
     if len(objects) >= 2:
         last = objects[-1]
         questions.append(
-            f"Còn ở góc {last.position_zone}, có chi tiết màu {last.color_vi} nào bé ấn tượng nhất?"
+            f"Còn ở vùng {last.position_zone}, con nhớ hình màu {last.color_vi} nào?"
+            if last.color_vi else f"Còn ở vùng {last.position_zone}, con nhớ chi tiết nào?"
         )
     return questions[:3]
 

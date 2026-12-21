@@ -83,6 +83,7 @@
     "retryHint": "ננסה שוב! אפשר לבדוק את האות הראשונה או להציץ שוב במילה.",
     "cueHint": "כל נקודה מייצגת אות אחת.",
     "nextWord": "המילה הבאה",
+    "retryRound": "חזרה על מילים ({count})",
     "roundComplete": "התאמת {count} מילים בהצלחה!",
     "trySentence": "אפשר לבחור מילה ולנסות לחבר איתה משפט.",
     "playAgain": "לשחק שוב"
@@ -296,7 +297,13 @@
       },
       "autoplayPreparing": "מכין את השיר באופן אוטומטי…",
       "autoplayTapToStart": "הקש פעם אחת להפעלת המוזיקה",
-      "autoplayTapHint": "הדפדפן זקוק להקשה אחת להפעלת המוזיקה והמיקרופון."
+      "autoplayTapHint": "הדפדפן זקוק להקשה אחת להפעלת המוזיקה והמיקרופון.",
+      "listenFocus": "לחצו על מילה כדי לשמוע את השורה לאט",
+      "readingWords": "מילים בתרגול",
+      "readThisLine": "אפשר לנסות לקרוא את השורה הזאת",
+      "hearAgain": "לשמוע שוב",
+      "keepListening": "להמשיך להקשיב",
+      "listenFocusWord": "האזנה לשורה עם {word}"
     },
     "score": {
       "regionAria": "דיוק במילים",

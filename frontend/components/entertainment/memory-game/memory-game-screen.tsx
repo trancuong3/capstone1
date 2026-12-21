@@ -3,7 +3,7 @@
 import {
   ArrowLeft,
   BookHeart,
-  Brain,
+  SlidersHorizontal,
   CheckCircle2,
   Clock,
   Eye,
@@ -20,7 +20,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { BookChildHeader } from "@/components/books/book-child-header";
+import playStyles from "@/components/entertainment/play-learn.module.css";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -242,12 +242,34 @@ export interface MemoryGameScreenProps {
   readonly vocabularyService?: VocabularyNotebookService;
 }
 
-export function MemoryGameScreen({
+export function MemoryGameScreen(props: MemoryGameScreenProps = {}) {
+  const profile = useValidatedSelectedChild();
+  const childId = profile.state.childId;
+  const [entryChild, setEntryChild] = useState(childId);
+  // A profile change unmounts active audio, drafts, timers and async updates
+  // together. A legacy link is scoped to the reader who opened it.
+  if (!entryChild && childId) setEntryChild(childId);
+  return (
+    <MemoryRound
+      key={childId}
+      {...props}
+      profile={profile}
+      useLinkWords={entryChild === childId}
+    />
+  );
+}
+
+function MemoryRound({
+  profile,
+  useLinkWords,
   service,
   autoPlay,
   initialRecallMode,
   vocabularyService,
-}: MemoryGameScreenProps = {}) {
+}: MemoryGameScreenProps & {
+  profile: ReturnType<typeof useValidatedSelectedChild>;
+  useLinkWords: boolean;
+}) {
   const isMobile = useIsMobileViewport();
   const tRaw = useTranslations("games");
   const tCommon = useTranslations("common");
@@ -281,7 +303,7 @@ export function MemoryGameScreen({
     () => service ?? createMemoryGameService(),
     [service],
   );
-  const { state: childState, retry: retryChild } = useValidatedSelectedChild();
+  const { state: childState, retry: retryChild } = profile;
   const child = childState.status === "ready" ? childState.child : null;
   const childId = child?.id ?? null;
   const memoryVoiceSessionId = childId
@@ -307,7 +329,7 @@ export function MemoryGameScreen({
   } = useEntertainmentPreferences();
 
   const [urlFocusWords] = useState<string[]>(() => {
-    if (typeof window === "undefined") return [];
+    if (!useLinkWords || typeof window === "undefined") return [];
     try {
       const params = new URLSearchParams(window.location.search);
       const raw = params.get("focus") ?? "";
@@ -354,7 +376,7 @@ export function MemoryGameScreen({
         signal: controller.signal,
       })
       .then((recs) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && recs.child_id === childId) {
           setFetchedDueFocusWords(
             (recs.focus_difficult_words ?? []).slice(0, 5),
           );
@@ -886,10 +908,9 @@ export function MemoryGameScreen({
                 ...session.scene_spec.matched_focus_words,
                 ...(session.scene_spec.creative_focus_words ?? []),
                 ...combinedFocusWords,
-                ...session.scene_spec.objects.flatMap((obj) => [
-                  obj.name_vi,
-                  obj.color_vi,
-                ]),
+                ...session.scene_spec.objects.flatMap((obj) =>
+                  obj.color_vi ? [obj.name_vi, obj.color_vi] : [obj.name_vi],
+                ),
               ]),
             )
               .filter(Boolean)
@@ -1099,10 +1120,9 @@ export function MemoryGameScreen({
                 ...session.scene_spec.matched_focus_words,
                 ...(session.scene_spec.creative_focus_words ?? []),
                 ...combinedFocusWords,
-                ...session.scene_spec.objects.flatMap((obj) => [
-                  obj.name_vi,
-                  obj.color_vi,
-                ]),
+                ...session.scene_spec.objects.flatMap((obj) =>
+                  obj.color_vi ? [obj.name_vi, obj.color_vi] : [obj.name_vi],
+                ),
               ]),
             )
               .filter(Boolean)
@@ -1566,6 +1586,11 @@ export function MemoryGameScreen({
             ? { focus_words: sessionFocusWords }
             : {}),
         });
+        if (!mountedRef.current) return;
+        if (created.child_id !== childId) {
+          setActionError(defaultErrorMessage);
+          return;
+        }
         setSession(created);
         setRemainingSeconds(created.timer_seconds);
         setStage("OBSERVE");
@@ -1698,6 +1723,14 @@ export function MemoryGameScreen({
           response_text: trimmed,
           teacher_gender: teacherPersona.gender,
         });
+        if (!mountedRef.current) return;
+        if (
+          result.session.child_id !== childId ||
+          result.session.id !== session.id
+        ) {
+          setActionError(defaultErrorMessage);
+          return;
+        }
         setSession(result.session);
         setRecallEvaluation(result.attempt.evaluation);
         const firstMissed = result.attempt.evaluation.missed_facts[0];
@@ -1750,6 +1783,7 @@ export function MemoryGameScreen({
     [
       cancelAutoSubmit,
       cancelRevealAutopilot,
+      childId,
       clearAutopilotPhaseTimer,
       defaultErrorMessage,
       memoryService,
@@ -1794,6 +1828,14 @@ export function MemoryGameScreen({
         response_text: trimmed,
         teacher_gender: teacherPersona.gender,
       });
+      if (!mountedRef.current) return;
+      if (
+        result.session.child_id !== childId ||
+        result.session.id !== session.id
+      ) {
+        setActionError(defaultErrorMessage);
+        return;
+      }
       setSession(result.session);
       setCreativeEvaluation(result.attempt.evaluation);
       setEphemeralCreativeCleared(true);
@@ -2206,43 +2248,50 @@ export function MemoryGameScreen({
       data-stage={stage}
       data-testid="memory-game-screen"
     >
-      <BookChildHeader
-        backHref="/entertainment"
-        child={child}
-        mobileLabel={t("memoryGame.mobileLabel")}
-      />
-
-      {/* Top navigation & child header */}
-      {isMobile ? (
-        <div className="flex flex-col gap-2 border-b border-border pb-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <h1 className="book-title flex min-w-0 items-center gap-2 text-xl text-ink">
-              <Brain
-                aria-hidden="true"
-                className="size-6 shrink-0 text-primary"
-              />
-              <span className="truncate">{t("memoryGame.heading")}</span>
-            </h1>
-            <Button
-              aria-pressed={!calmSound}
-              className="shrink-0"
-              fullWidth={false}
-              onClick={toggleCalmSound}
-              size="touch"
-              type="button"
-              variant="quiet"
-            >
-              {calmSound ? (
-                <Volume2 aria-hidden="true" className="size-4" />
-              ) : (
-                <VolumeX aria-hidden="true" className="size-4" />
-              )}
+      <header className="relative">
+        <div className="flex min-h-12 items-center gap-1.5 pe-[3.25rem] sm:gap-4">
+          <Link
+            className="inline-flex min-h-12 min-w-11 shrink-0 items-center justify-center gap-2 rounded-full font-extrabold text-primary hover:bg-sky"
+            href="/entertainment"
+            aria-label={t("memoryGame.backToEntertainment")}
+          >
+            <ArrowLeft aria-hidden="true" className="viread-rtl-flip size-5" />
+            {!isMobile ? t("memoryGame.backToEntertainment") : null}
+          </Link>
+          <h1 className="book-title me-auto min-w-0 text-xl leading-tight text-ink sm:text-3xl">
+            {t("memoryGame.heading")}
+          </h1>
+          <button
+            aria-pressed={calmSound}
+            aria-label={t("memoryGame.calmSound")}
+            title={
+              calmSound ? t("memoryGame.calmSound") : t("memoryGame.soundMuted")
+            }
+            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-full border border-border bg-white px-2 font-bold text-primary hover:bg-sky sm:px-4"
+            onClick={toggleCalmSound}
+            type="button"
+          >
+            {calmSound ? (
+              <Volume2 aria-hidden="true" className="size-5" />
+            ) : (
+              <VolumeX aria-hidden="true" className="size-5" />
+            )}
+            <span className="hidden md:inline">
               {calmSound
                 ? t("memoryGame.calmSound")
                 : t("memoryGame.soundMuted")}
-            </Button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+            </span>
+          </button>
+        </div>
+        <details key={stage} className="group" data-testid="memory-options">
+          <summary
+            className="absolute end-0 top-0.5 flex size-11 cursor-pointer list-none items-center justify-center rounded-full border border-border bg-white text-primary hover:bg-sky group-open:bg-sky [&::-webkit-details-marker]:hidden"
+            title={t("memoryGame.options")}
+          >
+            <SlidersHorizontal aria-hidden="true" className="size-5" />
+            <span className="sr-only">{t("memoryGame.options")}</span>
+          </summary>
+          <div className="mt-2 flex flex-wrap items-center gap-2 rounded-card border border-border bg-white p-3">
             <VoiceEngineBadge compact />
             <ReadingVoiceSettings
               childId={child.id}
@@ -2300,101 +2349,8 @@ export function MemoryGameScreen({
                 : tGlossary("hubNotebookButtonEmpty")}
             </Button>
           </div>
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-          <div className="flex flex-col gap-1">
-            <Link className="family-inline-link w-fit" href="/entertainment">
-              <ArrowLeft
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-              {t("memoryGame.backToEntertainment")}
-            </Link>
-            <h1 className="book-title flex items-center gap-2.5 text-3xl text-ink sm:text-4xl">
-              <Brain aria-hidden="true" className="size-8 text-primary" />
-              {t("memoryGame.heading")}
-            </h1>
-            <p className="text-body text-muted">{t("memoryGame.lead")}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <VoiceEngineBadge compact />
-            <ReadingVoiceSettings
-              childId={child.id}
-              disabled={isListeningVoice}
-              fallbackNotice={speechPlayer.fallbackNotice}
-              isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
-              onPreview={(sample) => {
-                stopMicCapture();
-                stopAllTts();
-                return speechPlayer.play(sample, {
-                  coaching: true,
-                  cacheScope: "COACHING",
-                  isPrivateBook: false,
-                  bypassSessionLock: true,
-                  utteranceKind: "voice_preview",
-                });
-              }}
-              onStopPreview={stopAllTts}
-            />
-            <Button
-              aria-pressed={autoPlayFlow}
-              className="min-h-11"
-              data-testid="memory-autopilot-toggle"
-              fullWidth={false}
-              onClick={() => {
-                if (autoPlayFlow || autopilotEnabled) {
-                  cancelRevealAutopilot();
-                  cancelAutoSubmit();
-                }
-                toggleAutoPlayFlow();
-              }}
-              size="compact"
-              type="button"
-              variant={autoPlayFlow ? "secondary" : "quiet"}
-            >
-              <Mic aria-hidden="true" className="size-4" />
-              {autoPlayFlow
-                ? t("memoryGame.autoPlayFlowOn")
-                : t("memoryGame.autoPlayFlowOff")}
-            </Button>
-            <Button
-              aria-pressed={!calmSound}
-              className="min-h-11"
-              fullWidth={false}
-              onClick={toggleCalmSound}
-              size="compact"
-              type="button"
-              variant="quiet"
-            >
-              {calmSound ? (
-                <Volume2 aria-hidden="true" className="size-4" />
-              ) : (
-                <VolumeX aria-hidden="true" className="size-4" />
-              )}
-              {calmSound
-                ? t("memoryGame.calmSound")
-                : t("memoryGame.soundMuted")}
-            </Button>
-            <Button
-              className="min-h-11"
-              data-testid="memory-open-notebook-btn"
-              fullWidth={false}
-              onClick={() => setNotebookDrawerOpen(true)}
-              size="compact"
-              type="button"
-              variant="secondary"
-            >
-              <BookHeart aria-hidden="true" className="size-4 text-amber-700" />
-              {activeNotebook && activeNotebook.total > 0
-                ? tGlossary("hubNotebookButton", {
-                    count: activeNotebook.total,
-                  })
-                : tGlossary("hubNotebookButtonEmpty")}
-            </Button>
-          </div>
-        </div>
-      )}
+        </details>
+      </header>
 
       {notebookBonusWords.length > 0 ? (
         <div
@@ -2514,22 +2470,23 @@ export function MemoryGameScreen({
           ) : null}
 
           <div
-            className="flex flex-col gap-3 rounded-card border-2 border-primary/35 bg-gradient-to-br from-sky/60 via-white to-emerald-50/60 p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between"
+            className={playStyles.memoryCard}
             data-testid="memory-quick-play-card"
           >
-            <div className="flex flex-col gap-2">
-              <p className="text-base font-extrabold text-ink">
+            <div aria-hidden="true" className={playStyles.memoryCover} />
+            <div className="flex min-w-0 flex-col gap-2">
+              <p className="text-lg font-extrabold text-ink sm:text-xl">
                 {t("memoryGame.quickPlayDifficultHint", { grade: child.grade })}
               </p>
               {catalog?.focus_difficult_words &&
               catalog.focus_difficult_words.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-extrabold uppercase tracking-wide text-primary">
+                  <span className="w-full text-sm font-bold text-primary">
                     {t("memoryGame.focusWordsReviewLabel")}
                   </span>
                   {catalog.focus_difficult_words.map((word) => (
                     <span
-                      className="viread-learning-content rounded-full border border-primary/30 bg-white px-3 py-1 text-xs font-extrabold text-primary shadow-2xs"
+                      className="viread-learning-content max-w-full rounded-full border border-[#e2ae3f] bg-[#fff4cf] px-3 py-1.5 text-base font-extrabold text-ink [overflow-wrap:anywhere]"
                       dir="ltr"
                       key={word}
                       lang="vi"
@@ -2541,7 +2498,7 @@ export function MemoryGameScreen({
               ) : null}
             </div>
             <Button
-              className="shrink-0"
+              className="min-h-14 w-full rounded-2xl text-lg font-extrabold"
               data-testid="memory-quick-play-btn"
               fullWidth={false}
               isLoading={isStarting}
@@ -2557,249 +2514,266 @@ export function MemoryGameScreen({
             </Button>
           </div>
 
-          {gradeRec ? (
-            <div className="rounded-card border border-border bg-sky px-5 py-4 text-ink">
-              <p
-                className="viread-learning-content text-body font-bold"
-                dir="ltr"
-                lang="vi"
-              >
-                {gradeRec.note_vi}
-              </p>
-            </div>
-          ) : null}
+          <details
+            className="group rounded-card border border-border bg-white px-4 py-1.5"
+            data-testid="memory-customize"
+          >
+            <summary className="min-h-12 cursor-pointer py-3 text-base font-extrabold text-primary marker:text-primary">
+              {t("memoryGame.customize")}
+            </summary>
+            <div className="flex flex-col gap-4 pb-4">
+              {gradeRec ? (
+                <div className="rounded-card border border-border bg-sky px-5 py-4 text-ink">
+                  <p
+                    className="viread-learning-content text-body font-bold"
+                    dir="ltr"
+                    lang="vi"
+                  >
+                    {gradeRec.note_vi}
+                  </p>
+                </div>
+              ) : null}
 
-          {/* Theme selector */}
-          <div className="rounded-card border border-border bg-white p-5 sm:p-6">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-xl font-extrabold text-ink">
-                {t("memoryGame.chooseThemeHeading")}
-              </h2>
-              <button
-                aria-pressed={selectedTheme === "random"}
-                className={`min-h-11 rounded-control border px-4 py-2 text-sm font-bold transition-colors ${
-                  selectedTheme === "random"
-                    ? "border-primary bg-primary text-white"
-                    : "border-border bg-cream text-ink hover:bg-sky"
-                }`}
-                onClick={() => setSelectedTheme("random")}
-                type="button"
-              >
-                {t("memoryGame.randomThemeButton")}
-              </button>
-            </div>
+              {/* Theme selector */}
+              <div className="rounded-card border border-border bg-white p-5 sm:p-6">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-xl font-extrabold text-ink">
+                    {t("memoryGame.chooseThemeHeading")}
+                  </h2>
+                  <button
+                    aria-pressed={selectedTheme === "random"}
+                    className={`min-h-11 rounded-control border px-4 py-2 text-sm font-bold transition-colors ${
+                      selectedTheme === "random"
+                        ? "border-primary bg-primary text-white"
+                        : "border-border bg-cream text-ink hover:bg-sky"
+                    }`}
+                    onClick={() => setSelectedTheme("random")}
+                    type="button"
+                  >
+                    {t("memoryGame.randomThemeButton")}
+                  </button>
+                </div>
 
-            {catalogLoading ? (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <Skeleton key={n} className="h-28 rounded-card" />
-                ))}
+                {catalogLoading ? (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <Skeleton key={n} className="h-28 rounded-card" />
+                    ))}
+                  </div>
+                ) : (
+                  (() => {
+                    const allThemes = catalog?.themes ?? [];
+                    const totalThemesPages = Math.max(
+                      1,
+                      Math.ceil(allThemes.length / MEMORY_THEMES_PAGE_SIZE),
+                    );
+                    const safeThemesPage = Math.min(
+                      Math.max(1, themesPage),
+                      totalThemesPages,
+                    );
+                    const visibleThemes = allThemes.slice(
+                      (safeThemesPage - 1) * MEMORY_THEMES_PAGE_SIZE,
+                      safeThemesPage * MEMORY_THEMES_PAGE_SIZE,
+                    );
+                    return (
+                      <>
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          {visibleThemes.map((theme) => {
+                            const isActive = selectedTheme === theme.theme_key;
+                            return (
+                              <button
+                                key={theme.theme_key}
+                                aria-pressed={isActive}
+                                className={`flex flex-col items-start gap-2 rounded-card border-2 p-4 text-start transition-colors ${
+                                  isActive
+                                    ? "border-primary bg-sky/70"
+                                    : "border-border bg-cream hover:border-primary/50"
+                                }`}
+                                onClick={() =>
+                                  setSelectedTheme(theme.theme_key)
+                                }
+                                type="button"
+                              >
+                                <div className="flex w-full items-center justify-between gap-2">
+                                  <span
+                                    className="viread-learning-content text-lg font-extrabold text-ink"
+                                    dir="ltr"
+                                    lang="vi"
+                                  >
+                                    {theme.name_vi}
+                                  </span>
+                                  <span
+                                    className="viread-learning-content rounded-full px-2.5 py-0.5 text-xs font-bold text-white"
+                                    dir="ltr"
+                                    lang="vi"
+                                    style={{
+                                      backgroundColor: theme.accent_hex,
+                                    }}
+                                  >
+                                    {theme.badge_vi}
+                                  </span>
+                                </div>
+                                <p
+                                  className="viread-learning-content text-sm leading-5 text-muted"
+                                  dir="ltr"
+                                  lang="vi"
+                                >
+                                  {theme.description_vi}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <PaginationBar
+                          className="mt-4"
+                          compact
+                          onPageChange={setThemesPage}
+                          page={safeThemesPage}
+                          pageSize={MEMORY_THEMES_PAGE_SIZE}
+                          total={allThemes.length}
+                        />
+                      </>
+                    );
+                  })()
+                )}
               </div>
-            ) : (
-              (() => {
-                const allThemes = catalog?.themes ?? [];
-                const totalThemesPages = Math.max(
-                  1,
-                  Math.ceil(allThemes.length / MEMORY_THEMES_PAGE_SIZE),
-                );
-                const safeThemesPage = Math.min(
-                  Math.max(1, themesPage),
-                  totalThemesPages,
-                );
-                const visibleThemes = allThemes.slice(
-                  (safeThemesPage - 1) * MEMORY_THEMES_PAGE_SIZE,
-                  safeThemesPage * MEMORY_THEMES_PAGE_SIZE,
-                );
-                return (
-                  <>
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                      {visibleThemes.map((theme) => {
-                        const isActive = selectedTheme === theme.theme_key;
+
+              {/* Timer & Recall mode */}
+              <div className="grid gap-5 md:grid-cols-2">
+                <div className="rounded-card border border-border bg-white p-5">
+                  <h2 className="mb-3 flex items-center gap-2 text-lg font-extrabold text-ink">
+                    <Clock aria-hidden="true" className="size-5 text-primary" />
+                    {t("memoryGame.timerHeading")}
+                  </h2>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {timerOptions.map((opt) => {
+                      const isActive = timerMode === opt.mode;
+                      return (
+                        <button
+                          key={opt.mode}
+                          aria-pressed={isActive}
+                          className={`flex min-h-11 flex-col items-start rounded-control border px-3 py-2.5 text-start transition-colors ${
+                            isActive
+                              ? "border-primary bg-primary text-white"
+                              : "border-border bg-cream text-ink hover:bg-sky"
+                          }`}
+                          data-testid={`timer-option-${opt.mode}`}
+                          onClick={() => {
+                            setTimerMode(opt.mode);
+                            setHasCustomizedGradeDefaults(true);
+                          }}
+                          type="button"
+                        >
+                          <span className="text-base font-extrabold">
+                            {opt.label}
+                          </span>
+                          <span
+                            className={`text-xs ${isActive ? "text-white/90" : "text-muted"}`}
+                          >
+                            {opt.recommendedFor}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-4 rounded-card border border-border bg-white p-5">
+                  <div>
+                    <h2 className="mb-3 text-lg font-extrabold text-ink">
+                      {t("memoryGame.recallModeHeading")}
+                    </h2>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {(
+                        [
+                          [
+                            "FREE_RECALL",
+                            t("memoryGame.freeRecallTitle"),
+                            t("memoryGame.freeRecallDesc"),
+                          ],
+                          [
+                            "GUIDED_RECALL",
+                            t("memoryGame.guidedRecallTitle"),
+                            t("memoryGame.guidedRecallDesc"),
+                          ],
+                        ] as const
+                      ).map(([modeValue, title, desc]) => {
+                        const active = recallMode === modeValue;
                         return (
                           <button
-                            key={theme.theme_key}
-                            aria-pressed={isActive}
-                            className={`flex flex-col items-start gap-2 rounded-card border-2 p-4 text-start transition-colors ${
-                              isActive
-                                ? "border-primary bg-sky/70"
-                                : "border-border bg-cream hover:border-primary/50"
+                            key={modeValue}
+                            aria-pressed={active}
+                            className={`flex min-h-11 flex-col items-start gap-1 rounded-control border p-3 text-start transition-colors ${
+                              active
+                                ? "border-primary bg-sky text-ink"
+                                : "border-border bg-cream text-ink hover:bg-sky/50"
                             }`}
-                            onClick={() => setSelectedTheme(theme.theme_key)}
+                            onClick={() => {
+                              setRecallMode(modeValue);
+                              setHasCustomizedGradeDefaults(true);
+                            }}
                             type="button"
                           >
-                            <div className="flex w-full items-center justify-between gap-2">
-                              <span
-                                className="viread-learning-content text-lg font-extrabold text-ink"
-                                dir="ltr"
-                                lang="vi"
-                              >
-                                {theme.name_vi}
-                              </span>
-                              <span
-                                className="viread-learning-content rounded-full px-2.5 py-0.5 text-xs font-bold text-white"
-                                dir="ltr"
-                                lang="vi"
-                                style={{ backgroundColor: theme.accent_hex }}
-                              >
-                                {theme.badge_vi}
-                              </span>
-                            </div>
-                            <p
-                              className="viread-learning-content text-sm leading-5 text-muted"
-                              dir="ltr"
-                              lang="vi"
-                            >
-                              {theme.description_vi}
-                            </p>
+                            <span className="font-extrabold">{title}</span>
+                            <span className="text-xs text-muted">{desc}</span>
                           </button>
                         );
                       })}
                     </div>
-                    <PaginationBar
-                      className="mt-4"
-                      compact
-                      onPageChange={setThemesPage}
-                      page={safeThemesPage}
-                      pageSize={MEMORY_THEMES_PAGE_SIZE}
-                      total={allThemes.length}
-                    />
-                  </>
-                );
-              })()
-            )}
-          </div>
+                  </div>
 
-          {/* Timer & Recall mode */}
-          <div className="grid gap-5 md:grid-cols-2">
-            <div className="rounded-card border border-border bg-white p-5">
-              <h2 className="mb-3 flex items-center gap-2 text-lg font-extrabold text-ink">
-                <Clock aria-hidden="true" className="size-5 text-primary" />
-                {t("memoryGame.timerHeading")}
-              </h2>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {timerOptions.map((opt) => {
-                  const isActive = timerMode === opt.mode;
-                  return (
-                    <button
-                      key={opt.mode}
-                      aria-pressed={isActive}
-                      className={`flex min-h-11 flex-col items-start rounded-control border px-3 py-2.5 text-start transition-colors ${
-                        isActive
-                          ? "border-primary bg-primary text-white"
-                          : "border-border bg-cream text-ink hover:bg-sky"
-                      }`}
-                      data-testid={`timer-option-${opt.mode}`}
-                      onClick={() => {
-                        setTimerMode(opt.mode);
-                        setHasCustomizedGradeDefaults(true);
-                      }}
-                      type="button"
-                    >
-                      <span className="text-base font-extrabold">
-                        {opt.label}
-                      </span>
-                      <span
-                        className={`text-xs ${isActive ? "text-white/90" : "text-muted"}`}
-                      >
-                        {opt.recommendedFor}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-4 rounded-card border border-border bg-white p-5">
-              <div>
-                <h2 className="mb-3 text-lg font-extrabold text-ink">
-                  {t("memoryGame.recallModeHeading")}
-                </h2>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {(
-                    [
-                      [
-                        "FREE_RECALL",
-                        t("memoryGame.freeRecallTitle"),
-                        t("memoryGame.freeRecallDesc"),
-                      ],
-                      [
-                        "GUIDED_RECALL",
-                        t("memoryGame.guidedRecallTitle"),
-                        t("memoryGame.guidedRecallDesc"),
-                      ],
-                    ] as const
-                  ).map(([modeValue, title, desc]) => {
-                    const active = recallMode === modeValue;
-                    return (
-                      <button
-                        key={modeValue}
-                        aria-pressed={active}
-                        className={`flex min-h-11 flex-col items-start gap-1 rounded-control border p-3 text-start transition-colors ${
-                          active
-                            ? "border-primary bg-sky text-ink"
-                            : "border-border bg-cream text-ink hover:bg-sky/50"
-                        }`}
-                        onClick={() => {
-                          setRecallMode(modeValue);
-                          setHasCustomizedGradeDefaults(true);
-                        }}
-                        type="button"
-                      >
-                        <span className="font-extrabold">{title}</span>
-                        <span className="text-xs text-muted">{desc}</span>
-                      </button>
-                    );
-                  })}
+                  <div className="flex flex-col gap-1.5 border-t border-border pt-3">
+                    <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-bold text-ink">
+                      <input
+                        checked={showObservationGuide}
+                        className="size-5 accent-primary"
+                        onChange={(e) =>
+                          setShowObservationGuide(e.target.checked)
+                        }
+                        type="checkbox"
+                      />
+                      {t("memoryGame.showObservationGuideLabel")}
+                    </label>
+                    <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-bold text-ink">
+                      <input
+                        checked={showColorCues}
+                        className="size-5 accent-primary"
+                        onChange={(e) => setShowColorCues(e.target.checked)}
+                        type="checkbox"
+                      />
+                      {t("memoryGame.showColorCuesLabel")}
+                    </label>
+                  </div>
                 </div>
               </div>
 
-              <div className="flex flex-col gap-1.5 border-t border-border pt-3">
-                <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-bold text-ink">
-                  <input
-                    checked={showObservationGuide}
-                    className="size-5 accent-primary"
-                    onChange={(e) => setShowObservationGuide(e.target.checked)}
-                    type="checkbox"
-                  />
-                  {t("memoryGame.showObservationGuideLabel")}
-                </label>
-                <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-bold text-ink">
-                  <input
-                    checked={showColorCues}
-                    className="size-5 accent-primary"
-                    onChange={(e) => setShowColorCues(e.target.checked)}
-                    type="checkbox"
-                  />
-                  {t("memoryGame.showColorCuesLabel")}
-                </label>
+              <div className="flex flex-col items-center gap-3">
+                <Button
+                  className="max-w-md text-lg"
+                  data-testid="start-memory-game-btn"
+                  isLoading={isStarting}
+                  onClick={() => void startNewSession()}
+                >
+                  <Sparkles aria-hidden="true" className="size-5" />
+                  {t("memoryGame.startObserveButton")}
+                </Button>
+                {isStarting ? (
+                  <div className="w-full max-w-md">
+                    <AiProgressBar
+                      active
+                      label={
+                        startProgress.stageLabel ??
+                        tCommon("aiProgress.preparing")
+                      }
+                      percent={startProgress.percent}
+                      size="sm"
+                      testId="memory-game-starting-progress"
+                    />
+                  </div>
+                ) : null}
               </div>
             </div>
-          </div>
-
-          <div className="flex flex-col items-center gap-3">
-            <Button
-              className="max-w-md text-lg"
-              data-testid="start-memory-game-btn"
-              isLoading={isStarting}
-              onClick={() => void startNewSession()}
-            >
-              <Sparkles aria-hidden="true" className="size-5" />
-              {t("memoryGame.startObserveButton")}
-            </Button>
-            {isStarting ? (
-              <div className="w-full max-w-md">
-                <AiProgressBar
-                  active
-                  label={
-                    startProgress.stageLabel ?? tCommon("aiProgress.preparing")
-                  }
-                  percent={startProgress.percent}
-                  size="sm"
-                  testId="memory-game-starting-progress"
-                />
-              </div>
-            ) : null}
-          </div>
+          </details>
 
           {/* Recent sessions */}
           {history.length > 0
@@ -2885,7 +2859,7 @@ export function MemoryGameScreen({
           className="flex flex-col gap-3 sm:gap-4"
           data-testid="observe-stage"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-card border border-border bg-white p-3 sm:gap-4 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-white p-2 sm:gap-4 sm:p-4">
             <div className="flex items-center gap-3">
               {session.timer_mode === "UNLIMITED" ||
               session.timer_seconds === null ? (
@@ -2898,12 +2872,12 @@ export function MemoryGameScreen({
                 </div>
               ) : (
                 <div
-                  className="flex items-center gap-3"
+                  className="flex items-center gap-1.5 sm:gap-3"
                   data-testid="observe-countdown"
                 >
                   <svg
                     aria-hidden="true"
-                    className="size-14 -rotate-90"
+                    className="size-9 shrink-0 -rotate-90 sm:size-14"
                     viewBox="0 0 60 60"
                   >
                     <circle
@@ -2928,7 +2902,7 @@ export function MemoryGameScreen({
                   </svg>
                   <div>
                     <p
-                      className="text-2xl font-extrabold tabular-nums text-ink"
+                      className="text-lg font-extrabold tabular-nums text-ink sm:text-2xl"
                       data-testid="countdown-seconds"
                     >
                       {sceneReady
@@ -2937,7 +2911,7 @@ export function MemoryGameScreen({
                           })
                         : t("memoryGame.preparingScene")}
                     </p>
-                    <p className="text-xs font-semibold text-muted">
+                    <p className="sr-only font-semibold text-muted sm:not-sr-only sm:text-sm">
                       {t("memoryGame.observeCarefullyHint")}
                     </p>
                   </div>
@@ -2947,6 +2921,7 @@ export function MemoryGameScreen({
 
             <div className="flex flex-wrap items-center gap-2">
               <Button
+                className="min-h-12"
                 data-testid="finish-observe-btn"
                 fullWidth={false}
                 onClick={finishObservingEarly}
@@ -2967,8 +2942,10 @@ export function MemoryGameScreen({
           />
 
           {session.scene_spec.matched_focus_words.length > 0 ? (
-            <div className="rounded-control border border-border bg-purple/60 px-4 py-2.5 text-sm font-bold text-purple-ink">
-              {t("memoryGame.focusWordsInScene")}{" "}
+            <div className="rounded-2xl border border-border bg-white px-4 py-3 text-base font-bold text-ink">
+              <div className="mb-1 text-sm font-extrabold text-primary">
+                {t("memoryGame.focusWordsInScene")}
+              </div>
               <span className="viread-learning-content" dir="ltr" lang="vi">
                 {session.scene_spec.matched_focus_words.join(", ")}
               </span>
@@ -2977,11 +2954,11 @@ export function MemoryGameScreen({
 
           {showObservationGuide &&
           session.scene_spec.observation_tips_vi.length > 0 ? (
-            <div className="rounded-card border border-border bg-cream p-4">
-              <p className="mb-1.5 flex items-center gap-2 text-sm font-extrabold text-ink">
-                <Lightbulb aria-hidden="true" className="size-4 text-warning" />
+            <details className="rounded-card border border-border bg-cream px-4 pb-2">
+              <summary className="flex min-h-12 cursor-pointer items-center gap-2 text-base font-extrabold text-ink">
+                <Lightbulb aria-hidden="true" className="size-5 text-warning" />
                 {t("memoryGame.observationTipsHeading")}
-              </p>
+              </summary>
               <ul className="list-disc space-y-1 ps-5 text-sm text-muted">
                 {session.scene_spec.observation_tips_vi.map((tip) => (
                   <li
@@ -2994,7 +2971,7 @@ export function MemoryGameScreen({
                   </li>
                 ))}
               </ul>
-            </div>
+            </details>
           ) : null}
         </div>
       ) : null}
@@ -3517,9 +3494,11 @@ export function MemoryGameScreen({
           <PictureWordGame
             key={session.id}
             cards={session.scene_spec.objects.map((object) => ({
-              word: object.name_vi,
+              word: object.focus_word_vi || object.name_vi,
               hint: object.category_vi,
-              priority: missedObjectIds.has(object.id),
+              priority:
+                (missedObjectIds.has(object.id) ? 2 : 0) +
+                (object.is_focus_word ? 1 : 0),
               illustration: <MemoryWordIllustration object={object} />,
             }))}
             onStart={() => {
@@ -3530,7 +3509,7 @@ export function MemoryGameScreen({
             onMatch={(word) =>
               setFocusedObjectId(
                 session.scene_spec.objects.find(
-                  (object) => object.name_vi === word,
+                  (object) => (object.focus_word_vi || object.name_vi) === word,
                 )?.id ?? null,
               )
             }
@@ -3569,8 +3548,8 @@ export function MemoryGameScreen({
                 </strong>{" "}
                 —{" "}
                 <span className="viread-learning-content" dir="ltr" lang="vi">
-                  {focusedObject.color_vi}, {focusedObject.position_zone} (
-                  {focusedObject.action_vi})
+                  {focusedObject.color_vi ? `${focusedObject.color_vi}, ` : ""}
+                  {focusedObject.position_zone} ({focusedObject.action_vi})
                 </span>
               </span>
               <button

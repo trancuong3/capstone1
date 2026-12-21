@@ -310,6 +310,29 @@ class AdaptiveLearningEngineTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AdaptiveLearningV41FeedIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_practice_pictures_are_only_for_the_current_drawable_reading_targets(self) -> None:
+        from app.services.child_difficult_word_feed import DifficultWordTarget
+
+        child_id, parent_id = uuid4(), uuid4()
+        child = SimpleNamespace(Id=child_id, ParentId=parent_id, Alias="An", Grade=2)
+        repo = _FakeAdaptiveRepo(child=child)
+        targets = [
+            DifficultWordTarget(
+                word=word, normalized_word=word, error_count=3, heard_as=None,
+                source_book_ids=[], source_page_ids=[], priority_score=8.5,
+                last_seen_at=datetime.now(timezone.utc) - timedelta(hours=3), reinforced_count=0,
+            ) for word in ["kiên trì", "hai con voi", "mèo mướp", "thỏ ăn cà rốt"]
+        ]
+        repo.list_difficult_word_targets = AsyncMock(return_value=targets)
+        hub = await AdaptiveLearningService(repo).get_entertainment_recommendations(child_id, parent_id)
+        cards = {card.word: card for card in hub.practice_pictures}
+        self.assertEqual(set(cards), {"hai con voi", "mèo mướp", "thỏ ăn cà rốt"})
+        self.assertIn("kiên trì", hub.focus_difficult_words)
+        self.assertEqual(cards["hai con voi"].count, 2)
+        self.assertEqual(cards["mèo mướp"].sprite_key, "tabby_cat")
+        self.assertEqual(cards["thỏ ăn cà rốt"].illustration.companion, "🥕")
+        self.assertTrue(set(cards).issubset(hub.focus_difficult_words))
+
     async def test_feed_targets_populate_focus_words_quick_play_href_and_reinforced_metric(
         self,
     ) -> None:

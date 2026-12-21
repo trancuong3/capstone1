@@ -83,6 +83,7 @@
     "retryHint": "再试一次！看看第一个字母，或再看一遍词语。",
     "cueHint": "每个点代表一个字母。",
     "nextWord": "下一个词语",
+    "retryRound": "复习 {count} 个词",
     "roundComplete": "你选对了 {count} 个词语！",
     "trySentence": "选一个词语，试着用它造个句子。",
     "playAgain": "再玩一次"
@@ -296,7 +297,13 @@
       },
       "autoplayPreparing": "正在自动准备歌曲…",
       "autoplayTapToStart": "轻点一次开始播放音乐",
-      "autoplayTapHint": "浏览器需要轻点一次以开启音乐和麦克风。"
+      "autoplayTapHint": "浏览器需要轻点一次以开启音乐和麦克风。",
+      "listenFocus": "点一个词，慢慢听这一句",
+      "readingWords": "你正在练习的词",
+      "readThisLine": "试着读一读这句话吧",
+      "hearAgain": "再听一遍",
+      "keepListening": "继续听",
+      "listenFocusWord": "听含有“{word}”的句子"
     },
     "score": {
       "regionAria": "歌词准确度",

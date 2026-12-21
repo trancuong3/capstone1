@@ -83,6 +83,7 @@
     "retryHint": "Try again! Check the first letter or peek at the word.",
     "cueHint": "Each dot stands for one letter.",
     "nextWord": "Next word",
+    "retryRound": "Practice again ({count})",
     "roundComplete": "You matched {count} words!",
     "trySentence": "Pick a word and try using it in a sentence.",
     "playAgain": "Play again"
@@ -296,7 +297,13 @@
       },
       "autoplayPreparing": "Getting the song ready automatically…",
       "autoplayTapToStart": "Tap once to start music",
-      "autoplayTapHint": "Your browser needs one quick tap to turn on music and the microphone."
+      "autoplayTapHint": "Your browser needs one quick tap to turn on music and the microphone.",
+      "listenFocus": "Tap a word to hear its line slowly",
+      "readingWords": "Words you’re practising",
+      "readThisLine": "Now try reading this line",
+      "hearAgain": "Listen again",
+      "keepListening": "Keep listening",
+      "listenFocusWord": "Hear the line with {word}"
     },
     "score": {
       "regionAria": "Lyrics accuracy",

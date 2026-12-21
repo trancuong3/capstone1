@@ -83,6 +83,7 @@
     "retryHint": "다시 해 봐요! 첫 글자를 보거나 낱말을 다시 살펴봐요.",
     "cueHint": "점 하나가 글자 하나예요.",
     "nextWord": "다음 낱말",
+    "retryRound": "{count}개 다시 연습하기",
     "roundComplete": "낱말 {count}개를 맞혔어요!",
     "trySentence": "낱말 하나를 골라 문장을 만들어 봐요.",
     "playAgain": "다시 놀기"
@@ -296,7 +297,13 @@
       },
       "autoplayPreparing": "노래를 자동으로 준비하는 중…",
       "autoplayTapToStart": "한 번 눌러 음악 시작하기",
-      "autoplayTapHint": "음악과 마이크를 켜려면 화면을 한 번 가볍게 눌러 주세요."
+      "autoplayTapHint": "음악과 마이크를 켜려면 화면을 한 번 가볍게 눌러 주세요.",
+      "listenFocus": "단어를 누르면 그 줄을 천천히 들을 수 있어요",
+      "readingWords": "연습 중인 단어",
+      "readThisLine": "이 문장을 읽어 볼까요?",
+      "hearAgain": "다시 듣기",
+      "keepListening": "이어서 듣기",
+      "listenFocusWord": "{word} 단어가 있는 줄 듣기"
     },
     "score": {
       "regionAria": "가사 정확도",

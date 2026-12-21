@@ -83,6 +83,7 @@
     "retryHint": "¡Otra vez! Fíjate en la primera letra o vuelve a ver la palabra.",
     "cueHint": "Cada punto representa una letra.",
     "nextWord": "Siguiente palabra",
+    "retryRound": "Repasar ({count})",
     "roundComplete": "¡Palabras acertadas: {count}!",
     "trySentence": "Elige una palabra e intenta formar una frase con ella.",
     "playAgain": "Volver a jugar"
@@ -296,7 +297,13 @@
       },
       "autoplayPreparing": "Preparando la canción automáticamente…",
       "autoplayTapToStart": "Toca una vez para empezar la música",
-      "autoplayTapHint": "Tu navegador necesita un toque suave para activar la música y el micrófono."
+      "autoplayTapHint": "Tu navegador necesita un toque suave para activar la música y el micrófono.",
+      "listenFocus": "Toca una palabra para escuchar la frase despacio",
+      "readingWords": "Palabras que practicas",
+      "readThisLine": "Ahora intenta leer esta línea",
+      "hearAgain": "Escuchar de nuevo",
+      "keepListening": "Seguir escuchando",
+      "listenFocusWord": "Escuchar la frase con {word}"
     },
     "score": {
       "regionAria": "Precisión de la letra",

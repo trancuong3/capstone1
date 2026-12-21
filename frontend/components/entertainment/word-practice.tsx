@@ -8,7 +8,16 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+import type { WordArtworkDTO } from "@/types/memory-game";
 
 import { useEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
@@ -16,6 +25,11 @@ import type { SpeechPlayer } from "@/hooks/use-speech-player";
 import { cn } from "@/lib/utils/cn";
 
 import styles from "./play-learn.module.css";
+
+const PracticeArt = lazy(async () => ({
+  default: (await import("./memory-game/memory-scene-canvas"))
+    .MemoryWordIllustration,
+}));
 
 // Decoys only. Practice targets always come from this child's recommendation.
 const CONTRAST_WORDS = [
@@ -71,16 +85,31 @@ function buildChoices(
 
 interface PracticeProps {
   words: readonly string[];
+  pictures?: readonly (WordArtworkDTO & { word: string })[];
   speech: SpeechPlayer;
   onExit: () => void;
 }
 
-export function WordPractice({ words, speech, onExit }: PracticeProps) {
+export function WordPractice({
+  words,
+  pictures,
+  speech,
+  onExit,
+}: PracticeProps) {
   const t = useTranslations("entertainment");
   const { calmSound, autoPlayFlow } = useEntertainmentPreferences();
   const [step, setStep] = useState(0);
+  const [round, setRound] = useState(words);
+  // Keep support requests in this round only. Choosing a card is not speech
+  // evidence and must not change the child's reading record.
+  const [retry, setRetry] = useState<string[]>([]);
   const heading = useRef<HTMLHeadingElement>(null);
-  const current = words[step];
+  const current = round[step];
+  function restart(selected: readonly string[]) {
+    setRound(selected);
+    setRetry([]);
+    setStep(0);
+  }
   const next = useCallback(() => setStep(step + 1), [step]);
   const { play, stop } = speech;
 
@@ -108,7 +137,7 @@ export function WordPractice({ words, speech, onExit }: PracticeProps) {
               className="text-base font-extrabold text-primary"
               aria-live="polite"
             >
-              {t("hub.progress", { current: step + 1, total: words.length })}
+              {t("hub.progress", { current: step + 1, total: round.length })}
             </p>
             <h1 ref={heading} tabIndex={-1} className={styles.roundTitle}>
               {t("hub.chooseWord")}
@@ -116,13 +145,25 @@ export function WordPractice({ words, speech, onExit }: PracticeProps) {
             <WordQuestion
               key={step}
               target={current}
+              picture={pictures?.find(
+                ({ word }) =>
+                  word.normalize("NFC").trim().replace(/\s+/gu, " ") ===
+                  current,
+              )}
               words={words}
               play={play}
               stop={stop}
               audible={calmSound}
               automatic={autoPlayFlow}
               onNext={next}
-              last={step === words.length - 1}
+              onSupport={() =>
+                setRetry((previous) =>
+                  previous.includes(current)
+                    ? previous
+                    : [...previous, current],
+                )
+              }
+              last={step === round.length - 1}
             />
           </>
         ) : (
@@ -132,11 +173,11 @@ export function WordPractice({ words, speech, onExit }: PracticeProps) {
               className="mx-auto size-16 rounded-full bg-emerald-100 p-3 text-primary"
             />
             <h1 ref={heading} tabIndex={-1} className={styles.roundTitle}>
-              {t("hub.roundComplete", { count: words.length })}
+              {t("hub.roundComplete", { count: round.length })}
             </h1>
             <p className="text-base font-bold">{t("hub.trySentence")}</p>
             <div className={styles.chips}>
-              {words.map((word) => (
+              {round.map((word) => (
                 <button
                   className={styles.chip}
                   type="button"
@@ -158,12 +199,20 @@ export function WordPractice({ words, speech, onExit }: PracticeProps) {
                 </button>
               ))}
             </div>
+            {retry.length > 0 && (
+              <button
+                type="button"
+                className={styles.primary}
+                onClick={() => restart(retry)}
+              >
+                <Repeat2 aria-hidden="true" className="size-6 shrink-0" />
+                {t("hub.retryRound", { count: retry.length })}
+              </button>
+            )}
             <button
-              className={styles.primary}
+              className={retry.length > 0 ? styles.quiet : styles.primary}
               type="button"
-              onClick={() => {
-                setStep(0);
-              }}
+              onClick={() => restart(words)}
             >
               <Repeat2 aria-hidden="true" className="size-6 shrink-0" />
               {t("hub.playAgain")}
@@ -177,21 +226,25 @@ export function WordPractice({ words, speech, onExit }: PracticeProps) {
 
 interface QuestionProps extends Pick<SpeechPlayer, "play" | "stop"> {
   target: string;
+  picture?: WordArtworkDTO;
   words: readonly string[];
   audible: boolean;
   automatic: boolean;
   last: boolean;
+  onSupport: () => void;
   onNext: () => void;
 }
 
 function WordQuestion({
   target,
+  picture,
   words,
   play,
   stop,
   audible,
   automatic,
   last,
+  onSupport,
   onNext,
 }: QuestionProps) {
   const t = useTranslations("entertainment");
@@ -232,7 +285,14 @@ function WordQuestion({
   return (
     <>
       <p className={styles.cue} dir="ltr" lang="vi" data-testid="practice-cue">
-        {peek || correct ? target : cue(target, wrong)}
+        {picture ? (
+          <span className={styles.cluePicture} aria-hidden="true">
+            <Suspense fallback={null}>
+              <PracticeArt object={picture} />
+            </Suspense>
+          </span>
+        ) : null}
+        <span>{peek || correct ? target : cue(target, wrong)}</span>
       </p>
       <div className="flex flex-wrap justify-center gap-x-3 gap-y-1">
         {audible ? (
@@ -245,7 +305,10 @@ function WordQuestion({
           <button
             className={styles.quiet}
             type="button"
-            onClick={() => setPeek(!peek)}
+            onClick={() => {
+              if (!peek) onSupport();
+              setPeek(!peek);
+            }}
           >
             <Eye aria-hidden="true" className="size-5 shrink-0" />
             {peek ? t("hub.hideWord") : t("hub.showWord")}
@@ -269,6 +332,7 @@ function WordQuestion({
               onClick={() => {
                 if (correct) return;
                 setChoice(option);
+                if (option !== target) onSupport();
                 if (option === target && last) onNext();
               }}
             >

@@ -434,8 +434,17 @@ describe("Entertainment Hub & Subgames Mobile UI (< 768px)", () => {
     const startBtn = await screen.findByTestId("start-memory-game-btn");
     // SETUP stage keeps AppShell visible
     expect(immersive.events.at(-1)).toBe(false);
-    // Duplicate inline back link is hidden on mobile (BookChildHeader handles back)
     expect(screen.queryByText("Quay lại góc Giải trí")).toBeNull();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    const options = screen.getByTestId("memory-options");
+    expect(options).not.toHaveAttribute("open");
+    expect(options).toContainElement(
+      screen.getByTestId("memory-autopilot-toggle"),
+    );
+    expect(options).toContainElement(
+      screen.getByTestId("memory-open-notebook-btn"),
+    );
+    expect(screen.getByTestId("memory-quick-play-btn")).toBeVisible();
     // Compact single-line step indicator
     expect(screen.getByText("1/6")).toBeInTheDocument();
     // Timer & recall mode touch targets >= 44px
@@ -453,6 +462,12 @@ describe("Entertainment Hub & Subgames Mobile UI (< 768px)", () => {
       expect(immersive.events.at(-1)).toBe(true);
     });
     expect(screen.getByText("2/6")).toBeInTheDocument();
+    const canvas = screen.getByTestId("memory-scene-svg");
+    const [, , width, height] = canvas
+      .getAttribute("viewBox")!
+      .split(" ")
+      .map(Number);
+    expect(height / width).toBeGreaterThanOrEqual(0.85);
 
     // Advance to RECALL and verify single-mounted recall-textarea
     fireEvent.click(screen.getByTestId("finish-observe-btn"));

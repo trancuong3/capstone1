@@ -206,6 +206,8 @@
       "creative": "5. お話のつづき",
       "summary": "6. まとめ"
     },
+    "options": "読み上げとゲーム設定",
+    "customize": "絵と時間を選ぶ",
     "chooseThemeHeading": "すきな絵のテーマをえらぼう",
     "randomThemeButton": "ランダムでえらぶ",
     "timerHeading": "観察時間（じぶんで決めよう）",

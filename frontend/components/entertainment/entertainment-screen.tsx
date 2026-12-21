@@ -122,6 +122,13 @@ interface HubProps extends EntryProps {
   retryProfile?: () => void;
 }
 
+function withoutPracticeWords(href: string) {
+  const url = new URL(href, "https://viread.invalid");
+  for (const key of ["focus", "focusWords", "targetWords"])
+    url.searchParams.delete(key);
+  return url.pathname + url.search + url.hash;
+}
+
 function PlayHub({
   initialRecommendations = null,
   vocabularyService,
@@ -299,59 +306,36 @@ function PlayHub({
     },
   ] as const;
 
+  // Games read the validated child's own queue. Never copy practice words to
+  // browser history, referrers or a link that can reopen under another profile.
   function activityHref(game: GameKey, slug: string) {
-    const path = game === "KARAOKE" ? "/karaoke" : "/entertainment/" + slug;
-    const targets = uniqueWords([
-      ...(recommendationByGame.get(game)?.target_words ?? []),
-      ...dueFocusWords,
-      ...(game === "PICTURE_DESCRIPTION" || game === "MEMORY_GAME"
-        ? notebookBonusWords
-        : []),
-    ]).slice(0, 5);
-    return targets.length
-      ? path + "?focus=" + encodeURIComponent(targets.join(","))
-      : path;
+    return game === "KARAOKE" ? "/karaoke" : "/entertainment/" + slug;
   }
 
   function quickHref(game: GameKey, slug: string) {
-    const path = game === "KARAOKE" ? "/karaoke" : "/entertainment/" + slug;
+    const path = activityHref(game, slug);
     if (!autopilotEnabled) return path;
-    return (
+    return withoutPracticeWords(
       recommendationByGame.get(game)?.quick_play_href ??
-      appendAutoplayParam(path)
+        appendAutoplayParam(path),
     );
   }
 
   function directActivity(path: string, mode: string) {
-    const params = new URLSearchParams({
-      mode,
-      focus: dueFocusWords.join(","),
-    });
+    const params = new URLSearchParams({ mode });
     if (autopilotEnabled) params.set("autopilot", "1");
     return path + "?" + params.toString();
   }
 
   const suggestedHref = (() => {
     if (!primaryRec) return null;
-    const base =
+    const base = withoutPracticeWords(
       autopilotEnabled && primaryRec.quick_play_href
         ? primaryRec.quick_play_href
-        : primaryRec.href;
-    const params = [];
-    if (autopilotEnabled && !primaryRec.quick_play_href)
-      params.push("autopilot=1");
-    const words =
-      autopilotEnabled && !primaryRec.quick_play_href
-        ? uniqueWords([
-            ...dueFocusWords,
-            ...primaryRec.target_words,
-            ...notebookBonusWords,
-          ]).slice(0, 5)
-        : dueFocusWords;
-    if (words.length && !/[?&]focus=/.test(base))
-      params.push("focus=" + encodeURIComponent(words.join(",")));
-    return params.length
-      ? base + (base.includes("?") ? "&" : "?") + params.join("&")
+        : primaryRec.href,
+    );
+    return autopilotEnabled && !primaryRec.quick_play_href
+      ? base + (base.includes("?") ? "&" : "?") + "autopilot=1"
       : base;
   })();
 
@@ -405,6 +389,7 @@ function PlayHub({
       <WordPractice
         key={JSON.stringify(roundWords)}
         words={roundWords}
+        pictures={recommendations?.practice_pictures}
         speech={speechPlayer}
         onExit={exitPractice}
       />

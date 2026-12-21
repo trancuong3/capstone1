@@ -8,6 +8,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.schemas.memory_game import PracticePictureRead
+
 SkillDomain = Literal[
     "READING_WORDS",
     "LANGUAGE_GRAMMAR",
@@ -113,6 +115,7 @@ class EntertainmentRecommendationsRead(BaseModel):
     natural_break_reminder_vi: str
     today_activities_count: int = Field(default=0, ge=0)
     focus_difficult_words: list[str] = Field(default_factory=list)
+    practice_pictures: list[PracticePictureRead] = Field(default_factory=list)
     primary_recommendation: CrossGameRecommendationRead
     recommendations: list[CrossGameRecommendationRead]
 

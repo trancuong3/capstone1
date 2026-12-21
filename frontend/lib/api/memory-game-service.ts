@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { wordArtworkSchema } from "./word-artwork-schema";
 
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 import type {
@@ -81,18 +82,14 @@ const hintTiersSchema = z.object({
   tier_3: z.string(),
 });
 
-const sceneObjectSchema = z.object({
+const sceneObjectSchema = wordArtworkSchema.extend({
   id: z.string(),
-  sprite_key: z.string(),
+  focus_word_vi: z.string().nullish(),
   name_vi: z.string(),
   category_vi: z.string(),
   aliases_vi: z.array(z.string()),
-  color_vi: colorViSchema,
-  color_hex: z.string(),
-  color_stroke_hex: z.string(),
-  color_light_hex: z.string(),
+  color_vi: colorViSchema.nullable(),
   shape_cue: shapeCueSchema,
-  count: z.number().int().min(1).max(3),
   position_zone: positionZoneSchema,
   bbox: bboxSchema,
   action_vi: z.string(),
@@ -169,7 +166,7 @@ const matchedFactSchema = z.object({
   object_id: z.string(),
   sprite_key: z.string(),
   name_vi: z.string(),
-  color_vi: z.string(),
+  color_vi: z.string().nullable(),
   count: z.number().int().min(1).max(3),
   position_zone: positionZoneSchema,
   matched_attributes: z.array(z.string()),
@@ -181,7 +178,7 @@ const missedFactSchema = z.object({
   object_id: z.string(),
   sprite_key: z.string(),
   name_vi: z.string(),
-  color_vi: z.string(),
+  color_vi: z.string().nullable(),
   count: z.number().int().min(1).max(3),
   position_zone: positionZoneSchema,
   detail_vi: z.string(),

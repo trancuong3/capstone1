@@ -103,6 +103,48 @@ function chooseWord(word: string) {
 }
 
 describe("Reading words in Play & Learn", () => {
+  it("uses the matching reading picture only and never leaks its name in the cue", async () => {
+    const source = {
+      ...recommendations("a", ["hai con voi", "kiên trì"]),
+      practice_pictures: [
+        {
+          word: "hai con voi",
+          count: 2,
+          sprite_key: "art_1f418",
+          color_hex: "#1F8A4C",
+          color_stroke_hex: "#11522C",
+          color_light_hex: "#73DC9D",
+          illustration: {
+            subject: "🐘",
+            companion: null,
+            effect: "still" as const,
+          },
+        },
+      ],
+    };
+    render(
+      <EntertainmentScreen startPractice initialRecommendations={source} />,
+    );
+    await waitFor(() =>
+      expect(
+        [
+          ...screen
+            .getByTestId("practice-cue")
+            .querySelectorAll("[data-subject]"),
+        ].map((element) => element.getAttribute("data-subject")),
+      ).toEqual(["🐘", "🐘"]),
+    );
+    expect(screen.getByTestId("practice-cue")).not.toHaveTextContent(
+      "hai con voi",
+    );
+    chooseWord("hai con voi");
+    fireEvent.click(screen.getByRole("button", { name: "Từ tiếp theo" }));
+    expect(screen.getByTestId("practice-cue").querySelector("svg")).toBeNull();
+    expect(screen.getByTestId("practice-cue")).not.toHaveTextContent(
+      "kiên trì",
+    );
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
@@ -157,6 +199,40 @@ describe("Reading words in Play & Learn", () => {
       screen.getByRole("button", { name: "Chơi với từ của con" }),
     ).toHaveFocus();
     expect(screen.getAllByRole("article")).toHaveLength(4);
+  });
+
+  it("offers a short optional replay of just the words that needed a hint or another try", () => {
+    render(
+      <EntertainmentScreen
+        startPractice
+        initialRecommendations={recommendations("a", [
+          "con thỏ",
+          "chim hót",
+          "voi",
+        ])}
+      />,
+    );
+    chooseWord("voi");
+    chooseWord("con thỏ");
+    fireEvent.click(screen.getByRole("button", { name: "Từ tiếp theo" }));
+    chooseWord("chim hót");
+    fireEvent.click(screen.getByRole("button", { name: "Từ tiếp theo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Xem từ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Con nhớ rồi" }));
+    chooseWord("voi");
+    expect(
+      screen.getByRole("heading", { name: "Con đã ghép đúng 3 từ!" }),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Ôn lại 2 từ" }));
+    expect(screen.getByText("Từ 1/2")).toBeVisible();
+    expect(screen.getByTestId("practice-cue")).toHaveTextContent("c•• t••");
+    chooseWord("con thỏ");
+    fireEvent.click(screen.getByRole("button", { name: "Từ tiếp theo" }));
+    expect(screen.getByText("Từ 2/2")).toBeVisible();
+    chooseWord("voi");
+    expect(screen.queryByRole("button", { name: /Ôn lại/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Chơi lại" }));
+    expect(screen.getByText("Từ 1/3")).toBeVisible();
   });
 
   it("opens directly with one owned word, keeps a silent study step separate, and leaves no practice flag on exit", () => {
