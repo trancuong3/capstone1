@@ -226,7 +226,9 @@ async function selectChildAndEnterEntertainment(
   });
   await expect(childButton).toBeVisible({ timeout: 30_000 });
   await childButton.click();
-  await expect(childButton).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("header-child-switcher")).toHaveAccessibleName(
+    new RegExp(child.alias),
+  );
   const mobileNav = page.getByTestId("mobile-bottom-nav");
   const enterEntertainmentBtn = (await mobileNav.isVisible())
     ? mobileNav.getByRole("link", { name: "Chơi", exact: true })
