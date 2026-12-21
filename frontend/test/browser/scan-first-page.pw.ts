@@ -19,7 +19,7 @@ interface ScannerProbe {
   readyAt: number;
   opens: number;
   audioRequests: number;
-  paint: "text" | "blank";
+  paint: "text" | "blank" | "dark";
 }
 
 async function prepare(
@@ -51,7 +51,7 @@ async function prepare(
           paper.height = 720;
           const ctx = paper.getContext("2d")!;
           const paintPage = () => {
-            ctx.fillStyle = "#faf9f2";
+            ctx.fillStyle = probe.paint === "dark" ? "#171717" : "#faf9f2";
             ctx.fillRect(0, 0, paper.width, paper.height);
             if (probe.paint === "text") {
               ctx.fillStyle = "#212121";
@@ -124,7 +124,7 @@ async function prepare(
             framing_valid: true,
             matched: false,
             status_code: "LOW_CONFIDENCE",
-            message: "Giữ yên trang sách nhé.",
+            message: "Unreviewed scanner message",
             confidence: 0.4,
             matched_page: null,
           },
@@ -285,6 +285,72 @@ test("a blank preview cannot accelerate the first scan", async ({
       blankPostMs: Math.round(scan.times[0]),
     }),
   );
+});
+
+test("a dark page after the first miss stays on the device until the light returns", async ({
+  page,
+}) => {
+  const scan = await prepare(page, "text");
+  try {
+    await expect.poll(() => scan.times.length).toBe(1);
+    await page.evaluate(() => {
+      (window as unknown as { __scanTest: ScannerProbe }).__scanTest.paint =
+        "dark";
+    });
+  } finally {
+    scan.release();
+  }
+  const guide = page.getByTestId("camera-page-guidance");
+  await expect(guide).toHaveText("Đưa sách ra chỗ sáng hơn nhé.");
+  await expect(
+    page.getByText(/Đang tìm trang|Giữ yên trang sách nhé/),
+  ).toHaveCount(0);
+  await expect
+    .poll(async () => (await elapsed(page)) - scan.resumeAt())
+    .toBeGreaterThan(4100);
+  expect(scan.times).toHaveLength(1);
+  await expect(page.getByText("Unreviewed scanner message")).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as { __scanTest: ScannerProbe }).__scanTest.paint =
+      "text";
+  });
+  await expect.poll(() => scan.times.length).toBe(2);
+  await scan.toggle.click();
+  expect(await cameraState(page)).toEqual({
+    opens: 1,
+    audioRequests: 0,
+    state: "live",
+  });
+});
+
+test("a blocked scan offers a manual shutter if its local frame checks stop working", async ({
+  page,
+}) => {
+  const scan = await prepare(page, "dark");
+  scan.release();
+  const guide = page.getByTestId("camera-page-guidance");
+  await expect(guide).toHaveText("Đưa sách ra chỗ sáng hơn nhé.");
+  await page.evaluate(() => {
+    const original = CanvasRenderingContext2D.prototype.getImageData;
+    CanvasRenderingContext2D.prototype.getImageData = function (...params) {
+      if (this.canvas.width === 192 && this.canvas.height === 144)
+        throw new DOMException(
+          "Synthetic readback failure",
+          "InvalidStateError",
+        );
+      return original.apply(this, params);
+    };
+  });
+  await expect(guide).toHaveText("Khi trang rõ, con bấm Chụp nhé.");
+  await expect(scan.toggle).toHaveAttribute("aria-pressed", "false");
+  expect(scan.times).toHaveLength(0);
+  await page.evaluate(() => {
+    (window as unknown as { __scanTest: ScannerProbe }).__scanTest.paint =
+      "text";
+  });
+  await page.getByRole("button", { name: "Chụp & Quét ngay" }).click();
+  await expect.poll(() => scan.times.length).toBe(1);
+  await expect(scan.toggle).toHaveAttribute("aria-pressed", "false");
 });
 
 test("turning auto-scan off cancels early and ordinary shots but leaves the shutter usable", async ({

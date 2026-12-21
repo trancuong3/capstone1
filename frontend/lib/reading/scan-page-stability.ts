@@ -1,11 +1,12 @@
-// A hint for the first automatic book scan only. Full-size pixels go through
-// the normal scanner. Never use these measurements for OCR, scoring or storage.
+// A local shutter hint only. Full-size pixels go through the normal scanner.
+// Never use these measurements for OCR, scoring or storage.
 const WIDTH = 192;
 const HEIGHT = 144;
 const PIXELS = WIDTH * HEIGHT;
 const PROBE_MS = 220;
+const HELD_FRAME_TIMEOUT_MS = 4_000;
 
-export type PageCaptureHint = "light" | "steady" | null;
+export type PageCaptureHint = "light" | "steady" | "manual" | null;
 
 export class PageStability {
   private readonly previous = new Uint8Array(PIXELS);
@@ -15,6 +16,12 @@ export class PageStability {
   private issue: PageCaptureHint = null;
   private issueSince = 0;
   private issueFrames = 0;
+  // Withhold a clearly bad frame immediately. Advice is deliberately
+  // slower so one brief camera adjustment never interrupts the child.
+  get blocked() {
+    return this.issue !== null;
+  }
+
   get hint(): PageCaptureHint {
     return this.issueFrames >= 4 && this.last - this.issueSince >= 0.6
       ? this.issue
@@ -113,6 +120,7 @@ export function watchFirstStablePage(
   video: HTMLVideoElement,
   onStable: () => void,
   onHint?: (hint: PageCaptureHint) => void,
+  options?: { notBefore: number; onHold: (held: boolean) => void },
 ) {
   if (
     typeof video.requestVideoFrameCallback !== "function" ||
@@ -124,21 +132,38 @@ export function watchFirstStablePage(
   canvas.height = HEIGHT;
   const meter = new PageStability();
   let previousHint: PageCaptureHint = null;
+  let held = false;
   function report(hint: PageCaptureHint) {
     if (hint === previousHint) return;
     previousHint = hint;
     onHint?.(hint);
   }
   let timer: number | undefined;
+  let heldTimeout: number | undefined;
+  let lastMediaTime = -1;
   let frame: number | undefined;
   let stopped = false;
   function stop() {
     if (stopped) return;
     stopped = true;
     window.clearTimeout(timer);
+    window.clearTimeout(heldTimeout);
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
     meter.clear();
     canvas.width = canvas.height = 0;
+  }
+  function failedProbe() {
+    // Once a bad frame has paused the shutter, a readback error says
+    // nothing about the new picture. Keep sampling locally until a fresh
+    // frame arrives or the watchdog hands control to the reader.
+    if (held) return schedule();
+    report(null);
+    stop();
+  }
+  function manualFallback() {
+    if (stopped || document.visibilityState === "hidden") return stop();
+    stop();
+    report("manual");
   }
   function sample(_: number, snapshot: VideoFrameCallbackMetadata) {
     frame = undefined;
@@ -150,10 +175,8 @@ export function watchFirstStablePage(
         video.videoHeight > 0
       ) {
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx || typeof ctx.getImageData !== "function") {
-          report(null);
-          return stop();
-        }
+        if (!ctx || typeof ctx.getImageData !== "function")
+          return failedProbe();
         // Ignore the outer edge of the camera preview, often the desk.
         const w = video.videoWidth,
           h = video.videoHeight;
@@ -168,21 +191,34 @@ export function watchFirstStablePage(
           WIDTH,
           HEIGHT,
         );
-        const stable = meter.observe(
-          ctx.getImageData(0, 0, WIDTH, HEIGHT).data,
-          snapshot.mediaTime,
-        );
+        const data = ctx.getImageData(0, 0, WIDTH, HEIGHT).data;
+        const time = snapshot.mediaTime;
+        if (data.length !== PIXELS * 4 || !Number.isFinite(time) || time < 0)
+          return failedProbe();
+        if (lastMediaTime === time) return schedule();
+        lastMediaTime = time;
+        const stable = meter.observe(data, time);
+        if (held !== meter.blocked) {
+          held = meter.blocked;
+          options?.onHold(held);
+        }
+        window.clearTimeout(heldTimeout);
+        if (held)
+          heldTimeout = window.setTimeout(
+            manualFallback,
+            HELD_FRAME_TIMEOUT_MS,
+          );
         report(meter.hint);
-        if (stable) {
+        // Keep looking during the cooldown. A page that settled briefly
+        // could still move or go dark before the next scheduled scan.
+        if (stable && !held && performance.now() >= (options?.notBefore ?? 0)) {
           stop();
           onStable();
           return;
         }
       }
     } catch {
-      // The regular scan is independent of readback and still available.
-      report(null);
-      return stop();
+      return failedProbe();
     }
     schedule();
   }
@@ -192,8 +228,7 @@ export function watchFirstStablePage(
       try {
         frame = video.requestVideoFrameCallback(sample);
       } catch {
-        report(null);
-        stop();
+        failedProbe();
       }
     }, PROBE_MS);
   }
@@ -202,6 +237,7 @@ export function watchFirstStablePage(
 }
 
 const AUTO_SCAN_COOLDOWN_MS = 3500;
+const RECHECK_WINDOW_MS = 2_000;
 
 /** One timer per active scan. A slow camera can deliver its first frame after
  * the deadline. Do not lose this shot, or start a second one while uploading. */
@@ -214,9 +250,11 @@ export function schedulePageScan(
   let stopped = false;
   let pending = false;
   let stopWatching: (() => void) | undefined;
+  let watchTimer: number | undefined;
   let timer: number;
   const clear = () => {
     window.clearTimeout(timer);
+    window.clearTimeout(watchTimer);
     stopWatching?.();
     stopWatching = undefined;
     video.removeEventListener("loadeddata", attempt);
@@ -236,20 +274,37 @@ export function schedulePageScan(
       pending = false;
       // React cancels this schedule when scanning state changes. A transient
       // canvas failure can instead finish before React commits that change.
-      if (!stopped) timer = window.setTimeout(attempt, AUTO_SCAN_COOLDOWN_MS);
+      if (!stopped) arm(false);
     });
   }
-  timer = window.setTimeout(attempt, AUTO_SCAN_COOLDOWN_MS);
-  if (first)
-    stopWatching = watchFirstStablePage(video, attempt, (hint) => {
-      if (stopped || pending) return;
-      window.clearTimeout(timer);
-      // Only hold the automatic shutter during an observed problem. A manual
-      // shot still works. Resume without a tap even for an illustrated page
-      // where the stable-text shortcut is not available.
-      if (!hint) timer = window.setTimeout(attempt, 1_600);
-      onHint?.(hint);
-    });
+  function arm(early: boolean) {
+    const notBefore = early ? 0 : performance.now() + AUTO_SCAN_COOLDOWN_MS;
+    timer = window.setTimeout(attempt, AUTO_SCAN_COOLDOWN_MS);
+    const watch = () => {
+      if (stopped || pending || document.visibilityState === "hidden") return;
+      stopWatching = watchFirstStablePage(video, attempt, onHint, {
+        notBefore,
+        onHold(held) {
+          if (stopped || pending) return;
+          window.clearTimeout(timer);
+          // Manual captures stay available. An illustrated page without text
+          // rows can also resume once the observed problem clears.
+          if (!held)
+            timer = window.setTimeout(
+              attempt,
+              Math.max(1_600, notBefore - performance.now()),
+            );
+        },
+      });
+    };
+    if (early) watch();
+    else if (video.videoWidth && video.videoHeight)
+      watchTimer = window.setTimeout(
+        watch,
+        AUTO_SCAN_COOLDOWN_MS - RECHECK_WINDOW_MS,
+      );
+  }
+  arm(first);
   return () => {
     stopped = true;
     clear();

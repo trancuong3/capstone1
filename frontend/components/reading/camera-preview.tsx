@@ -32,6 +32,7 @@ import {
   type CameraSpotlightLineDTO,
 } from "@/lib/api/page-match-service";
 import { isServiceError } from "@/lib/api/service-error";
+import { deniesBookAccess } from "@/lib/offline/review-proof";
 import {
   schedulePageScan,
   type PageCaptureHint,
@@ -39,6 +40,15 @@ import {
 import { reviewedCameraMatch } from "@/lib/reading/scan-verdict";
 import { cn } from "@/lib/utils/cn";
 import type { ReadingPageDTO } from "@/types/reading";
+
+// Keep server notes and unverified line labels out of the child's UI state.
+type ScanFeedback = Pick<
+  CameraPageMatchDTO,
+  "framing_valid" | "matched" | "confidence" | "page_quad"
+> & {
+  message: string;
+  pageNumber?: number;
+};
 
 export interface CameraSpotlightOverlayProps {
   readonly spotlightLines: readonly CameraSpotlightLineDTO[];
@@ -261,7 +271,7 @@ export function CameraPreview({
   const [spotlightLineIndex, setSpotlightLineIndex] = useState(0);
   const [pendingMatchRedirect, setPendingMatchRedirect] =
     useState<ReturnType<typeof reviewedCameraMatch>>(null);
-  const [scanResult, setScanResult] = useState<CameraPageMatchDTO | null>(null);
+  const [scanResult, setScanResult] = useState<ScanFeedback | null>(null);
   const [ocrUnavailableBanner, setOcrUnavailableBanner] = useState<
     string | null
   >(null);
@@ -569,7 +579,16 @@ export function CameraPreview({
           setPageUnavailable(true);
           return;
         }
-        setScanResult(response);
+        setScanResult({
+          matched: true,
+          framing_valid: true,
+          confidence: match.confidence,
+          pageNumber: match.page.page_number,
+          page_quad: response.page_quad,
+          message: t("camera.matchedOverlay", {
+            page: formatNumber(match.page.page_number),
+          }),
+        });
         setSpotlightLineIndex(0);
         setAutoScan(false);
         stopCamera();
@@ -579,8 +598,29 @@ export function CameraPreview({
           onPageDetected?.(match.page);
           onBookPageDetected?.(match.bookId, match.page, match.confidence);
         }
+      } else if (
+        response.status_code === "MATCHED" ||
+        response.matched_page ||
+        response.review_status ||
+        response.spotlight_lines?.length
+      ) {
+        suspendCamera();
+        setPageUnavailable(true);
       } else {
-        setScanResult(response);
+        const code = response.status_code;
+        setScanResult({
+          matched: false,
+          framing_valid: response.framing_valid,
+          confidence: 0,
+          message:
+            code === "TOO_DARK"
+              ? t("camera.moreLight")
+              : code === "TOO_BLURRY" || code === "LOW_CONFIDENCE"
+                ? t("camera.holdBook")
+                : code === "FRAME_OK"
+                  ? t("camera.holdSteadyOverlay")
+                  : t("camera.alignGuideStatus"),
+        });
       }
     } catch (error) {
       if (!mountedRef.current || controller.signal.aborted) {
@@ -588,7 +628,8 @@ export function CameraPreview({
       }
       if (
         isServiceError(error) &&
-        [401, 403, 404, 409].includes(error.status)
+        (deniesBookAccess(error.status) ||
+          (error.status >= 200 && error.status < 300))
       ) {
         // A retired, held or unauthorized page cannot be repaired by
         // automatically uploading more camera frames.
@@ -604,30 +645,19 @@ export function CameraPreview({
           error.status === 502 ||
           error.status === 429);
       if (serviceUnavailable || consecutiveErrorCountRef.current >= 3) {
-        const reason =
-          isServiceError(error) && error.status === 504
-            ? "Hệ thống nhận diện trang đang xử lý chậm hơn dự kiến. Tự động quét đã tạm dừng — bấm Thử quét lại khi sẵn sàng."
-            : isServiceError(error) && error.message
-              ? error.message
-              : "Hệ thống nhận diện trang đang tạm nghỉ hoặc tạm bận. Tự động quét đã tạm dừng — bấm Thử quét lại khi sẵn sàng.";
         setAutoScan(false);
-        setOcrUnavailableBanner(reason);
-        setScanResult({
-          framing_valid: false,
-          matched: false,
-          status_code: "INVALID_IMAGE",
-          message: reason,
-          confidence: 0,
-          matched_page: null,
-        });
+        setOcrUnavailableBanner(
+          isServiceError(error) && error.status === 504
+            ? t("scanner.workerUnreachableBannerTitle")
+            : t("scanner.workerOfflineBannerTitle"),
+        );
+        setScanResult(null);
       } else {
         setScanResult({
           framing_valid: false,
           matched: false,
-          status_code: "INVALID_IMAGE",
           message: t("camera.connectingMessage"),
           confidence: 0,
-          matched_page: null,
         });
       }
     } finally {
@@ -642,6 +672,7 @@ export function CameraPreview({
     bookId,
     cameraReady,
     enableScanner,
+    formatNumber,
     isScanning,
     onBookPageDetected,
     onPageDetected,
@@ -670,7 +701,14 @@ export function CameraPreview({
       video,
       !hasCapturedRef.current,
       captureAndScan,
-      setCaptureHint,
+      (hint) => {
+        setCaptureHint(hint);
+        if (hint === "manual") {
+          // A retry after a service error must not restart automatic uploads.
+          autoScanPreferenceRef.current = false;
+          setAutoScan(false);
+        }
+      },
     );
   }, [
     autoScan,
@@ -716,6 +754,7 @@ export function CameraPreview({
 
   const isFrameValid = scanResult?.framing_valid ?? false;
   const isMatched = scanResult?.matched ?? false;
+  const liveHint = captureHint === "manual" || (autoScan && captureHint);
 
   return (
     <section
@@ -725,14 +764,19 @@ export function CameraPreview({
       {/* Thanh trạng thái hướng dẫn bé đặt sách */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-cream px-3.5 py-2.5 sm:px-4 sm:py-3">
         <p className="text-sm font-semibold text-ink sm:text-body">
-          {pageUnavailable
-            ? t("camera.invalidPageInfo")
-            : cameraSuspended
-              ? t("camera.pausedStatus")
-              : (scanResult?.message ?? t("camera.alignGuideStatus"))}
+          {liveHint
+            ? t("camera.frameBoxLabel")
+            : pageUnavailable
+              ? t("camera.invalidPageInfo")
+              : cameraSuspended
+                ? t("camera.pausedStatus")
+                : (scanResult?.message ?? t("camera.alignGuideStatus"))}
         </p>
 
-        {scanResult && !cameraSuspended ? (
+        {scanResult &&
+        !cameraSuspended &&
+        !liveHint &&
+        (isMatched || autoScan) ? (
           <span
             className={cn(
               "rounded-control px-3 py-1 text-xs font-semibold sm:text-[14px]",
@@ -745,7 +789,7 @@ export function CameraPreview({
           >
             {isMatched
               ? t("camera.matchedConfidence", {
-                  page: formatNumber(scanResult.matched_page?.page_number ?? 0),
+                  page: formatNumber(scanResult.pageNumber ?? 0),
                   confidence: Math.round(scanResult.confidence * 100),
                 })
               : isFrameValid
@@ -780,7 +824,7 @@ export function CameraPreview({
             onClick={() => {
               consecutiveErrorCountRef.current = 0;
               setOcrUnavailableBanner(null);
-              setAutoScan(true);
+              setAutoScan(autoScanPreferenceRef.current);
               void captureAndScan();
             }}
             size="compact"
@@ -788,7 +832,7 @@ export function CameraPreview({
             variant="secondary"
           >
             <RefreshCw aria-hidden="true" className="size-4" />
-            Thử quét lại
+            {t("camera.retryScan")}
           </Button>
         </div>
       ) : null}
@@ -914,17 +958,17 @@ export function CameraPreview({
                   aria-atomic="true"
                   data-testid="camera-page-guidance"
                 >
-                  {autoScan && captureHint
+                  {liveHint
                     ? t(
-                        captureHint === "light"
-                          ? "camera.moreLight"
-                          : "camera.keepStill",
+                        captureHint === "manual"
+                          ? "camera.manualOnly"
+                          : captureHint === "light"
+                            ? "camera.moreLight"
+                            : "camera.keepStill",
                       )
                     : isMatched
                       ? t("camera.matchedOverlay", {
-                          page: formatNumber(
-                            scanResult?.matched_page?.page_number ?? 0,
-                          ),
+                          page: formatNumber(scanResult?.pageNumber ?? 0),
                         })
                       : isFrameValid
                         ? t("camera.holdSteadyOverlay")

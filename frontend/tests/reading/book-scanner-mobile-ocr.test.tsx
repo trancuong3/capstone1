@@ -14,6 +14,7 @@ import { AppServicesProvider } from "@/components/providers/app-services-provide
 import { BookScannerScreen } from "@/components/reading/book-scanner-screen";
 import { CameraPreview } from "@/components/reading/camera-preview";
 import { withholdEdition } from "@/lib/offline/reviewed-edition";
+import * as pageStability from "@/lib/reading/scan-page-stability";
 import {
   computeOcrOptimalDimensions,
   preprocessScanImage,
@@ -421,7 +422,7 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
           matched: true,
           status_code: "MATCHED",
           review_status: "VERIFIED_LIBRARY_PAGE",
-          message: "Khớp trang",
+          message: "Unverified server message",
           book_id: BOOK_ID,
           confidence: 0.95,
           matched_page: {
@@ -459,6 +460,7 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
         screen.getByText("Cánh đồng lúa chín vàng rực"),
       ).toBeInTheDocument();
       expect(screen.queryByText("Unverified projected text")).toBeNull();
+      expect(screen.queryByText("Unverified server message")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Dòng tiếp" }));
       expect(screen.getByText("dưới nắng thu.")).toBeInTheDocument();
       expect(track.stop).toHaveBeenCalledTimes(1);
@@ -500,6 +502,12 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
     "missing-word",
     "changed-accent",
     "retired",
+    "gone",
+    "malformed",
+    "conflicting-status",
+    "unmatched-page",
+    "unmatched-review",
+    "unmatched-lines",
   ] as const)(
     "stops the camera and offers the library without showing a %s match",
     async (reason) => {
@@ -509,6 +517,41 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
       apiFetchFixture.mockImplementation(async () => {
         if (reason === "retired")
           return Response.json({ detail: "held" }, { status: 409 });
+        if (reason === "gone")
+          return Response.json({ detail: "Unverified match" }, { status: 410 });
+        if (reason === "malformed")
+          return Response.json({ message: "Unverified match" });
+        if (reason === "conflicting-status" || reason.startsWith("unmatched-"))
+          return Response.json({
+            framing_valid: true,
+            matched: false,
+            status_code:
+              reason === "conflicting-status" ? "MATCHED" : "LOW_CONFIDENCE",
+            review_status:
+              reason === "unmatched-review" ? "VERIFIED_LIBRARY_PAGE" : null,
+            message: "Unverified match",
+            confidence: 0.3,
+            matched_page:
+              reason === "unmatched-page"
+                ? ocrSuccessPayload.matched_page
+                : null,
+            spotlight_lines:
+              reason === "unmatched-lines"
+                ? [
+                    {
+                      line_index: 0,
+                      word_count: 1,
+                      text: "Unverified match",
+                      points: [
+                        [0, 0],
+                        [1, 0],
+                        [1, 1],
+                        [0, 1],
+                      ],
+                    },
+                  ]
+                : [],
+          });
         return Response.json({
           framing_valid: true,
           matched: true,
@@ -545,6 +588,81 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
       expect(open).not.toHaveBeenCalled();
       expect(container.querySelector("img, video")).toBeNull();
       expect(screen.queryByText(/Unverified match|Cánh đồng/)).toBeNull();
+      expect(apiFetchFixture).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ["TOO_DARK", "Đưa sách ra chỗ sáng hơn nhé."],
+    ["TOO_BLURRY", "Giữ yên trang sách nhé."],
+    ["LOW_CONFIDENCE", "Giữ yên trang sách nhé."],
+  ] as const)(
+    "uses local guidance for %s without showing draft text",
+    async (status, guidance) => {
+      const { track } = cameraFixture();
+      stubCanvas();
+      apiFetchFixture.mockImplementation(async () =>
+        Response.json({
+          framing_valid: status === "LOW_CONFIDENCE",
+          matched: false,
+          status_code: status,
+          message: "Unverified draft content",
+          confidence: 0,
+          matched_page: null,
+        }),
+      );
+      render(<CameraPreview actorId="parent-a" enableScanner />);
+      const shutter = screen.getByRole("button", { name: /Chụp & Quét ngay/i });
+      await waitFor(() => expect(shutter).toBeEnabled());
+      fireEvent.click(shutter);
+      await screen.findByText(guidance);
+      expect(screen.queryByText(/Unverified draft/)).toBeNull();
+      expect(track.stop).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["button", "frame failure"])(
+    "keeps automatic uploads off after a manual retry following a service pause (%s)",
+    async (mode) => {
+      const schedule = vi.spyOn(pageStability, "schedulePageScan");
+      cameraFixture();
+      stubCanvas();
+      apiFetchFixture
+        .mockResolvedValueOnce(
+          Response.json({ detail: "Unverified draft" }, { status: 503 }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            framing_valid: true,
+            matched: false,
+            status_code: "LOW_CONFIDENCE",
+            confidence: 0.2,
+            message: "Unverified draft",
+            matched_page: null,
+          }),
+        );
+      render(<CameraPreview actorId="parent-a" enableScanner />);
+      const toggle = screen.getByRole("button", { name: /Tự động quét/i });
+      await waitFor(() => expect(toggle).toBeEnabled());
+      if (mode === "button") fireEvent.click(toggle);
+      else {
+        const hint = schedule.mock.lastCall?.[3];
+        expect(hint).toBeDefined();
+        act(() => hint?.("manual"));
+        expect(screen.getByTestId("camera-page-guidance")).toHaveTextContent(
+          "Khi trang rõ, con bấm Chụp nhé.",
+        );
+      }
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(
+        screen.getByRole("button", { name: /Chụp & Quét ngay/i }),
+      );
+      const retry = await screen.findByRole("button", { name: "Thử quét lại" });
+      fireEvent.click(retry);
+      await screen.findByText("Giữ yên trang sách nhé.");
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
+      expect(screen.queryByText(/Đang tìm trang|Unverified draft/)).toBeNull();
+      expect(apiFetchFixture).toHaveBeenCalledTimes(2);
     },
   );
 
