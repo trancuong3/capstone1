@@ -1,5 +1,6 @@
 import { createHash, webcrypto } from "node:crypto";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -16,6 +17,8 @@ import { ParentPrivateBookManager } from "@/components/books/parent-private-book
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { BookPageViewer } from "@/components/reading/book-page-viewer";
 import type { BookAssetsService } from "@/lib/api/book-assets-service";
+import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
+import { makePageFile } from "@/test/fixtures/page-photo";
 import {
   adminBookFixture,
   createAdminServiceFixture,
@@ -487,6 +490,101 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
     vi.unstubAllGlobals();
   });
 
+  function stageCover(file: File) {
+    fireEvent.change(screen.getByTestId("cover-gallery-input"), {
+      target: { files: [file] },
+    });
+  }
+
+  function editor(
+    service: BookAssetsService,
+    bookId = BOOK_ID,
+    saved = vi.fn(),
+  ) {
+    return (
+      <BookCoverStudio
+        actorRole="parent"
+        autoLoad={false}
+        bookId={bookId}
+        bookTitle="Trang sách"
+        service={service}
+        onCoverUpdated={saved}
+      />
+    );
+  }
+
+  it.each(["book", "account"])(
+    "drops a staged cover on %s change",
+    async (scope) => {
+      const service = makeMockAssetsService();
+      const { rerender } = render(editor(service));
+      stageCover(makePageFile("old.png"));
+      await screen.findByTestId("cover-crop-rotate-panel");
+      if (scope === "book") rerender(editor(service, ASSET_ID));
+      else act(() => resetApiReadCacheForActorSwitch());
+      expect(screen.queryByTestId("cover-crop-rotate-panel")).toBeNull();
+      expect(screen.queryByText(/old\.png/)).toBeNull();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:staged-preview");
+      expect(service.uploadCover).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cannot save a prior cover after an invalid replacement", async () => {
+    const service = makeMockAssetsService();
+    render(editor(service));
+    stageCover(makePageFile("old.png"));
+    await screen.findByTestId("cover-crop-rotate-panel");
+    stageCover(new File(["broken"], "replacement.png", { type: "image/png" }));
+    await screen.findByText(/chụp lại cả trang/i);
+    expect(screen.queryByRole("button", { name: "Lưu ảnh bìa" })).toBeNull();
+    expect(screen.queryByText(/old\.png/)).toBeNull();
+    expect(service.uploadCover).not.toHaveBeenCalled();
+  });
+
+  it("ignores a slow first cover that finishes after the chosen one", async () => {
+    const service = makeMockAssetsService();
+    render(editor(service));
+    const slow = makePageFile("slow.png");
+    const original = await slow.slice(0).arrayBuffer();
+    let release!: (value: ArrayBuffer) => void;
+    const header = new Promise<ArrayBuffer>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(slow, "slice").mockReturnValueOnce({
+      arrayBuffer: () => header,
+    } as Blob);
+    stageCover(slow);
+    stageCover(makePageFile("chosen.png"));
+    await screen.findByText(/chosen\.png/);
+    await act(async () => {
+      release(original);
+      await header;
+    });
+    expect(screen.getByText(/chosen\.png/)).toBeInTheDocument();
+    expect(screen.queryByText(/slow\.png/)).toBeNull();
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not apply a late save to a different book", async () => {
+    let resolveSave!: (value: BookPresentationAssetDTO) => void;
+    const saving = new Promise<BookPresentationAssetDTO>((resolve) => {
+      resolveSave = resolve;
+    });
+    const service = makeMockAssetsService({ uploadCover: vi.fn(() => saving) });
+    const saved = vi.fn();
+    const { rerender } = render(editor(service, BOOK_ID, saved));
+    stageCover(makePageFile("first.png"));
+    fireEvent.click(await screen.findByRole("button", { name: "Lưu ảnh bìa" }));
+    expect(service.uploadCover).toHaveBeenCalledOnce();
+    rerender(editor(service, ASSET_ID, saved));
+    await act(async () => {
+      resolveSave(makeAsset());
+      await saving;
+    });
+    expect(saved).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Đã lưu ảnh bìa mới/i)).toBeNull();
+  });
+
   it("offers dual Android camera+gallery inputs, rotates 90°, applies 3:4 crop, uploads, deletes, and shows honest AI status", async () => {
     const service = makeMockAssetsService();
     const onCoverUpdated = vi.fn();
@@ -532,7 +630,7 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
     expect(galleryInput).not.toHaveAttribute("capture");
 
     // Stage a cover file via gallery input
-    const file = new File(["fake-png"], "bia-sach.png", { type: "image/png" });
+    const file = makePageFile("bia-sach.png");
     fireEvent.change(galleryInput, { target: { files: [file] } });
 
     expect(

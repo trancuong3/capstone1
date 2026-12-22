@@ -13,6 +13,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,6 +26,7 @@ import { Button } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
 import { useAiProgress } from "@/hooks/use-ai-progress";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
 import { useTranslations } from "@/hooks/use-i18n";
 import {
   createBookAssetsService,
@@ -32,10 +34,9 @@ import {
 } from "@/lib/api/book-assets-service";
 import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
 import { isServiceError } from "@/lib/api/service-error";
-import {
-  preprocessScanImage,
-  UnsafeScanSourceError,
-} from "@/lib/reading/scan-image-preprocess";
+import { getApiActorGeneration } from "@/lib/api/read-cache";
+import { UnsafeScanSourceError } from "@/lib/reading/scan-image-preprocess";
+import { prepareScanForUpload } from "@/lib/reading/scan-image-upload";
 import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
 import type {
@@ -93,7 +94,21 @@ export interface BookCoverStudioProps {
 }
 
 // Theo dõi ảnh bìa đang dùng của cuốn và đồng bộ khi thao tác thay, tạo hoặc gỡ bìa hoàn tất.
-export function BookCoverStudio({
+export function BookCoverStudio(props: BookCoverStudioProps) {
+  const generation = useApiActorGeneration();
+  // A local preview, crop and pending request belong to one book and one
+  // signed-in session, including when the same account signs in again.
+  return (
+    <BookCoverEditor
+      key={JSON.stringify([props.actorRole, props.bookId, generation])}
+      {...props}
+      generation={generation}
+    />
+  );
+}
+
+function BookCoverEditor({
+  generation,
   bookId,
   bookTitle,
   author = null,
@@ -106,7 +121,7 @@ export function BookCoverStudio({
   service: injectedService,
   onCoverUpdated,
   className,
-}: BookCoverStudioProps) {
+}: BookCoverStudioProps & { readonly generation: number }) {
   const defaultService = useMemo(() => createBookAssetsService(), []);
   const service = injectedService ?? defaultService;
   const taskCenter = useOptionalAiTaskCenter();
@@ -116,11 +131,17 @@ export function BookCoverStudio({
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
+  const preparation = useRef<AbortController | null>(null);
+  const current = useCallback(
+    () => mountedRef.current && generation === getApiActorGeneration(),
+    [generation],
+  );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      preparation.current?.abort();
     };
   }, []);
 
@@ -188,6 +209,8 @@ export function BookCoverStudio({
   }, [stagedPreviewUrl]);
 
   const clearStagedFile = useCallback(() => {
+    preparation.current?.abort();
+    preparation.current = null;
     setStagedFile(null);
     setStagedPreviewUrl(null);
     setRotation(0);
@@ -198,12 +221,18 @@ export function BookCoverStudio({
     async (event: ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
       event.target.value = "";
-      if (!file) return;
+      if (!file || busyAction || !current()) return;
+      clearStagedFile();
+      const controller = new AbortController();
+      preparation.current = controller;
       setNotice(null);
 
       try {
-        const prepared = await preprocessScanImage(file, { maxLongEdge: 2048 });
-        if (!mountedRef.current) return;
+        const prepared = await prepareScanForUpload(file, {
+          maxLongEdge: 2048,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || !current()) return;
         const readyFile = prepared.file;
         const previewUrl =
           typeof URL !== "undefined" &&
@@ -215,7 +244,7 @@ export function BookCoverStudio({
         setRotation(0);
         setCropPreset("FULL");
       } catch (error) {
-        if (!mountedRef.current) return;
+        if (controller.signal.aborted || !current()) return;
         setNotice({
           tone: "error",
           message:
@@ -223,16 +252,18 @@ export function BookCoverStudio({
               ? ocr("scanner.errorStaticPage")
               : "Không thể đọc tệp ảnh bìa. Hãy chọn ảnh JPG, PNG hoặc WEBP hợp lệ.",
         });
+      } finally {
+        if (preparation.current === controller) preparation.current = null;
       }
     },
-    [ocr],
+    [busyAction, clearStagedFile, current, ocr],
   );
 
   const activeCrop: CoverCropRect | null =
     cropPreset === "CUSTOM" ? customCrop : presetToCrop(cropPreset);
 
   const handleUploadStaged = async () => {
-    if (!stagedFile || busyAction) return;
+    if (!stagedFile || busyAction || preparation.current || !current()) return;
     setBusyAction("upload");
     setNotice(null);
     try {
@@ -240,6 +271,7 @@ export function BookCoverStudio({
         crop: activeCrop,
         rotation,
       });
+      if (!current()) return;
       setChange({ bookId, cover: saved });
       onCoverUpdated?.(saved);
       taskCenter?.markTargetAlertsSeen({
@@ -270,11 +302,12 @@ export function BookCoverStudio({
   };
 
   const handleDeleteCover = async () => {
-    if (busyAction) return;
+    if (busyAction || !current()) return;
     setBusyAction("delete");
     setNotice(null);
     try {
       const res = await service.deleteCover(bookId);
+      if (!current()) return;
       setChange({ bookId, cover: null });
       onCoverUpdated?.(null);
       taskCenter?.markTargetAlertsSeen({
@@ -298,13 +331,14 @@ export function BookCoverStudio({
   };
 
   const handleGenerateAiCover = async () => {
-    if (busyAction) return;
+    if (busyAction || !current()) return;
     setBusyAction("ai");
     setNotice(null);
     try {
       const res = await service.generateAiCover(bookId, {
         prompt_hint: aiPromptHint.trim() || null,
       });
+      if (!current()) return;
       const includeNextSync =
         res.status !== "QUEUED" &&
         res.status !== "WAITING_FOR_QUOTA" &&

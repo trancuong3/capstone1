@@ -14,6 +14,7 @@ import {
   type AuthRuntimeState,
 } from "@/components/auth/auth-service-provider";
 import { BookCoverStudio } from "@/components/books/book-cover-studio";
+import { makePageFile } from "@/test/fixtures/page-photo";
 import { ParentMyBooksScreen } from "@/components/books/parent-my-books-screen";
 import { ParentPrivateBookManager } from "@/components/books/parent-private-book-manager";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
@@ -614,7 +615,7 @@ describe("F11 mobile screens (< 768px) & /studio/tasks refresh stability", () =>
     });
 
     const galleryInput = screen.getByTestId("cover-gallery-input");
-    const file = new File(["cover-bytes"], "bia.png", { type: "image/png" });
+    const file = makePageFile("bia.png");
     fireEvent.change(galleryInput, { target: { files: [file] } });
 
     expect(
