@@ -183,9 +183,10 @@ class FakeAsyncSession:
         if hasattr(model_cls, "__mapper__"):
             for attr in model_cls.__mapper__.attrs:
                 if hasattr(attr, "columns") and attr.columns:
-                    col = attr.columns[0]
-                    if getattr(obj, attr.key, None) is None and col.default is not None:
-                        arg = getattr(col.default, "arg", None)
+                    # Computed query expressions have no persisted column default.
+                    default = getattr(attr.columns[0], "default", None)
+                    if getattr(obj, attr.key, None) is None and default is not None:
+                        arg = getattr(default, "arg", None)
                         if arg is not None and not callable(arg):
                             setattr(obj, attr.key, arg() if isinstance(arg, (list, dict)) else arg)
         self.state.tables.setdefault(model_cls, []).append(obj)

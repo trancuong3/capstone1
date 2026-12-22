@@ -162,6 +162,31 @@ def extract_ocr_worker_phase(processing_meta: Any) -> str | None:
     return None
 
 
+def scan_worker_phase(processing_meta: Any) -> str | None:
+    """Expose only known OCR stages. PAGE_REVIEW comes from the review service."""
+    phase = extract_ocr_worker_phase(processing_meta)
+    if phase and phase.lower() in _OCR_PHASE_PCT and phase.lower() != "page_review":
+        return phase
+    return None
+
+
+def scan_error_feedback(status: str, code: str | None) -> tuple[str | None, str | None]:
+    """Both family views use fixed guidance, never free text from a worker."""
+    if status == "CANCELLED":
+        return None, None
+    if status == "FAILED_RETRYABLE":
+        return "OCR_PROCESSING_FAILED", "ViRead sẽ thử nhận diện lại trang này."
+    if status not in ("DEAD_LETTER", "FAILED"):
+        return None, None
+    if code == "NO_TEXT_DETECTED":
+        return code, "ViRead chưa đọc được chữ. Ba mẹ hãy chụp rõ cả trang trong ánh sáng tốt."
+    if code in {"OCR_ENGINE_UNAVAILABLE", "OCR_WORKER_UNAVAILABLE"}:
+        return code, "Bộ nhận diện đang tạm nghỉ. Ba mẹ vui lòng thử lại sau."
+    if code in {"OCR_TIMEOUT", "OCR_PROCESSING_TIMEOUT", "LEASE_EXPIRED_MAX_ATTEMPTS"}:
+        return code, "Trang này chưa được kiểm tra xong trong thời gian cho phép."
+    return "OCR_PROCESSING_FAILED", "ViRead chưa thể kiểm tra đầy đủ trang này."
+
+
 def compute_ocr_job_progress(
     *,
     status: str | None,

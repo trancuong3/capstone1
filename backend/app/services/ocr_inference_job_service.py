@@ -1969,6 +1969,7 @@ class OcrInferenceJobService:
             cached_no_text = bool(cached_payload.get("no_text_detected")) or (
                 not cached_words and not cached_text
             )
+            empty_scan = job_kind == JOB_KIND_LOCAL_SCAN and (cached_no_text or not cached_text)
             cached_meta = dict(cached_payload.get("ocr_meta") or {})
             cached_meta["ocr_cache_hit"] = True
             cached_meta["ocr_cache_source_job_id"] = str(cached_hit.Id)
@@ -2000,6 +2001,7 @@ class OcrInferenceJobService:
                 FencingToken=0,
                 WorkerId="ocr-cache",
                 AttemptCount=0,
+                ErrorCode="NO_TEXT_DETECTED" if empty_scan else None,
                 MaxAttempts=max(1, min(20, int(max_attempts))),
                 ResultPayload=cached_payload,
                 ModelProfile=active_profile,
@@ -2823,14 +2825,16 @@ class OcrInferenceJobService:
             and job.WorkerId == worker_id
             and int(job.FencingToken or 0) == int(fencing_token)
         ):
-            await self.db.rollback()
-            return {
+            # Rollback expires ORM attributes even with expire_on_commit=False.
+            replay = {
                 "job_id": str(job.Id),
                 "status": "SUCCEEDED",
                 "idempotent_replay": True,
                 "revision_id": str(job.RevisionId) if job.RevisionId else None,
                 "submission_id": str(job.SubmissionId) if job.SubmissionId else None,
             }
+            await self.db.rollback()
+            return replay
 
         if job.Status == "CANCELLED":
             cancelled_reason = job.CancelledReason or "CANCELLED"
@@ -2882,6 +2886,12 @@ class OcrInferenceJobService:
         clean_full_text = unicodedata.normalize("NFC", str(full_text or "")).strip()
         if not normalized_words and not clean_full_text:
             no_text_detected = True
+
+        if job.JobKind == JOB_KIND_LOCAL_SCAN and (no_text_detected or not clean_full_text):
+            # The task list intentionally does not load OCR payloads. Persist
+            # this outcome so it cannot promise a review of a blank page.
+            no_text_detected = True
+            job.ErrorCode = "NO_TEXT_DETECTED"
 
         should_schedule_post_ocr_submission_id: UUID | None = None
 

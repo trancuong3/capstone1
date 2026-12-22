@@ -55,6 +55,8 @@ from app.services.ai_task_progress import (
     compute_parent_submission_progress,
     compute_studio_job_progress,
     extract_ocr_worker_phase,
+    scan_error_feedback,
+    scan_worker_phase,
 )
 from app.services.gpu_workload_scheduler import GpuWorkloadScheduler, get_default_gpu_scheduler
 from app.services.ocr_inference_job_service import (
@@ -1321,6 +1323,9 @@ class GlobalTasksService:
         actor_id: UUID | None = None,
     ) -> GlobalTaskItem:
         raw_status = str(job.Status or "QUEUED").upper()
+        is_scan = job.JobKind == "LOCAL_PAGE_SCAN"
+        if is_scan and raw_status == "SUCCEEDED" and job.ErrorCode is not None:
+            raw_status = "DEAD_LETTER"
         mapped_status: GlobalTaskStatus
         if raw_status == "QUEUED":
             mapped_status = "WAITING_FOR_WORKER" if worker_online is False else "QUEUED"
@@ -1337,27 +1342,38 @@ class GlobalTasksService:
         else:
             mapped_status = "QUEUED"
 
-        meta = getattr(job, "ProcessingMeta", None) or {}
-        worker_phase = extract_ocr_worker_phase(meta)
+        meta = job.ProcessingMeta if isinstance(getattr(job, "ProcessingMeta", None), dict) else {}
+        worker_phase = scan_worker_phase(meta) if is_scan else extract_ocr_worker_phase(meta)
+        error_code, error_message = (
+            scan_error_feedback(raw_status, job.ErrorCode) if is_scan
+            else (job.ErrorCode, job.ErrorMessage)
+        )
         # A local scan's book ID is an optional client hint. It cannot grant
         # access to book metadata, including on historic tasks after retirement.
-        is_scan = job.JobKind == "LOCAL_PAGE_SCAN"
         book_id = None if is_scan else job.BookId
         page_id = None if is_scan else job.PageId
-        if is_scan and raw_status == "SUCCEEDED":
-            from app.services.ocr_ai.page_review import POLICY
-            state = meta.get("scan_review_state")
-            if meta.get("review_policy") == POLICY and not state and not job.ErrorCode:
-                if job.CompletedAt and job.CompletedAt > datetime.now(timezone.utc) - timedelta(hours=1):
-                    worker_phase = "PAGE_REVIEW"
-                    mapped_status = "RUNNING"
-                else:
-                    mapped_status = "FAILED"
-            elif state in ("REVIEW_REQUIRED", "UNAVAILABLE"):
-                mapped_status = "WAITING_FOR_REVIEW" if state == "REVIEW_REQUIRED" else "FAILED"
+        if is_scan and raw_status == "SUCCEEDED" and meta.get("verified_reference") is not True:
+            stage = getattr(job, "ScanReviewStage", None)
+            if stage is None and "ResultPayload" in vars(job):
+                # A full row may already be present in the identity map.
+                # Do not lazy-load a deferred page to render a card.
+                from app.jobs.scan_page_review import decision_for, review_pending
+
+                stage = "CHECKING" if review_pending(job) else decision_for(job).status
+            if stage == "CHECKING":
+                worker_phase = "PAGE_REVIEW"
+                mapped_status = "RUNNING"
+            elif stage == "REVIEW_REQUIRED":
+                mapped_status = "WAITING_FOR_REVIEW"
+            elif stage != "APPROVED":
+                mapped_status = "FAILED"
+        review_waiting = is_scan and mapped_status == "WAITING_FOR_REVIEW"
         pct, progress_mode = compute_ocr_job_progress(
-            status=mapped_status if worker_phase == "PAGE_REVIEW" else raw_status,
-            worker_phase=worker_phase,
+            status=("RUNNING" if review_waiting else (
+                mapped_status if worker_phase == "PAGE_REVIEW" or (is_scan and mapped_status == "FAILED")
+                else raw_status
+            )),
+            worker_phase=("PAGE_REVIEW" if review_waiting else worker_phase),
             worker_online=worker_online,
         )
         phase_label = _ocr_phase_label_vi(worker_phase) if mapped_status == "RUNNING" else None
@@ -1403,8 +1419,8 @@ class GlobalTasksService:
                 job_type=str(job.JobKind),
             ),
             result_ref=({"worker_phase": worker_phase} if worker_phase else {}),
-            error_code=job.ErrorCode,
-            error_message_vi=job.ErrorMessage,
+            error_code=error_code,
+            error_message_vi=error_message,
             created_at=created_at,
             updated_at=updated_at,
             started_at=job.ClaimedAt,
