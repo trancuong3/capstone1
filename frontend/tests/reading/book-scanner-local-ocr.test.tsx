@@ -255,7 +255,10 @@ describe("Unfinished scans in child mode", () => {
         makePageFile(),
       );
     await screen.findByTestId("scan-unavailable");
+    const returnToReading = screen.getByTestId("continue-reviewed-reading");
+    returnToReading.focus();
     act(() => setChildModeLockedForUser("parent-a", false));
+    expect(screen.getByTestId("continue-reviewed-reading")).toHaveFocus();
     expect(
       screen.getByRole("button", { name: /Thử lại với ảnh này/i }),
     ).toBeVisible();

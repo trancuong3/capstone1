@@ -993,22 +993,49 @@ test("camera line guide shows only the verified library text and clears captured
   expect(uploads).toEqual(["/reading/match-page"]);
 });
 
-for (const scenario of ["held", "moved", "failed"] as const) {
+for (const scenario of [
+  "held",
+  "moved",
+  "failed",
+  "adult",
+  "approved",
+  "matched",
+] as const) {
   const moved = scenario === "moved";
-  const failed = scenario === "failed";
+  const failed = scenario === "failed" || scenario === "adult";
+  const approved = scenario === "approved" || scenario === "matched";
+  const childMode = scenario === "failed" || approved;
   test(
-    failed
-      ? "a failed scan leaves the child on the same approved word without an extra upload"
-      : moved
-        ? "a superseded scan position resolves one other approved page without a second tap"
-        : "pending and unreviewed scans stay closed, with a direct return to the last reviewed page",
+    {
+      approved:
+        "a newly approved scan leaves the old word in focus until the child exits",
+      matched:
+        "a newly matched scan leaves the old word in focus until the child exits",
+      failed:
+        "a failed scan leaves the child on the same approved word without an extra upload",
+      adult:
+        "a failed scan still lets the parent return to the same reviewed page",
+      moved:
+        "a superseded scan position resolves one other approved page without a second tap",
+      held: "pending and unreviewed scans stay closed, with a direct return to the last reviewed page",
+    }[scenario],
     async ({ page }) => {
       const { uploads } = await prepare(page);
-      if (failed) {
+      if (childMode) {
         await page.evaluate((parent) => {
           sessionStorage.setItem("viread:child-mode-lock:" + parent, "1");
         }, ids.parent);
         await page.reload();
+        await page.evaluate(() => {
+          Object.assign(window, { __automaticSpeech: 0 });
+          Object.defineProperty(window.speechSynthesis, "speak", {
+            configurable: true,
+            value: () => {
+              const target = window as unknown as { __automaticSpeech: number };
+              target.__automaticSpeech++;
+            },
+          });
+        });
       }
       let resume!: () => void;
       const wait = new Promise<void>((resolve) => {
@@ -1017,6 +1044,10 @@ for (const scenario of ["held", "moved", "failed"] as const) {
       const blocked = "Một dòng chưa được duyệt";
       const oldText = "Bé mở sách.";
       const pageRequests: string[] = [];
+      let releasePosition!: () => void;
+      const positionReady = new Promise<void>((resolve) => {
+        releasePosition = resolve;
+      });
       const retiredPage = "55000000-0000-4000-8000-000000001234";
       const retiredRevision = "66000000-0000-4000-8000-000000001234";
       await page.route(
@@ -1074,6 +1105,7 @@ for (const scenario of ["held", "moved", "failed"] as const) {
         async (route) => {
           if (route.request().method() === "OPTIONS")
             return route.fulfill({ status: 204, headers });
+          if (scenario === "held" && pageRequests.length) await positionReady;
           await route.fulfill({
             headers,
             json: {
@@ -1093,6 +1125,23 @@ for (const scenario of ["held", "moved", "failed"] as const) {
           return route.fulfill({ status: 204, headers });
         if (route.request().method() !== "POST") return route.fallback();
         await wait;
+        if (approved) {
+          const job = reviewedJob("Trang mới có một chú mèo.");
+          if (scenario === "approved")
+            Object.assign(job.result, {
+              review_status: "APPROVED",
+              matched: false,
+              matched_book_id: null,
+              match_confidence: 0,
+              matched_page: null,
+            });
+          else if (job.result.matched_page)
+            Object.assign(job.result.matched_page, {
+              page_id: randomUUID(),
+              page_revision_id: randomUUID(),
+            });
+          return route.fulfill({ headers, json: job });
+        }
         const report = reviewedJob(blocked, true);
         if (failed)
           return route.fulfill({
@@ -1109,7 +1158,7 @@ for (const scenario of ["held", "moved", "failed"] as const) {
         report.result.ocr_text = blocked;
         await route.fulfill({ headers, json: report });
       });
-      const withheld = async () => {
+      const withheld = async (stillLookingUp = false) => {
         for (const id of [
           "paper-scan-open",
           "paper-view",
@@ -1120,9 +1169,10 @@ for (const scenario of ["held", "moved", "failed"] as const) {
         ])
           await expect(page.getByTestId(id)).toHaveCount(0);
         await expect(page.getByText(blocked)).toHaveCount(0);
-        await expect(
-          page.getByTestId("continue-reviewed-reading"),
-        ).toHaveAttribute("aria-haspopup", "dialog");
+        const action = page.getByTestId("continue-reviewed-reading");
+        if (stillLookingUp)
+          await expect(action).toHaveAttribute("href", "/books");
+        else await expect(action).toHaveAttribute("aria-haspopup", "dialog");
       };
       try {
         await page
@@ -1130,7 +1180,7 @@ for (const scenario of ["held", "moved", "failed"] as const) {
           .setInputFiles(await pageFile(page));
         await expect(
           page.getByTestId(
-            failed ? "scan-review-wait" : "scanner-processing-progress",
+            childMode ? "scan-review-wait" : "scanner-processing-progress",
           ),
         ).toBeVisible();
         await withheld();
@@ -1143,21 +1193,47 @@ for (const scenario of ["held", "moved", "failed"] as const) {
         expect(pageRequests).toHaveLength(moved ? 2 : 1);
         await word.focus();
         resume();
-        const outcome = page.getByTestId(
-          failed ? "scan-unavailable" : "scan-held",
-        );
+        const outcome = approved
+          ? page
+              .getByTestId("local-ocr-result")
+              .locator('button[aria-haspopup="dialog"]')
+              .first()
+          : scenario === "adult"
+            ? page.getByRole("button", { name: /Thử lại với ảnh này/ })
+            : page.getByTestId(failed ? "scan-unavailable" : "scan-held");
         await expect(outcome).toBeVisible();
-        await withheld();
+        if (approved) {
+          await expect(page.getByTestId("reviewed-reading-dialog")).toHaveCount(
+            0,
+          );
+          await expect(reader).not.toContainText("Trang mới");
+        } else await withheld(scenario === "held");
         expect(uploads).toEqual([reviewPath]);
         await expect(word).toBeFocused();
         await expect(page).toHaveURL(/\/book-scanner/);
         await page.keyboard.press("Escape");
         await expect(reader).toHaveCount(0);
         await expect(outcome).toBeVisible();
-        if (failed) {
-          await expect(
-            page.getByTestId("continue-reviewed-reading"),
-          ).toBeFocused();
+        const nextReading = approved
+          ? outcome
+          : page.getByTestId("continue-reviewed-reading");
+        await expect(nextReading).toBeFocused();
+        await expect(nextReading).toBeInViewport();
+        if (scenario === "held") {
+          releasePosition();
+          await withheld();
+          await expect(nextReading).toBeFocused();
+        }
+        if (approved) {
+          await expect(page.getByTestId("local-ocr-text")).toContainText(
+            "Trang mới",
+          );
+        }
+        if (childMode)
+          expect(
+            await page.evaluate(() => Reflect.get(window, "__automaticSpeech")),
+          ).toBe(0);
+        if (failed && childMode) {
           await expect(page.getByText("unreviewed-filename.jpg")).toHaveCount(
             0,
           );
@@ -1172,6 +1248,7 @@ for (const scenario of ["held", "moved", "failed"] as const) {
           await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
         ).toBe(0);
       } finally {
+        releasePosition();
         resume();
       }
     },

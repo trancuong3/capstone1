@@ -15,6 +15,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -329,7 +330,23 @@ function ScannerForChild({
   // Keep the quiet reader independent of the scan's progress. Finishing or
   // holding a new page must never remove the sentence being read.
   const [quiet, setQuiet] = useState<QuietBookStart | null>(null);
+  const scanner = useRef<HTMLElement>(null);
+  const wasReading = useRef(false);
   const closeQuiet = useCallback(() => setQuiet(null), []);
+  useLayoutEffect(() => {
+    const returning = wasReading.current && !quiet;
+    wasReading.current = !!quiet;
+    // QuietBookDialog restores its opener when it survives the scan. If a
+    // verdict replaced it, focus the new reading action only on return.
+    if (
+      returning &&
+      !document.hidden &&
+      document.activeElement === document.body
+    )
+      scanner.current
+        ?.querySelector<HTMLElement>("[data-scan-reading-action]")
+        ?.focus();
+  }, [quiet]);
   const [cameraUnavailable, setCameraUnavailable] = useState(false);
   const [ocrState, setOcrState] = useState<LocalOcrScanState>({
     status: "idle",
@@ -346,6 +363,10 @@ function ScannerForChild({
     isReviewing || (locked && (isScanProcessing || isScanQueued));
   const childScan = locked && ocrState.status !== "idle";
   const childFailed = locked && ocrState.status === "error";
+  const offerReading =
+    isScanProcessing ||
+    isScanQueued ||
+    (ocrState.status === "error" && (locked || !ocrState.authExpired));
   const showScanner = !isReviewing && !childScan;
   const currentMode = locked ? "child" : "parent";
   const cameraStarted =
@@ -1326,6 +1347,7 @@ function ScannerForChild({
 
   return (
     <section
+      ref={scanner}
       className={cn(
         "mx-auto flex w-full flex-col gap-2 sm:gap-5",
         cameraStarted ? "max-w-[1120px]" : "max-w-[960px]",
@@ -1409,7 +1431,7 @@ function ScannerForChild({
           </p>
         </div>
       ) : null}
-      {isScanProcessing || isScanQueued || childFailed ? (
+      {offerReading ? (
         <ContinueReviewedReading
           key={child.id}
           childId={child.id}
@@ -1743,7 +1765,11 @@ function ScannerForChild({
           </StatusMessage>
           <div className="flex flex-wrap gap-3">
             {ocrState.authExpired ? (
-              <ButtonLink className="min-h-12 w-full sm:w-auto" href="/login">
+              <ButtonLink
+                data-scan-reading-action=""
+                className="min-h-12 w-full sm:w-auto"
+                href="/login"
+              >
                 {t("scanner.relogin")}
               </ButtonLink>
             ) : null}
@@ -1890,9 +1916,7 @@ function ScannerForChild({
         </div>
       ) : null}
 
-      {showScanner &&
-      !isScanProcessing &&
-      (!cameraStarted || cameraUnavailable) ? (
+      {showScanner && !offerReading && (!cameraStarted || cameraUnavailable) ? (
         <ButtonLink
           className="min-h-14 sm:max-w-[400px]"
           href="/books"

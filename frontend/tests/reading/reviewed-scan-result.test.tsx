@@ -304,6 +304,43 @@ describe("Scan review before any reading activity", () => {
     noRelease();
     expect(screen.getByTestId("scan-held")).toBeVisible();
   });
+  it.each([true, false])(
+    "restores the reading action only if the delayed library link still has focus (%s)",
+    async (keepFocus) => {
+      let complete!: (page: unknown) => void;
+      api.last.mockReturnValueOnce(
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+      );
+      const onRead = vi.fn();
+      render(
+        <>
+          <ContinueReviewedReading childId={childFixture.id} onRead={onRead} />
+          <button>Elsewhere</button>
+        </>,
+      );
+      const link = screen.getByRole("link");
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      link.focus();
+      if (!keepFocus) elsewhere.focus();
+      await act(async () => {
+        complete({
+          child_id: childFixture.id,
+          book_id: "book",
+          page_id: "page",
+          page_revision_id: "revision",
+          page_number: 3,
+          visibility_scope: "PARENT_PRIVATE",
+        });
+      });
+      const action = screen.getByRole("button", {
+        name: "scanInstant.continueLast",
+      });
+      expect(keepFocus ? action : elsewhere).toHaveFocus();
+      expect(onRead).not.toHaveBeenCalled();
+    },
+  );
   it("opens only a complete revision for this child and never navigates away during upload", async () => {
     const onRead = vi.fn();
     const position = {
