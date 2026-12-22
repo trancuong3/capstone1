@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { tokenizeScannedTextToWords } from "@/components/reading/instant-scan-readalong-panel";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { scanVerdict } from "@/lib/reading/scan-verdict";
@@ -16,10 +17,11 @@ import { getScanPageOcrJob } from "@/lib/api/page-match-service";
 // the child scanner, cancel a live job or replace the current upload.
 export function ScanTaskResult({ scanId }: { readonly scanId: string }) {
   const auth = useAuthRuntime();
+  const generation = useApiActorGeneration();
   const actorId = auth.session?.user?.id ?? auth.initialUserId ?? "";
   return (
     <ScanTaskText
-      key={actorId + ":" + scanId}
+      key={JSON.stringify([generation, actorId, scanId])}
       actorId={actorId}
       scanId={scanId}
     />
@@ -33,13 +35,25 @@ function ScanTaskText({
   readonly actorId: string;
   readonly scanId: string;
 }) {
-  const { formatNumber } = useI18n();
+  const { formatNumber, t: translate } = useI18n();
   const common = useTranslations("common");
   const t = useTranslations("ocr");
-  const [text, setText] = useState<string | null>(null);
+  const [view, setView] = useState<
+    | { text: string }
+    | {
+        guidance:
+          | "scanInstant.retakeMargin"
+          | "scanInstant.retakeClear"
+          | "scanInstant.holdHelp";
+      }
+    | null
+  >(null);
   useEffect(() => {
     const controller = new AbortController();
     let stopWatching: (() => void) | undefined;
+    const unavailable = () => {
+      if (!controller.signal.aborted) setView({ text: "" });
+    };
     void getScanPageOcrJob(scanId, controller.signal)
       .then((job) => {
         if (controller.signal.aborted) return;
@@ -49,10 +63,23 @@ function ScanTaskText({
           !actorId ||
           job.job_id !== scanId ||
           job.status !== "SUCCEEDED" ||
-          result?.scan_job_id !== scanId ||
-          verdict === "hold"
+          result?.scan_job_id !== scanId
         ) {
-          setText("");
+          unavailable();
+          return;
+        }
+        if (verdict === "hold") {
+          if (result.review_status !== "REVIEW_REQUIRED") return unavailable();
+          // Keep only the local guidance key. A held result may carry a
+          // parent draft, worker diagnostics or stale words from an old API.
+          setView({
+            guidance:
+              result.review_hint === "RETAKE_WITH_MARGIN"
+                ? "scanInstant.retakeMargin"
+                : result.review_hint === "RETAKE_CLEAR_PRINT"
+                  ? "scanInstant.retakeClear"
+                  : "scanInstant.holdHelp",
+          });
           return;
         }
         if (verdict === "read") {
@@ -62,7 +89,7 @@ function ScanTaskText({
             result.ocr_text,
             job.child_id,
             job.book_id,
-            () => setText(""),
+            unavailable,
           );
         } else if (
           verdict === "library" &&
@@ -73,15 +100,13 @@ function ScanTaskText({
             actorId,
             result.matched_book_id,
             result.matched_page,
-            () => setText(""),
+            unavailable,
             job.child_id,
           );
         }
-        setText(result.ocr_text.trim());
+        setView({ text: result.ocr_text.trim() });
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setText("");
-      });
+      .catch(unavailable);
     return () => {
       controller.abort();
       stopWatching?.();
@@ -95,13 +120,17 @@ function ScanTaskText({
       <h1 className="text-2xl font-extrabold text-ink">
         {t("scanner.resultTitle")}
       </h1>
-      {text === null ? (
+      {view === null ? (
         <p role="status">{common("states.loading")}</p>
-      ) : text ? (
+      ) : "guidance" in view ? (
+        <StatusMessage tone="warning" title={translate("scanInstant.held")}>
+          {translate(view.guidance)}
+        </StatusMessage>
+      ) : view.text ? (
         <>
           <p className="text-sm font-bold text-primary">
             {t("scanner.wordCountSummary", {
-              count: formatNumber(tokenizeScannedTextToWords(text).length),
+              count: formatNumber(tokenizeScannedTextToWords(view.text).length),
             })}
           </p>
           <div
@@ -110,7 +139,7 @@ function ScanTaskText({
             lang="vi"
             dir="ltr"
           >
-            {text}
+            {view.text}
           </div>
         </>
       ) : (

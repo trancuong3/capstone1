@@ -19,6 +19,7 @@ import {
   writeStoredScanJobId,
 } from "@/lib/cache/scan-job-storage";
 import { setChildModeLockedForUser } from "@/lib/security/child-mode-lock";
+import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
 import {
   apiFetchFixture,
   installApiFetchFixture,
@@ -350,6 +351,85 @@ describe("BookScannerScreen local OCR photo upload", () => {
     fireEvent(document, new Event("viread:android-resume"));
     expect(await screen.findByText("Không thể tải thông tin")).toBeVisible();
     expect(screen.queryByTestId("scan-task-text")).toBeNull();
+  });
+
+  it.each([
+    ["RETAKE_WITH_MARGIN", /chừa một khoảng trống quanh chữ/],
+    ["RETAKE_CLEAR_PRINT", /giữ máy thẳng/],
+    [null, /cần được rà soát thêm/],
+  ] as const)(
+    "shows safe guidance for a held scan in history (%s)",
+    async (review_hint, guidance) => {
+      const jobId = ocrSuccessPayload.scan_job_id;
+      const requests: string[] = [];
+      apiFetchFixture.mockImplementation(async (input) => {
+        requests.push(new URL(String(input)).pathname);
+        return Response.json({
+          job_id: jobId,
+          status: "SUCCEEDED",
+          worker_online: false,
+          created_at: "2026-12-14T04:00:00Z",
+          updated_at: "2026-12-14T04:00:02Z",
+          result: {
+            ...ocrSuccessPayload,
+            matched: false,
+            matched_page: null,
+            matched_book_id: null,
+            matched_book_title: null,
+            match_confidence: 0,
+            review_status: "REVIEW_REQUIRED",
+            review_hint,
+            message: "Private machine note",
+            parent_draft: { text: "Unreviewed draft", words: [] },
+          },
+        });
+      });
+      render(
+        <AppServicesProvider>
+          <ScanTaskResult scanId={jobId} />
+        </AppServicesProvider>,
+      );
+      expect(await screen.findByText("Trang này chưa mở cho bé")).toBeVisible();
+      expect(screen.getByText(guidance)).toBeVisible();
+      expect(
+        screen.queryByText(
+          /Private machine note|Unreviewed draft|Buổi sáng mùa thu/,
+        ),
+      ).toBeNull();
+      expect(screen.queryByTestId("scan-task-text")).toBeNull();
+      expect(requests).toEqual(["/reading/scan-page-ocr/jobs/" + jobId]);
+    },
+  );
+
+  it("clears a visible scan immediately when the same account needs a fresh session", async () => {
+    const jobId = ocrSuccessPayload.scan_job_id;
+    let lookups = 0;
+    apiFetchFixture.mockImplementation(async (input) => {
+      if (
+        new URL(String(input)).pathname !==
+          "/reading/scan-page-ocr/jobs/" + jobId ||
+        ++lookups > 1
+      )
+        return Response.json({}, { status: 404 });
+      return Response.json({
+        job_id: jobId,
+        status: "SUCCEEDED",
+        worker_online: false,
+        created_at: "2026-12-14T04:00:00Z",
+        updated_at: "2026-12-14T04:00:02Z",
+        result: ocrSuccessPayload,
+      });
+    });
+    render(
+      <AppServicesProvider>
+        <ScanTaskResult scanId={jobId} />
+      </AppServicesProvider>,
+    );
+    expect(await screen.findByTestId("scan-task-text")).toBeVisible();
+    act(() => resetApiReadCacheForActorSwitch());
+    expect(screen.queryByTestId("scan-task-text")).toBeNull();
+    expect(await screen.findByText("Không thể tải thông tin")).toBeVisible();
+    expect(lookups).toBe(2);
   });
 
   it("does not show a previous scan after a link to an unavailable result", async () => {
