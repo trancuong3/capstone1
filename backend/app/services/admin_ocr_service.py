@@ -52,6 +52,7 @@ from app.services.document_rasterizer_service import (
     spool_upload_file,
 )
 from app.services.ocr_adjudication import adjudicate_word
+from app.services.source_image import require_static_upload
 from app.services.tts_audio_cache_service import invalidate_tts_cache_best_effort
 from app.services.ocr_punctuation import punctuation_status
 from app.services.ocr_evidence import (
@@ -514,6 +515,8 @@ class AdminOcrService:
                 image.verify()
             with Image.open(BytesIO(data)) as image:
                 image_format = image.format or ""
+                if image_format in ALLOWED_FORMATS:
+                    require_static_upload(image)
                 orientation = image.getexif().get(274, 1)
                 # Decode even upright images so corrupt/truncated files still fail.
                 ImageOps.exif_transpose(image, in_place=True)

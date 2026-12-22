@@ -22,7 +22,7 @@ import docx
 import pymupdf
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.testclient import TestClient
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont, TiffImagePlugin as Tiff
 from sqlalchemy.exc import MissingGreenlet
 
 from app.api.deps import get_current_parent_id, get_db
@@ -145,10 +145,19 @@ def _fake_ocr_result(word_text: str = "Mèo") -> dict[str, object]:
 
 class DocumentRasterizerTests(unittest.TestCase):
     def test_rasterizes_png_rgba_bmp_and_multiframe_tiff(self):
+        # A flattened screenshot would conceal which pixels were present.
+        # Opaque RGBA pages and actual multi-page documents are still valid.
+        with self.assertRaises(HTTPException) as rejected:
+            rasterize_uploaded_document(
+                filename="alpha.png",
+                content_type="image/png",
+                data=_make_png_bytes(mode="RGBA", color=(0, 0, 0, 0)),
+            )
+        self.assertEqual(rejected.exception.status_code, 422)
         png_bundle = rasterize_uploaded_document(
-            filename="alpha.png",
+            filename="opaque.png",
             content_type="image/png",
-            data=_make_png_bytes(mode="RGBA", color=(0, 0, 0, 0)),
+            data=_make_png_bytes(mode="RGBA", color=(255, 255, 255, 255)),
         )
         self.assertEqual(png_bundle.source_format, "PNG")
         self.assertEqual(len(png_bundle.pages), 1)
@@ -184,6 +193,42 @@ class DocumentRasterizerTests(unittest.TestCase):
         )
         self.assertEqual(tiff_bundle.source_format, "TIFF")
         self.assertEqual([p.source_page for p in tiff_bundle.pages], [1, 2, 3])
+
+    def test_checks_each_tiff_page_before_compositing_on_white(self):
+        for alpha in (255, 254):
+            with self.subTest(alpha=alpha), BytesIO() as buf, Image.new(
+                "RGB", (128, 96), "white",
+            ) as first, Image.new("RGBA", (128, 96), "white") as second:
+                second.putpixel((127, 95), (10, 20, 30, alpha))
+                first.save(buf, "TIFF", save_all=True, append_images=[second])
+                args = dict(filename="scan.tiff", content_type="image/tiff", data=buf.getvalue())
+                if alpha == 255:
+                    self.assertEqual(len(rasterize_uploaded_document(**args).pages), 2)
+                else:
+                    with self.assertRaises(HTTPException) as error:
+                        rasterize_uploaded_document(**args)
+                    self.assertEqual(error.exception.status_code, 422)
+
+    def test_checks_tiff_alpha_at_original_bit_depth(self):
+        # Write 16-bit samples directly. A Pillow RGBA round-trip discards
+        # the low byte and would make alpha 65534 appear fully opaque.
+        width, height = 128, 96
+        tags = Tiff.ImageFileDirectory_v2()
+        tags[Tiff.IMAGEWIDTH], tags[Tiff.IMAGELENGTH] = width, height
+        tags[Tiff.BITSPERSAMPLE] = (16, 16, 16, 16)
+        tags[Tiff.PHOTOMETRIC_INTERPRETATION] = 2
+        tags[Tiff.COMPRESSION], tags[Tiff.PLANAR_CONFIGURATION] = 1, 1
+        tags[Tiff.STRIPOFFSETS], tags[Tiff.ROWSPERSTRIP] = 0, height
+        tags[Tiff.SAMPLESPERPIXEL], tags[Tiff.EXTRASAMPLES] = 4, (2,)
+        tags[Tiff.STRIPBYTECOUNTS] = width * height * 8
+        with BytesIO() as buf:
+            tags.save(buf)
+            buf.write(b"\x01\x03\x01\x04\x01\x05\xfe\xff" * (width * height))
+            with self.assertRaises(HTTPException) as error:
+                rasterize_uploaded_document(
+                    filename="scan.tiff", content_type="image/tiff", data=buf.getvalue(),
+                )
+            self.assertEqual(error.exception.status_code, 422)
 
     def test_enforces_30_page_limit_for_pdf_and_tiff(self):
         valid_30 = rasterize_uploaded_document(
@@ -945,7 +990,7 @@ class RealOcrAndEndToEndDocumentScenarios(unittest.IsolatedAsyncioTestCase):
             "Con cò bay lả bay la",
             format_name="PNG",
             mode="RGBA",
-            background=(0, 0, 0, 0),
+            background=(255, 255, 255, 255),
             text_color=(0, 0, 0, 255),
         )
         bmp_bytes = _render_vietnamese_image(
@@ -969,7 +1014,7 @@ class RealOcrAndEndToEndDocumentScenarios(unittest.IsolatedAsyncioTestCase):
         )
 
         for fname, ctype, raw, expected_substr in (
-            ("transparent.png", "image/png", rgba_png, "bay"),
+            ("opaque.png", "image/png", rgba_png, "bay"),
             ("scan.bmp", "image/bmp", bmp_bytes, "trang"),
             ("multi.tiff", "image/tiff", tiff_buf.getvalue(), "tiff"),
             ("large.png", "image/png", oversized_png, "lớn"),
