@@ -75,6 +75,47 @@ function percentile(values: readonly number[], p: number): number {
 }
 
 describe("highlight latency benchmark (120-word page, 30 streaming interim updates)", () => {
+  it("reuses spoken action labels without hiding corrections far from the cursor", () => {
+    const page = makePage(120);
+    const label = vi.fn((text: string) => "Nghe " + text);
+    const view = (cursor: number, errors: Set<string>, action = label) => (
+      <BookPageContent
+        page={page}
+        currentWordId={page.words[0].word_id}
+        previewSnapshot={previewAt(page, cursor)}
+        mispronouncedWordIds={errors}
+        wordActionLabel={action}
+      />
+    );
+    const errors = new Set<string>();
+    const { container, rerender } = render(view(8, errors));
+    const token = (i: number) =>
+      container.querySelector<HTMLElement>(`[data-word-id="w-${i}"]`)!;
+    const distant = token(98);
+    distant.focus();
+    expect(label).toHaveBeenCalledTimes(120);
+    label.mockClear();
+    errors.add("w-98");
+    rerender(view(9, errors));
+    expect(label.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(token(98)).toBe(distant);
+    expect(distant).toHaveFocus();
+    expect(distant).toHaveAttribute("data-reading-state", "incorrect");
+    expect(token(8)).toHaveAttribute("data-reading-state", "preview-correct");
+    expect(token(9)).toHaveAttribute("aria-current", "true");
+    errors.delete("w-98");
+    label.mockClear();
+    rerender(view(9, errors));
+    expect(distant).toHaveAttribute("data-reading-state", "unread");
+    expect(label).toHaveBeenCalledTimes(1);
+    expect(distant).toHaveFocus();
+    const next = vi.fn((text: string) => "Tách âm " + text);
+    rerender(view(10, errors, next));
+    expect(distant).toHaveAttribute("title", "Tách âm " + page.words[98].text);
+    expect(distant).toHaveAttribute("data-reading-state", "unread");
+    expect(next).toHaveBeenCalledTimes(120);
+  });
+
   it("formats labels only for changed tokens and updates all labels after a locale switch", () => {
     const page = makePage(120);
     const translate = vi.fn((key: string) => "vi " + key);
