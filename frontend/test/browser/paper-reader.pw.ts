@@ -689,6 +689,46 @@ test("a large compressed page is rotated in a local worker and sent once without
 });
 
 for (const mime of ["image/png", "image/webp"]) {
+  test(`a transparent ${mime} cannot be flattened into a reviewed JPEG or uploaded twice`, async ({
+    page,
+  }) => {
+    const { uploads } = await prepare(page);
+    const encoded = await page.evaluate((type) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 2501;
+      canvas.height = 1001;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#202020";
+      ctx.font = "48px sans-serif";
+      ctx.fillText("Bé vẽ một bông hoa.", 100, 120);
+      // The last source pixel is lost if the image is resized first.
+      ctx.clearRect(2500, 1000, 1, 1);
+      const data = canvas.toDataURL(type, 0.9);
+      if (!data.startsWith("data:" + type + ";"))
+        throw Error("Encoder unavailable");
+      return data.split(",")[1];
+    }, mime);
+    await page.getByTestId("local-ocr-file-input").setInputFiles({
+      name: "test." + mime.slice(6),
+      mimeType: mime,
+      buffer: Buffer.from(encoded, "base64"),
+    });
+    await expect(
+      page.getByText(/một ảnh tĩnh.*không trong suốt/i),
+    ).toBeVisible();
+    await expect(page.getByTestId("local-ocr-text")).toHaveCount(0);
+    await expect(page.getByTestId("continue-reviewed-reading")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Thử lại với ảnh này/ }),
+    ).toHaveCount(0);
+    expect(uploads).toEqual([]);
+    expect(
+      await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
+    ).toBe(0);
+  });
+
   test(`a large compressed ${mime} screenshot is prepared in a local worker and submitted once`, async ({
     page,
   }) => {

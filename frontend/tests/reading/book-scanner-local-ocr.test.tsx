@@ -1,3 +1,4 @@
+import { makePageFile } from "@/test/fixtures/page-photo";
 import { scanWords } from "@/test/fixtures/scan-words";
 import { installDialogFixture } from "@/test/fixtures/dialog-fixture";
 import {
@@ -111,12 +112,6 @@ function renderScanner() {
       </AppServicesProvider>
     </WithSelectedChild>,
   );
-}
-
-function makePageFile(name = "trang-1.png", type = "image/png") {
-  return new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], name, {
-    type,
-  });
 }
 
 beforeEach(() => {

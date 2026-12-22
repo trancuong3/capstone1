@@ -32,7 +32,10 @@ import {
 } from "@/lib/api/book-assets-service";
 import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
 import { isServiceError } from "@/lib/api/service-error";
-import { preprocessScanImage } from "@/lib/reading/scan-image-preprocess";
+import {
+  preprocessScanImage,
+  UnsafeScanSourceError,
+} from "@/lib/reading/scan-image-preprocess";
 import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
 import type {
@@ -108,6 +111,7 @@ export function BookCoverStudio({
   const service = injectedService ?? defaultService;
   const taskCenter = useOptionalAiTaskCenter();
   const tCommon = useTranslations("common");
+  const ocr = useTranslations("ocr");
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -210,16 +214,18 @@ export function BookCoverStudio({
         setStagedFile(readyFile);
         setRotation(0);
         setCropPreset("FULL");
-      } catch {
+      } catch (error) {
         if (!mountedRef.current) return;
         setNotice({
           tone: "error",
           message:
-            "Không thể đọc tệp ảnh bìa. Hãy chọn ảnh JPG, PNG hoặc WEBP hợp lệ.",
+            error instanceof UnsafeScanSourceError
+              ? ocr("scanner.errorStaticPage")
+              : "Không thể đọc tệp ảnh bìa. Hãy chọn ảnh JPG, PNG hoặc WEBP hợp lệ.",
         });
       }
     },
-    [],
+    [ocr],
   );
 
   const activeCrop: CoverCropRect | null =

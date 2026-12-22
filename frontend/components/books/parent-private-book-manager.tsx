@@ -55,6 +55,7 @@ import { useParentPrivateBookService } from "@/hooks/use-parent-private-book-ser
 import { clearPrivateMediaMemoryCache } from "@/lib/api/api-client";
 import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
 import { isServiceError } from "@/lib/api/service-error";
+import { UnsafeScanSourceError } from "@/lib/reading/scan-image-preprocess";
 import { prepareScanForUpload } from "@/lib/reading/scan-image-upload";
 import { CHILD_GRADES } from "@/types/child";
 import type { BookPresentationAssetDTO } from "@/types/book-assets";
@@ -543,6 +544,7 @@ function ParentPrivateBookManagerContent({
 }: ParentPrivateBookManagerProps & { currentUserId: string }) {
   const { formatNumber } = useI18n();
   const t = useTranslations("books");
+  const ocr = useTranslations("ocr");
   const tCommon = useTranslations("common");
   const isMobile = useIsMobileViewport();
   const service = useParentPrivateBookService();
@@ -940,7 +942,13 @@ function ParentPrivateBookManagerContent({
       await loadDetail(true);
     } catch (error) {
       setActionError(
-        formatActionError(error, t("privateManager.uploadFailedFallback"), t),
+        error instanceof UnsafeScanSourceError
+          ? ocr("scanner.errorStaticPage")
+          : formatActionError(
+              error,
+              t("privateManager.uploadFailedFallback"),
+              t,
+            ),
       );
     } finally {
       setUploading(false);
@@ -1461,11 +1469,13 @@ function ParentPrivateBookManagerContent({
       await loadDetail(true);
     } catch (error) {
       setActionError(
-        formatActionError(
-          error,
-          t("privateManager.replaceSubmissionImageErrorFallback"),
-          t,
-        ),
+        error instanceof UnsafeScanSourceError
+          ? ocr("scanner.errorStaticPage")
+          : formatActionError(
+              error,
+              t("privateManager.replaceSubmissionImageErrorFallback"),
+              t,
+            ),
       );
     } finally {
       setBusyKey(null);

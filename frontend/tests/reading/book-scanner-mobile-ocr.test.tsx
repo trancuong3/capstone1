@@ -1,3 +1,4 @@
+import { makePageFile } from "@/test/fixtures/page-photo";
 import { scanWords } from "@/test/fixtures/scan-words";
 import {
   act,
@@ -191,6 +192,223 @@ afterEach(() => {
 });
 
 describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
+  it.each([
+    [4, false, false],
+    [6, false, false],
+    [0, true, false],
+    [2, true, false],
+    [0, false, true],
+    [2, false, true],
+  ] as const)(
+    "checks 16-bit PNG color type %i, transparency key %s before rounding to canvas pixels",
+    async (color, keyed, safe) => {
+      const bytes = new Uint8Array(70);
+      const view = new DataView(bytes.buffer);
+      const tag = (at: number, value: string) =>
+        bytes.set(new TextEncoder().encode(value), at);
+      bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+      view.setUint32(8, 13);
+      tag(12, "IHDR");
+      const width = color === 4 || color === 0 ? 40 : 2200;
+      view.setUint32(16, width);
+      view.setUint32(20, 3);
+      bytes[24] = 16;
+      bytes[25] = color;
+      if (keyed) {
+        const length = color === 0 ? 2 : 6;
+        view.setUint32(33, length);
+        tag(37, "tRNS");
+        tag(49 + length, "IDAT");
+      } else tag(37, "IDAT");
+      const file = new File([bytes], "page.png", { type: "image/png" });
+      const { encode } = stubCanvas();
+      const decode = vi
+        .fn()
+        .mockResolvedValue({ width, height: 3, close: vi.fn() });
+      vi.stubGlobal("createImageBitmap", decode);
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.clearRect = vi.fn();
+      // 65534 and 65535 can both decode to an alpha byte of 255.
+      ctx.getImageData = vi.fn(
+        (_x, _y, w, h) =>
+          ({ data: new Uint8ClampedArray(w * h * 4).fill(255) }) as ImageData,
+      );
+      const result = preprocessScanImage(file);
+      if (safe) {
+        await expect(result).resolves.toMatchObject({
+          wasTransformed: width > 2000,
+        });
+      } else {
+        await expect(result).rejects.toMatchObject({
+          name: "ScanImagePreparationError",
+        });
+        expect(decode).not.toHaveBeenCalled();
+        expect(encode).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(["APNG", "animated WebP", "incomplete PNG", "renamed GIF"])(
+    "never flattens %s into a single reviewed JPEG",
+    async (format) => {
+      const bytes = new Uint8Array(68);
+      const view = new DataView(bytes.buffer);
+      const tag = (at: number, value: string) =>
+        bytes.set(new TextEncoder().encode(value), at);
+      if (format === "animated WebP") {
+        tag(0, "RIFF");
+        view.setUint32(4, bytes.length - 8, true);
+        tag(8, "WEBPVP8X");
+        view.setUint32(16, 10, true);
+        bytes[20] = 2;
+        tag(30, "ANIM");
+      } else if (format === "renamed GIF") {
+        tag(0, "GIF89a");
+      } else {
+        bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+        view.setUint32(8, 13);
+        tag(12, "IHDR");
+        view.setUint32(33, format === "APNG" ? 8 : 120000);
+        tag(37, format === "APNG" ? "acTL" : "iCCP");
+        tag(57, "IDAT");
+      }
+      // Inspect the bytes even if the filename and MIME say JPEG.
+      const file = new File([bytes], "page.jpg", { type: "image/jpeg" });
+      const { encode } = stubCanvas();
+      vi.stubGlobal(
+        "createImageBitmap",
+        vi.fn().mockResolvedValue({
+          width: 2400,
+          height: 1080,
+          close: vi.fn(),
+        }),
+      );
+      await expect(preprocessScanImage(file)).rejects.toMatchObject({
+        name: "ScanImagePreparationError",
+      });
+      expect(encode).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["png", "IDAT", true],
+    ["png", "acTL", false],
+    ["webp", "VP8L", true],
+    ["webp", "ANIM", false],
+  ] as const)(
+    "reads just the next %s header after large metadata before accepting %s",
+    async (format, chunk, safe) => {
+      const png = format === "png";
+      const metadataSize = 66_007;
+      const next = png ? 33 + 12 + metadataSize : 30 + 8 + metadataSize + 1;
+      const bytes = new Uint8Array(next + 16);
+      const view = new DataView(bytes.buffer);
+      const tag = (at: number, value: string) =>
+        bytes.set(new TextEncoder().encode(value), at);
+      if (png) {
+        bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+        view.setUint32(8, 13);
+        tag(12, "IHDR");
+        bytes[24] = 8;
+        bytes[25] = 2;
+        view.setUint32(33, metadataSize);
+        tag(37, "tEXt");
+      } else {
+        tag(0, "RIFF");
+        view.setUint32(4, bytes.length - 8, true);
+        tag(8, "WEBPVP8X");
+        view.setUint32(16, 10, true);
+        tag(30, "ICCP");
+        view.setUint32(34, metadataSize, true);
+      }
+      tag(100, "IDATacTLANIMVP8L");
+      tag(next + (png ? 4 : 0), chunk);
+      const file = new File([bytes], "page." + format, {
+        type: "image/" + format,
+      });
+      const slices = vi.spyOn(file, "slice");
+      const { encode } = stubCanvas();
+      vi.stubGlobal(
+        "createImageBitmap",
+        vi.fn().mockResolvedValue({
+          width: 2080,
+          height: 100,
+          close: vi.fn(),
+        }),
+      );
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.clearRect = vi.fn();
+      ctx.getImageData = vi.fn(
+        (_x, _y, w, h) =>
+          ({
+            data: new Uint8ClampedArray(w * h * 4).fill(255),
+          }) as ImageData,
+      );
+      const result = preprocessScanImage(file);
+      if (safe)
+        await expect(result).resolves.toMatchObject({ wasTransformed: true });
+      else
+        await expect(result).rejects.toMatchObject({
+          name: "ScanImagePreparationError",
+        });
+      expect(slices.mock.calls).toEqual([
+        [0, 65_536],
+        [next, next + 8],
+      ]);
+      expect(encode).toHaveBeenCalledTimes(safe ? 1 : 0);
+    },
+  );
+  it.each(["png", "webp"])(
+    "checks the very last original %s pixel for transparency before scaling",
+    async (format) => {
+      const bytes = new Uint8Array(46);
+      const view = new DataView(bytes.buffer);
+      const tag = (at: number, value: string) =>
+        bytes.set(new TextEncoder().encode(value), at);
+      if (format === "png") {
+        bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+        view.setUint32(8, 13);
+        tag(12, "IHDR");
+        view.setUint32(16, 2050);
+        view.setUint32(20, 3);
+        bytes[24] = 8;
+        bytes[25] = 6;
+        tag(37, "IDAT");
+      } else {
+        tag(0, "RIFF");
+        view.setUint32(4, bytes.length - 8, true);
+        tag(8, "WEBPVP8L");
+        view.setUint32(16, 26, true);
+        bytes[20] = 0x2f;
+        // The lossless alpha bit is only a hint, never proof of opacity.
+        view.setUint32(21, 2049 + 2 * 16384, true);
+      }
+      const file = new File([bytes], "page." + format, {
+        type: "image/" + format,
+      });
+      const { encode } = stubCanvas();
+      const close = vi.fn();
+      vi.stubGlobal(
+        "createImageBitmap",
+        vi.fn().mockResolvedValue({ width: 2050, height: 3, close }),
+      );
+      let checked = 0;
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.clearRect = vi.fn();
+      ctx.getImageData = vi.fn((_x, _y, width, height) => {
+        const data = new Uint8ClampedArray(width * height * 4).fill(255);
+        checked += width * height;
+        if (checked === 2050 * 3) data[data.length - 1] = 254;
+        return { data } as ImageData;
+      });
+      await expect(preprocessScanImage(file)).rejects.toMatchObject({
+        name: "ScanImagePreparationError",
+      });
+      expect(checked).toBe(2050 * 3);
+      expect(close).toHaveBeenCalledOnce();
+      expect(encode).not.toHaveBeenCalled();
+    },
+  );
   it.each(["idle", "failed"] as const)(
     "requires a fresh tap for the page camera after a child lock change while %s",
     async (state) => {
@@ -1093,9 +1311,7 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
     ).toBe(false);
 
     // Accept WebP mobile camera photo and complete OCR
-    const webpFile = new File(["RIFFwebpdata"], "trang-3.webp", {
-      type: "image/webp",
-    });
+    const webpFile = makePageFile("trang-3.webp");
     await user.upload(fileInput, webpFile);
     expect(await screen.findByTestId("local-ocr-text")).toHaveTextContent(
       "Cánh đồng lúa chín vàng rực dưới nắng thu.",

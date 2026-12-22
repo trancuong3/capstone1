@@ -58,6 +58,7 @@
     "errorSessionExpired": "La session a expiré. Veuillez vous reconnecter pour continuer à numériser la page du livre.",
     "errorSubmitFailed": "Impossible d'envoyer l'image pour reconnaissance pour le moment. Veuillez réessayer.",
     "errorUnsupportedFormat": "Format d'image non pris en charge. Veuillez sélectionner JPG, PNG ou WebP.",
+    "errorStaticPage": "Reprenez toute la page en photo ou choisissez une image fixe sans zone transparente.",
     "errorEmptyFile": "Le fichier image est vide. Veuillez sélectionner une autre image.",
     "errorFileTooLarge": "L'image dépasse la limite de 32 Mo. Veuillez sélectionner un fichier plus petit.",
     "workerOfflineBannerTitle": "Reconnaissance de pages temporairement en pause",

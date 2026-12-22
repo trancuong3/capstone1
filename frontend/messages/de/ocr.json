@@ -58,6 +58,7 @@
     "errorSessionExpired": "Die Sitzung ist abgelaufen. Bitte melden Sie sich erneut an, um mit dem Scannen der Buchseite fortzufahren.",
     "errorSubmitFailed": "Das Seitenbild konnte derzeit nicht zur Erkennung gesendet werden. Bitte versuche es erneut.",
     "errorUnsupportedFormat": "Nicht unterstütztes Bildformat. Bitte wählen Sie JPG, PNG oder WebP.",
+    "errorStaticPage": "Fotografieren Sie die ganze Seite noch einmal oder wählen Sie ein Standbild ohne transparente Bereiche.",
     "errorEmptyFile": "Die Bilddatei ist leer. Bitte wählen Sie ein anderes Bild.",
     "errorFileTooLarge": "Das Bild überschreitet das Limit von 32 MB. Bitte wählen Sie eine kleinere Datei.",
     "workerOfflineBannerTitle": "Seitenerkennung pausiert vorübergehend",

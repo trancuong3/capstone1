@@ -58,6 +58,7 @@
     "errorSessionExpired": "La sesión ha expirado. Inicia sesión de nuevo para continuar escaneando la página del libro.",
     "errorSubmitFailed": "No se pudo enviar la imagen para su reconocimiento ahora. Inténtalo de nuevo.",
     "errorUnsupportedFormat": "Formato de imagen no compatible. Selecciona JPG, PNG o WebP.",
+    "errorStaticPage": "Vuelve a fotografiar la página completa o elige una imagen fija sin zonas transparentes.",
     "errorEmptyFile": "El archivo de imagen está vacío. Selecciona otra imagen.",
     "errorFileTooLarge": "La imagen supera el límite de 32 MB. Selecciona una más pequeña.",
     "workerOfflineBannerTitle": "Reconocimiento de páginas en pausa temporal",

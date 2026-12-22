@@ -60,7 +60,10 @@ import {
   readStoredScanJobId,
   writeStoredScanJobId,
 } from "@/lib/cache/scan-job-storage";
-import { ScanImagePreparationError } from "@/lib/reading/scan-image-preprocess";
+import {
+  ScanImagePreparationError,
+  UnsafeScanSourceError,
+} from "@/lib/reading/scan-image-preprocess";
 import { prepareScanForUpload } from "@/lib/reading/scan-image-upload";
 import type { QuietBookStart } from "@/lib/reading/quiet-reading";
 import {
@@ -1070,7 +1073,11 @@ function ScannerForChild({
             fileName: rawFile.name,
             file: null,
             idempotencyKey: null,
-            message: t("scanner.errorGeneric"),
+            message: t(
+              error instanceof UnsafeScanSourceError
+                ? "scanner.errorStaticPage"
+                : "scanner.errorGeneric",
+            ),
             authExpired: false,
             retryable: false,
           });
