@@ -70,6 +70,10 @@ for (const [name, mime, sha] of files) {
     assert(identity.bytes.includes(Buffer.from("face_detector.tflite")));
   }
   assert.equal(identity.headers["content-encoding"], undefined);
+  assert.equal(
+    identity.headers["cache-control"],
+    "private, max-age=2592000, immutable",
+  );
   const compressed = await request(name, "gzip, deflate, br, zstd");
   assert.equal(compressed.status, 200);
   assert.equal(compressed.headers["content-encoding"], "br", name);
@@ -83,8 +87,10 @@ for (const [name, mime, sha] of files) {
     compressed.headers["content-security-policy"],
     /connect-src 'self'/,
   );
-  assert.match(compressed.headers["cache-control"], /private, max-age=86400/);
-  assert.match(compressed.headers["cache-control"], /no-transform/);
+  assert.equal(
+    compressed.headers["cache-control"],
+    "private, max-age=2592000, immutable, no-transform",
+  );
   assert.match(compressed.headers.vary, /Accept-Encoding/i);
   assert.match(identity.headers.vary, /Accept-Encoding/i);
   assert.equal(hash(brotliDecompressSync(compressed.bytes)), sha);
@@ -139,6 +145,7 @@ for (const name of [
   const script = await request(name, "br");
   assert.equal(script.status, 200);
   assert.notEqual(script.headers["content-encoding"], "br");
+  assert.equal(script.headers["cache-control"], "private, max-age=86400");
 }
 console.log(
   "All encodings, MIME types, security headers, ranges and binary checksums verified.",
