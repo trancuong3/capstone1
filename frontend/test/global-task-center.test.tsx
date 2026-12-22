@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AiTaskCenterProvider } from "@/components/tasks/ai-task-center-provider";
 import { GlobalTaskCenter } from "@/components/tasks/global-task-center";
+import { TaskProgressView } from "@/components/tasks/task-progress-view";
 import { useTaskProgress } from "@/components/tasks/use-task-progress";
 import {
   clearGlobalTasksMemoryCache,
@@ -277,6 +278,39 @@ describe("Global AI Task Center", () => {
     expect(stagedPct).toBeGreaterThanOrEqual(8);
     expect(stagedPct).toBeLessThan(100);
   });
+
+  it.each([92, 100, null])(
+    "keeps a held scan out of completed progress even with a %s estimate",
+    (progress_pct) => {
+      const task = makeTask({
+        source: "ocr_inference_job",
+        job_type: "LOCAL_PAGE_SCAN",
+        status: "WAITING_FOR_REVIEW",
+        status_label_vi: "Cần xác minh",
+        progress_pct,
+      });
+      const t = (key: string) => key;
+      const { rerender } = render(<TaskProgressView task={task} t={t} />);
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      expect(screen.getByText("Trang này chưa mở cho bé")).toBeVisible();
+      const hook = renderHook(() => useTaskProgress(task));
+      expect(hook.result.current.percent).toBeNull();
+      rerender(
+        <TaskProgressView task={{ ...task, status: "SUCCEEDED" }} t={t} />,
+      );
+      expect(screen.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "100",
+      );
+      rerender(
+        <TaskProgressView task={{ ...task, job_type: "OCR_EXTRACT" }} t={t} />,
+      );
+      expect(screen.getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "100",
+      );
+    },
+  );
 
   it("shares the estimate clock across views, pauses while hidden and resumes from the original start", () => {
     vi.useFakeTimers();

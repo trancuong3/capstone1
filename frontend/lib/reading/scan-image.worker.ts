@@ -1,4 +1,7 @@
-import { preprocessScanImage } from "./scan-image-preprocess";
+import {
+  preprocessScanImage,
+  UnsafeScanSourceError,
+} from "./scan-image-preprocess";
 import type { PhotoJob } from "./scan-image-upload";
 
 // One picture per worker. A missing worker-side API must fall back on the
@@ -7,8 +10,10 @@ self.onmessage = async ({ data }: MessageEvent<PhotoJob>) => {
   try {
     const result = await preprocessScanImage(data.file, data.options);
     self.postMessage(result);
-  } catch {
-    self.postMessage(null);
+  } catch (error) {
+    self.postMessage(
+      error instanceof UnsafeScanSourceError ? "unsafe-source" : null,
+    );
   }
 };
 self.postMessage(

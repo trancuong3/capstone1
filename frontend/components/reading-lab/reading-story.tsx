@@ -111,6 +111,8 @@ function Hills() {
   );
 }
 
+const storyWordLabel = (text: string) => `Ghép âm cho tiếng ${text}`;
+
 export function ReadingStory({
   group,
   onGroup,
@@ -216,7 +218,7 @@ export function ReadingStory({
               currentWordId={guideId}
               focusMode
               focusFollowing
-              wordActionLabel={(text) => `Ghép âm cho tiếng ${text}`}
+              wordActionLabel={storyWordLabel}
               onWordClick={(word) => {
                 stop();
                 setSelected((previous) =>

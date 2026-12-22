@@ -58,6 +58,7 @@
     "errorSessionExpired": "登录会话已过期。请重新登录以继续扫描书页。",
     "errorSubmitFailed": "暂时无法发送图片进行识别，请重试。",
     "errorUnsupportedFormat": "不支持的图片格式。请选择 JPG、PNG 或 WebP。",
+    "errorStaticPage": "请重新拍摄完整书页，或选择没有透明区域的静态图片。",
     "errorEmptyFile": "图片文件为空。请选择其他图片。",
     "errorFileTooLarge": "图片超过 32 MB 大小限制。请选择较小的文件。",
     "workerOfflineBannerTitle": "书页识别暂时休息中",

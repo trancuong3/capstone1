@@ -58,6 +58,7 @@
     "errorSessionExpired": "登入工作階段已過期。請重新登入以繼續掃描頁面。",
     "errorSubmitFailed": "暫時無法傳送圖片進行辨識，請重試。",
     "errorUnsupportedFormat": "不支援的圖片格式。請選擇 JPG、PNG 或 WebP。",
+    "errorStaticPage": "請重新拍攝完整書頁，或選擇沒有透明區域的靜態圖片。",
     "errorEmptyFile": "圖片檔案為空。請選擇其他圖片。",
     "errorFileTooLarge": "圖片超過 32 MB 的大小限制。請選擇較小的檔案。",
     "workerOfflineBannerTitle": "書頁辨識暫時休息中",

@@ -1,3 +1,4 @@
+import { makePageFile } from "@/test/fixtures/page-photo";
 import {
   act,
   fireEvent,
@@ -201,11 +202,7 @@ describe("OCR pipeline UX & polling hardening", () => {
       const input = screen.getByTestId(
         "local-ocr-file-input",
       ) as HTMLInputElement;
-      const file = new File(
-        [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])],
-        "page.png",
-        { type: "image/png" },
-      );
+      const file = makePageFile("page.png");
       await user.upload(input, file);
 
       expect(

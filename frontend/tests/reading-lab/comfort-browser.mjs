@@ -36,7 +36,7 @@ async function scenario(mode, width) {
     viewport: { width, height: 860 },
     serviceWorkers: "block",
     // This isolated Chromium instance only exposes its synthetic video device.
-    permissions: mode === "webcam" ? undefined : [],
+    permissions: mode === "blocked" ? [] : undefined,
   });
   try {
     const assets = new Set();
@@ -241,7 +241,11 @@ async function scenario(mode, width) {
       ),
     );
     await start.click();
-    if (mode === "slow") {
+    if (mode === "blocked") {
+      await panel.getByText(/đã từ chối quyền camera/).waitFor();
+      assert(await start.isDisabled());
+      assert.equal(assets.size, 0);
+    } else if (mode === "slow") {
       await panel.getByText(/xử lý chậm/).waitFor();
       assert.equal(assets.size, 0);
     } else {
@@ -411,7 +415,11 @@ async function scenario(mode, width) {
           : {})(window.__comfortTest),
     }));
     if (mode === "webcam") assert([1, 2].includes(result.requests));
-    else assert.equal(result.requests, mode === "slow" ? 0 : 1);
+    else
+      assert.equal(
+        result.requests,
+        mode === "slow" || mode === "blocked" ? 0 : 1,
+      );
     console.log({
       mode,
       width,
@@ -427,6 +435,7 @@ async function scenario(mode, width) {
 try {
   for (const [mode, width] of [
     ["slow", 360],
+    ["blocked", 390],
     ["denied", 390],
     ["hide", 390],
     ["leave", 1366],

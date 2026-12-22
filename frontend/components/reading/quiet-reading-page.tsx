@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -41,6 +42,10 @@ export function QuietReadingPage({
   stepRef?: Ref<QuietStep>;
 }) {
   const t = useTranslations("reading");
+  const wordActionLabel = useCallback(
+    (word: string) => t("preparation.quietWord", { word }),
+    [t],
+  );
   const [hint, setHint] = useState<{
     id: string;
     lesson: PhonicsLessonPlan;
@@ -132,7 +137,7 @@ export function QuietReadingPage({
               navigation.restart ??
               (groups.length > 1 ? () => browse(0) : undefined),
           }}
-          wordActionLabel={(word) => t("preparation.quietWord", { word })}
+          wordActionLabel={wordActionLabel}
           onWordClick={(word) => {
             stop();
             // A one-phrase page has no last-phrase arrow. Prepare its successor

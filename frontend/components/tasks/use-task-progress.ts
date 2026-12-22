@@ -59,6 +59,14 @@ export function useTaskProgress(task?: GlobalTaskItem) {
   const now = useTaskClock(
     running && data?.percent === null && Number.isFinite(start),
   );
+  // OCR may have finished while the page is still withheld from the reader.
+  // Older feeds even report 100 here. There is no running task to estimate.
+  if (
+    task?.job_type === "LOCAL_PAGE_SCAN" &&
+    task.status === "WAITING_FOR_REVIEW"
+  ) {
+    return { percent: null, estimated: false, hasCounts: false };
+  }
   const completed =
     task?.status === "SUCCEEDED" || task?.status === "WAITING_FOR_REVIEW";
   // Anchor estimates to the server start time so opening or pinning a job never restarts it.

@@ -46,7 +46,7 @@ const large = jpeg(4080, 3060);
 // Screenshots of a page of text often compress far below one megabyte.
 // Only the header is used to choose a thread. It cannot authorize the image.
 function screenshot(format: string, width: number, height: number) {
-  const bytes = new Uint8Array(34);
+  const bytes = new Uint8Array(54);
   const view = new DataView(bytes.buffer);
   const label = (pos: number, value: string) =>
     bytes.set(new TextEncoder().encode(value), pos);
@@ -56,6 +56,9 @@ function screenshot(format: string, width: number, height: number) {
     label(12, "IHDR");
     view.setUint32(16, width);
     view.setUint32(20, height);
+    bytes[24] = 8;
+    bytes[25] = 2;
+    label(37, "IDAT");
   } else {
     label(0, "RIFF");
     view.setUint32(4, bytes.length - 8, true);
@@ -64,6 +67,7 @@ function screenshot(format: string, width: number, height: number) {
     if (format === "VP8X") {
       view.setUint32(24, width - 1, true);
       view.setUint32(27, height - 1, true);
+      label(30, "VP8L");
     } else if (format === "VP8L") {
       bytes[20] = 0x2f;
       view.setUint32(21, width - 1 + (height - 1) * 16384, true);
@@ -128,6 +132,19 @@ afterEach(() => {
 });
 
 describe("responsive preparation of book photos", () => {
+  it("never decodes a withheld worker image a second time on the main thread", async () => {
+    const w = setup();
+    const task = prepareScanForUpload(large);
+    const refused = expect(task).rejects.toMatchObject({
+      name: "ScanImagePreparationError",
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    w.reply("ready");
+    w.reply("unsafe-source");
+    await refused;
+    expect(w.terminate).toHaveBeenCalledOnce();
+    expect(w.decode).not.toHaveBeenCalled();
+  });
   it.each(["PNG", "VP8X", "VP8L", "VP8 "])(
     "keeps large, highly compressed %s pages off the UI thread without trusting the header for output",
     async (format) => {

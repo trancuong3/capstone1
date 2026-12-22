@@ -302,6 +302,121 @@ export class ScanImagePreparationError extends Error {
   }
 }
 
+// Do not let an ordinary worker/decoder fallback flatten a multi-frame or
+// transparent source. The server can inspect only the bytes actually sent.
+export class UnsafeScanSourceError extends ScanImagePreparationError {}
+
+async function assertStaticScreenshot(
+  file: File,
+  prefix: ArrayBuffer | undefined,
+  signal?: AbortSignal,
+) {
+  if (!prefix || prefix.byteLength < 25) throw new UnsafeScanSourceError();
+  const view = new DataView(prefix);
+  const tag = (at: number) =>
+    String.fromCharCode(...new Uint8Array(prefix, at, 4));
+  const png =
+    view.getUint32(0) === 0x89504e47 &&
+    view.getUint32(4) === 0x0d0a1a0a &&
+    view.getUint32(8) === 13 &&
+    tag(12) === "IHDR";
+  // Canvas can turn alpha 65534/65535 into 255/255. A color key must
+  // also be compared at its original depth, before any browser conversion.
+  const highDepth = png && view.getUint8(24) === 16;
+  if (
+    highDepth &&
+    (prefix.byteLength < 26 || [4, 6].includes(view.getUint8(25)))
+  )
+    throw new UnsafeScanSourceError();
+  if (!png) {
+    if (tag(0) !== "RIFF" || tag(8) !== "WEBP")
+      throw new UnsafeScanSourceError();
+    const kind = tag(12);
+    if (kind === "VP8 " || kind === "VP8L") return;
+    if (
+      kind !== "VP8X" ||
+      view.getUint32(16, true) !== 10 ||
+      view.getUint8(20) & 2
+    )
+      throw new UnsafeScanSourceError();
+  }
+  // APNG acTL precedes IDAT. An ICC profile can extend past the prefix.
+  // Skip metadata by length and read only the next eight-byte chunk header.
+  let offset = png ? 33 : 30;
+  let extraReads = 0;
+  for (let count = 0; count < 256 && offset + 8 <= file.size; count++) {
+    let header: DataView;
+    if (offset + 8 <= prefix.byteLength) {
+      header = new DataView(prefix, offset, 8);
+    } else {
+      if (++extraReads > 32) break;
+      const bytes = await file.slice(offset, offset + 8).arrayBuffer();
+      checkCancelled(signal);
+      if (bytes.byteLength !== 8) break;
+      header = new DataView(bytes);
+    }
+    const chunk = String.fromCharCode(
+      ...new Uint8Array(header.buffer, header.byteOffset + (png ? 4 : 0), 4),
+    );
+    if (png) {
+      if (chunk === "IDAT") return;
+      if (highDepth && chunk === "tRNS") break;
+      if (chunk === "acTL" || chunk === "fcTL" || chunk === "IEND") break;
+      offset += header.getUint32(0) + 12;
+    } else {
+      if (chunk === "VP8 " || chunk === "VP8L") return;
+      if (chunk === "ANIM" || chunk === "ANMF" || chunk === "VP8X") break;
+      const length = header.getUint32(4, true);
+      offset += length + (length % 2) + 8;
+    }
+  }
+  throw new UnsafeScanSourceError();
+}
+
+async function requireOpaqueSource(
+  bitmap: ImageBitmap | HTMLImageElement,
+  signal?: AbortSignal,
+) {
+  // Inspect at source resolution before scaling or painting white. Lossless
+  // WebP's alpha_used bit is only a hint. Use at most 1 MiB per pixel read.
+  const width = Math.min(2048, bitmap.width);
+  const height = Math.min(128, bitmap.height);
+  const canvas =
+    typeof document === "undefined"
+      ? new OffscreenCanvas(width, height)
+      : document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx || !("getImageData" in ctx)) throw new UnsafeScanSourceError();
+  let lastYield = performance.now();
+  try {
+    for (let y = 0; y < bitmap.height; y += height) {
+      for (let x = 0; x < bitmap.width; x += width) {
+        checkCancelled(signal);
+        const w = Math.min(width, bitmap.width - x);
+        const h = Math.min(height, bitmap.height - y);
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(bitmap, x, y, w, h, 0, 0, w, h);
+        const { data } = ctx.getImageData(0, 0, w, h);
+        if (data.length !== w * h * 4) throw new UnsafeScanSourceError();
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] !== 255) throw new UnsafeScanSourceError();
+        }
+      }
+      if (
+        typeof document !== "undefined" &&
+        performance.now() - lastYield > 12
+      ) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        lastYield = performance.now();
+      }
+    }
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
 function checkCancelled(signal?: AbortSignal) {
   if (signal?.aborted)
     throw signal.reason ?? new DOMException("Aborted", "AbortError");
@@ -356,16 +471,24 @@ export async function preprocessScanImage(
     options.maxPassThroughBytes ?? DEFAULT_MAX_PASSTHROUGH_BYTES;
 
   let header: JpegHeader | null = null;
+  let prefix: ArrayBuffer | undefined;
   let headerReadFailed = false;
   let largeScreenshot = false;
   try {
-    const prefix = await file.slice(0, 65_536).arrayBuffer();
+    prefix = await file.slice(0, 65_536).arrayBuffer();
     header = inspectJpeg(prefix);
     if (!header && renderLargePhoto)
       largeScreenshot = isLargeScreenshot(prefix);
   } catch {
-    // Some older WebViews cannot read a Blob header. Use the native decoder.
+    // A broken file.slice implementation may still support Blob reads.
+    // Verify the actual format before relying on native orientation.
     headerReadFailed = true;
+    try {
+      prefix = await Blob.prototype.slice.call(file, 0, 65_536).arrayBuffer();
+    } catch {
+      checkCancelled(options.signal);
+      throw new UnsafeScanSourceError();
+    }
   }
   checkCancelled(options.signal);
 
@@ -413,6 +536,17 @@ export async function preprocessScanImage(
     checkCancelled(options.signal);
     if (rendered) return rendered;
   }
+  const screenshot =
+    !header && !(headerReadFailed && prefix && inspectJpeg(prefix));
+  if (screenshot) {
+    try {
+      await assertStaticScreenshot(file, prefix, options.signal);
+    } catch {
+      checkCancelled(options.signal);
+      throw new UnsafeScanSourceError();
+    }
+    checkCancelled(options.signal);
+  }
   let bitmap: ImageBitmap | HTMLImageElement | undefined;
   try {
     bitmap =
@@ -433,6 +567,16 @@ export async function preprocessScanImage(
 
     const needsTransform =
       mustRedraw || target.scaled || source.size > maxPassThroughBytes;
+
+    if (screenshot) {
+      try {
+        await requireOpaqueSource(bitmap, options.signal);
+      } catch {
+        checkCancelled(options.signal);
+        throw new UnsafeScanSourceError();
+      }
+      checkCancelled(options.signal);
+    }
 
     if (!needsTransform) {
       return {
@@ -498,8 +642,9 @@ export async function preprocessScanImage(
       width: target.width,
       height: target.height,
     };
-  } catch {
+  } catch (error) {
     checkCancelled(options.signal);
+    if (error instanceof UnsafeScanSourceError) throw error;
     if (mustRedraw || typeof document === "undefined")
       throw new ScanImagePreparationError();
     return {

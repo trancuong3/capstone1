@@ -47,6 +47,7 @@ const LAB_NO_SIGNAL_MS = 120_000;
 // Only this background step may take longer. No camera has been requested
 // and the book stays usable.
 const MODEL_LOAD_TIMEOUT_MS = 65_000;
+const PERMISSION_CHECK_MS = 150;
 const VIDEO_START_TIMEOUT_MS = 20_000;
 const PERMISSION_TIMEOUT_MS = 45_000;
 // Lab and book share the same verified worker and HTTP cache. A session
@@ -290,7 +291,7 @@ export function startComfortCamera(
     }
   }
 
-  function start() {
+  async function start() {
     if (stopped || document.hidden) return onHide();
     const memory = (navigator as Navigator & { deviceMemory?: number })
       .deviceMemory;
@@ -317,6 +318,29 @@ export function startComfortCamera(
     document.addEventListener("freeze", onHide);
     window.addEventListener("pagehide", onHide);
     callbacks.update("loading");
+    // A blocked browser would otherwise download the whole model just to
+    // reject getUserMedia. Query only after both consents and the start tap.
+    // Unsupported or stalled queries leave the browser prompt in charge.
+    if (stopped) return;
+    // stop() clears the camera watchdog. This separate deadline must still
+    // settle the await if the browser retains a never-resolving query.
+    let queryTimer: number | undefined;
+    try {
+      if (navigator.permissions?.query) {
+        const status = await Promise.race([
+          navigator.permissions.query({ name: "camera" as PermissionName }),
+          new Promise<undefined>((resolve) => {
+            queryTimer = window.setTimeout(resolve, PERMISSION_CHECK_MS);
+          }),
+        ]);
+        if (status?.state === "denied") return finish("denied");
+      }
+    } catch {
+      // Some browsers support Permissions but not the camera descriptor.
+    } finally {
+      window.clearTimeout(queryTimer);
+    }
+    if (stopped || document.hidden) return onHide();
     timeout(MODEL_LOAD_TIMEOUT_MS, "unavailable");
     try {
       worker = new Worker(MODEL_WORKER, {
@@ -391,7 +415,7 @@ export function startComfortCamera(
   }
 
   // The owner can store the disposer before a capability check fails.
-  queueMicrotask(start);
+  queueMicrotask(() => void start());
   return Object.assign(stop, {
     resetReference() {
       if (!stopped && context === "lab") monitor.resetReference();

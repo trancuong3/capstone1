@@ -1,5 +1,6 @@
 import { scanWords } from "@/test/fixtures/scan-words";
 import { withSignedInParent } from "@/test/fixtures/auth-service-fixture";
+import { makePageFile } from "@/test/fixtures/page-photo";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -145,12 +146,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
     const fileInput = screen.getByTestId(
       "local-ocr-file-input",
     ) as HTMLInputElement;
-    await user.upload(
-      fileInput,
-      new File([new Uint8Array([137, 80, 78, 71])], "page.png", {
-        type: "image/png",
-      }),
-    );
+    await user.upload(fileInput, makePageFile("page.png"));
 
     expect(
       await screen.findByText(
@@ -215,12 +211,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
     const fileInput = screen.getByTestId(
       "local-ocr-file-input",
     ) as HTMLInputElement;
-    await user.upload(
-      fileInput,
-      new File([new Uint8Array([137, 80, 78, 71])], "page.png", {
-        type: "image/png",
-      }),
-    );
+    await user.upload(fileInput, makePageFile("page.png"));
 
     expect(
       await screen.findByText("Đang nhận diện trang sách..."),
@@ -472,7 +463,7 @@ describe("Async OCR Queue UX (/book-scanner, /my-books, Admin /jobs)", () => {
       true,
     );
 
-    const imgFile = new File(["img"], "p1.png", { type: "image/png" });
+    const imgFile = makePageFile("p1.png");
     const replaced = await pageService.replaceImageAndReprocess(
       PAGE_ID,
       imgFile,

@@ -82,6 +82,81 @@ afterEach(() => {
 });
 
 describe("Mô phỏng và quyền camera", () => {
+  it.each(["lab", "reader"] as const)(
+    "does not load a model or open a sensor when camera access is already blocked in the %s",
+    async (context) => {
+      const query = vi.fn().mockResolvedValue({ state: "denied" });
+      Object.assign(navigator, { permissions: { query } });
+      const { ended, close } = await openCamera(context);
+      try {
+        await vi.waitFor(() => expect(ended).toHaveBeenCalledWith("denied"));
+        expect(query).toHaveBeenCalledExactlyOnceWith({ name: "camera" });
+        expect(FakeWorker.instances).toHaveLength(0);
+        expect(request).not.toHaveBeenCalled();
+        expect(bitmap).not.toHaveBeenCalled();
+      } finally {
+        close();
+      }
+    },
+  );
+
+  it.each(["granted", "prompt", "unsupported", "throw"] as const)(
+    "keeps the normal consent and model sequence when the permission query reports %s",
+    async (state) => {
+      const query = vi.fn(() => {
+        if (state === "throw") throw new TypeError("Not implemented");
+        if (state === "unsupported") return Promise.reject(new TypeError());
+        return Promise.resolve({ state });
+      });
+      Object.assign(navigator, { permissions: { query } });
+      const { ended, close } = await openCamera();
+      try {
+        await vi.waitFor(() => expect(FakeWorker.instances).toHaveLength(1));
+        expect(query).toHaveBeenCalledExactlyOnceWith({ name: "camera" });
+        expect(request).not.toHaveBeenCalled();
+        expect(ended).not.toHaveBeenCalled();
+      } finally {
+        close();
+      }
+    },
+  );
+
+  it.each(["close", "background", "timeout"])(
+    "a hung permission query cannot trap or restart the camera after %s",
+    async (reason) => {
+      vi.useFakeTimers();
+      let resolve!: (status: { state: string }) => void;
+      const pending = new Promise<{ state: string }>((done) => {
+        resolve = done;
+      });
+      const query = vi.fn(() => pending);
+      Object.assign(navigator, { permissions: { query } });
+      const { ended, close } = await openCamera();
+      try {
+        expect(query).toHaveBeenCalledExactlyOnceWith({ name: "camera" });
+        expect(FakeWorker.instances).toHaveLength(0);
+        if (reason === "close") close();
+        if (reason === "background")
+          document.dispatchEvent(new Event("viread:android-background"));
+        // The short query deadline must settle the suspended start even
+        // after disposal. A browser may retain a query without resolving it.
+        expect(vi.getTimerCount()).toBe(1);
+        await vi.advanceTimersByTimeAsync(200);
+        if (reason !== "timeout") expect(vi.getTimerCount()).toBe(0);
+        expect(FakeWorker.instances).toHaveLength(reason === "timeout" ? 1 : 0);
+        resolve({ state: "granted" });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(FakeWorker.instances).toHaveLength(reason === "timeout" ? 1 : 0);
+        expect(request).not.toHaveBeenCalled();
+        if (reason === "background")
+          expect(ended).toHaveBeenCalledExactlyOnceWith("hidden");
+        else expect(ended).not.toHaveBeenCalled();
+      } finally {
+        close();
+      }
+    },
+  );
+
   it("allows a cold model transfer on a slow connection with the camera off", async () => {
     vi.useFakeTimers();
     const { worker, update, ended, close } = await openCamera();
@@ -128,6 +203,8 @@ describe("Mô phỏng và quyền camera", () => {
   );
 
   it("không tải bộ phân tích hoặc mở camera khi mô phỏng, cần hai lựa chọn và một lần bấm", async () => {
+    const query = vi.fn().mockResolvedValue({ state: "prompt" });
+    Object.assign(navigator, { permissions: { query } });
     const { unmount } = render(<ComfortLab />);
     fireEvent.click(screen.getByRole("button", { name: "Chớp mắt" }));
     expect(screen.getByText("Không nhắc")).toBeInTheDocument();
@@ -141,10 +218,12 @@ describe("Mô phỏng và quyền camera", () => {
     expect(start).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/Con muốn thử/));
     expect(start).toBeEnabled();
+    expect(query).not.toHaveBeenCalled();
     expect(FakeWorker.instances).toHaveLength(0);
     await act(async () => {
       fireEvent.click(start);
     });
+    expect(query).toHaveBeenCalledExactlyOnceWith({ name: "camera" });
     expect(FakeWorker.instances).toHaveLength(1);
     const worker = FakeWorker.instances[0];
     // The Lab should exercise the same browser cache and runtime as a book.

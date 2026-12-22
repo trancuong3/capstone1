@@ -27,7 +27,6 @@ import {
 import {
   computeUniversalPageWordLayout,
   type PageReflowResult,
-  type WordLayoutEntry,
 } from "@/lib/reading/ocr-text-reflow";
 import { useReadingAutoScroll } from "@/lib/reading/use-reading-auto-scroll";
 import {
@@ -86,7 +85,7 @@ interface WordTokenProps {
   readonly t: TranslateFn;
   readonly isMalePersona: boolean;
   readonly quiet: boolean;
-  readonly actionLabel?: string;
+  readonly wordActionLabel?: (text: string) => string;
   readonly isCurrent: boolean;
   readonly readOnly: boolean;
   readonly reportFluency?: WordFluency;
@@ -107,7 +106,7 @@ const MemoWordToken = memo(function WordToken({
   t,
   isMalePersona,
   quiet,
-  actionLabel,
+  wordActionLabel,
   isCurrent,
   readOnly,
   reportFluency,
@@ -134,7 +133,8 @@ const MemoWordToken = memo(function WordToken({
         .join(" · ")
     : isCurrent && presentationState === "incorrect"
       ? t("pageContent.incorrectWordAria", { word: word.text })
-      : (actionLabel ?? t("pageContent.tapToListenAria", { word: word.text }));
+      : (wordActionLabel?.(word.text) ??
+        t("pageContent.tapToListenAria", { word: word.text }));
   const handleRef = useCallback(
     (node: HTMLSpanElement | null) => registerNode(word.word_id, node),
     [registerNode, word.word_id],
@@ -258,6 +258,27 @@ const MemoWordToken = memo(function WordToken({
   );
 });
 
+// One update normally changes two words. Reconcile only the phrases that
+// changed, keeping the same word nodes and keyboard focus in both layouts.
+// Compare the displayed values, never the identity of mutable evidence sets.
+const WordPhrase = memo(
+  function WordPhrase({ tokens }: { tokens: readonly WordTokenProps[] }) {
+    return tokens.map((token) => (
+      <MemoWordToken key={token.word.word_id} {...token} />
+    ));
+  },
+  (previous, next) =>
+    previous.tokens.length === next.tokens.length &&
+    previous.tokens.every((token, index) => {
+      const other = next.tokens[index];
+      for (const key in token) {
+        const field = key as keyof WordTokenProps;
+        if (!Object.is(token[field], other[field])) return false;
+      }
+      return true;
+    }),
+);
+
 export function BookPageContent(props: BookPageContentProps) {
   const t = useTranslations("reading");
   const teacherPersona = useTeacherPersona();
@@ -305,18 +326,17 @@ export function BookPageContent(props: BookPageContentProps) {
   );
 
   const suppliedReflow = props.quietLayout?.reflow;
-  const suppliedFocus = props.quietLayout?.focus;
+  const suppliedFocus =
+    props.focusMode && !readOnly ? props.quietLayout?.focus : undefined;
   const reflow = useMemo(
     () => suppliedReflow ?? computeUniversalPageWordLayout(page),
     [page, suppliedReflow],
   );
-  const focus = useMemo(
-    () =>
-      props.focusMode && !readOnly && hasWords
-        ? (suppliedFocus ?? groupReadingFocus(reflow.entries))
-        : null,
-    [props.focusMode, readOnly, hasWords, reflow, suppliedFocus],
+  const phrases = useMemo(
+    () => suppliedFocus ?? groupReadingFocus(reflow.entries),
+    [reflow, suppliedFocus],
   );
+  const focus = props.focusMode && !readOnly && hasWords ? phrases : null;
   const [browse, setBrowse] = useState<{
     anchor: number;
     group: number;
@@ -347,8 +367,8 @@ export function BookPageContent(props: BookPageContentProps) {
   useEffect(() => {
     if (focus) onFocusGroupChange?.(selected);
   }, [focus, selected, onFocusGroupChange]);
-  const layout: readonly WordLayoutEntry[] =
-    focus?.groups[selected] ?? reflow.entries;
+  const selectedPhrase = focus?.groups[selected];
+  const layout = selectedPhrase ? [selectedPhrase] : phrases.groups;
 
   const activeWordId =
     previewSnapshot && !focus ? previewSnapshot.currentWordId : currentWordId;
@@ -438,43 +458,39 @@ export function BookPageContent(props: BookPageContentProps) {
           dir="ltr"
           lang="vi"
         >
-          {layout.map((entry) => {
-            const pState = stateFor(entry.word, entry.index);
-            // The local voice follows the chosen phrase without moving the
-            // reading cursor or producing any scoring evidence.
-            const isCurr =
-              (props.quietNavigation
-                ? props.quietGuideWordId
-                : activeWordId) === entry.word.word_id;
-            const fluency = reportFluencyFor(entry.index, entry.word.word_id);
-            const lb = lucBatAnnotations?.get(entry.word.word_id);
-            return (
-              <MemoWordToken
-                key={entry.word.word_id}
-                word={entry.word}
-                pageRevisionId={page.page_revision_id}
-                lineIndex={entry.lineIndex}
-                breakCount={focus ? 0 : entry.breakCount}
-                isIndented={!focus && entry.isIndented}
-                presentationState={pState}
-                t={t}
-                isMalePersona={isMalePersona}
-                quiet={Boolean(props.quietNavigation)}
-                actionLabel={
-                  readOnly || (isCurr && pState === "incorrect")
-                    ? undefined
-                    : props.wordActionLabel?.(entry.word.text)
-                }
-                isCurrent={isCurr}
-                readOnly={readOnly}
-                reportFluency={fluency}
-                lucBatRole={lb?.role}
-                lucBatCaesura={lb?.caesuraAfter}
-                onSelectWord={handleSelectWord}
-                registerNode={registerNode}
-                onRender={onWordTokenRender}
-              />
-            );
+          {layout.map((entries) => {
+            const tokens = entries.map((entry): WordTokenProps => {
+              const pState = stateFor(entry.word, entry.index);
+              // The local voice follows the chosen phrase without moving the
+              // reading cursor or producing any scoring evidence.
+              const isCurr =
+                (props.quietNavigation
+                  ? props.quietGuideWordId
+                  : activeWordId) === entry.word.word_id;
+              const fluency = reportFluencyFor(entry.index, entry.word.word_id);
+              const lb = lucBatAnnotations?.get(entry.word.word_id);
+              return {
+                word: entry.word,
+                pageRevisionId: page.page_revision_id,
+                lineIndex: entry.lineIndex,
+                breakCount: focus ? 0 : entry.breakCount,
+                isIndented: !focus && entry.isIndented,
+                presentationState: pState,
+                t,
+                isMalePersona,
+                quiet: Boolean(props.quietNavigation),
+                wordActionLabel: props.wordActionLabel,
+                isCurrent: isCurr,
+                readOnly,
+                reportFluency: fluency,
+                lucBatRole: lb?.role,
+                lucBatCaesura: lb?.caesuraAfter,
+                onSelectWord: handleSelectWord,
+                registerNode,
+                onRender: onWordTokenRender,
+              };
+            });
+            return <WordPhrase key={entries[0].word.word_id} tokens={tokens} />;
           })}
         </p>
       ) : page.text ? (

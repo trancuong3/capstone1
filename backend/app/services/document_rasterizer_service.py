@@ -26,6 +26,8 @@ from typing import Any, BinaryIO, Literal
 from fastapi import HTTPException, UploadFile
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageSequence, UnidentifiedImageError
 
+from app.services.source_image import require_opaque_upload_frame, require_static_upload
+
 logger = logging.getLogger(__name__)
 
 MAX_SINGLE_IMAGE_BYTES = 12 * 1024 * 1024
@@ -654,6 +656,7 @@ def _iter_image_pages(
                             detail="Document exceeds the 30-page limit per upload",
                         )
                     _assert_pil_image_within_pixel_budget(frame)
+                    require_opaque_upload_frame(frame)
                     out_bytes, ctype, ext, w, h = _normalize_pil_frame(frame)
                     yielded += 1
                     yield RasterizedDocumentPage(
@@ -668,7 +671,9 @@ def _iter_image_pages(
                     gc.collect()
             else:
                 _assert_pil_image_within_pixel_budget(img)
-                img.load()
+                # Parent and admin uploads share this path. Keep multi-page
+                # TIFF above, but never silently reduce an animation to frame 0.
+                require_static_upload(img)
                 out_bytes, ctype, ext, w, h = _normalize_pil_frame(img)
         if source_format != "TIFF":
             # Drop decoded pixels before pausing for storage. The input stream

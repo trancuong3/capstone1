@@ -1,5 +1,6 @@
 import {
   preprocessScanImage,
+  UnsafeScanSourceError,
   type PreprocessScanImageOptions,
   type PreprocessScanImageResult,
 } from "./scan-image-preprocess";
@@ -31,20 +32,21 @@ async function renderInBackground(
     navigator.onLine === false
   )
     return null;
-  return new Promise<PreprocessScanImageResult | null>((resolve) => {
+  return new Promise<PreprocessScanImageResult | null>((resolve, reject) => {
     let worker: Worker | undefined;
     let started = false;
     let finished = false;
     // The worker chunk may be unavailable on a weak connection. A blocked
     // load should never hold up local processing for the full decode timeout.
     let timer = setTimeout(fallback, 650);
-    function finish(value: PreprocessScanImageResult | null) {
+    function finish(value: PreprocessScanImageResult | "unsafe-source" | null) {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", fallback);
       worker?.terminate();
-      resolve(value);
+      if (value === "unsafe-source") reject(new UnsafeScanSourceError());
+      else resolve(value);
     }
     function fallback() {
       finish(null);
@@ -57,8 +59,11 @@ async function renderInBackground(
       });
       worker.onmessage = ({
         data,
-      }: MessageEvent<"ready" | PreprocessScanImageResult | null>) => {
+      }: MessageEvent<
+        "ready" | "unsafe-source" | PreprocessScanImageResult | null
+      >) => {
         if (finished) return;
+        if (data === "unsafe-source") return finish(data);
         if (data === "ready") {
           if (started) return;
           started = true;

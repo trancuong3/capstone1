@@ -32,12 +32,13 @@ from app.jobs.scan_page_review import (
     decision_for, review_pending, save_decision, scan_snapshot, scan_text, schedule_scan_review,
 )
 from app.services.ocr_ai.page_review import (
-    POLICY, PageDecision, book_context, current_review, require_opaque, review_page,
+    POLICY, PageDecision, book_context, current_review, review_page,
 )
 from app.services.document_rasterizer_service import limit_page_memory
 from app.services.ocr_adjudication import accent_alternative
 from app.services.ocr_executor import get_ocr_executor
 from app.services.reviewed_reading_words import words_match_review
+from app.services.source_image import require_static_upload
 
 from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.diagnostic_logging import log_diagnostic
@@ -222,15 +223,9 @@ def _decode_and_normalize_image_bytes(raw: bytes) -> tuple[bytes, str]:
                 )
             # JPEG normalization must never hide an unexamined frame or
             # silently replace the visible content of a transparent image.
-            if width * height > 25_000_000 or getattr(probe, "n_frames", 1) != 1:
+            if width * height > 25_000_000:
                 raise HTTPException(status_code=422, detail="Hãy gửi một ảnh tĩnh của một trang sách.")
-            probe.load()
-            try:
-                require_opaque(probe)
-            except ValueError as exc:
-                raise HTTPException(
-                    status_code=422, detail="Hãy gửi ảnh trang sách có nền rõ, không trong suốt.",
-                ) from exc
+            require_static_upload(probe)
             # Transpose before clearing metadata. For an upright RGB photo
             # this avoids two full-size copies without changing the JPEG
             # settings, punctuation, colour or orientation seen by review.

@@ -55,6 +55,7 @@ from app.services.ai_capability_router import (
 )
 from app.services.book_cover_direction import COVER_COLORS, cover_palette, cover_prompt, cover_scene
 from app.services.book_style_bible import BookStyleBibleService
+from app.services.source_image import require_static_upload
 from app.services.gpu_workload_scheduler import (
     GpuWorkloadScheduler,
     WorkloadPriority,
@@ -249,7 +250,7 @@ def validate_and_process_cover_image(
                     status_code=HTTP_422,
                     detail="Kích thước ảnh vượt quá giới hạn an toàn 25 megapixel.",
                 )
-            source.load()
+            require_static_upload(source)
             oriented = ImageOps.exif_transpose(source)
             image = oriented.convert("RGB")
     except HTTPException:

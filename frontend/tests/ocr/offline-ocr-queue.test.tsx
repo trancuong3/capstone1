@@ -1,3 +1,4 @@
+import { makePageFile } from "@/test/fixtures/page-photo";
 import { scanWords } from "@/test/fixtures/scan-words";
 import { withSignedInParent } from "@/test/fixtures/auth-service-fixture";
 import {
@@ -91,12 +92,6 @@ const SCAN_JOB_ID = "55555555-5555-4555-8555-555555555555";
 const ADMIN_JOB_1_ID = "66666666-6666-4666-8666-666666666666";
 const ADMIN_JOB_2_ID = "77777777-7777-4777-8777-777777777777";
 const TIMESTAMP = "2026-11-26T10:15:00Z";
-
-function makePageFile(name = "trang-1.png", type = "image/png") {
-  return new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], name, {
-    type,
-  });
-}
 
 const scanText = "Chú mèo con chạy ra sân đón nắng mai.";
 const scanTokens = scanWords(scanText);

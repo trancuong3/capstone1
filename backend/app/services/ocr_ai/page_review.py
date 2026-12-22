@@ -27,6 +27,7 @@ from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.page_vision import AmbiguousReview, PageVision
 from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, ClippedPrint, UnaccountedPrint
 from app.services.ocr_ai.review_response import ProviderSafetyHold
+from app.services.source_image import require_opaque
 
 POLICY = "viread-page-review-6"
 ILLUSTRATED_POLICY = "viread-native-story-review-4"
@@ -249,19 +250,6 @@ def _views(data: bytes) -> list[bytes]:
         _IMAGE_SLOT.release()
 
 
-def require_opaque(im: Image.Image) -> None:
-    """Reject even one hidden pixel before converting a source to RGB."""
-    if "A" in im.getbands():
-        bounds = im.getchannel("A").getextrema()
-    elif "transparency" in im.info:
-        # Palette entries and PNG color keys have no separate alpha band.
-        bounds = im.convert("RGBA").getchannel("A").getextrema()
-    else:
-        return
-    if bounds != (255, 255):
-        raise ValueError("Ambiguous transparent page")
-
-
 @limit_page_memory
 def _checked_views(data: bytes) -> list[bytes]:
     """Always cover the whole page, plus overlapping details for dense large images."""
@@ -273,7 +261,6 @@ def _checked_views(data: bytes) -> list[bytes]:
             or min(im.size) < 64 or max(im.size) > 6000 or im.width * im.height > 25_000_000
         ):
             raise ValueError("Invalid page")
-        im.load()
         require_opaque(im)
         ImageOps.exif_transpose(im, in_place=True)
         # Pillow copies even an already RGB image on convert("RGB"). One

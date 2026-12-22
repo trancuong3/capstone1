@@ -58,6 +58,7 @@
     "errorSessionExpired": "セッションが期限切れです。ページスキャンを続けるには再度ログインしてください。",
     "errorSubmitFailed": "現在画像を認識に送信できませんでした。もう一度お試しください。",
     "errorUnsupportedFormat": "サポートされていない画像形式です。JPG、PNG、またはWebPを選択してください。",
+    "errorStaticPage": "ページ全体をもう一度撮影するか、透明な部分のない静止画を選んでください。",
     "errorEmptyFile": "画像ファイルが空です。別の画像を選択してください。",
     "errorFileTooLarge": "画像が32MBを超えています。より小さなファイルを選択してください。",
     "workerOfflineBannerTitle": "ページ認識は一時停止中です",

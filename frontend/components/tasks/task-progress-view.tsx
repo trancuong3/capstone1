@@ -4,6 +4,7 @@ import { Clock } from "lucide-react";
 
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { useTaskProgress } from "@/components/tasks/use-task-progress";
+import { useI18n } from "@/hooks/use-i18n";
 import type { TranslateFn } from "@/lib/i18n/types";
 import {
   ACTIVE_GLOBAL_TASK_STATUSES,
@@ -18,7 +19,18 @@ export function TaskProgressView({
   readonly t: TranslateFn;
 }) {
   const { percent, estimated, hasCounts } = useTaskProgress(task);
+  const { t: translate } = useI18n();
   if (task.status === "CANCELLED" || task.status === "STALE") return null;
+  if (
+    task.job_type === "LOCAL_PAGE_SCAN" &&
+    task.status === "WAITING_FOR_REVIEW"
+  ) {
+    return (
+      <p className="mt-2.5 text-sm font-semibold text-amber-900">
+        {translate("scanInstant.held")}
+      </p>
+    );
+  }
 
   const waiting =
     ACTIVE_GLOBAL_TASK_STATUSES.has(task.status) && task.status !== "RUNNING";

@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useState,
   useRef,
@@ -55,6 +56,14 @@ export function ContinueReviewedReading({
 }) {
   const { t } = useI18n();
   const [position, setPosition] = useState<ResumeReadingPage | null>(null);
+  const actionId = useId();
+  const replaceFocusedLink = useRef(false);
+  useLayoutEffect(() => {
+    if (!replaceFocusedLink.current) return;
+    replaceFocusedLink.current = false;
+    if (!document.hidden && document.activeElement === document.body)
+      document.getElementById(actionId)?.focus({ preventScroll: true });
+  }, [actionId, position]);
   useEffect(() => {
     const controller = new AbortController();
     const resume = async () => {
@@ -71,6 +80,9 @@ export function ContinueReviewedReading({
         ) {
           // The inline reader requests this exact revision. A page-only link
           // could silently open a replacement edition under a different profile.
+          // A late lookup may replace a focused library link with a button
+          // after the reader has closed. Never move focus from another control.
+          replaceFocusedLink.current = document.activeElement?.id === actionId;
           setPosition(page);
         }
       } catch {
@@ -79,12 +91,14 @@ export function ContinueReviewedReading({
     };
     void resume();
     return () => controller.abort();
-  }, [childId]);
+  }, [actionId, childId]);
   const target = position?.child_id === childId ? position : null;
   if (target && onRead)
     return (
       <Button
+        id={actionId}
         data-testid="continue-reviewed-reading"
+        data-scan-reading-action=""
         className="min-h-14 w-full sm:w-auto"
         aria-haspopup="dialog"
         onClick={() => onRead(target)}
@@ -98,7 +112,9 @@ export function ContinueReviewedReading({
   if (keepUploadOpen) return null;
   return (
     <ButtonLink
+      id={actionId}
       data-testid="continue-reviewed-reading"
+      data-scan-reading-action=""
       className="min-h-14 w-full sm:w-auto"
       href="/books"
     >
@@ -446,6 +462,7 @@ export function ReviewedScanResult({
               <Button
                 className="min-h-14"
                 aria-haspopup="dialog"
+                data-scan-reading-action=""
                 onClick={() =>
                   openPage(
                     result.matched_book_id!,
@@ -497,6 +514,7 @@ export function ReviewedScanResult({
                 className="min-h-14"
                 aria-haspopup="dialog"
                 data-testid="instant-scan-readalong-cta"
+                data-scan-reading-action=""
                 onClick={() => setMode("reading")}
               >
                 <BookOpen className="size-5 shrink-0" aria-hidden="true" />

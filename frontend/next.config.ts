@@ -142,6 +142,10 @@ const acceptsBrotli = {
   ],
   missing: [{ type: "header" as const, key: "range" }],
 };
+// Only these two v1 binaries are pinned at preparation AND checked by the
+// reader on every load. New bytes require a new versioned path. Never extend
+// this lifetime to worker code, books, OCR results or captured frames.
+const visionBinaryCache = "private, max-age=2592000, immutable";
 const visionFiles = [
   {
     source: "/reading-comfort/v1/face_landmarker_reader.task",
@@ -151,7 +155,9 @@ const visionFiles = [
     source: "/reading-comfort/v1/wasm/vision_wasm_module_internal.wasm",
     mime: "application/wasm",
   },
-];
+].filter(({ source }) =>
+  fs.existsSync(path.join(process.cwd(), "public", source)),
+);
 const packedVisionFiles = visionFiles.filter(({ source }) =>
   fs.existsSync(path.join(process.cwd(), "public", source + ".br")),
 );
@@ -326,7 +332,10 @@ const nextConfig: NextConfig = {
       },
       ...visionFiles.map(({ source }) => ({
         source,
-        headers: [{ key: "Vary", value: "Accept-Encoding" }],
+        headers: [
+          { key: "Vary", value: "Accept-Encoding" },
+          { key: "Cache-Control", value: visionBinaryCache },
+        ],
       })),
       ...packedVisionFiles.map(({ source, mime }) => ({
         source,
@@ -336,7 +345,7 @@ const nextConfig: NextConfig = {
           { key: "Content-Encoding", value: "br" },
           {
             key: "Cache-Control",
-            value: "private, max-age=86400, no-transform",
+            value: visionBinaryCache + ", no-transform",
           },
         ],
       })),

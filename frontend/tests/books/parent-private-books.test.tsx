@@ -1,3 +1,4 @@
+import { makePageFile } from "@/test/fixtures/page-photo";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -610,7 +611,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     const fileInput = screen.getByLabelText(
       /Chọn tệp trang sách hoặc tài liệu/,
     );
-    const fakeFile = new File(["img"], "trang2.png", { type: "image/png" });
+    const fakeFile = makePageFile("trang2.png");
     await user.upload(fileInput, fakeFile);
     await user.click(
       screen.getByRole("button", { name: /Tải lên & kiểm tra/ }),
@@ -2008,10 +2009,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     ).toBeInTheDocument();
 
     const replaceInput = screen.getByLabelText("Thay ảnh cho trang nguồn 1");
-    await user.upload(
-      replaceInput,
-      new File(["img"], "replacement.png", { type: "image/png" }),
-    );
+    await user.upload(replaceInput, makePageFile("replacement.png"));
     await waitFor(() =>
       expect(
         screen.queryByTestId("avatar-notification-dot"),
@@ -2534,10 +2532,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     const fileInput = screen.getByLabelText(
       /Chọn tệp trang sách hoặc tài liệu/,
     );
-    await user.upload(
-      fileInput,
-      new File(["img"], "p3.png", { type: "image/png" }),
-    );
+    await user.upload(fileInput, makePageFile("p3.png"));
     await user.click(
       screen.getByRole("button", { name: /Tải lên & kiểm tra/ }),
     );

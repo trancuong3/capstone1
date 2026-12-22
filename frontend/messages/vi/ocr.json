@@ -58,6 +58,7 @@
     "errorSessionExpired": "Phiên đăng nhập đã hết hạn. Ba mẹ vui lòng đăng nhập lại để tiếp tục quét trang sách.",
     "errorSubmitFailed": "Chưa thể gửi ảnh để nhận diện lúc này. Ba mẹ hãy thử lại nhé.",
     "errorUnsupportedFormat": "Định dạng ảnh chưa hỗ trợ. Hãy chọn ảnh JPG, PNG hoặc WebP.",
+    "errorStaticPage": "Ba mẹ chụp lại cả trang hoặc chọn một ảnh tĩnh có nền không trong suốt nhé.",
     "errorEmptyFile": "Tệp ảnh bị rỗng. Ba mẹ hãy chọn ảnh khác nhé.",
     "errorFileTooLarge": "Ảnh vượt quá giới hạn dung lượng 32 MB. Hãy chọn ảnh nhỏ hơn nhé.",
     "workerOfflineBannerTitle": "Hệ thống nhận diện trang đang tạm nghỉ",
