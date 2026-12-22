@@ -618,10 +618,10 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
         BOOK_ID,
         expect.any(AbortSignal),
       );
+      expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
+        "Bìa minh họa tự động",
+      );
     });
-    expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
-      "Bìa minh họa tự động",
-    );
 
     // Verify dual Android-friendly inputs
     const cameraInput = screen.getByTestId("cover-camera-input");
@@ -655,22 +655,22 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
           rotation: 90,
         },
       );
+      expect(onCoverUpdated).toHaveBeenCalledWith(
+        expect.objectContaining({ source_type: "USER_UPLOAD" }),
+      );
+      expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
+        "Ảnh bìa tự tải lên",
+      );
     });
-    expect(onCoverUpdated).toHaveBeenCalledWith(
-      expect.objectContaining({ source_type: "USER_UPLOAD" }),
-    );
-    expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
-      "Ảnh bìa tự tải lên",
-    );
 
     // Delete cover -> reverts to metadata fallback
     await user.click(screen.getByRole("button", { name: "Xóa ảnh bìa" }));
     await waitFor(() => {
       expect(service.deleteCover).toHaveBeenCalledWith(BOOK_ID);
+      expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
+        "Bìa minh họa tự động",
+      );
     });
-    expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
-      "Bìa minh họa tự động",
-    );
 
     expect(
       screen.queryByRole("img", { name: /Ảnh bìa sách/ }),
