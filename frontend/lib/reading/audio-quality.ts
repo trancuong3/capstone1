@@ -13,6 +13,8 @@ export interface AudioQualitySnapshot {
   durationMs: number;
   speechDurationMs: number;
   silenceDurationMs: number;
+  /** Largest measured frame RMS during the capture; absent without measurements. */
+  captureMaxRms?: number;
   rms: number;
   peak: number;
   noiseFloor: number;
@@ -290,6 +292,7 @@ export class AudioQualityMonitor {
     }
     return {
       ...this.snapshot,
+      ...(this.frames > 0 ? { captureMaxRms: this.maxRms } : {}),
       clipped: this.invalid ? false : this.snapshot.clipped,
       status,
     };

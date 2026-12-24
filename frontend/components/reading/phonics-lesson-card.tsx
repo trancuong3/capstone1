@@ -53,6 +53,8 @@ export interface PhonicsLessonCardProps {
   readonly isAutoHiding?: boolean;
   /** Duration of the gentle auto-hide countdown bar in ms. */
   readonly autoHideDurationMs?: number;
+  /** Starts the parent countdown only when this actual card has rendered. */
+  readonly onAutoHideReady?: (lesson: PhonicsLessonPlan) => void;
   /** Called when the child actively interacts (e.g., opens Meaning tab or notebook) so auto-hide pauses. */
   readonly onUserInteract?: () => void;
   readonly onPlayWord?: () => void;
@@ -89,6 +91,7 @@ export function PhonicsLessonCard({
   compact = false,
   isAutoHiding = false,
   autoHideDurationMs = 1400,
+  onAutoHideReady,
   onUserInteract,
   onPlayWord,
   onPlayPhonics,
@@ -105,6 +108,10 @@ export function PhonicsLessonCard({
   glossaryService,
   glossarySpeechPlayer,
 }: PhonicsLessonCardProps) {
+  useEffect(() => {
+    if (isAutoHiding) onAutoHideReady?.(lesson);
+  }, [isAutoHiding, lesson, onAutoHideReady]);
+
   const t = useTranslations("reading");
   const tCommon = useTranslations("common");
   const tGlossary = useWordGlossaryTranslations();

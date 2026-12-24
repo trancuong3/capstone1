@@ -570,9 +570,9 @@ export function normalizeVietnameseSpeechForWasmTts(rawText: string): string {
     },
   );
 
-  // Percentages ("98,5%", "25%") -> "chín mươi tám phẩy năm phần trăm"
+  // Percentages: consume every fractional digit before expanding the quantity.
   s = s.replace(
-    /(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)(?:[.,](\d{1,3}))?\s*%/gu,
+    /(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)(?:[.,](\d+))?\s*%/gu,
     (_m, wholeRaw: string, fracRaw?: string) => {
       const wholeWords = numberToVietnameseWords(
         Number(wholeRaw.replace(/\./g, "")),
@@ -601,6 +601,14 @@ export function normalizeVietnameseSpeechForWasmTts(rawText: string): string {
     /\b((?:19|20)\d{2})\s*[-–—]\s*((?:19|20)\d{2})\b/gu,
     (_m, y1: string, y2: string) =>
       `${numberToVietnameseWords(Number(y1))} đến ${numberToVietnameseWords(Number(y2))}`,
+  );
+
+  // A grouped decimal must be consumed before the integer part is expanded.
+  // Otherwise 1.234,56 becomes two separate spoken numbers without "phẩy".
+  s = s.replace(
+    /(?<![\d.])(\d{1,3}(?:\.\d{3}){1,3}),(\d{1,4})(?!\d)/gu,
+    (_m, whole: string, frac: string) =>
+      `${numberToVietnameseWords(Number(whole.replace(/\./g, "")))} phẩy ${readDecimalDigitsVi(frac)}`,
   );
 
   // Formatted thousands ("1.500", "25.000")

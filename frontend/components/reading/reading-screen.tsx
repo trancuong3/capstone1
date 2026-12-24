@@ -1600,10 +1600,15 @@ function ReadingSessionScreen({
   );
   const [isPhonicsAutoHiding, setIsPhonicsAutoHiding] = useState(false);
   const phonicsAutoHideTimerRef = useRef<number | null>(null);
+  const pendingPhonicsAutoHideRef = useRef<{
+    readonly wordId: string | null;
+    readonly plan: PhonicsLessonPlan;
+  } | null>(null);
   const phonicsSpelledWordIdsRef = useRef(new Set<string>());
   const passageContainsSpellRef = useRef(false);
 
   const clearPhonicsAutoHideTimer = useCallback(() => {
+    pendingPhonicsAutoHideRef.current = null;
     if (phonicsAutoHideTimerRef.current !== null) {
       window.clearTimeout(phonicsAutoHideTimerRef.current);
       phonicsAutoHideTimerRef.current = null;
@@ -1752,6 +1757,36 @@ function ReadingSessionScreen({
   useEffect(() => {
     activePhonicsLessonRef.current = activePhonicsLesson;
   }, [activePhonicsLesson]);
+
+  const startPhonicsAutoHideAfterRender = useCallback(
+    (plan: PhonicsLessonPlan) => {
+      const pending = pendingPhonicsAutoHideRef.current;
+      if (
+        !pending ||
+        pending.plan !== plan ||
+        phonicsAutoHideTimerRef.current !== null
+      ) {
+        return;
+      }
+      // Cached audio may finish before the lazy lesson component mounts.
+      // Start the countdown only after the real card is available to the child.
+      phonicsAutoHideTimerRef.current = window.setTimeout(() => {
+        phonicsAutoHideTimerRef.current = null;
+        if (
+          !mountedRef.current ||
+          pendingPhonicsAutoHideRef.current !== pending
+        )
+          return;
+        const active = activePhonicsLessonRef.current;
+        if (active?.wordId === pending.wordId && active.plan === pending.plan) {
+          dismissPhonicsCard();
+        } else {
+          clearPhonicsAutoHideTimer();
+        }
+      }, PHONICS_AUTO_HIDE_DELAY_MS);
+    },
+    [clearPhonicsAutoHideTimer, dismissPhonicsCard],
+  );
   const liveWordTimingsRef = useRef<WordTimestamp[] | null>([]);
   const liveWsTranscriptReceivedRef = useRef(false);
   const captureScopeRef = useRef<CaptureScope | null>(null);
@@ -4488,17 +4523,8 @@ function ReadingSessionScreen({
       if (!isCurrent()) return;
       lastFailedTtsActionRef.current = null;
       clearPhonicsAutoHideTimer();
+      pendingPhonicsAutoHideRef.current = { wordId: target.word_id, plan };
       setIsPhonicsAutoHiding(true);
-      const expectedWordId = target.word_id;
-      phonicsAutoHideTimerRef.current = window.setTimeout(() => {
-        phonicsAutoHideTimerRef.current = null;
-        if (!mountedRef.current) return;
-        if (activePhonicsLessonRef.current?.wordId === expectedWordId) {
-          dismissPhonicsCard();
-        } else {
-          setIsPhonicsAutoHiding(false);
-        }
-      }, PHONICS_AUTO_HIDE_DELAY_MS);
       if (wasListening && !retryModeRef.current) {
         const started = await startListeningRef.current();
         if (isCurrent()) setIsMicRecording(started);
@@ -11580,6 +11606,7 @@ function ReadingSessionScreen({
                     isPlayingPhonicsLesson && speechPlayer.state === "loading"
                   }
                   lesson={activePhonicsLesson.plan}
+                  onAutoHideReady={startPhonicsAutoHideAfterRender}
                   onPlayPhonics={handleSpellCurrentWord}
                   onPlayWord={handleReadPhonicsWord}
                   onStopAudio={stopAssistantAudio}

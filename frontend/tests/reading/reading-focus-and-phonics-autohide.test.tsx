@@ -77,6 +77,34 @@ const {
   },
 }));
 
+const delayedPhonicsCard = vi.hoisted(() => ({
+  hold: false,
+  release: null as (() => void) | null,
+}));
+
+vi.mock("@/components/reading/phonics-lesson-card", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/reading/phonics-lesson-card")
+    >();
+  const { createElement, useEffect, useState } = await import("react");
+  return {
+    ...actual,
+    PhonicsLessonCard: (
+      props: import("@/components/reading/phonics-lesson-card").PhonicsLessonCardProps,
+    ) => {
+      const [ready, setReady] = useState(!delayedPhonicsCard.hold);
+      useEffect(() => {
+        if (!ready) delayedPhonicsCard.release = () => setReady(true);
+        return () => {
+          delayedPhonicsCard.release = null;
+        };
+      }, [ready]);
+      return ready ? createElement(actual.PhonicsLessonCard, props) : null;
+    },
+  };
+});
+
 vi.mock("@/hooks/use-reading-services", () => ({
   useReadingServices: servicesHook,
 }));
@@ -227,6 +255,8 @@ function createReadingServices(activePage: ReadingPageDTO): ReadingServices {
 describe("Reading focus decluttering & phonics auto-hide", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    delayedPhonicsCard.hold = false;
+    delayedPhonicsCard.release = null;
     resetVoiceLockAndPolicyForTests();
     resetSpeechPreferencesCache();
     resetAutomationPreferencesCache();
@@ -372,6 +402,55 @@ describe("Reading focus decluttering & phonics auto-hide", () => {
     expect(screen.getByTestId("reading-companion-bubble")).toHaveTextContent(
       "Mình thử đọc từng tiếng nhé.",
     );
+  });
+
+  it("keeps the phonics lesson available if audio finishes before its lazy card renders", async () => {
+    servicesHook.mockReturnValue(
+      createReadingServices(makePage(["Nắng", "vàng."])),
+    );
+    render(
+      <ReadingScreen
+        initialUiState="reading"
+        reconnectMode="recover"
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+    await screen.findByLabelText("Trang sách 1");
+
+    // Warm the module itself, then delay the card's actual render to model a
+    // slow lazy component mount while cached guidance finishes immediately.
+    fireEvent.click(screen.getByRole("button", { name: "Nghe đánh vần" }));
+    await screen.findByTestId("phonics-lesson-card");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Đóng hướng dẫn đánh vần" }),
+    );
+    expect(screen.queryByTestId("phonics-lesson-card")).toBeNull();
+
+    delayedPhonicsCard.hold = true;
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Nghe đánh vần" }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(delayedPhonicsCard.release).toEqual(expect.any(Function));
+    expect(screen.queryByTestId("phonics-lesson-card")).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    // The original code consumes its 1.8s countdown while the panel is absent.
+    expect(delayedPhonicsCard.release).toEqual(expect.any(Function));
+    await act(async () => delayedPhonicsCard.release?.());
+    expect(screen.getByTestId("phonics-lesson-card")).toBeVisible();
+    expect(screen.getByTestId("phonics-auto-hide-bar")).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1700);
+    });
+    expect(screen.getByTestId("phonics-lesson-card")).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(screen.queryByTestId("phonics-lesson-card")).toBeNull();
   });
 
   it("auto-hides phonics card after spelling completes, pauses auto-hide on Meaning tab, and keeps utility tools collapsed by default", async () => {
