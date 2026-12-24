@@ -16,8 +16,14 @@ def _deskew(image: np.ndarray, max_degrees: float = 10.0) -> np.ndarray:
     points = cv2.findNonZero(foreground)
     if points is None or len(points) < 24:
         return image
-    angle = cv2.minAreaRect(points)[-1]
-    angle = angle + 90.0 if angle < -45.0 else angle
+    # OpenCV describes the first side of a rotated rectangle, not necessarily
+    # its long text baseline. In 4.10, a line tilted -5 degrees may report
+    # 85 degrees with width/height swapped. Normalize the long side to a
+    # signed horizontal inclination, while still rejecting vertical crops.
+    _, (rect_width, rect_height), angle = cv2.minAreaRect(points)
+    if rect_width < rect_height:
+        angle += 90.0
+    angle = (angle + 90.0) % 180.0 - 90.0
     if abs(angle) < 0.15 or abs(angle) > max_degrees:
         return image
     height, width = image.shape[:2]
