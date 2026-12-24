@@ -2,14 +2,25 @@ import fs from "node:fs";
 import { createHash, webcrypto } from "node:crypto";
 import path from "node:path";
 import React from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/components/i18n/i18n-provider";
-import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
+import {
+  OfflineOutboxStatusPill,
+  OfflinePackControls,
+} from "@/components/offline/offline-pack-controls";
 import { BookPageViewer } from "@/components/reading/book-page-viewer";
 import { ServiceError } from "@/lib/api/service-error";
+import { DEFAULT_REQUEST_TIMEOUT_MS } from "@/lib/api/cold-start-retry";
 import {
   getCachedApiRead,
   resetAllApiCachesForTests,
@@ -1376,6 +1387,137 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     expect(sent).toEqual(["PAGE_READ", "SESSION_FINISH"]);
     expect(await listPendingOutboxEvents(PARENT_A, CHILD_A1)).toHaveLength(0);
   });
+
+  it.each(["headers", "body"])(
+    "releases a stalled offline sync (%s) without losing its queued event",
+    async (phase) => {
+      const scope = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+      const pending = await enqueueOfflineSessionEvent({
+        ...scope,
+        clientSessionId: "99999999-9999-4999-8999-999999999999",
+        bookId: "33333333-3333-4333-8333-333333333333",
+        pageId: "44444444-4444-4444-8444-444444444444",
+        pageRevisionId: "55555555-5555-4555-8555-555555555555",
+        eventKind: "SESSION_FINISH",
+      });
+      const acknowledgement = {
+        child_id: CHILD_A1,
+        total_received: 1,
+        applied_count: 0,
+        deduplicated_count: 1,
+        reconciled_stale_count: 0,
+        session_ids: ["server-session"],
+        results: [
+          {
+            client_event_id: pending.payload.client_event_id,
+            client_session_id: pending.payload.client_session_id,
+            server_session_id: "server-session",
+            applied: false,
+            deduplicated: true,
+            stale_revision_reconciled: false,
+          },
+        ],
+      };
+      const response = () => new Response(JSON.stringify(acknowledgement));
+      let release!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const firstResponse = response();
+      if (phase === "body") {
+        vi.spyOn(firstResponse, "json").mockImplementation(async () => {
+          await blocked;
+          return acknowledgement;
+        });
+      }
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockImplementationOnce(async () => {
+          if (phase === "headers") await blocked;
+          return firstResponse;
+        })
+        .mockImplementationOnce(async () => response());
+      vi.stubGlobal("fetch", fetchMock);
+      vi.useFakeTimers();
+      const first = drainOfflineSessionOutbox(scope).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(getOfflineOutboxStatusSnapshot(PARENT_A, CHILD_A1).state).toBe(
+          "syncing",
+        );
+        render(React.createElement(OfflineOutboxStatusPill, scope));
+        const pill = screen.getByTestId("offline-outbox-status-pill");
+        expect(pill).toHaveAttribute("data-sync-state", "syncing");
+        expect(within(pill).queryByRole("button")).not.toBeInTheDocument();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT_MS - 1);
+        });
+        expect(pill).toHaveAttribute("data-sync-state", "syncing");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2);
+        });
+        expect(
+          getOfflineOutboxStatusSnapshot(PARENT_A, CHILD_A1),
+        ).toMatchObject({
+          state: "error",
+          pendingCount: 1,
+        });
+        expect(pill).toHaveAttribute("data-sync-state", "error");
+        expect(within(pill).getByRole("button")).toBeInTheDocument();
+        expect(await first).toMatchObject({ name: "TimeoutError" });
+        expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+        expect(await listPendingOutboxEvents(PARENT_A, CHILD_A1)).toEqual([
+          pending,
+        ]);
+
+        // The first request may have reached the server. Retry the identical
+        // event and idempotency key and remove it only after deduplication is confirmed.
+        await act(async () => {
+          await expect(drainOfflineSessionOutbox(scope)).resolves.toMatchObject(
+            {
+              deduplicated_count: 1,
+            },
+          );
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[1][1]?.body).toBe(
+          fetchMock.mock.calls[0][1]?.body,
+        );
+        const idempotencyKey = new Headers(
+          fetchMock.mock.calls[0][1]?.headers,
+        ).get("Idempotency-Key");
+        expect(idempotencyKey).toMatch(/^outbox:/);
+        expect(
+          new Headers(fetchMock.mock.calls[1][1]?.headers).get(
+            "Idempotency-Key",
+          ),
+        ).toBe(idempotencyKey);
+        expect(await listPendingOutboxEvents(PARENT_A, CHILD_A1)).toHaveLength(
+          0,
+        );
+        expect(pill).toHaveAttribute("data-sync-state", "synced");
+        const finalStatus = getOfflineOutboxStatusSnapshot(PARENT_A, CHILD_A1);
+        expect(finalStatus.state).toBe("synced");
+        // A late response from the aborted transport must not affect the retry.
+        release();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(getOfflineOutboxStatusSnapshot(PARENT_A, CHILD_A1)).toEqual(
+          finalStatus,
+        );
+      } finally {
+        cleanup();
+        release();
+        await first;
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("does not confirm a durable offline save if browser storage is unavailable", async () => {
     vi.stubGlobal("indexedDB", undefined);

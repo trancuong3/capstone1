@@ -10,6 +10,11 @@
 import { z, type ZodType } from "zod";
 
 import { getBrowserAccessToken } from "@/lib/api/browser-auth";
+import {
+  createLinkedAttemptController,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  raceWithSignal,
+} from "@/lib/api/cold-start-retry";
 import type { ComparisonPageReference } from "@/lib/api/comparison-service";
 import { invalidateReadingDataCache } from "@/lib/api/read-cache";
 import { invalidateSessionHistoryCache } from "@/lib/cache/user-query-cache";
@@ -489,31 +494,44 @@ const defaultOutboxTransport: OfflineOutboxTransport = async (
   events,
   idempotencyKey,
 ) => {
-  const token = await getBrowserAccessToken({
-    onUnauthorized: () => new Error("AUTH_REQUIRED"),
-  });
-  const baseUrl = getApiBaseUrl().replace(/\/+$/, "");
-  const response = await fetch(
-    `${baseUrl}/offline/children/${encodeURIComponent(childProfileId)}/sync-outbox`,
-    {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-        "Idempotency-Key": idempotencyKey,
-      },
-      body: JSON.stringify({ events }),
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "error",
-    },
-  );
-  if (!response.ok) {
-    throw new Error(`OUTBOX_SYNC_HTTP_${response.status}`);
+  // Bound the entire attempt, including auth and response body. A half-open
+  // connection must release the partition's in-flight drain so retry remains
+  // available. Only an acknowledged event is removed, even after a timeout.
+  const attempt = createLinkedAttemptController(DEFAULT_REQUEST_TIMEOUT_MS);
+  try {
+    const token = await getBrowserAccessToken({
+      onUnauthorized: () => new Error("AUTH_REQUIRED"),
+      signal: attempt.signal,
+    });
+    const baseUrl = getApiBaseUrl().replace(/\/+$/, "");
+    const response = await raceWithSignal(
+      fetch(
+        `${baseUrl}/offline/children/${encodeURIComponent(childProfileId)}/sync-outbox`,
+        {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            "Idempotency-Key": idempotencyKey,
+          },
+          body: JSON.stringify({ events }),
+          cache: "no-store",
+          credentials: "omit",
+          redirect: "error",
+          signal: attempt.signal,
+        },
+      ),
+      attempt.signal,
+    );
+    if (!response.ok) {
+      throw new Error(`OUTBOX_SYNC_HTTP_${response.status}`);
+    }
+    const raw: unknown = await raceWithSignal(response.json(), attempt.signal);
+    return offlineSyncOutboxApiResponseSchema.parse(raw);
+  } finally {
+    attempt.cleanup();
   }
-  const raw: unknown = await response.json();
-  return offlineSyncOutboxApiResponseSchema.parse(raw);
 };
 
 async function removeAckedOutboxRecords(storageKeys: string[]): Promise<void> {
