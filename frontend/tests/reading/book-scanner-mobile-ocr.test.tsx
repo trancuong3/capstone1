@@ -906,17 +906,23 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
         );
       render(<CameraPreview actorId="parent-a" enableScanner />);
       const toggle = screen.getByRole("button", { name: /Tự động quét/i });
-      await waitFor(() => expect(toggle).toBeEnabled());
+      await waitFor(() => {
+        expect(toggle).toBeEnabled();
+        // The enabled DOM can commit before the passive auto-scan effect.
+        // Wait for the actual scheduler registration before simulating its hint.
+        expect(schedule.mock.lastCall?.[3]).toEqual(expect.any(Function));
+      });
       if (mode === "button") fireEvent.click(toggle);
       else {
         const hint = schedule.mock.lastCall?.[3];
-        expect(hint).toBeDefined();
-        act(() => hint?.("manual"));
+        if (!hint) throw new Error("Automatic scan did not register its hint");
+        act(() => hint("manual"));
         expect(screen.getByTestId("camera-page-guidance")).toHaveTextContent(
           "Khi trang rõ, con bấm Chụp nhé.",
         );
       }
       expect(toggle).toHaveAttribute("aria-pressed", "false");
+      const schedulesWhileEnabled = schedule.mock.calls.length;
       fireEvent.click(
         screen.getByRole("button", { name: /Chụp & Quét ngay/i }),
       );
@@ -926,6 +932,7 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
       expect(toggle).toHaveAttribute("aria-pressed", "false");
       expect(screen.queryByText(/Đang tìm trang|Unverified draft/)).toBeNull();
       expect(apiFetchFixture).toHaveBeenCalledTimes(2);
+      expect(schedule).toHaveBeenCalledTimes(schedulesWhileEnabled);
     },
   );
 
