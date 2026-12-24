@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "繼續閱讀",
     "familyBookshelfLabel": "家庭書櫃",
-    "defaultHeading": "孩子今天讀什麼？",
+    "defaultHeading": "今天我們讀什麼？",
     "resumePrompt": "與 {alias} 繼續未完成的閱讀。",
     "chooseForChild": "開啟書櫃並為 {alias} 挑選一本書。",
     "loadingProfiles": "正在載入家庭檔案以準備孩子的書櫃…",
@@ -41,7 +41,15 @@
     "resumeButton": "繼續閱讀",
     "chooseBookButton": "選擇書籍",
     "createFirstChildButton": "建立第一個檔案",
-    "latestReadPrefix": "上次閱讀 · {title}"
+    "latestReadPrefix": "上次閱讀 · {title}",
+    "hearGuide": "聽貓頭鷹說明",
+    "showGuide": "貓頭鷹小提示",
+    "stopGuide": "停止播放",
+    "openGuide": "點一下「{action}」，打開你的書櫃。",
+    "resumeGuide": "點一下「{action}」，從上次停下的地方繼續讀。",
+    "selectGuide": "點一下自己的名字，我們就開始吧！",
+    "createGuide": "請家長點一下「{action}」，為你建立閱讀角。",
+    "greeting": "你好，{alias}！"
   },
   "profile": {
     "pageTitle": "家長檔案",

@@ -215,9 +215,10 @@ async function fixture(
 }
 async function enter(page: Page) {
   await page.goto("/dashboard");
-  await page
-    .getByRole("button", { name: `${child.alias}, lớp ${child.grade}` })
-    .click();
+  await expect(page.getByTestId("header-child-switcher")).toHaveAccessibleName(
+    new RegExp(child.alias),
+  );
+  await expect(page.getByRole("region", { name: "Chọn bé" })).toHaveCount(0);
   await page
     .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
     .click();
@@ -400,18 +401,20 @@ test("dashboard → selected child → library → native player → leave stops
       },
     });
   });
-  await page.goto("/dashboard");
-  await page
-    .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
-    .click();
-  await expect(page).toHaveURL(/\/dashboard$/);
+  await page.goto("/dashboard?focus=child-selection&reason=missing");
   await expect(page.getByRole("region", { name: "Chọn bé" })).toHaveClass(
     /family-profiles-prompt/,
   );
   await page
-    .getByRole("button", { name: `${child.alias}, lớp ${child.grade}` })
+    .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
     .click();
-  // Selecting an owned child resumes the previously requested destination.
+  await expect(page).toHaveURL(/\/dashboard\?/);
+  const choice = page.getByRole("button", {
+    name: `${child.alias}, lớp ${child.grade}`,
+  });
+  await expect(choice).toHaveAttribute("aria-pressed", "false");
+  await choice.click();
+  // The confirmed, owned choice resumes the requested destination without a second tap.
   await expect(page).toHaveURL("/entertainment");
   await expect(page.getByTestId("hub-active-child-badge")).toContainText(
     `Hồ sơ ${child.alias} · Lớp ${child.grade}`,

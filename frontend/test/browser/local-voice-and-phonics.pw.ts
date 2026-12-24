@@ -834,11 +834,11 @@ test("Dashboard AiTeacherVoiceSection: loads /voice/voices and persists PATCH vo
   const base = await installApiFixture(page);
 
   await page.goto("/dashboard");
+  await expect(page.getByTestId("header-child-switcher")).toHaveAccessibleName(
+    new RegExp(child.alias),
+  );
   await page.locator("summary").filter({ hasText: "Giọng đọc cho bé" }).click();
   await expect(page.getByTestId("ai-teacher-voice-section")).toBeVisible();
-  await page
-    .getByRole("button", { name: `${child.alias}, lớp ${child.grade}` })
-    .click();
 
   const patchResponsePromise = page.waitForResponse(
     (resp) =>

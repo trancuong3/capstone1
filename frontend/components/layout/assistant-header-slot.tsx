@@ -13,19 +13,14 @@ function registerSlot(node: HTMLSpanElement | null) {
 }
 
 function subscribe(listener: () => void) {
-  const media = window.matchMedia?.("(width < 80rem)");
   listeners.add(listener);
-  media?.addEventListener("change", listener);
   return () => {
     listeners.delete(listener);
-    media?.removeEventListener("change", listener);
   };
 }
 
 function getSlot() {
-  return headerSlot && window.matchMedia?.("(width < 80rem)").matches
-    ? headerSlot
-    : null;
+  return headerSlot;
 }
 
 export function useAssistantHeaderSlot() {
@@ -35,7 +30,7 @@ export function useAssistantHeaderSlot() {
 export function AssistantHeaderSlot() {
   return (
     <span
-      className="flex shrink-0 items-center empty:hidden xl:hidden"
+      className="flex shrink-0 items-center empty:hidden"
       ref={registerSlot}
     />
   );

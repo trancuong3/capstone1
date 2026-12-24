@@ -164,6 +164,86 @@ function renderWithHeader() {
 }
 
 describe("DashboardScreen with real API adapters", () => {
+  it("offers practice in one tap for the only verified child, without opening a device or navigating", async () => {
+    apiFetchFixture.mockResolvedValue(
+      Response.json({
+        profile,
+        children: [childFixture],
+        latest_sessions_by_child: {},
+      }),
+    );
+    renderDashboard(profile.id);
+    expect(
+      await screen.findByRole("link", { name: "Ôn từ nhanh" }),
+    ).toHaveAttribute(
+      "href",
+      `/entertainment?practice=1&childId=${childFixture.id}`,
+    );
+    expect(screen.queryByRole("region", { name: "Chọn bé" })).toBeNull();
+    expect(screen.getByTestId("five-minute-train-launch-btn")).toHaveAttribute(
+      "href",
+      `/learning-train?childId=${childFixture.id}&from=dashboard`,
+    );
+    expect(routerPushMock).not.toHaveBeenCalled();
+    expect(routerReplaceMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["change", "invalid", "missing"])(
+    "does not auto-select even a sole profile on a %s prompt",
+    async (reason) => {
+      searchParamsMock.set("focus", "child-selection");
+      searchParamsMock.set("reason", reason);
+      apiFetchFixture.mockResolvedValue(
+        Response.json({
+          profile,
+          children: [childFixture],
+          latest_sessions_by_child: {},
+        }),
+      );
+      renderDashboard(profile.id);
+      expect(
+        await screen.findByRole("button", {
+          name: childFixture.alias + ", lớp " + childFixture.grade,
+        }),
+      ).toHaveAttribute("aria-pressed", "false");
+      expect(screen.queryByRole("link", { name: "Ôn từ nhanh" })).toBeNull();
+      expect(routerReplaceMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a profile owned by another account out of the chooser and the reading desk", async () => {
+    apiFetchFixture.mockResolvedValue(
+      Response.json({
+        profile,
+        children: [{ ...childFixture, parent_id: "other-account" }],
+        latest_sessions_by_child: {},
+      }),
+    );
+    renderDashboard(profile.id);
+    await screen.findByRole("alert");
+    expect(screen.queryByText(childFixture.alias)).toBeNull();
+    expect(screen.queryByTestId("quick-practice-link")).toBeNull();
+  });
+
+  it("leaves profile switching to the header on return visits with an existing valid selection", async () => {
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    render(
+      <AppStoreProvider initialChildId={secondChild.id}>
+        <AppServicesProvider>
+          <DashboardScreen />
+        </AppServicesProvider>
+      </AppStoreProvider>,
+    );
+    expect(
+      await screen.findByRole("link", { name: "Ôn từ nhanh" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Chọn bé" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Lịch sử đọc" })).toHaveAttribute(
+      "href",
+      `/sessions?childId=${secondChild.id}`,
+    );
+  });
+
   it("continues a pending action once when the shared header selects a valid profile", async () => {
     const user = userEvent.setup();
     renderWithHeader();
@@ -273,18 +353,14 @@ describe("DashboardScreen with real API adapters", () => {
       `/entertainment?practice=1&childId=${childFixture.id}`,
     );
     expect(routerPushMock).not.toHaveBeenCalled();
-    expect(
-      screen.getByText(`Chọn sách cho ${childFixture.alias}.`),
-    ).toBeInTheDocument();
+    expect(screen.getByText(`Chào ${childFixture.alias}!`)).toBeInTheDocument();
 
     await user.click(secondProfile);
     expect(firstProfile).toHaveAttribute("aria-pressed", "false");
     expect(secondProfile).toHaveAttribute("aria-pressed", "true");
     expect(screen.getAllByRole("button", { pressed: true })).toHaveLength(1);
     expect(routerPushMock).not.toHaveBeenCalled();
-    expect(
-      screen.getByText(`Chọn sách cho ${secondChild.alias}.`),
-    ).toBeInTheDocument();
+    expect(screen.getByText(`Chào ${secondChild.alias}!`)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Quét sách" }));
     await user.click(screen.getByRole("button", { name: "Chọn sách" }));
@@ -580,7 +656,7 @@ describe("DashboardScreen with real API adapters", () => {
     const child6Btn = screen.getByRole("button", { name: "Bé số 6, lớp 1" });
     await user.click(child6Btn);
     expect(child6Btn).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("Chọn sách cho Bé số 6.")).toBeInTheDocument();
+    expect(screen.getByText("Chào Bé số 6!")).toBeInTheDocument();
 
     // Navigate to page 3 -> shows children 9..10 and does not snap back to page 2
     await user.click(within(pagination).getByRole("button", { name: /Tiếp/ }));
