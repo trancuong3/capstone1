@@ -1,4 +1,5 @@
 
+import math
 import re
 import unicodedata
 
@@ -177,6 +178,42 @@ def detect_repeated_words(alignment):
     }
 
 
+def _validated_hesitation_words(alignment, words):
+    """Require timing evidence for the same normalized transcript as the alignment.
+
+    A timestamp list may be stale or incomplete after STT revises its transcript.
+    Using positions from that list would attribute a pause to a different book word.
+    Ignore punctuation-only entries as the hesitation detector already does.
+    """
+    if not words:
+        return None
+    timed = []
+    for word in words:
+        tokens = normalize_text(str(word.get("text", "")))
+        if not tokens:
+            continue
+        start, end = word.get("start"), word.get("end")
+        if (
+            not isinstance(start, (int, float))
+            or not isinstance(end, (int, float))
+            or not math.isfinite(start)
+            or not math.isfinite(end)
+            or start < 0
+            or end < start
+        ):
+            return None
+        timed.append((word, tokens))
+    timed.sort(key=lambda entry: entry[0]["start"])
+    expected = [
+        item["spoken_word"] for item in alignment
+        if item.get("spoken_index") is not None
+    ]
+    actual = [token for _, tokens in timed for token in tokens]
+    if not actual or actual != expected:
+        return None
+    return [word for word, _ in timed]
+
+
 def detect_hesitations(words, threshold=2.0):
     hesitations = []
 
@@ -271,7 +308,8 @@ def summarize_alignment(
                 "book_index": item["book_index"],
             })
 
-    hesitations = detect_hesitations(words, threshold)
+    valid_timing_words = _validated_hesitation_words(alignment, words)
+    hesitations = detect_hesitations(valid_timing_words, threshold)
 
     # Ánh xạ vị trí ngập ngừng sang từ trong sách
     for item in hesitations:
@@ -303,7 +341,7 @@ def summarize_alignment(
         "hesitations": hesitations,
         "hesitation_seconds": (
             summarize_hesitations(hesitations)
-            if words else None
+            if valid_timing_words else None
         ),
     }
 
