@@ -603,6 +603,14 @@ export function normalizeVietnameseSpeechForWasmTts(rawText: string): string {
       `${numberToVietnameseWords(Number(y1))} đến ${numberToVietnameseWords(Number(y2))}`,
   );
 
+  // A grouped decimal must be consumed before the integer part is expanded.
+  // Otherwise 1.234,56 becomes two separate spoken numbers without "phẩy".
+  s = s.replace(
+    /(?<![\d.])(\d{1,3}(?:\.\d{3}){1,3}),(\d{1,4})(?!\d)/gu,
+    (_m, whole: string, frac: string) =>
+      `${numberToVietnameseWords(Number(whole.replace(/\./g, "")))} phẩy ${readDecimalDigitsVi(frac)}`,
+  );
+
   // Formatted thousands ("1.500", "25.000")
   s = s.replace(/(?<!\d)(\d{1,3}(?:\.\d{3})+)(?!\d|\.)/gu, (_m, raw: string) =>
     numberToVietnameseWords(Number(raw.replace(/\./g, ""))),
