@@ -87,8 +87,12 @@ _DATE_FULL_RE = re.compile(
 _DATE_DAY_MONTH_PREFIXED_RE = re.compile(
     r"\b(ngày|Ngày|mùng|Mùng)\s+(\d{1,2})\s*[/\-]\s*(\d{1,2})(?!\d)"
 )
-_PERCENT_RE = re.compile(r"(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)(?:,(\d{1,3}))?\s*%")
+# Match the entire fraction; matching a numeric suffix would lose the decimal separator.
+_PERCENT_RE = re.compile(r"(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)(?:,(\d+))?\s*%")
 _FRACTION_RE = re.compile(r"(?<!\d)(\d{1,3})\s*/\s*(\d{1,3})(?!\d)")
+_GROUPED_DECIMAL_COMMA_RE = re.compile(
+    r"(?<![\d.])(\d{1,3}(?:\.\d{3}){1,3}),(\d{1,4})(?!\d)"
+)
 _THOUSANDS_RE = re.compile(r"(?<!\d)(\d{1,3}(?:\.\d{3})+)(?!\d)")
 _DECIMAL_COMMA_RE = re.compile(r"(?<!\d)(\d{1,6}),(\d{1,3})(?!\d)")
 _ORDINAL_PREFIX_RE = re.compile(
@@ -277,7 +281,7 @@ def _replace_thousands(match: re.Match[str]) -> str:
 
 
 def _replace_decimal_comma(match: re.Match[str]) -> str:
-    whole = int(match.group(1))
+    whole = int(match.group(1).replace(".", ""))
     frac = match.group(2)
     return f"{number_to_vietnamese_words(whole)} phẩy {_read_decimal_digits_vi(frac)}"
 
@@ -424,6 +428,9 @@ def normalize_vietnamese_tts_text(
         cleaned = _DATE_DAY_MONTH_PREFIXED_RE.sub(_replace_prefixed_day_month, cleaned)
         cleaned = _PERCENT_RE.sub(_replace_percent, cleaned)
         cleaned = _FRACTION_RE.sub(_replace_fraction, cleaned)
+        # Consume the complete grouped decimal before the thousands pass can
+        # turn only its integer part into words and lose the spoken comma.
+        cleaned = _GROUPED_DECIMAL_COMMA_RE.sub(_replace_decimal_comma, cleaned)
         cleaned = _THOUSANDS_RE.sub(_replace_thousands, cleaned)
         cleaned = _DECIMAL_COMMA_RE.sub(_replace_decimal_comma, cleaned)
         cleaned = _ORDINAL_PREFIX_RE.sub(_replace_ordinal_prefix, cleaned)

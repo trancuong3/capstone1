@@ -76,8 +76,11 @@ test.describe("E2E-M1 Opaque-Box Smoke Suite", () => {
           name: "Góc đọc gia đình",
         }),
       ).toBeVisible();
-      await expect(parent.page.locator("#child-selection-title")).toHaveText(
-        "Chọn bé",
+      const reader = parent.page.getByTestId("header-child-switcher");
+      await expect(reader).toBeVisible();
+      await expect(reader).toHaveAccessibleName(/Bé An/);
+      await expect(parent.page.locator("#child-selection-title")).toHaveCount(
+        0,
       );
 
       const hasNoHorizontalOverflow = await parent.page.evaluate(() => {

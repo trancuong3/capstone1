@@ -132,7 +132,96 @@ function renderDashboard(userId?: string) {
   );
 }
 
+// The header updates the shared store directly, without calling the dashboard's
+// profile-card handler. Keep this path independent of the in-page picker.
+function HeaderChoice() {
+  const { selectChild, setValidatedSelectedChild } = useAppStore();
+  return (
+    <>
+      <button
+        onClick={() => {
+          selectChild(secondChild.id);
+          setValidatedSelectedChild(secondChild);
+        }}
+      >
+        Chọn trên thanh trên
+      </button>
+      <button onClick={() => selectChild("removed-child")}>Hồ sơ đã xóa</button>
+    </>
+  );
+}
+
+function renderWithHeader() {
+  apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+  return render(
+    <AppStoreProvider>
+      <HeaderChoice />
+      <AppServicesProvider>
+        <DashboardScreen />
+      </AppServicesProvider>
+    </AppStoreProvider>,
+  );
+}
+
 describe("DashboardScreen with real API adapters", () => {
+  it("continues a pending action once when the shared header selects a valid profile", async () => {
+    const user = userEvent.setup();
+    renderWithHeader();
+    const otherProfile = await screen.findByRole("button", {
+      name: childFixture.alias + ", lớp " + childFixture.grade,
+    });
+    await user.click(screen.getByRole("button", { name: "Chọn sách" }));
+    expect(routerPushMock).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "Chọn trên thanh trên" }),
+    );
+    expect(routerPushMock).toHaveBeenCalledExactlyOnceWith("/books");
+    await user.click(otherProfile);
+    expect(routerPushMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])(
+    "resumes the QR page from the shared header before any pending dashboard action (%s)",
+    async (hasPendingAction) => {
+      const bookId = "33333333-3333-4333-8333-333333333333";
+      const pageId = "55555555-5555-4555-8555-555555555555";
+      searchParamsMock.set("focus", "child-selection");
+      searchParamsMock.set("reason", "missing");
+      searchParamsMock.set("qrBook", bookId);
+      searchParamsMock.set("qrPage", pageId);
+      const user = userEvent.setup();
+      renderWithHeader();
+      await screen.findByRole("button", {
+        name: childFixture.alias + ", lớp " + childFixture.grade,
+      });
+      if (hasPendingAction) {
+        await user.click(screen.getByRole("button", { name: "Chọn sách" }));
+      }
+      expect(routerReplaceMock).not.toHaveBeenCalled();
+      await user.click(
+        screen.getByRole("button", { name: "Chọn trên thanh trên" }),
+      );
+      expect(routerReplaceMock).toHaveBeenCalledExactlyOnceWith(
+        `/books/${bookId}?qr=1&pageId=${pageId}`,
+      );
+      expect(routerPushMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not resume a pending action for an unavailable profile selected elsewhere", async () => {
+    const user = userEvent.setup();
+    renderWithHeader();
+    await screen.findByRole("button", {
+      name: childFixture.alias + ", lớp " + childFixture.grade,
+    });
+    await user.click(screen.getByRole("button", { name: "Quét sách" }));
+    await user.click(screen.getByRole("button", { name: "Hồ sơ đã xóa" }));
+    expect(routerReplaceMock).toHaveBeenCalledWith(
+      "/dashboard?focus=child-selection&reason=invalid",
+    );
+    expect(routerPushMock).not.toHaveBeenCalled();
+  });
+
   it("resumes a scanned page only after the parent chooses a profile", async () => {
     const bookId = "33333333-3333-4333-8333-333333333333";
     const pageId = "55555555-5555-4555-8555-555555555555";
@@ -169,11 +258,20 @@ describe("DashboardScreen with real API adapters", () => {
     const secondProfile = screen.getByRole("button", {
       name: `${secondChild.alias}, lớp ${secondChild.grade}`,
     });
+    expect(screen.queryByRole("link", { name: "Ôn từ nhanh" })).toBeNull();
     expect(firstProfile).toHaveAttribute("aria-pressed", "false");
     expect(secondProfile).toHaveAttribute("aria-pressed", "false");
 
     await user.click(firstProfile);
     expect(firstProfile).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(screen.getByTestId("family-reading-desk")).getByRole("link", {
+        name: "Ôn từ nhanh",
+      }),
+    ).toHaveAttribute(
+      "href",
+      `/entertainment?practice=1&childId=${childFixture.id}`,
+    );
     expect(routerPushMock).not.toHaveBeenCalled();
     expect(
       screen.getByText(`Chọn sách cho ${childFixture.alias}.`),
@@ -231,6 +329,43 @@ describe("DashboardScreen with real API adapters", () => {
     expect(
       screen.getByText("Chọn hồ sơ bé trước khi đọc hoặc chơi."),
     ).toBeInTheDocument();
+  });
+
+  it("continues an explicit action once the parent chooses a child, without a second tap", async () => {
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    const user = userEvent.setup();
+    renderDashboard();
+    const child = await screen.findByRole("button", {
+      name: childFixture.alias + ", lớp " + childFixture.grade,
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Trò chơi và âm nhạc" }),
+    );
+    expect(routerPushMock).not.toHaveBeenCalled();
+    await user.click(child);
+    expect(routerPushMock).toHaveBeenCalledExactlyOnceWith("/entertainment");
+    await user.click(
+      screen.getByRole("button", {
+        name: secondChild.alias + ", lớp " + secondChild.grade,
+      }),
+    );
+    expect(routerPushMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a parent abandon a pending action before choosing a child", async () => {
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    const user = userEvent.setup();
+    renderDashboard();
+    const child = await screen.findByRole("button", {
+      name: childFixture.alias + ", lớp " + childFixture.grade,
+    });
+    await user.click(screen.getByRole("button", { name: "Quét sách" }));
+    const prompt = screen.getByRole("region", { name: "Chọn bé" });
+    expect(within(prompt).getByRole("status")).toHaveTextContent("Quét sách");
+    await user.click(within(prompt).getByRole("button", { name: "Hủy" }));
+    expect(within(prompt).queryByRole("status")).toBeNull();
+    await user.click(child);
+    expect(routerPushMock).not.toHaveBeenCalled();
   });
 
   it("shows the first-child action for a real empty account", async () => {

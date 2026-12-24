@@ -1,3 +1,4 @@
+import EntertainmentPage from "@/app/(app)/entertainment/page";
 import {
   act,
   fireEvent,
@@ -230,7 +231,17 @@ describe("QA Live Regression Suite: Render Loops, Notebook, Karaoke Covers & Sil
           child_grade: 2,
           mascot_greeting_vi: "Chào Bé An!",
           focus_difficult_words: [],
-          primary_recommendation: null,
+          primary_recommendation: {
+            game_key: "MEMORY_GAME",
+            zone_title_vi: "Nhớ tranh",
+            game_title_vi: "Nhớ tranh",
+            reason_vi: "Nhìn tranh rồi kể lại",
+            suggested_mode: "GUIDED_RECALL",
+            suggested_difficulty: 1,
+            target_words: [],
+            href: "/entertainment/memory-game",
+            priority: 1,
+          },
           recommendations: [],
           natural_break_reminder_vi: "Nghỉ mắt chút nhé.",
         });
@@ -311,6 +322,44 @@ describe("QA Live Regression Suite: Render Loops, Notebook, Karaoke Covers & Sil
     vi.restoreAllMocks();
   });
 
+  it("validates the dashboard's child before starting a sample round in a new tab with empty session storage", async () => {
+    window.sessionStorage.clear();
+    clearUserCache();
+    window.history.replaceState(
+      null,
+      "",
+      `/entertainment?practice=1&childId=${CHILD_ID}`,
+    );
+    const page = await EntertainmentPage({
+      searchParams: Promise.resolve({ practice: "1", childId: CHILD_ID }),
+    });
+    render(
+      <I18nProvider initialLocale="vi">
+        <AuthRuntimeContext.Provider value={authRuntime}>
+          <AuthServiceContext.Provider value={fakeAuthService}>
+            <AppServicesProvider scenario="default">
+              <AppStoreProvider>{page}</AppStoreProvider>
+            </AppServicesProvider>
+          </AuthServiceContext.Provider>
+        </AuthRuntimeContext.Provider>
+      </I18nProvider>,
+    );
+    expect(screen.queryByTestId("word-practice")).toBeNull();
+    expect(await screen.findByText("Từ mẫu")).toBeVisible();
+    expect(screen.getByTestId("practice-choices")).toHaveTextContent(
+      "thỏ ăn cà rốt",
+    );
+    const calls = fetchMock.mock.calls.map(
+      ([input]) => new URL(String(input)).pathname,
+    );
+    const profile = calls.indexOf(`/profiles/children/${CHILD_ID}`);
+    expect(profile).toBeGreaterThanOrEqual(0);
+    expect(
+      calls.indexOf(`/learning/children/${CHILD_ID}/recommendations`),
+    ).toBeGreaterThan(profile);
+    expect(calls).not.toContain("/games/word-illustrations");
+  });
+
   it("mounts /entertainment inside AppShell + AppStoreProvider with read-cache enabled without Maximum update depth exceeded", async () => {
     navState.pathname = "/entertainment";
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -342,7 +391,8 @@ describe("QA Live Regression Suite: Render Loops, Notebook, Karaoke Covers & Sil
     const childListCalls = fetchMock.mock.calls.filter(
       ([u]) => new URL(String(u)).pathname === "/profiles/children",
     );
-    expect(childListCalls.length).toBe(1);
+    // The shared header may reuse its dashboard cache without a list request.
+    expect(childListCalls.length).toBeLessThanOrEqual(1);
 
     const maxDepthErrors = errorSpy.mock.calls
       .flat()

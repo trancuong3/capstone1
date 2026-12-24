@@ -4,6 +4,7 @@ import {
   hasShortWordBlockingAudioIssue,
   hasUnusableAudio,
 } from "@/lib/reading/audio-quality";
+import { isConfirmedSilentVoiceCapture } from "@/lib/reading/voice-capture-guard";
 
 function frame(level: number) {
   return Float32Array.from({ length: 128 }, (_, i) => (i % 2 ? level : -level));
@@ -30,6 +31,45 @@ describe("audio quality and adaptive activity", () => {
     expect(q.speechDurationMs).toBe(0);
     expect(hasUnusableAudio(q)).toBe(true);
   });
+  it("does not discard quiet or brief nonzero audio just because the last frame is silent", () => {
+    const low = new AudioQualityMonitor();
+    feed(low, 0.001, 0, 400);
+    const lowSnap = feed(low, 0, 420, 800);
+    expect(lowSnap.status).toBe("LOW_VOLUME");
+    expect(lowSnap.rms).toBe(0);
+    expect(lowSnap.speechDurationMs).toBe(0);
+    expect(isConfirmedSilentVoiceCapture(lowSnap)).toBe(false);
+
+    const brief = new AudioQualityMonitor();
+    feed(brief, 0.05, 0, 40);
+    const briefSnap = feed(brief, 0, 60, 100);
+    expect(briefSnap.status).toBe("AUDIO_TOO_SHORT");
+    expect(briefSnap.rms).toBe(0);
+    expect(isConfirmedSilentVoiceCapture(briefSnap)).toBe(false);
+  });
+
+  it("still suppresses measured silence, including a short all-zero capture", () => {
+    expect(
+      isConfirmedSilentVoiceCapture(feed(new AudioQualityMonitor(), 0, 0, 100)),
+    ).toBe(true);
+    expect(
+      isConfirmedSilentVoiceCapture(
+        feed(new AudioQualityMonitor(), 0, 0, 1000),
+      ),
+    ).toBe(true);
+    expect(
+      isConfirmedSilentVoiceCapture(new AudioQualityMonitor().getSnapshot()),
+    ).toBe(false);
+  });
+
+  it("does not report invalid PCM as confirmed silence", () => {
+    const monitor = new AudioQualityMonitor();
+    monitor.addFrame(frame(Number.NaN), 0);
+    expect(isConfirmedSilentVoiceCapture(feed(monitor, 0, 20, 500))).toBe(
+      false,
+    );
+  });
+
   it("does not turn low volume into a child error", () => {
     const m = new AudioQualityMonitor();
     feed(m, 0.0001, 0, 400);

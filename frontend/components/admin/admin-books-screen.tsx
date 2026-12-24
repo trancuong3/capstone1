@@ -111,6 +111,16 @@ export function AdminBooksScreen() {
   const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
   const deleteInFlightRef = useRef(false);
   const requestIdRef = useRef(0);
+  const mountedRef = useRef(false);
+  const listDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A confirmed mutation can finish after a different filter response. Retain
+  // the latest committed query independently of the render that opened a modal.
+  const loadedCatalogRef = useRef<{
+    requestId: number;
+    items: readonly AdminBookListItemUI[];
+  } | null>(null);
+  // The KPI cards describe the whole catalog, never the visible search subset.
+  const wholeCatalogRef = useRef<readonly AdminBookListItemUI[] | null>(null);
   const loadRef = useRef<
     (options?: { resetPage?: boolean }) => Promise<boolean>
   >(async () => false);
@@ -120,7 +130,12 @@ export function AdminBooksScreen() {
   const load = useCallback(
     async (options?: { resetPage?: boolean }): Promise<boolean> => {
       const requestId = ++requestIdRef.current;
-      if (options?.resetPage) setPageNumber(1);
+      const pendingDebounce = listDebounceRef.current;
+      if (pendingDebounce !== null) {
+        globalThis.clearTimeout(pendingDebounce);
+        listDebounceRef.current = null;
+      }
+      if (options?.resetPage || pendingDebounce !== null) setPageNumber(1);
       setError(null);
       setItems(null);
       const isUnfilteredServerQuery =
@@ -134,8 +149,10 @@ export function AdminBooksScreen() {
         if (requestId !== requestIdRef.current) return false;
         const maxPage = Math.max(1, Math.ceil(nextItems.length / pageSize));
         setPageNumber((current) => Math.min(current, maxPage));
+        loadedCatalogRef.current = { requestId, items: nextItems };
         setItems(nextItems);
         if (isUnfilteredServerQuery) {
+          wholeCatalogRef.current = nextItems;
           setOverviewSnapshot(summarizeCatalog(nextItems));
         }
         return true;
@@ -156,16 +173,25 @@ export function AdminBooksScreen() {
   );
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     loadRef.current = load;
   }, [load]);
 
   useEffect(() => {
-    const timeout = globalThis.setTimeout(
-      () => void load({ resetPage: true }),
-      200,
-    );
+    const timeout = globalThis.setTimeout(() => {
+      listDebounceRef.current = null;
+      void load({ resetPage: true });
+    }, 200);
+    listDebounceRef.current = timeout;
     return () => {
       globalThis.clearTimeout(timeout);
+      if (listDebounceRef.current === timeout) listDebounceRef.current = null;
       requestIdRef.current += 1;
     };
   }, [load]);
@@ -187,6 +213,7 @@ export function AdminBooksScreen() {
       }
 
       setPendingLifecycleBook(null);
+      wholeCatalogRef.current = null;
       setOverviewSnapshot(null);
       const reloaded = await loadRef.current({ resetPage: false });
       setActionNotice(
@@ -253,28 +280,43 @@ export function AdminBooksScreen() {
         throw new Error("Unexpected delete response");
       }
 
-      requestIdRef.current += 1;
-      const remainingItems = (items ?? []).filter(
-        (item) => item.book.id !== book.id,
-      );
-      setItems(remainingItems);
-      if (!search.trim() && !lifecycle && !verification) {
-        setOverviewSnapshot(summarizeCatalog(remainingItems));
-      } else {
-        setOverviewSnapshot(null);
+      if (!mountedRef.current) return;
+      // Updating a full-catalog snapshot by identity is safe even if that
+      // snapshot was refreshed after the delete (the id may already be absent).
+      const wholeCatalog = wholeCatalogRef.current;
+      if (wholeCatalog !== null) {
+        const remaining = wholeCatalog.filter(
+          (item) => item.book.id !== book.id,
+        );
+        wholeCatalogRef.current = remaining;
+        setOverviewSnapshot(summarizeCatalog(remaining));
       }
-      setPageNumber((currentPage) =>
-        Math.min(
-          currentPage,
-          Math.max(1, Math.ceil(remainingItems.length / pageSize)),
-        ),
-      );
       setPendingDelete(null);
       setActionNotice({
         tone: "info",
         title: t("books.notices.deletedTitle"),
         message: t("books.notices.deletedDesc"),
       });
+      const latest = loadedCatalogRef.current;
+      if (latest?.requestId === requestIdRef.current) {
+        // A settled query needs no extra GET. Remove only the confirmed book
+        // from the latest result, not a stale result captured at confirmation.
+        const remainingItems = latest.items.filter(
+          (item) => item.book.id !== book.id,
+        );
+        loadedCatalogRef.current = { ...latest, items: remainingItems };
+        setItems(remainingItems);
+        setPageNumber((currentPage) =>
+          Math.min(
+            currentPage,
+            Math.max(1, Math.ceil(remainingItems.length / pageSize)),
+          ),
+        );
+      } else {
+        // A newer query is pending/invalidated. Refresh its current parameters
+        // rather than replacing the results with the old filter's books.
+        await loadRef.current({ resetPage: false });
+      }
     } catch (cause) {
       setDeleteError(
         isServiceError(cause) && cause.status === 401
@@ -301,11 +343,7 @@ export function AdminBooksScreen() {
     return items.filter((item) => item.parent_catalog_eligible);
   }, [eligibleOnly, items]);
 
-  const metrics = useMemo(() => {
-    if (overviewSnapshot) return overviewSnapshot;
-    if (items) return summarizeCatalog(items);
-    return null;
-  }, [items, overviewSnapshot]);
+  const metrics = overviewSnapshot;
 
   const hasActiveFilters = Boolean(
     search.trim() || lifecycle || verification || eligibleOnly,

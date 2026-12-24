@@ -224,6 +224,7 @@ describe("MobileDashboard (< 768px)", () => {
     expect(scanBtn.className).toContain("min-h-[68px]");
     expect(entBtn.className).toContain("min-h-[68px]");
 
+    expect(screen.queryByRole("link", { name: "Ôn từ nhanh" })).toBeNull();
     // Select first child (finished session -> touch-safe recent link)
     await user.click(
       screen.getByRole("button", {
@@ -248,6 +249,19 @@ describe("MobileDashboard (< 768px)", () => {
     const resumeLink = screen.getByRole("link", { name: /Đọc tiếp/ });
     expect(resumeLink.className).toContain("min-h-12");
     expect(resumeLink).toHaveAttribute("href", "/reading/session-resume-2");
+    const practice = screen.getByRole("link", { name: "Ôn từ nhanh" });
+    expect(practice).toHaveAttribute(
+      "href",
+      `/entertainment?practice=1&childId=${secondChild.id}`,
+    );
+    expect(screen.getByTestId("family-reading-desk")).toContainElement(
+      practice,
+    );
+    expect(
+      resumeLink.compareDocumentPosition(
+        screen.getByRole("region", { name: "Chọn bé" }),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     const chooseBookBtn = screen.getByRole("button", { name: "Chọn sách" });
     expect(chooseBookBtn.className).toContain("min-h-11");
 
@@ -255,6 +269,33 @@ describe("MobileDashboard (< 768px)", () => {
     expect(routerPushMock).toHaveBeenCalledWith("/book-scanner");
     await user.click(entBtn);
     expect(routerPushMock).toHaveBeenCalledWith("/entertainment");
+  });
+
+  it("removes the extra selector once a sole child is selected and keeps management links", async () => {
+    installMatchMediaController(true);
+    apiFetchFixture.mockImplementation(async () =>
+      Response.json({
+        profile,
+        children: [childFixture],
+        latest_sessions_by_child: {},
+      }),
+    );
+    const user = userEvent.setup();
+    renderDashboard();
+    const pick = await screen.findByRole("button", {
+      name: childFixture.alias + ", lớp " + childFixture.grade,
+    });
+    await user.click(pick);
+    expect(screen.queryByRole("region", { name: "Chọn bé" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Quản lý hồ sơ" })).toHaveAttribute(
+      "href",
+      "/children",
+    );
+    expect(screen.getByRole("link", { name: "Tạo hồ sơ bé" })).toHaveAttribute(
+      "href",
+      "/children/new",
+    );
+    expect(screen.getByRole("link", { name: "Ôn từ nhanh" })).toBeVisible();
   });
 
   it("does not expose a transient desktop voice toggle before the mobile dashboard is ready", async () => {

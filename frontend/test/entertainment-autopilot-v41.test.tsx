@@ -600,13 +600,15 @@ describe("Child Autopilot UX V4.1", () => {
     const owl = within(
       screen.getByRole("region", { name: "Cú Mèo ViRead gợi ý" }),
     );
-    const owlQuickPlay = owl.getByTestId("hub-owl-quick-play");
+    expect(owl.getByRole("button", { name: "Ôn từ nhanh" })).toBeEnabled();
+    const owlQuickPlay = screen.getByTestId("hub-owl-quick-play");
+    expect(owlQuickPlay.closest("details")).not.toHaveAttribute("open");
     const launch = new URL(owlQuickPlay.getAttribute("href")!, location.origin);
     expect(launch.pathname).toBe("/entertainment/sentence-shooter");
     expect(launch.searchParams.get("autoplay")).toBe("1");
     expect(launch.searchParams.get("mode")).toBe("FILL_BLANK");
     expect(launch.searchParams.get("difficulty")).toBe("easy");
-    expect(launch.searchParams.getAll("focus")).toEqual(["con mèo,khủng long"]);
+    expect(launch.searchParams.has("focus")).toBe(false);
     expect(owlQuickPlay).toHaveTextContent("Chơi ngay cùng Cú Mèo");
 
     const misreadChips = owl.getByTestId("hub-misread-word-chips");
@@ -617,7 +619,7 @@ describe("Child Autopilot UX V4.1", () => {
       wordSample: true,
       bypassSessionLock: true,
     });
-    expect(owl.getByRole("link", { name: "Luyện từ" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Luyện từ" })).toHaveAttribute(
       "href",
       `/reports/difficult-words?childId=${CHILD_ID}`,
     );
