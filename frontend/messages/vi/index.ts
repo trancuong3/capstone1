@@ -16,15 +16,15 @@ import reports from "./reports.json";
 import settings from "./settings.json";
 import speech from "./speech.json";
 import validation from "./validation.json";
-import { fiveMinTrainVi } from "@/messages/features/five_min_train";
-import { offlinePackVi } from "@/messages/features/offline_pack";
-import { coReadingVi } from "../features/co_reading_messages";
-import { microStoryVi } from "../features/micro_story_messages";
-import { phonemeGardenVi } from "../features/phoneme_garden_messages";
-import { prosodyCoachVi } from "../features/prosody_coach_messages";
-import { regionalDialectVi } from "../features/regional_dialect_messages";
-import { scanInstantVi } from "../features/scan_instant";
-import { wordGlossaryVi } from "../features/word_glossary_messages";
+import { fiveMinTrainVi } from "@/messages/features/five_min_train.vi";
+import { offlinePackVi } from "@/messages/features/offline_pack.vi";
+import { coReadingVi } from "../features/co_reading_messages.vi";
+import { microStoryVi } from "../features/micro_story_messages.vi";
+import { phonemeGardenVi } from "../features/phoneme_garden_messages.vi";
+import { prosodyCoachVi } from "../features/prosody_coach_messages.vi";
+import { regionalDialectVi } from "../features/regional_dialect_messages.vi";
+import { scanInstantVi } from "../features/scan_instant.vi";
+import { wordGlossaryVi } from "../features/word_glossary_messages.vi";
 import type { MessagesDictionary } from "@/lib/i18n/types";
 
 export const viMessages: MessagesDictionary = {
