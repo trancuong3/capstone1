@@ -163,6 +163,10 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await db.scalar(select(func.count()).select_from(ProgressReport)), 1)
 
     async def test_finish_updates_a_single_daily_period_and_preserves_word_evidence(self):
+        # Both fixtures must begin on the same Vietnam calendar day, even if CI
+        # runs this test across 17:00 UTC (midnight in Vietnam).
+        fixed_start = datetime.now(timezone.utc) - timedelta(minutes=1)
+        expected_period_end = fixed_start.astimezone(timezone(timedelta(hours=7))).date().isoformat()
         async with self.fixture.client(self.app, "token-parent-a") as parent:
             first_id = None
             for count in (1, 2):
@@ -170,7 +174,13 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
                     "ChildId": str(CHILD_A), "BookId": str(BOOK), "SelectedPageId": str(PAGE),
                 })
                 self.assertEqual(created.status_code, 200, created.text)
-                base = f"/reading/sessions/{created.json()['Id']}"
+                session_id = UUID(created.json()["Id"])
+                async with self.fixture.sessions() as db:
+                    session = await db.get(ReadingSession, session_id)
+                    self.assertIsNotNone(session)
+                    session.StartedAt = fixed_start
+                    await db.commit()
+                base = f"/reading/sessions/{session_id}"
                 page = (await parent.get(f"{base}/page")).json()
                 payload = {
                     "transcript": "Chú mèo", "page_id": str(PAGE), "page_revision_id": page["page_revision_id"],
@@ -189,10 +199,41 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
                 if first_id is None:
                     first_id = report["id"]
                 self.assertEqual(report["id"], first_id)
+                self.assertEqual(report["period_end"], expected_period_end)
                 self.assertEqual(report["completed_sessions"], count)
                 self.assertEqual(report["assessment"]["first_pass_correct"], count * len(page["words"]))
                 reopened = await parent.get(f"{base}/reports")
                 self.assertEqual(reopened.json()["reports"][0]["report_id"], saved.json()["report_id"])
+
+    async def test_sessions_across_vietnam_midnight_use_distinct_periods(self):
+        before = datetime(2026, 10, 1, 16, 59, tzinfo=timezone.utc)
+        after = datetime(2026, 10, 1, 17, 1, tzinfo=timezone.utc)
+
+        async def add_completed(start):
+            async with self.fixture.sessions() as db:
+                db.add(ReadingSession(
+                    ChildId=CHILD_A, BookId=BOOK, State="FINISHED", Mode="realtime",
+                    StartedAt=start, EndedAt=start + timedelta(seconds=30),
+                ))
+                await db.commit()
+
+        async with self.fixture.client(self.app, "token-parent-a") as parent:
+            await add_completed(before)
+            first_response = await parent.post(f"{self.path}/sync")
+            self.assertEqual(first_response.status_code, 200, first_response.text)
+            first = first_response.json()
+            self.assertEqual(first["period_end"], "2026-10-01")
+            self.assertEqual(first["completed_sessions"], 1)
+
+            await add_completed(after)
+            second_response = await parent.post(f"{self.path}/sync")
+            self.assertEqual(second_response.status_code, 200, second_response.text)
+            second = second_response.json()
+            self.assertEqual(second["period_end"], "2026-10-02")
+            self.assertEqual(second["completed_sessions"], 2)
+            self.assertNotEqual(first["id"], second["id"])
+        async with self.fixture.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(ProgressReport)), 2)
 
     async def test_late_offline_session_repairs_the_same_period_after_a_missed_sync(self):
         # The device finished yesterday but uploaded the session after today's snapshot.
