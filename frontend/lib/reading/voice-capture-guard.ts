@@ -22,23 +22,19 @@ export function isConfirmedSilentVoiceCapture(
   if (quality.status === "NO_AUDIO" || quality.status === "SILENCE") {
     return true;
   }
-  if (
+  // rms/peak are the latest frame, not the entire recording. A quiet tail
+  // after a soft or brief utterance cannot establish that no sound was captured.
+  // Short measurements have no SILENCE status yet, so use the capture maximum
+  // only when it was actually measured across the recording.
+  return (
     quality.status === "AUDIO_TOO_SHORT" &&
-    quality.speechDurationMs === 0 &&
-    quality.rms < 0.0005 &&
-    quality.peak < 0.002
-  ) {
-    return true;
-  }
-  if (
     quality.durationMs > 0 &&
     quality.speechDurationMs === 0 &&
-    quality.rms === 0 &&
-    quality.peak === 0
-  ) {
-    return true;
-  }
-  return false;
+    quality.captureMaxRms !== undefined &&
+    Number.isFinite(quality.captureMaxRms) &&
+    quality.captureMaxRms >= 0 &&
+    quality.captureMaxRms < 0.0001
+  );
 }
 
 /**
