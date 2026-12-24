@@ -115,6 +115,38 @@ function resolveVercelPreviewOrigins(): string[] {
 /** Xác định domain callback từ cấu hình và danh sách cho phép khi chạy sau reverse proxy. */
 function resolvePublicOrigin(request: NextRequest): string | null {
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+  // The local preview is started in production mode on ViRead's reserved
+  // port. It is not the hosted deployment. Trust the narrowly configured
+  // loopback origin only when the URL and every supplied routing header agree.
+  // Do not allow LAN HTTP, aliases, alternate ports or mixed public allowlists.
+  const localPreviewOrigin = "http://localhost:3000";
+  if (
+    process.env.NODE_ENV === "production" &&
+    siteUrl?.trim() === localPreviewOrigin
+  ) {
+    if (
+      process.env.VERCEL?.trim() ||
+      process.env.VERCEL_ENV?.trim() ||
+      process.env.VIREAD_ALLOWED_CALLBACK_ORIGINS?.trim() ||
+      new URL(request.url).origin !== localPreviewOrigin
+    ) {
+      return null;
+    }
+    for (const name of ["host", "x-forwarded-host"]) {
+      const value = request.headers.get(name);
+      if (value !== null && value.trim().toLowerCase() !== "localhost:3000") {
+        return null;
+      }
+    }
+    const forwardedProtocol = request.headers.get("x-forwarded-proto");
+    if (
+      forwardedProtocol !== null &&
+      forwardedProtocol.trim().toLowerCase() !== "http"
+    ) {
+      return null;
+    }
+    return localPreviewOrigin;
+  }
   const allowedOriginEntries = (
     process.env.VIREAD_ALLOWED_CALLBACK_ORIGINS ?? ""
   ).split(",");

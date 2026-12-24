@@ -117,6 +117,7 @@ function QuietBookShelf({
 // dụng trên kết quả đã tải.
 export function BookLibraryScreen() {
   const t = useTranslations("books");
+  const tHome = useTranslations("parent");
   const tc = useTranslations("child");
   const tCommon = useTranslations("common");
   const isMobile = useIsMobileViewport();
@@ -138,10 +139,6 @@ export function BookLibraryScreen() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const effectiveSearch = search.trim() ? debouncedSearch : "";
   const [page, setPage] = useState(1);
-  const knownNonEmptyCatalogRef = useRef<{
-    scopeKey: string;
-    nonEmpty: boolean;
-  }>({ scopeKey: "", nonEmpty: false });
   const [gradeSelection, setGradeSelection] = useState<{
     childId: string;
     grade: number | null;
@@ -297,10 +294,6 @@ export function BookLibraryScreen() {
       return;
     }
 
-    const scopeKey = currentUserId;
-    if (knownNonEmptyCatalogRef.current.scopeKey !== scopeKey) {
-      knownNonEmptyCatalogRef.current = { scopeKey, nonEmpty: false };
-    }
     let isActive = true;
     const withdrawn = new Set<string>();
     const unsubscribe = watchCatalogAccess(currentUserId, null, (id) => {
@@ -332,19 +325,20 @@ export function BookLibraryScreen() {
         });
         if (!isActive) return;
         const hasFilters = effectiveSearch.length > 0;
-        let hasCatalog = result.length > 0;
-        // Kiểm tra thư viện chưa có sách hay từ khóa hiện tại không khớp cuốn nào để hiển thị đúng
-        // trạng thái rỗng.
-        if (!hasCatalog && hasFilters) {
-          hasCatalog =
-            knownNonEmptyCatalogRef.current.nonEmpty ||
-            (await bookService.list({ include_private: true })).length > 0;
-        }
+        // A previous non-empty catalog is not evidence that a family still
+        // has access to a book. For an empty filtered response, ask for the
+        // current unfiltered catalog and exclude access withdrawals received
+        // while the request was pending. Never substitute an unapproved book.
+        const unfiltered =
+          hasFilters && result.every((book) => withdrawn.has(book.id))
+            ? await bookService.list({ include_private: true })
+            : result;
 
         if (isActive) {
           const books = result.filter((book) => !withdrawn.has(book.id));
-          if (!hasFilters) hasCatalog = books.length > 0;
-          knownNonEmptyCatalogRef.current = { scopeKey, nonEmpty: hasCatalog };
+          const hasCatalog = hasFilters
+            ? unfiltered.some((book) => !withdrawn.has(book.id))
+            : books.length > 0;
           setPage(1);
           setCatalogState({
             status: "ready",
@@ -635,6 +629,33 @@ export function BookLibraryScreen() {
         filteredBooks.length === 0 &&
         !catalogState.hasCatalog ? (
           <EmptyState
+            action={
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <ButtonLink
+                  data-testid="empty-library-play"
+                  href="/entertainment"
+                  fullWidth={false}
+                >
+                  {tHome("dashboard.entertainmentTitle")}
+                </ButtonLink>
+                <ButtonLink
+                  data-testid="empty-library-scan"
+                  href="/book-scanner"
+                  fullWidth={false}
+                  variant="secondary"
+                >
+                  {tHome("dashboard.scanBookTitle")}
+                </ButtonLink>
+                <Button
+                  fullWidth={false}
+                  onClick={() => setRequestKey((key) => key + 1)}
+                  variant="secondary"
+                >
+                  <RefreshCw aria-hidden="true" className="size-5" />
+                  {t("catalog.retry")}
+                </Button>
+              </div>
+            }
             description={t("catalog.updatingDescription")}
             icon={
               <BookOpenText

@@ -267,6 +267,54 @@ describe("BookLibraryScreen with real API adapters", () => {
         name: "Không tìm thấy cuốn sách phù hợp",
       }),
     ).not.toBeInTheDocument();
+    expect(screen.getByTestId("empty-library-play")).toHaveAttribute(
+      "href",
+      "/entertainment",
+    );
+    expect(screen.getByTestId("empty-library-scan")).toHaveAttribute(
+      "href",
+      "/book-scanner",
+    );
+  });
+
+  it("lets parents refresh an empty catalog without leaving the library", async () => {
+    let empty = true;
+    apiFetchFixture.mockImplementation(async (input) =>
+      catalogResponse(input, empty),
+    );
+    const user = userEvent.setup();
+    renderLibrary();
+    await screen.findByRole("heading", { name: "Thư viện đang được cập nhật" });
+    empty = false;
+    await user.click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(
+      await screen.findByRole("heading", { name: bookFixture.title, level: 2 }),
+    ).toBeInTheDocument();
+  });
+
+  it("checks the current unfiltered catalog after previously visible books all become unavailable", async () => {
+    let empty = false;
+    apiFetchFixture.mockImplementation(async (input) =>
+      catalogResponse(input, empty),
+    );
+    const user = userEvent.setup();
+    renderLibrary();
+    await screen.findByRole("heading", { name: bookFixture.title, level: 2 });
+    empty = true;
+    await user.type(
+      screen.getByLabelText("Tìm theo tên sách hoặc tác giả"),
+      "không tồn tại",
+    );
+    expect(
+      await screen.findByRole("heading", {
+        name: "Thư viện đang được cập nhật",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", {
+        name: "Không tìm thấy cuốn sách phù hợp",
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps catalog failures generic after child loading succeeds", async () => {
