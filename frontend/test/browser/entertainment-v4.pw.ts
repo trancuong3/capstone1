@@ -216,19 +216,27 @@ async function installLearningRecommendationsMock(page: Page): Promise<void> {
 async function selectChildAndEnterEntertainment(
   page: Page,
   mockRecommendations = true,
+  profileChoice: "automatic" | "manual" = "automatic",
 ): Promise<void> {
   if (mockRecommendations) {
     await installLearningRecommendationsMock(page);
   }
   await page.goto("/dashboard", { timeout: 60_000 });
-  const childButton = page.getByRole("button", {
-    name: `${child.alias}, lớp ${child.grade}`,
-  });
-  await expect(childButton).toBeVisible({ timeout: 30_000 });
-  await childButton.click();
+  if (profileChoice === "manual") {
+    const choice = page.getByRole("button", {
+      name: `${child.alias}, lớp ${child.grade}`,
+    });
+    await expect(choice).toHaveAttribute("aria-pressed", "false");
+    await choice.click();
+    await expect(choice).toHaveAttribute("aria-pressed", "true");
+  }
   await expect(page.getByTestId("header-child-switcher")).toHaveAccessibleName(
     new RegExp(child.alias),
+    { timeout: 30_000 },
   );
+  if (profileChoice === "automatic") {
+    await expect(page.getByRole("region", { name: "Chọn bé" })).toHaveCount(0);
+  }
   const mobileNav = page.getByTestId("mobile-bottom-nav");
   const enterEntertainmentBtn = (await mobileNav.isVisible())
     ? mobileNav.getByRole("link", { name: "Chơi", exact: true })
@@ -540,7 +548,7 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
       await route.fallback();
     });
 
-  await selectChildAndEnterEntertainment(page, false);
+  await selectChildAndEnterEntertainment(page, false, "manual");
 
   await expect(
     page.getByRole("heading", { name: "Vừa học vừa chơi", level: 1 }),

@@ -1,19 +1,27 @@
 "use client";
 
-import { ArrowRight, Award, BookOpen } from "lucide-react";
+import {
+  ArrowRight,
+  Award,
+  BookOpen,
+  Camera,
+  Gamepad2,
+  Play,
+} from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import { ActivityArt } from "@/components/common/activity-art";
 import { Button, ButtonLink } from "@/components/common/button";
-import { ReadingOwl } from "@/components/common/reading-owl";
 import { ReadingPassportPanel } from "@/components/dashboard/reading-passport-panel";
+import { OwlGuide } from "@/components/dashboard/owl-guide";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
-import { QuickPracticeLink } from "@/components/layout/quick-practice-link";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
 import { cn } from "@/lib/utils/cn";
 import type { ChildProfileDTO } from "@/types/child";
 import type { DashboardLatestSessionDTO } from "@/types/profile";
+import styles from "./home.module.css";
 
 interface ReadingDeskProps {
   child?: Pick<ChildProfileDTO, "id" | "alias">;
@@ -22,6 +30,8 @@ interface ReadingDeskProps {
   latestSession?: DashboardLatestSessionDTO | null;
   summarySource?: "dashboard-summary" | "fallback";
   onChooseBook: () => void;
+  onScan?: () => void;
+  onPlay?: () => void;
 }
 
 interface RecentReading {
@@ -73,8 +83,11 @@ export function FamilyReadingDesk({
   latestSession,
   summarySource,
   onChooseBook,
+  onScan,
+  onPlay,
 }: ReadingDeskProps) {
   const tParent = useTranslations("parent");
+  const tNavigation = useTranslations("navigation");
   const { sessionService } = useReportServices();
   const isMobile = useIsMobileViewport();
   const [fallbackRecent, setFallbackRecent] = useState<RecentReading | null>(
@@ -128,22 +141,25 @@ export function FamilyReadingDesk({
       : fallbackRecent?.childId === childId
         ? fallbackRecent
         : null;
-  const bodyCopy = recent?.resumable
-    ? tParent("desk.resumePrompt", { alias: child?.alias ?? "" })
-    : child
-      ? tParent("desk.chooseForChild", { alias: child.alias })
-      : isLoadingProfiles
-        ? tParent("desk.loadingProfiles")
-        : hasProfiles
-          ? tParent("desk.selectChildPrompt")
-          : tParent("desk.createFirstChildPrompt");
   const isPassportTab = Boolean(child && deskTab === "passport");
-
+  const guideInstruction = recent?.resumable
+    ? tParent("desk.resumeGuide", { action: tParent("desk.resumeButton") })
+    : child
+      ? tParent("desk.openGuide", { action: tParent("desk.chooseBookButton") })
+      : hasProfiles
+        ? tParent("desk.selectGuide")
+        : tParent("desk.createGuide", {
+            action: tParent("desk.createFirstChildButton"),
+          });
   const tabClass = (active: boolean) =>
-    cn(
-      "inline-flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary [overflow-wrap:anywhere]",
-      active ? "bg-primary text-white" : "text-ink hover:bg-sky/60",
-    );
+    cn(styles.tab, active && styles.currentTab);
+  const primaryClass = cn(styles.primary, "min-h-12 min-w-0");
+  const nextArrow = (
+    <ArrowRight
+      aria-hidden="true"
+      className="size-5 shrink-0 viread-rtl-flip"
+    />
+  );
 
   return (
     <section
@@ -152,24 +168,21 @@ export function FamilyReadingDesk({
       }
       aria-labelledby={isPassportTab ? undefined : "desk-title"}
       className={cn(
-        "min-w-0 rounded-3xl border border-primary/15 bg-linear-to-br from-[#e4f9ef] via-[#d5f4e9] to-[#f4fbdf] text-ink",
-        !isMobile && "family-reading-desk order-2 md:order-1",
+        styles.desk,
+        !isMobile && "family-reading-desk",
         !isMobile && isPassportTab && "family-reading-desk--passport",
       )}
       data-testid="family-reading-desk"
     >
-      <div className="min-w-0 self-center p-4 sm:p-6 lg:p-7">
+      <div className={cn(styles.scene, isPassportTab && styles.passport)}>
         {child ? (
           <div
             aria-label={tParent("passport.tabGroupAria")}
-            className="mb-3 inline-flex max-w-full flex-wrap items-center gap-1 rounded-3xl border border-border/60 bg-white/90 p-1"
+            className={styles.tabs}
             role="tablist"
             onKeyDown={(event) => {
               if (
-                event.key !== "ArrowLeft" &&
-                event.key !== "ArrowRight" &&
-                event.key !== "Home" &&
-                event.key !== "End"
+                !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
               )
                 return;
               event.preventDefault();
@@ -192,7 +205,7 @@ export function FamilyReadingDesk({
               tabIndex={isPassportTab ? -1 : 0}
               type="button"
             >
-              <BookOpen aria-hidden="true" className="size-4 shrink-0" />
+              <BookOpen aria-hidden="true" className="size-5 shrink-0" />
               {tParent("passport.deskTabLabel")}
             </button>
             <button
@@ -206,12 +219,16 @@ export function FamilyReadingDesk({
               tabIndex={isPassportTab ? 0 : -1}
               type="button"
             >
-              <Award aria-hidden="true" className="size-4 shrink-0" />
+              <Award
+                aria-hidden="true"
+                className="size-5 shrink-0 text-[#925004]"
+              />
               {tParent("passport.passportTabLabel")}
             </button>
           </div>
         ) : null}
         <div
+          className={isPassportTab ? styles.passportPanel : styles.panel}
           id="desk-panel"
           role={child ? "tabpanel" : undefined}
           aria-labelledby={
@@ -226,97 +243,155 @@ export function FamilyReadingDesk({
             <ReadingPassportPanel childAlias={child.alias} childId={child.id} />
           ) : (
             <>
-              {isMobile ? (
-                <ReadingOwl className="float-end ms-2 w-[31%] max-w-28" />
-              ) : null}
-              {recent?.resumable ? (
-                <div className="flex items-center gap-1.5 text-xs font-bold text-primary-hover">
-                  <BookOpen aria-hidden="true" className="size-4 shrink-0" />
-                  {tParent("desk.continueReadingLabel")}
-                </div>
-              ) : null}
-              <h2
-                id="desk-title"
-                className="mt-2 text-2xl font-extrabold leading-tight text-balance text-ink [overflow-wrap:anywhere] md:text-[clamp(1.875rem,2.8vw,2.5rem)]"
-              >
+              <div className={styles.intro}>
+                {child ? (
+                  <p className={styles.hello}>
+                    {tParent("desk.greeting", { alias: child.alias })}
+                  </p>
+                ) : null}
+                <h2 id="desk-title" className={styles.heading}>
+                  {recent?.resumable ? (
+                    <bdi>{recent.title}</bdi>
+                  ) : (
+                    tParent("desk.defaultHeading")
+                  )}
+                </h2>
+                {!child ? (
+                  <p className={styles.note}>
+                    {isLoadingProfiles
+                      ? tParent("desk.loadingProfiles")
+                      : hasProfiles
+                        ? tParent("desk.selectChildPrompt")
+                        : tParent("desk.createFirstChildPrompt")}
+                  </p>
+                ) : null}
+              </div>
+              <div className={styles.controls}>
                 {recent?.resumable ? (
-                  <bdi>{recent.title}</bdi>
-                ) : (
-                  tParent("desk.defaultHeading")
-                )}
-              </h2>
-              <p className="mt-1.5 text-body leading-snug text-[#2e5750] [overflow-wrap:anywhere]">
-                {bodyCopy}
-              </p>
-              <div className="clear-both grid grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))] gap-2 pt-4">
-                {recent?.resumable ? (
-                  <ButtonLink
-                    href={recent.href}
-                    className="desk-primary min-w-0 px-3 py-2 [overflow-wrap:anywhere]"
-                    fullWidth
-                    size="compact"
-                  >
-                    {tParent("desk.resumeButton")}
-                    <ArrowRight
-                      aria-hidden="true"
-                      className="size-4 shrink-0 viread-rtl-flip"
-                    />
-                  </ButtonLink>
+                  <>
+                    <Link
+                      href={recent.href}
+                      prefetch={false}
+                      className={primaryClass}
+                    >
+                      <Play
+                        aria-hidden="true"
+                        fill="currentColor"
+                        className="size-5 shrink-0"
+                      />
+                      {tParent("desk.resumeButton")}
+                      {nextArrow}
+                    </Link>
+                    <button
+                      type="button"
+                      className={cn(styles.alternative, "min-h-11")}
+                      onClick={onChooseBook}
+                    >
+                      <BookOpen
+                        aria-hidden="true"
+                        className="size-5 shrink-0"
+                      />
+                      {tParent("desk.chooseBookButton")}
+                    </button>
+                  </>
                 ) : hasProfiles || isLoadingProfiles ? (
                   <Button
                     onClick={onChooseBook}
-                    fullWidth
+                    fullWidth={false}
                     size="compact"
-                    className="desk-primary min-w-0 px-3 py-2 [overflow-wrap:anywhere]"
+                    className={primaryClass}
                     disabled={isLoadingProfiles && !child}
                   >
+                    <BookOpen aria-hidden="true" className="size-6 shrink-0" />
                     {tParent("desk.chooseBookButton")}
-                    <ArrowRight
-                      aria-hidden="true"
-                      className="size-4 shrink-0 viread-rtl-flip"
-                    />
+                    {nextArrow}
                   </Button>
                 ) : (
-                  <ButtonLink href="/children/new" fullWidth size="compact">
+                  <ButtonLink
+                    href="/children/new"
+                    className={primaryClass}
+                    fullWidth={false}
+                    size="compact"
+                  >
                     {tParent("desk.createFirstChildButton")}
-                    <ArrowRight
-                      aria-hidden="true"
-                      className="size-4 shrink-0 viread-rtl-flip"
-                    />
+                    {nextArrow}
                   </ButtonLink>
                 )}
-                {child ? <QuickPracticeLink childId={child.id} /> : null}
+                {recent && !recent.resumable ? (
+                  <Link
+                    className={cn(styles.recent, "min-h-11")}
+                    href={recent.href}
+                    prefetch={false}
+                  >
+                    <span>
+                      {tParent("desk.latestReadPrefix", {
+                        title: recent.title,
+                      })}
+                    </span>
+                    {nextArrow}
+                  </Link>
+                ) : null}
               </div>
-              {recent?.resumable ? (
-                <button
-                  type="button"
-                  className="mt-1 inline-flex min-h-11 items-center gap-2 rounded-control px-1 text-sm font-bold text-primary-hover underline decoration-primary/40 underline-offset-4 hover:decoration-primary focus-visible:outline-3 focus-visible:outline-primary"
-                  onClick={onChooseBook}
-                >
-                  <BookOpen aria-hidden="true" className="size-4 shrink-0" />
-                  {tParent("desk.chooseBookButton")}
-                </button>
-              ) : recent ? (
-                <Link
-                  className="mt-2 flex min-h-11 w-full items-center justify-between gap-2 rounded-control border border-border/80 bg-white/80 px-3 py-2 text-sm font-bold text-primary-hover transition-colors hover:bg-white focus-visible:outline-3 focus-visible:outline-primary"
-                  href={recent.href}
-                >
-                  <span className="min-w-0 [overflow-wrap:anywhere]">
-                    {tParent("desk.latestReadPrefix", { title: recent.title })}
-                  </span>
-                  <ArrowRight
-                    aria-hidden="true"
-                    className="size-4 shrink-0 viread-rtl-flip"
-                  />
-                </Link>
+              {!isLoadingProfiles ? (
+                <OwlGuide
+                  key={child?.id ?? "no-child"}
+                  instruction={guideInstruction}
+                  isMobile={isMobile}
+                />
               ) : null}
             </>
           )}
         </div>
       </div>
-      {!isMobile && !isPassportTab ? (
-        <div className="desk-illustration">
-          <ReadingOwl className="w-[78%] max-w-[320px]" />
+      {hasProfiles && !isLoadingProfiles ? (
+        <div
+          className={styles.activities}
+          role="group"
+          aria-label={tParent("dashboard.readingActionsTitle")}
+        >
+          {child ? (
+            <Link
+              className={cn(styles.activity, styles.practice, "min-h-[68px]")}
+              data-testid="quick-practice-link"
+              href={`/entertainment?practice=1&childId=${encodeURIComponent(child.id)}`}
+              prefetch={false}
+            >
+              <span className={styles.picture} aria-hidden="true">
+                <ActivityArt compact game="SENTENCE_SHOOTER" />
+              </span>
+              <span>{tNavigation("parent.quickPractice")}</span>
+              {nextArrow}
+            </Link>
+          ) : null}
+          {onScan ? (
+            <button
+              type="button"
+              onClick={onScan}
+              className={cn(styles.activity, styles.scan, "min-h-[68px]")}
+            >
+              <span className={styles.picture} aria-hidden="true">
+                <ActivityArt compact game="PICTURE_DESCRIPTION" />
+                <Camera className={styles.camera} strokeWidth={2.35} />
+              </span>
+              <span>{tParent("dashboard.scanBookTitle")}</span>
+              {nextArrow}
+            </button>
+          ) : null}
+          {onPlay ? (
+            <button
+              type="button"
+              onClick={onPlay}
+              className={cn(styles.activity, styles.play, "min-h-[68px]")}
+              aria-label={tParent("dashboard.entertainmentTitle")}
+            >
+              <span className={styles.picture} aria-hidden="true">
+                <ActivityArt compact game="MEMORY_GAME" />
+                <Gamepad2 className={styles.gamepad} />
+              </span>
+              <span>{tParent("dashboard.entertainmentTitle")}</span>
+              {nextArrow}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </section>
