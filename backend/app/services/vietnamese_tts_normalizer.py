@@ -87,7 +87,8 @@ _DATE_FULL_RE = re.compile(
 _DATE_DAY_MONTH_PREFIXED_RE = re.compile(
     r"\b(ngày|Ngày|mùng|Mùng)\s+(\d{1,2})\s*[/\-]\s*(\d{1,2})(?!\d)"
 )
-_PERCENT_RE = re.compile(r"(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)(?:,(\d{1,3}))?\s*%")
+# Match the entire fraction; matching a numeric suffix would lose the decimal separator.
+_PERCENT_RE = re.compile(r"(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)(?:,(\d+))?\s*%")
 _FRACTION_RE = re.compile(r"(?<!\d)(\d{1,3})\s*/\s*(\d{1,3})(?!\d)")
 _GROUPED_DECIMAL_COMMA_RE = re.compile(
     r"(?<![\d.])(\d{1,3}(?:\.\d{3}){1,3}),(\d{1,4})(?!\d)"

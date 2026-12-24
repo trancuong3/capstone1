@@ -30,6 +30,19 @@ class TestVietnameseGroupedDecimals(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(normalize_vietnamese_tts_text(source), expected)
 
+    def test_percentages_preserve_every_fractional_digit(self):
+        cases = {
+            "Giảm 1.234,0005%.": (
+                "Giảm một nghìn hai trăm ba mươi tư phẩy không không không năm phần trăm."
+            ),
+            "Giảm 0,0005%.": "Giảm không phẩy không không không năm phần trăm.",
+            "Tỉ lệ 0,00123%.": "Tỉ lệ không phẩy không không một hai ba phần trăm.",
+            "Giảm 25%.": "Giảm hai mươi lăm phần trăm.",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(normalize_vietnamese_tts_text(source), expected)
+
     def test_all_spoken_decimal_tokens_map_to_original_word(self):
         mapping = normalize_tokens_with_mapping(["Độ", "dài", "1.234,56", "mét."])
         start, end = mapping.source_to_token_span[2]

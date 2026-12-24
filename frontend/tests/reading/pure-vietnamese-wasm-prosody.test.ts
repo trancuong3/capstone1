@@ -499,6 +499,21 @@ describe("Pure Vietnamese WASM TTS prosody & worker normalization", () => {
     }
   });
 
+  it("preserves every fractional digit in percentages", () => {
+    for (const [source, expected] of [
+      [
+        "Giảm 1.234,0005%.",
+        "Giảm một nghìn hai trăm ba mươi tư phẩy không không không năm phần trăm.",
+      ],
+      ["Giảm 0,0005%.", "Giảm không phẩy không không không năm phần trăm."],
+      ["Tỉ lệ 0,00123%.", "Tỉ lệ không phẩy không không một hai ba phần trăm."],
+      ["Giảm 25%.", "Giảm hai mươi lăm phần trăm."],
+      ["Giảm 0.0005%.", "Giảm không phẩy không không không năm phần trăm."],
+    ]) {
+      expect(normalizeVietnameseSpeechForWasmTts(source)).toBe(expected);
+    }
+  });
+
   it("preserves line breaks and narrative ellipses (never 'chỗ trống'), and frames quoted target words", () => {
     const poem = normalizeVietnameseSpeechForWasmTts(
       "Trăm năm trong cõi người ta\nChữ “tài” chữ 'mệnh' khéo là ghét nhau…",

@@ -570,9 +570,9 @@ export function normalizeVietnameseSpeechForWasmTts(rawText: string): string {
     },
   );
 
-  // Percentages ("98,5%", "25%") -> "chín mươi tám phẩy năm phần trăm"
+  // Percentages: consume every fractional digit before expanding the quantity.
   s = s.replace(
-    /(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)(?:[.,](\d{1,3}))?\s*%/gu,
+    /(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)(?:[.,](\d+))?\s*%/gu,
     (_m, wholeRaw: string, fracRaw?: string) => {
       const wholeWords = numberToVietnameseWords(
         Number(wholeRaw.replace(/\./g, "")),
