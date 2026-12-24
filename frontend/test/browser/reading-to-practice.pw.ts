@@ -110,7 +110,9 @@ test("one tap after the reading review opens the selected child's word game with
     },
   );
   await practice.click();
-  await expect(page).toHaveURL(/\/entertainment\?practice=1$/);
+  await expect(page).toHaveURL(
+    `/entertainment?practice=1&childId=${ids.child}`,
+  );
   await expect(
     page
       .getByTestId("practice-choices")

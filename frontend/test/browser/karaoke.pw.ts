@@ -411,9 +411,11 @@ test("dashboard → selected child → library → native player → leave stops
   await page
     .getByRole("button", { name: `${child.alias}, lớp ${child.grade}` })
     .click();
-  await page
-    .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
-    .click();
+  // Selecting an owned child resumes the previously requested destination.
+  await expect(page).toHaveURL("/entertainment");
+  await expect(page.getByTestId("hub-active-child-badge")).toContainText(
+    `Hồ sơ ${child.alias} · Lớp ${child.grade}`,
+  );
   await page.getByRole("link", { name: "Mở thư viện bài hát" }).click();
   await expect(
     page.getByRole("heading", { name: "Bài hát do admin xuất bản" }),
