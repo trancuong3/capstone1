@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "Continue reading",
     "familyBookshelfLabel": "Family library",
-    "defaultHeading": "What is your child reading today?",
+    "defaultHeading": "What shall we read today?",
     "resumePrompt": "Continue the session with {alias}.",
     "chooseForChild": "Open the library and pick a book for {alias}.",
     "loadingProfiles": "Loading family profiles to prepare the library…",
@@ -41,7 +41,15 @@
     "resumeButton": "Resume",
     "chooseBookButton": "Select book",
     "createFirstChildButton": "Create first profile",
-    "latestReadPrefix": "Last read · {title}"
+    "latestReadPrefix": "Last read · {title}",
+    "hearGuide": "Listen to Owl",
+    "showGuide": "Owl’s tips",
+    "stopGuide": "Stop listening",
+    "openGuide": "Tap “{action}” to open your library.",
+    "resumeGuide": "Tap “{action}” to start where you left off.",
+    "selectGuide": "Tap your name to get started.",
+    "createGuide": "Ask a grown-up to tap “{action}” to set up your reading corner.",
+    "greeting": "Hi, {alias}!"
   },
   "profile": {
     "pageTitle": "Parent Profile",

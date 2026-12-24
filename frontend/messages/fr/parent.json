@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "Continuer la lecture",
     "familyBookshelfLabel": "Bibliothèque familiale",
-    "defaultHeading": "Que lit votre enfant aujourd'hui ?",
+    "defaultHeading": "On lit quoi aujourd’hui ?",
     "resumePrompt": "Continuez la session avec {alias}.",
     "chooseForChild": "Ouvrez la bibliothèque et choisissez un livre pour {alias}.",
     "loadingProfiles": "Chargement des profils familiaux pour préparer la bibliothèque de l'enfant…",
@@ -41,7 +41,15 @@
     "resumeButton": "Reprendre",
     "chooseBookButton": "Choisir un livre",
     "createFirstChildButton": "Créer le premier profil",
-    "latestReadPrefix": "Dernière lecture · {title}"
+    "latestReadPrefix": "Dernière lecture · {title}",
+    "hearGuide": "Écouter Hibou",
+    "showGuide": "Les conseils de Hibou",
+    "stopGuide": "Arrêter l’écoute",
+    "openGuide": "Touche « {action} » pour ouvrir ta bibliothèque.",
+    "resumeGuide": "Touche « {action} » pour reprendre ta lecture là où tu t’es arrêté.",
+    "selectGuide": "Touche ton prénom pour commencer.",
+    "createGuide": "Demande à un adulte de toucher « {action} » pour créer ton coin lecture.",
+    "greeting": "Bonjour {alias} !"
   },
   "profile": {
     "pageTitle": "Profil parent",

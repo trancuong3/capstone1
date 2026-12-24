@@ -260,6 +260,7 @@ export function MobileBottomNav({
                       active ? "text-primary-hover" : "text-primary",
                     )}
                     href={href}
+                    prefetch={false}
                     key={href}
                     onClick={() => setOpenForPathname(null)}
                   >
@@ -289,6 +290,7 @@ export function MobileBottomNav({
                     active ? "text-primary-hover" : "text-muted hover:text-ink",
                   )}
                   href={href}
+                  prefetch={false}
                   key={href}
                   onClick={() => setOpenForPathname(null)}
                 >

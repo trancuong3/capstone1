@@ -75,13 +75,10 @@ async function assertLayout(page: Page) {
 
 async function selectChildAndOpenBooks(page: Page) {
   await page.goto("/dashboard");
-  const childButton = page.getByRole("button", {
-    name: `${child.alias}, lớp ${child.grade}`,
-  });
-  await childButton.click();
   await expect(page.getByTestId("header-child-switcher")).toHaveAccessibleName(
     new RegExp(child.alias),
   );
+  await expect(page.getByRole("region", { name: "Chọn bé" })).toHaveCount(0);
   await page.getByRole("button", { name: "Chọn sách" }).click();
   await expect(page).toHaveURL(/\/books$/);
 }

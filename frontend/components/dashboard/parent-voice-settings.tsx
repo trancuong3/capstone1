@@ -32,7 +32,12 @@ export function ParentVoiceSettings(props: AiTeacherVoiceSectionProps) {
         />
         {t("teacherVoice.title")}
       </summary>
-      {isOpen ? <AiTeacherVoiceSection {...props} /> : null}
+      {isOpen ? (
+        <AiTeacherVoiceSection
+          key={props.selectedChild?.id ?? "family"}
+          {...props}
+        />
+      ) : null}
     </details>
   );
 }

@@ -1227,24 +1227,50 @@ test("Pure-offline cross-feature Male Teacher sync: Dashboard -> Difficult Words
     });
   });
 
-  // 1. Select Thầy giáo AI on Dashboard BEFORE clicking child card, then click child card:
-  // bundled static VieNeu MP3 plays immediately with ZERO error and pre-child Male selection is preserved!
-  await page.goto("/dashboard");
+  // 1. Explicit profile selection keeps the pre-child voice preference scenario.
+  // Normal one-child visits now resolve the profile automatically.
+  await page.goto("/dashboard?focus=child-selection&reason=missing");
+  await expect(
+    page.getByRole("button", { name: /Bé API, lớp 2/ }),
+  ).toHaveAttribute("aria-pressed", "false");
   await page.locator("summary").filter({ hasText: "Giọng đọc cho bé" }).click();
   const section = page.getByTestId("ai-teacher-voice-section");
   await expect(section).toBeVisible();
   await page.getByTestId("teacher-card-male").click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__ttsProbe.audios.at(-1)?.paused === false),
+    )
+    .toBe(true);
+  const beforeSelection = await page.evaluate(
+    () => window.__ttsProbe.audios.length,
+  );
   await page.getByRole("button", { name: /Bé API, lớp 2/ }).click();
   await expect(page.getByTestId("teacher-card-male")).toHaveAttribute(
     "aria-checked",
     "true",
   );
+  // The voice panel remounts for the selected child's identity. Do not carry an
+  // old family/child preview across the switch, even when the voice is unchanged.
   await expect
     .poll(() =>
       page.evaluate(
-        () =>
-          window.__ttsProbe.audios.length >= 1 &&
+        (count) =>
+          window.__ttsProbe.audios
+            .slice(0, count)
+            .every((audio) => audio.paused),
+        beforeSelection,
+      ),
+    )
+    .toBe(true);
+  await page.getByTestId("teacher-voice-preview-btn").click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (count) =>
+          window.__ttsProbe.audios.length > count &&
           window.__ttsProbe.audios.at(-1)?.paused === false,
+        beforeSelection,
       ),
     )
     .toBe(true);
