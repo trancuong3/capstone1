@@ -3,9 +3,8 @@ import { expect, test } from "@playwright/test";
 import { createPlaywrightAuthFixtureHeaders } from "@/lib/auth/playwright-auth-fixture";
 import { authFixtureHeaders } from "./auth-fixture";
 
-const baseURL = "http://127.0.0.1:3000";
-
 test("a guest is redirected away from a protected parent route", async ({
+  baseURL,
   browser,
 }) => {
   const context = await browser.newContext({
@@ -18,7 +17,7 @@ test("a guest is redirected away from a protected parent route", async ({
   const page = await context.newPage();
 
   await page.goto("/dashboard");
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL("/login?next=%2Fdashboard");
 
   await context.close();
 });
@@ -29,6 +28,7 @@ test("a parent cannot open protected admin routes", async ({ page }) => {
 });
 
 test("an admin can open admin routes but not parent routes", async ({
+  baseURL,
   browser,
 }) => {
   const context = await browser.newContext({
@@ -47,6 +47,7 @@ test("an admin can open admin routes but not parent routes", async ({
 });
 
 test("an invalid fixture role fails closed and recovery remains public", async ({
+  baseURL,
   browser,
 }) => {
   const token = process.env.PLAYWRIGHT_AUTH_FIXTURE_TOKEN;
@@ -63,7 +64,7 @@ test("an invalid fixture role fails closed and recovery remains public", async (
   const page = await context.newPage();
 
   await page.goto("/dashboard");
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL("/login?next=%2Fdashboard");
 
   await page.setExtraHTTPHeaders(authFixtureHeaders("admin"));
   await page.goto("/reset-password?state=invalid-token");
