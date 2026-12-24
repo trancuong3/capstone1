@@ -2,13 +2,16 @@
 
 import { useEffect, useId, type ReactElement } from "react";
 
+import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { useTranslations } from "@/hooks/use-i18n";
 import type {
   MemoryColorShapeCue,
   MemoryThemeKey,
   SceneObjectSpecDTO,
   SceneSpecDTO,
+  WordArtworkDTO,
 } from "@/types/memory-game";
+import { ComposedPicture, useWordArtwork } from "./word-artwork";
 
 export interface MemorySceneCanvasProps {
   readonly sceneSpec: SceneSpecDTO;
@@ -98,7 +101,7 @@ function renderShapeCue(
 }
 
 /**
- * Renders 42 distinct Vietnamese kid-friendly vector sprites inside a normalized 100x100 local box.
+ * Original vector artwork for local themes and earlier saved scenes.
  */
 function renderSpriteArtwork(spriteKey: string, c: SpriteColors): ReactElement {
   switch (spriteKey) {
@@ -1786,8 +1789,18 @@ function renderThemeBackdrop(
   themeKey: MemoryThemeKey,
   sceneSpec: SceneSpecDTO,
   gradId: string,
+  h: number,
 ): ReactElement {
-  const { backdrop, canvas_width: w, canvas_height: h } = sceneSpec;
+  const { backdrop, canvas_width: w } = sceneSpec;
+  const symbols = new Set(
+    sceneSpec.objects.flatMap(({ illustration }) =>
+      illustration ? [illustration.subject, illustration.companion] : [],
+    ),
+  );
+  const hasSun = symbols.has("☀");
+  const hasMoon = symbols.has("🌕") || symbols.has("🌙");
+  const hasStar = symbols.has("⭐") || symbols.has("🌟") || symbols.has("✨");
+  const hasCloud = symbols.has("☁");
   const horizonY = Math.round(h * 0.56);
 
   return (
@@ -1802,23 +1815,29 @@ function renderThemeBackdrop(
 
       {themeKey === "sunny_garden" ? (
         <g>
-          <circle cx={720} cy={66} r={34} fill="#FFE074" opacity={0.95} />
-          <ellipse
-            cx={160}
-            cy={62}
-            rx={48}
-            ry={18}
-            fill="#FFFFFF"
-            opacity={0.8}
-          />
-          <ellipse
-            cx={455}
-            cy={54}
-            rx={54}
-            ry={16}
-            fill="#FFFFFF"
-            opacity={0.75}
-          />
+          {!hasSun ? (
+            <circle cx={720} cy={66} r={34} fill="#FFE074" opacity={0.95} />
+          ) : null}
+          {!hasCloud ? (
+            <>
+              <ellipse
+                cx={160}
+                cy={62}
+                rx={48}
+                ry={18}
+                fill="#FFFFFF"
+                opacity={0.8}
+              />
+              <ellipse
+                cx={455}
+                cy={54}
+                rx={54}
+                ry={16}
+                fill="#FFFFFF"
+                opacity={0.75}
+              />
+            </>
+          ) : null}
           <path
             d={`M0 ${horizonY + 12} Q220 ${horizonY - 46} 460 ${horizonY + 4} T${w} ${horizonY - 12} L${w} ${h} L0 ${h} Z`}
             fill={backdrop.horizon_hex}
@@ -1890,24 +1909,29 @@ function renderThemeBackdrop(
 
       {themeKey === "mid_autumn_yard" ? (
         <g>
-          <circle cx={690} cy={78} r={44} fill="#FFF2A6" />
-          <circle cx={690} cy={78} r={58} fill="#FFE074" opacity={0.22} />
-          {[
-            [90, 50],
-            [210, 38],
-            [340, 58],
-            [490, 36],
-            [585, 62],
-          ].map(([sx, sy], idx) => (
-            <circle
-              key={idx}
-              cx={sx}
-              cy={sy}
-              r={3.5}
-              fill="#FFF7D6"
-              opacity={0.9}
-            />
-          ))}
+          {!hasMoon ? (
+            <>
+              <circle cx={690} cy={78} r={44} fill="#FFF2A6" />
+              <circle cx={690} cy={78} r={58} fill="#FFE074" opacity={0.22} />
+            </>
+          ) : null}
+          {!hasStar &&
+            [
+              [90, 50],
+              [210, 38],
+              [340, 58],
+              [490, 36],
+              [585, 62],
+            ].map(([sx, sy], idx) => (
+              <circle
+                key={idx}
+                cx={sx}
+                cy={sy}
+                r={3.5}
+                fill="#FFF7D6"
+                opacity={0.9}
+              />
+            ))}
           <path
             d={`M0 24 Q200 72 400 28 T${w} 30`}
             fill="none"
@@ -1933,7 +1957,9 @@ function renderThemeBackdrop(
 
       {themeKey === "seaside_morning" ? (
         <g>
-          <circle cx={126} cy={92} r={38} fill="#FFE074" opacity={0.92} />
+          {!hasSun ? (
+            <circle cx={126} cy={92} r={38} fill="#FFE074" opacity={0.92} />
+          ) : null}
           <rect
             x={0}
             y={horizonY - 46}
@@ -1957,37 +1983,41 @@ function renderThemeBackdrop(
 
       {themeKey === "countryside_pond" ? (
         <g>
-          <ellipse
-            cx={640}
-            cy={60}
-            rx={52}
-            ry={17}
-            fill="#FFFFFF"
-            opacity={0.85}
-          />
-          <ellipse
-            cx={180}
-            cy={70}
-            rx={44}
-            ry={15}
-            fill="#FFFFFF"
-            opacity={0.75}
-          />
+          {!hasCloud ? (
+            <>
+              <ellipse
+                cx={640}
+                cy={60}
+                rx={52}
+                ry={17}
+                fill="#FFFFFF"
+                opacity={0.85}
+              />
+              <ellipse
+                cx={180}
+                cy={70}
+                rx={44}
+                ry={15}
+                fill="#FFFFFF"
+                opacity={0.75}
+              />
+            </>
+          ) : null}
           <path
             d={`M0 ${horizonY - 22} Q260 ${horizonY - 62} 540 ${horizonY - 18} T${w} ${horizonY - 28} L${w} ${h} L0 ${h} Z`}
             fill={backdrop.ground_hex}
           />
           <ellipse
             cx={400}
-            cy={340}
+            cy={h * 0.73}
             rx={360}
-            ry={124}
+            ry={h * 0.248}
             fill={backdrop.horizon_hex}
             opacity={0.9}
           />
           <ellipse
             cx={220}
-            cy={325}
+            cy={h * 0.65}
             rx={34}
             ry={12}
             fill="#2DA462"
@@ -1995,7 +2025,7 @@ function renderThemeBackdrop(
           />
           <ellipse
             cx={580}
-            cy={360}
+            cy={h * 0.72}
             rx={40}
             ry={14}
             fill="#2DA462"
@@ -2041,39 +2071,58 @@ function renderThemeBackdrop(
 
 function getSubOffsets(
   count: number,
+  compact = false,
 ): readonly { dx: number; dy: number; scale: number }[] {
   if (count <= 1) return [{ dx: 0.5, dy: 0.5, scale: 0.92 }];
   if (count === 2) {
     return [
-      { dx: 0.29, dy: 0.52, scale: 0.62 },
-      { dx: 0.71, dy: 0.52, scale: 0.62 },
+      { dx: 0.25, dy: 0.5, scale: compact ? 0.59 : 0.79 },
+      { dx: 0.75, dy: 0.5, scale: compact ? 0.59 : 0.79 },
+    ];
+  }
+  if (compact) {
+    return [
+      { dx: 0.5, dy: 0.25, scale: 0.49 },
+      { dx: 0.25, dy: 0.75, scale: 0.49 },
+      { dx: 0.75, dy: 0.75, scale: 0.49 },
     ];
   }
   return [
-    { dx: 0.24, dy: 0.58, scale: 0.52 },
-    { dx: 0.5, dy: 0.36, scale: 0.52 },
-    { dx: 0.76, dy: 0.58, scale: 0.52 },
+    { dx: 0.18, dy: 0.58, scale: 0.53 },
+    { dx: 0.5, dy: 0.36, scale: 0.53 },
+    { dx: 0.82, dy: 0.58, scale: 0.53 },
   ];
 }
 
 /** Reuse the scene's actual sprite and colors for the post-recall vocabulary activity. */
-export function MemoryWordIllustration({
-  object,
-}: {
-  object: SceneObjectSpecDTO;
-}) {
+export function MemoryWordIllustration({ object }: { object: WordArtworkDTO }) {
+  const art = useWordArtwork([object]);
+  const width = object.count > 1 ? 170 : 100;
+  const colors = {
+    fill: object.color_hex,
+    stroke: object.color_stroke_hex,
+    light: object.color_light_hex,
+  };
   return (
     <svg
       aria-hidden="true"
       className="size-24 shrink-0 sm:size-28"
-      viewBox="-5 -5 110 110"
+      viewBox={`-5 -5 ${width + 10} 110`}
       data-sprite-key={object.sprite_key}
     >
-      {renderSpriteArtwork(object.sprite_key, {
-        fill: object.color_hex,
-        stroke: object.color_stroke_hex,
-        light: object.color_light_hex,
-      })}
+      {art.definitions}
+      {getSubOffsets(object.count).map(({ dx, dy, scale }, index) => (
+        <g
+          key={index}
+          transform={`translate(${dx * width - 50 * scale} ${dy * 100 - 50 * scale}) scale(${scale})`}
+        >
+          {object.illustration ? (
+            <ComposedPicture art={art} recipe={object.illustration} />
+          ) : (
+            renderSpriteArtwork(object.sprite_key, colors)
+          )}
+        </g>
+      ))}
     </svg>
   );
 }
@@ -2096,12 +2145,18 @@ export function MemorySceneCanvas({
   const maskId = `mem-spotlight-mask-${uniqueId}`;
 
   const width = sceneSpec.canvas_width || 800;
-  const height = sceneSpec.canvas_height || 500;
+  const compact = useIsMobileViewport();
+  // Keep relative coordinates for grading. Only the mobile frame is taller,
+  // so single images can grow without stretching the illustration itself.
+  const height = compact
+    ? Math.round(width * 0.9)
+    : sceneSpec.canvas_height || 500;
+  const art = useWordArtwork(sceneSpec.objects);
 
   useEffect(() => {
     // Màn hình cha bắt đầu đếm giờ sau tín hiệu sẵn sàng của cảnh. Hủy thông báo cũ nếu bé đổi
     // tranh giữa chừng.
-    if (!onSceneReady) return;
+    if (!onSceneReady || !art.ready) return;
     // Trigger strictly after SVG DOM commits and paints a frame
     let cancelled = false;
     const raf =
@@ -2122,7 +2177,7 @@ export function MemorySceneCanvas({
         window.cancelAnimationFrame(raf);
       }
     };
-  }, [onSceneReady, sceneSpec.scene_seed]);
+  }, [onSceneReady, sceneSpec.scene_seed, art.ready]);
 
   const focusedObject: SceneObjectSpecDTO | null =
     mode === "reveal" && focusedObjectId
@@ -2141,7 +2196,7 @@ export function MemorySceneCanvas({
           count: sceneSpec.objects.length,
         })}
         className="block h-auto w-full select-none"
-        data-scene-ready="true"
+        data-scene-ready={art.ready ? "true" : "false"}
         data-scene-seed={String(sceneSpec.scene_seed)}
         data-testid="memory-scene-svg"
         role="img"
@@ -2154,7 +2209,8 @@ export function MemorySceneCanvas({
         </title>
         <desc>{sceneSpec.backdrop.mood_vi}</desc>
 
-        {renderThemeBackdrop(sceneSpec.theme_key, sceneSpec, gradId)}
+        {art.definitions}
+        {renderThemeBackdrop(sceneSpec.theme_key, sceneSpec, gradId, height)}
 
         {/* Deterministic collision-free objects */}
         {sceneSpec.objects.map((obj) => {
@@ -2162,8 +2218,10 @@ export function MemorySceneCanvas({
           const boxY = obj.bbox.y * height;
           const boxW = obj.bbox.w * width;
           const boxH = obj.bbox.h * height;
-          const offsets = getSubOffsets(obj.count);
-          const unitSize = Math.min(boxW, boxH);
+          const offsets = getSubOffsets(obj.count, compact);
+          const maxWidth =
+            obj.count === 1 ? boxW : boxW / (compact ? 1.2 : 1.67);
+          const unitSize = Math.min(maxWidth, boxH);
           const colors: SpriteColors = {
             fill: obj.color_hex,
             stroke: obj.color_stroke_hex,
@@ -2221,14 +2279,19 @@ export function MemorySceneCanvas({
                     key={idx}
                     transform={`translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${scaleFactor.toFixed(3)})`}
                   >
-                    {renderSpriteArtwork(obj.sprite_key, colors)}
+                    {obj.illustration ? (
+                      <ComposedPicture art={art} recipe={obj.illustration} />
+                    ) : (
+                      renderSpriteArtwork(obj.sprite_key, colors)
+                    )}
                   </g>
                 );
               })}
 
               {/* Accessible colorblind shape cue in corner */}
-              {showColorCues ? (
+              {showColorCues && obj.color_vi ? (
                 <g
+                  data-color-cue={obj.shape_cue}
                   aria-hidden="true"
                   transform={`translate(${(boxX + boxW - 12).toFixed(1)}, ${(boxY + 12).toFixed(1)})`}
                 >

@@ -484,7 +484,8 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
     const shotsDir = process.env.CAPTURE_WALKTHROUGH_SCREENSHOTS_DIR?.trim();
     await page.goto("/entertainment");
     await expect(page.getByTestId("hub-autopilot-toggle")).toHaveCount(0);
-    await expect(page.getByTestId("hub-owl-quick-play")).toBeVisible();
+    await expect(page.getByTestId("hub-start-practice")).toBeVisible();
+    await expect(page.getByTestId("hub-owl-quick-play")).toBeHidden();
     await expect(page.getByTestId("hub-focus-word-lung linh")).toBeVisible();
     if (shotsDir) {
       await page.screenshot({
@@ -500,6 +501,7 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
     expect(hubOverflow).toBe(false);
 
     // 2. Launch Hands-Free Autopilot into Picture Description -> verify 0ms immediate mic start (zero 3s countdown!)
+    await page.getByText("Vào nhanh", { exact: true }).click();
     await page.getByTestId("hub-owl-quick-play").click();
     await expect(page).toHaveURL(/\/entertainment\/picture-description/, {
       timeout: 30_000,

@@ -206,6 +206,8 @@
       "creative": "5. Continue the story",
       "summary": "6. Summary"
     },
+    "options": "Voice and game settings",
+    "customize": "Choose a scene and a timer",
     "chooseThemeHeading": "Pick a picture theme you like",
     "randomThemeButton": "Random theme",
     "timerHeading": "Observation time (your pace)",

@@ -1,0 +1,154 @@
+import { expect, test } from "@playwright/test";
+import {
+  ids,
+  installApiFixture,
+  PLAYWRIGHT_ORIGIN,
+} from "../../test/browser/real-data-fixture";
+
+const WORDS = [
+  "thỏ ăn cà rốt",
+  "hai con voi",
+  "chim hót",
+  "cá heo bơi",
+  "bướm bay",
+];
+
+test("a direct child link opens five local sample words without scoring or generating art", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await installApiFixture(page);
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "viread:entertainment-preferences.v1",
+      JSON.stringify({
+        calmSound: false,
+        autoPlayFlow: false,
+        autopilotEnabled: false,
+      }),
+    );
+  });
+  const requests: { path: string; method: string }[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin === "http://127.0.0.1:8000")
+      requests.push({ path: url.pathname, method: request.method() });
+  });
+  await page.route(
+    `http://127.0.0.1:8000/learning/children/${ids.child}/recommendations**`,
+    async (route) => {
+      const headers = {
+        "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+        "access-control-allow-methods": "GET,OPTIONS",
+        "access-control-allow-headers":
+          route.request().headers()["access-control-request-headers"] ??
+          "authorization,content-type",
+      };
+      if (route.request().method() === "OPTIONS")
+        return route.fulfill({ status: 204, headers });
+      return route.fulfill({
+        headers,
+        json: {
+          child_id: ids.child,
+          child_alias: "Bé An",
+          child_grade: 2,
+          focus_difficult_words: [],
+          mascot_greeting_vi: "Chào bé!",
+          natural_break_reminder_vi: "Nghỉ mắt chút nhé.",
+          primary_recommendation: {
+            game_key: "MEMORY_GAME",
+            zone_title_vi: "Nhớ tranh",
+            game_title_vi: "Nhớ tranh",
+            reason_vi: "Nhìn tranh",
+            suggested_mode: "GUIDED_RECALL",
+            suggested_difficulty: 1,
+            target_words: [],
+            href: "/entertainment/memory-game",
+            priority: 1,
+          },
+          recommendations: [],
+        },
+      });
+    },
+  );
+  await page.goto(`/entertainment?practice=1&childId=${ids.child}&from=desk`);
+  const round = page.getByTestId("word-practice");
+  await expect(round.getByText("Từ mẫu", { exact: true })).toBeVisible({
+    timeout: 60_000,
+  });
+  for (const [i, word] of WORDS.entries()) {
+    await expect(round.getByText(`Từ ${i + 1}/5`)).toBeVisible();
+    await expect(round.getByTestId("practice-cue")).not.toContainText(word);
+    await expect(
+      round.locator("[data-subject][data-effect]").first(),
+    ).toBeVisible();
+    await round
+      .getByTestId("practice-choices")
+      .getByRole("button", { name: word, exact: true })
+      .click();
+    if (i < WORDS.length - 1)
+      await round.getByRole("button", { name: "Từ tiếp theo" }).click();
+  }
+  await expect(
+    round.getByRole("heading", { name: "Con đã ghép đúng 5 từ!" }),
+  ).toBeVisible();
+  await expect(round.getByText("Từ mẫu", { exact: true })).toBeVisible();
+  await round.getByRole("button", { name: "Chọn trò khác" }).click();
+  await expect(page.getByRole("button", { name: "Ôn từ nhanh" })).toBeFocused();
+  expect(new URL(page.url()).search).toBe("?from=desk");
+  const profilePath = `/profiles/children/${ids.child}`;
+  const recPath = `/learning/children/${ids.child}/recommendations`;
+  const profileIndex = requests.findIndex(
+    (r) => r.method === "GET" && r.path === profilePath,
+  );
+  const recIndex = requests.findIndex(
+    (r) => r.method === "GET" && r.path === recPath,
+  );
+  expect(profileIndex).toBeGreaterThanOrEqual(0);
+  expect(recIndex).toBeGreaterThan(profileIndex);
+  expect(
+    requests.filter(
+      (r) =>
+        r.path.includes("word-illustration") ||
+        (r.method === "POST" &&
+          /^\/(games|learning|voice|reading)/.test(r.path)),
+    ),
+  ).toEqual([]);
+});
+
+test("the selected child's dashboard opens actual review words before local examples", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await installApiFixture(page);
+  await page.addInitScript(({ parent, child }) => {
+    sessionStorage.setItem("viread:selected-child:" + parent, child);
+    localStorage.setItem(
+      "viread:entertainment-preferences.v1",
+      JSON.stringify({
+        calmSound: false,
+        autoPlayFlow: false,
+        autopilotEnabled: false,
+      }),
+    );
+  }, ids);
+  await page.goto("/dashboard");
+  const practice = page.getByTestId("quick-practice-link");
+  await expect(practice).toBeVisible({ timeout: 60_000 });
+  await expect(practice).toHaveAttribute(
+    "href",
+    `/entertainment?practice=1&childId=${ids.child}`,
+  );
+  await practice.click();
+  const round = page.getByTestId("word-practice");
+  await expect(round.getByText("Từ 1/1", { exact: true })).toBeVisible({
+    timeout: 60_000,
+  });
+  await expect(round.getByText("Từ mẫu", { exact: true })).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get("childId")).toBe(ids.child);
+  const widths = await page.evaluate(() => ({
+    client: document.documentElement.clientWidth,
+    scroll: document.documentElement.scrollWidth,
+  }));
+  expect(widths.scroll).toBeLessThanOrEqual(widths.client);
+});

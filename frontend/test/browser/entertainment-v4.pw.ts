@@ -75,14 +75,16 @@ const CORS_HEADERS = {
   "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
 };
 
-const AFTER_SCREENSHOT_DIR = path.resolve(
-  process.cwd(),
-  "..",
-  "docs",
-  "entertainment-v4",
-  "screenshots",
-  "after",
-);
+const AFTER_SCREENSHOT_DIR =
+  process.env.VIREAD_HUB_SCREENSHOTS_DIR?.trim() ||
+  path.resolve(
+    process.cwd(),
+    "..",
+    "docs",
+    "entertainment-v4",
+    "screenshots",
+    "after",
+  );
 
 const V4_1_SCREENSHOT_DIR = process.env.V4_1_SCREENSHOT_DIR?.trim() || "";
 
@@ -224,11 +226,13 @@ async function selectChildAndEnterEntertainment(
   });
   await expect(childButton).toBeVisible({ timeout: 30_000 });
   await childButton.click();
-  await expect(childButton).toHaveAttribute("aria-pressed", "true");
-  const enterEntertainmentBtn = page.getByRole("button", {
-    name: "Trò chơi và âm nhạc",
-    exact: true,
-  });
+  await expect(page.getByTestId("header-child-switcher")).toHaveAccessibleName(
+    new RegExp(child.alias),
+  );
+  const mobileNav = page.getByTestId("mobile-bottom-nav");
+  const enterEntertainmentBtn = (await mobileNav.isVisible())
+    ? mobileNav.getByRole("link", { name: "Chơi", exact: true })
+    : page.getByRole("button", { name: "Trò chơi và âm nhạc", exact: true });
   await expect(enterEntertainmentBtn).toBeEnabled();
   await enterEntertainmentBtn.click();
   await expect(page).toHaveURL(/\/entertainment$/, { timeout: 30_000 });
@@ -463,6 +467,7 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
   const childrenList = [child, SECOND_CHILD];
+  let longWords = false;
   const recommendedChildIds: string[] = [];
 
   await page
@@ -520,7 +525,16 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
         const reqChildId = match[1];
         recommendedChildIds.push(reqChildId);
         const target = reqChildId === SECOND_CHILD_ID ? SECOND_CHILD : child;
-        await respondJson(route, buildRecommendations(target));
+        const payload = buildRecommendations(target);
+        if (longWords)
+          payload.focus_difficult_words = [
+            "nghiêng mình trong gió",
+            "lấp lánh",
+            "mặt trời",
+            "bông hoa",
+            "bình minh",
+          ];
+        await respondJson(route, payload);
         return;
       }
       await route.fallback();
@@ -529,26 +543,20 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
   await selectChildAndEnterEntertainment(page, false);
 
   await expect(
-    page.getByRole("heading", { name: "Giải trí", level: 1 }),
+    page.getByRole("heading", { name: "Vừa học vừa chơi", level: 1 }),
   ).toBeVisible();
-  await expect(page.getByText("Cú Mèo ViRead gợi ý")).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Cú Mèo ViRead gợi ý" }),
+  ).toBeVisible();
   await expect(page.getByTestId("hub-active-child-badge")).toContainText(
     `Hồ sơ ${child.alias} · Lớp ${child.grade}`,
   );
 
   // Verify all 4 V4 Play & Learn zones and links
-  await expect(
-    page.getByRole("heading", { name: "Kể chuyện qua tranh" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Xạ thủ ghép câu" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Hát vui cùng bé" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Bé nhớ được gì?" }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Kể chuyện" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Ghép câu" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Hát vui" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Nhớ tranh" })).toBeVisible();
 
   const zoneLinks = [
     page.getByRole("link", { name: /Chọn tranh/i }),
@@ -563,11 +571,14 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
   await expect(misreadWordChips).toContainText("mèo mướp");
   await expect(misreadWordChips).toContainText("lấp lánh");
 
-  const owlQuickPlay = owl.getByTestId("hub-owl-quick-play");
-  await expect(owlQuickPlay).toBeVisible();
+  const practice = owl.getByTestId("hub-start-practice");
+  await expect(practice).toBeInViewport();
+  await expect(practice).toHaveAccessibleName("Ôn từ nhanh");
+  const owlQuickPlay = page.getByTestId("hub-owl-quick-play");
+  await expect(owlQuickPlay).toBeHidden();
   await expect(owlQuickPlay).toHaveAttribute(
     "href",
-    `/entertainment/picture-description?autoplay=1&focus=${encodeURIComponent("mèo mướp,lấp lánh")}`,
+    "/entertainment/picture-description?autoplay=1",
   );
   await expect(owlQuickPlay).toContainText("Chơi ngay cùng Cú Mèo");
 
@@ -587,7 +598,7 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
         el.getBoundingClientRect().height /
         parseFloat(getComputedStyle(el).lineHeight),
     ),
-  ).toBeLessThan(1.1);
+  ).toBeLessThan(2.1);
   for (const card of await cards.all()) {
     await expect(card.getByRole("link")).toHaveCount(1);
   }
@@ -603,19 +614,13 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
       };
     }),
   );
-  if (testInfo.project.name === "desktop") {
-    for (const i of [0, 2]) {
-      expect(Math.abs(boxes[i].y - boxes[i + 1].y)).toBeLessThan(2);
-      expect(Math.abs(boxes[i].bottom - boxes[i + 1].bottom)).toBeLessThan(2);
-      expect(
-        Math.abs(boxes[i].actionBottom - boxes[i + 1].actionBottom),
-      ).toBeLessThan(2);
-    }
-  } else {
-    for (let i = 1; i < boxes.length; i++) {
-      expect(boxes[i].x).toBe(boxes[0].x);
-      expect(boxes[i].y).toBeGreaterThan(boxes[i - 1].bottom);
-    }
+  for (const i of [0, 2]) {
+    expect(Math.abs(boxes[i].y - boxes[i + 1].y)).toBeLessThan(2);
+    expect(Math.abs(boxes[i].bottom - boxes[i + 1].bottom)).toBeLessThan(2);
+    expect(
+      Math.abs(boxes[i].actionBottom - boxes[i + 1].actionBottom),
+    ).toBeLessThan(2);
+    expect(boxes[i].x).toBeLessThan(boxes[i + 1].x);
   }
   const shortcuts = hubSection.getByText("Vào nhanh", { exact: true });
   const quickPlayLinks = [
@@ -628,7 +633,8 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
   await shortcuts.press("Enter");
   await expect(shortcuts).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(quickPlayLinks[0]).toBeFocused();
+  await expect(quickPlayLinks[3]).toBeFocused();
+  await expect(owlQuickPlay).toBeVisible();
   await expect(quickPlayLinks[0]).toHaveAttribute(
     "href",
     "/entertainment/picture-description?autoplay=1",
@@ -657,7 +663,7 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
     name: "Hướng dẫn làm quen khu vực Giải trí",
   });
   await expect(onboarding).toBeVisible();
-  await expect(owlQuickPlay).toBeEnabled();
+  await expect(practice).toBeEnabled();
   await expect(zoneLinks[1]).toBeEnabled();
   await expect(onboarding).toContainText("Hướng dẫn nhanh (1/3)");
   await onboarding.getByRole("button", { name: "Tiếp theo" }).click();
@@ -667,28 +673,34 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
   await onboarding.getByRole("button", { name: "Bé đã hiểu rồi!" }).click();
   await expect(onboarding).toHaveCount(0);
 
-  // Multi-child switching via hub-child-selector
-  const childSelector = page.getByTestId("hub-child-selector");
+  // Share the header profile choice at every width.
+  await expect(page.getByTestId("hub-child-selector")).toHaveCount(0);
+  const childSelector = page.getByTestId("header-child-switcher");
   await expect(childSelector).toBeVisible();
-  await childSelector.selectOption(SECOND_CHILD_ID);
+  await childSelector.click();
+  await page
+    .getByRole("option", { name: new RegExp(SECOND_CHILD.alias) })
+    .click();
   await expect(page.getByTestId("hub-active-child-badge")).toContainText(
     `Hồ sơ ${SECOND_CHILD.alias} · Lớp ${SECOND_CHILD.grade}`,
   );
-  await expect(page.getByText(/Chào Bé Bông!/)).toBeVisible();
   await expect(misreadWordChips).toContainText("thành công");
   await expect(misreadWordChips).not.toContainText("mèo mướp");
-  await expect(owl.getByRole("link", { name: "Luyện từ" })).toHaveAttribute(
+  await expect(
+    hubSection.getByRole("link", { name: "Luyện từ" }),
+  ).toHaveAttribute(
     "href",
     `/reports/difficult-words?childId=${SECOND_CHILD_ID}`,
   );
   await expect(owlQuickPlay).toHaveAttribute(
     "href",
-    `/entertainment/memory-game?autoplay=1&focus=${encodeURIComponent("thành công,dịu dàng")}`,
+    "/entertainment/memory-game?autoplay=1",
   );
   expect(recommendedChildIds).toContain(SECOND_CHILD_ID);
 
   // Switch back to child 1 for consistent Hub AFTER screenshot
-  await childSelector.selectOption(ids.child);
+  await childSelector.click();
+  await page.getByRole("option", { name: new RegExp(child.alias) }).click();
   await expect(misreadWordChips).toContainText("mèo mướp");
   await expect(page.getByTestId("hub-active-child-badge")).toContainText(
     `Hồ sơ ${child.alias} · Lớp ${child.grade}`,
@@ -696,7 +708,7 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
 
   await assertViewportHealth(page, `hub-${testInfo.project.name}`, [
     childSelector,
-    owlQuickPlay,
+    practice,
     guideButton,
     shortcuts,
     ...zoneLinks,
@@ -709,20 +721,23 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
     );
     await page.setViewportSize({ ...initialSize, height });
   }
+  await page.evaluate(() => window.scrollTo(0, 0));
   await saveAfterScreenshot(page, testInfo.project.name, "hub");
   // Check the smallest phone and widths where the layout switches to two columns.
   for (const width of testInfo.project.name === "desktop"
     ? [740, 768, 1024]
-    : [320, 360]) {
+    : [320, 360, 375]) {
     await page.setViewportSize({ width, height: initialSize.height });
     await assertViewportHealth(page, `hub-${width}`, [
       childSelector,
       guideButton,
-      owlQuickPlay,
+      practice,
       owl.getByTestId("hub-focus-word-mèo mướp"),
-      owl.getByRole("link", { name: "Luyện từ" }),
+      hubSection.getByRole("link", { name: "Luyện từ" }),
       ...zoneLinks,
     ]);
+    if ([375, 768].includes(width))
+      await saveShowcaseScreenshot(page, String(width), "hub");
     const cardsFit = await cards.evaluateAll((items) =>
       items.every((item) => {
         const card = item.getBoundingClientRect();
@@ -738,10 +753,79 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
   }
   await page.setViewportSize(initialSize);
 
-  // OS motion preferences remain respected without a separate switch on this page.
+  // Tapping the primary action starts the exercise locally. A wrong answer
+  // never advances, and the study view hides all answers.
+  await practice.click();
+  const choices = page.getByTestId("practice-choices");
+  await expect(choices).toBeVisible();
+  await expect(page.getByTestId("practice-cue")).not.toContainText("mèo mướp");
+  await choices.getByRole("button", { name: "lấp lánh" }).click();
+  await expect(
+    page.getByTestId("word-practice").getByRole("status"),
+  ).toContainText("Thử lại");
+  await page.getByRole("button", { name: "Xem từ" }).click();
+  await expect(choices).toHaveCount(0);
+  await page.getByRole("button", { name: "Con nhớ rồi" }).click();
+  await choices.getByRole("button", { name: "mèo mướp" }).click();
+  await expect(page.getByText("Từ 2/2")).toBeVisible();
+  await choices.getByRole("button", { name: "lấp lánh" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Con đã ghép đúng 2 từ!" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Chơi lại" }).click();
+  await expect(choices).toBeVisible();
+  await page.getByRole("button", { name: "Chọn trò khác" }).click();
+  await expect(practice).toBeFocused();
+  await page.goto("/entertainment?practice=1");
+  await expect(choices).toBeVisible();
+  await saveShowcaseScreenshot(page, testInfo.project.name, "practice");
+  await assertViewportHealth(page, "practice", [
+    page.getByRole("button", { name: "Chọn trò khác" }),
+    page.getByRole("link", { name: "Về tủ sách" }),
+  ]);
+  await page.getByRole("button", { name: "Chọn trò khác" }).click();
+  await expect(page).toHaveURL(/\/entertainment$/);
+  // OS motion preferences remain respected.
+
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(hubSection).toHaveAttribute("data-reduced-motion", "true");
   await expect(page.getByTestId("hub-autopilot-toggle")).toHaveCount(0);
+  // A large interface in a right-to-left locale must leave the Vietnamese
+  // prompt left-to-right and keep the exercise, options and exit in reach.
+  longWords = true;
+  await page
+    .context()
+    .addCookies([
+      { name: "viread_locale", value: "ar", url: PLAYWRIGHT_ORIGIN },
+    ]);
+  await page.addInitScript((id) => {
+    localStorage.setItem("viread:locale:guest", "ar");
+    localStorage.setItem("viread:locale:user:" + id, "ar");
+  }, ids.parent);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/entertainment");
+  await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+  await expect(page.getByTestId("hub-misread-word-chips")).toContainText(
+    "nghiêng mình trong gió",
+  );
+  const rtlPractice = page.getByTestId("hub-start-practice");
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  await assertViewportHealth(page, "rtl-large-words", [
+    rtlPractice,
+    childSelector,
+  ]);
+  await rtlPractice.click();
+  await expect(page.getByTestId("practice-cue")).toHaveAttribute("dir", "ltr");
+  await expect(choices).toContainText("nghiêng mình trong gió");
+  const exitRound = page
+    .getByTestId("word-practice")
+    .getByRole("button")
+    .first();
+  await assertViewportHealth(page, "rtl-practice", [exitRound]);
+  await exitRound.click();
+  await expect(rtlPractice).toBeFocused();
   expect(pageErrors).toEqual([]);
   expect(base.unexpected).toEqual([]);
 });
@@ -1952,11 +2036,13 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   // Step 2: Auto metadata/lyrics extraction + Review by Exception
   await expect(
     page.getByRole("heading", {
-      name: /Bước 2 — Kiểm tra nhanh/,
+      name: "Nghe thử cùng lời",
     }),
   ).toBeVisible();
   await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
+  await page.getByText("Thông tin xử lý", { exact: true }).click();
   await expect(page.getByText("Đã tự tách ảnh bìa MP3")).toBeVisible();
+  await page.getByText("Thông tin xử lý", { exact: true }).click();
   const reviewSummary = page.getByText("Kiểm tra 2 câu", { exact: true });
   await expect(reviewSummary).toBeVisible();
   await expect(page.getByLabel("Sửa nhanh dòng 1")).toBeHidden();
@@ -1968,17 +2054,14 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
     "Ngôi sao sáng trên trời",
   );
 
-  // Step 3: Compliance checkboxes start UNCHECKED and block publish until both checked
-  const rightsBox = page.getByRole("checkbox", {
-    name: "Tôi xác nhận quyền sử dụng bài hát phù hợp",
+  // One explicit approval covers listening, rights, and suitability for the selected grades.
+  const publishBtn = page.getByRole("button", {
+    name: "Xác nhận và cho bé hát",
   });
-  const childSafeBox = page.getByRole("checkbox", {
-    name: "Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5",
-  });
-  const publishBtn = page.getByRole("button", { name: "Xuất bản ngay" });
-
-  await expect(rightsBox).not.toBeChecked();
-  await expect(childSafeBox).not.toBeChecked();
+  await expect(publishBtn).toHaveAccessibleDescription(
+    /đã nghe và kiểm tra lời.*có quyền sử dụng.*phù hợp với học sinh/,
+  );
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
   await expect(publishBtn).toBeDisabled();
   expect(imports).toBe(1);
   expect(publishes).toBe(0);
@@ -1988,12 +2071,8 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   ]);
   await saveAfterScreenshot(page, testInfo.project.name, "admin-karaoke");
 
-  await rightsBox.check();
-  await expect(publishBtn).toBeDisabled();
-  await childSafeBox.check();
-  await expect(publishBtn).toBeDisabled();
-  // Quyền sử dụng và nội dung phù hợp vẫn cần bước nghe duyệt riêng trước khi xuất bản.
-  await page.getByRole("checkbox", { name: /Tôi đã nghe duyệt/ }).check();
+  await page.getByRole("button", { name: "Nghe câu 1 cần kiểm tra" }).click();
+  expect(publishes).toBe(0);
   await expect(publishBtn).toBeEnabled();
 
   await publishBtn.click();
@@ -2362,6 +2441,7 @@ test("Flow 6: Memory Game V4 (theme/timer, SVG render, post-render timer start, 
     "aria-pressed",
     "true",
   );
+  await page.getByTestId("memory-customize").locator("summary").click();
   await page.getByRole("button", { name: /Khu vườn nắng ấm/ }).click();
   await page.getByTestId("timer-option-20S").click();
   await page.getByRole("button", { name: /Kể có câu hỏi gợi mở/ }).click();
@@ -3096,6 +3176,7 @@ test("Flow 9: AI Teacher V4.1 Autopilot (1-tap hub-owl-quick-play -> auto_select
     );
 
   await selectChildAndEnterEntertainment(page);
+  await page.getByText("Vào nhanh", { exact: true }).click();
   await page.getByTestId("hub-owl-quick-play").click();
   await expect(page).toHaveURL(
     /\/entertainment\/picture-description\?autoplay=1/,

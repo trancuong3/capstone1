@@ -41,18 +41,40 @@ export interface ObjectHintTiersDTO {
   readonly tier_3: string;
 }
 
-export interface SceneObjectSpecDTO {
-  readonly id: string;
+export interface WordIllustrationDTO {
+  readonly subject: string;
+  readonly effect:
+    | "still"
+    | "fly"
+    | "sing"
+    | "swim"
+    | "sleep"
+    | "sparkle"
+    | "eat"
+    | "beside"
+    | "above"
+    | "below"
+    | "rain";
+  readonly companion?: string | null;
+}
+
+export interface WordArtworkDTO {
   readonly sprite_key: string;
-  readonly name_vi: string;
-  readonly category_vi: string;
-  readonly aliases_vi: readonly string[];
-  readonly color_vi: MemoryCanonicalColorVi;
+  readonly count: number;
   readonly color_hex: string;
   readonly color_stroke_hex: string;
   readonly color_light_hex: string;
+  readonly illustration?: WordIllustrationDTO | null;
+}
+
+export interface SceneObjectSpecDTO extends WordArtworkDTO {
+  readonly id: string;
+  readonly name_vi: string;
+  readonly category_vi: string;
+  readonly aliases_vi: readonly string[];
+  readonly color_vi: MemoryCanonicalColorVi | null;
   readonly shape_cue: MemoryColorShapeCue;
-  readonly count: number;
+  readonly focus_word_vi?: string | null;
   readonly position_zone: MemoryPositionZone;
   readonly bbox: SceneBBoxDTO;
   readonly action_vi: string;
@@ -129,7 +151,7 @@ export interface MatchedFactDTO {
   readonly object_id: string;
   readonly sprite_key: string;
   readonly name_vi: string;
-  readonly color_vi: string;
+  readonly color_vi: string | null;
   readonly count: number;
   readonly position_zone: MemoryPositionZone;
   readonly matched_attributes: readonly string[];
@@ -141,7 +163,7 @@ export interface MissedFactDTO {
   readonly object_id: string;
   readonly sprite_key: string;
   readonly name_vi: string;
-  readonly color_vi: string;
+  readonly color_vi: string | null;
   readonly count: number;
   readonly position_zone: MemoryPositionZone;
   readonly detail_vi: string;

@@ -206,6 +206,8 @@
       "creative": "5. Seguir la historia",
       "summary": "6. Resumen"
     },
+    "options": "Voz y opciones de juego",
+    "customize": "Elegir la escena y el tiempo",
     "chooseThemeHeading": "Elige el tema que te guste",
     "randomThemeButton": "Aleatorio",
     "timerHeading": "Tiempo de observación (a tu ritmo)",
