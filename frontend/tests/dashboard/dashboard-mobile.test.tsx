@@ -265,9 +265,13 @@ describe("MobileDashboard (< 768px)", () => {
     const chooseBookBtn = screen.getByRole("button", { name: "Chọn sách" });
     expect(chooseBookBtn.className).toContain("min-h-11");
 
-    await user.click(scanBtn);
+    // The desk is remounted for each profile to discard the previous child's
+    // speech and passport. Exercise the controls currently shown to this child.
+    await user.click(screen.getByRole("button", { name: "Quét sách" }));
     expect(routerPushMock).toHaveBeenCalledWith("/book-scanner");
-    await user.click(entBtn);
+    await user.click(
+      screen.getByRole("button", { name: "Trò chơi và âm nhạc" }),
+    );
     expect(routerPushMock).toHaveBeenCalledWith("/entertainment");
   });
 

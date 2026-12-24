@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "המשך לקרוא",
     "familyBookshelfLabel": "הספרייה המשפחתית",
-    "defaultHeading": "מה הילד קורא היום?",
+    "defaultHeading": "מה נקרא היום?",
     "resumePrompt": "המשך את סשן הקריאה עם {alias}.",
     "chooseForChild": "פתח את הספרייה وبחר ספר עבור {alias}.",
     "loadingProfiles": "טוען פרופילים משפחתיים להכנת ספריית הילד…",
@@ -41,7 +41,15 @@
     "resumeButton": "המשך",
     "chooseBookButton": "בחר ספר",
     "createFirstChildButton": "צור פרופיל ראשון",
-    "latestReadPrefix": "נקרא לאחרונה · {title}"
+    "latestReadPrefix": "נקרא לאחרונה · {title}",
+    "hearGuide": "האזנה לינשוף",
+    "showGuide": "עצות מהינשוף",
+    "stopGuide": "עצירת ההשמעה",
+    "openGuide": "כדי לפתוח את הספרייה שלך, יש ללחוץ על ״{action}״.",
+    "resumeGuide": "כדי להמשיך מאותה נקודה, יש ללחוץ על ״{action}״.",
+    "selectGuide": "כדי להתחיל, יש ללחוץ על השם שלך.",
+    "createGuide": "אפשר לבקש מההורים ללחוץ על ״{action}״ כדי ליצור את פינת הקריאה שלך.",
+    "greeting": "שלום {alias}!"
   },
   "profile": {
     "pageTitle": "פרופיל הורה",

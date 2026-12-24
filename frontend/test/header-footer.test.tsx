@@ -102,40 +102,53 @@ describe("shared header and footer", () => {
       ),
     );
     expect(screen.getByRole("main")).toHaveTextContent("Nội dung phụ huynh");
-    const footer = screen.getByRole("contentinfo");
-    expect(footer).toHaveTextContent("ViRead");
-    expect(footer).toHaveTextContent("Đại học Duy Tân");
-    expect(footer).toHaveTextContent("vireadforyou@gmail.com");
-    expect(footer).toHaveTextContent("0905373633");
-    expect(
-      within(footer).getByRole("link", { name: "vireadforyou@gmail.com" }),
-    ).toHaveAttribute("href", "mailto:vireadforyou@gmail.com");
-    expect(
-      within(footer).getByRole("link", { name: "0905373633" }),
-    ).toHaveAttribute("href", "tel:0905373633");
-    expect(
-      within(footer).getByRole("link", { name: "Tổng quan" }),
-    ).toHaveAttribute("href", "/dashboard");
-    expect(
-      within(footer).getByRole("link", { name: "Tiến bộ" }),
-    ).toHaveAttribute("href", "/reports");
-    expect(
-      within(footer).getByRole("link", { name: "Lịch sử đọc" }),
-    ).toHaveAttribute("href", "/sessions");
-    expect(
-      within(footer).getByRole("link", { name: "Hồ sơ bé" }),
-    ).toHaveAttribute("href", "/children");
-    expect(
-      within(footer).getByRole("link", { name: "Hồ sơ phụ huynh" }),
-    ).toHaveAttribute("href", "/profile");
-    expect(screen.getAllByRole("contentinfo")).toHaveLength(1);
-    expect(
-      within(
-        screen.getByRole("navigation", { name: "Điều hướng dành cho ba mẹ" }),
-      ).getByRole("link", {
-        name: label,
-      }),
-    ).toHaveAttribute("aria-current", "page");
+    if (pathname.startsWith("/entertainment/")) {
+      // Focused activities intentionally leave the parent link directory out of the child's game.
+      expect(screen.queryByRole("contentinfo")).not.toBeInTheDocument();
+    } else {
+      const footer = screen.getByRole("contentinfo");
+      expect(footer).toHaveTextContent("ViRead");
+      expect(footer).toHaveTextContent("Đại học Duy Tân");
+      expect(footer).toHaveTextContent("vireadforyou@gmail.com");
+      expect(footer).toHaveTextContent("0905373633");
+      expect(
+        within(footer).getByRole("link", { name: "vireadforyou@gmail.com" }),
+      ).toHaveAttribute("href", "mailto:vireadforyou@gmail.com");
+      expect(
+        within(footer).getByRole("link", { name: "0905373633" }),
+      ).toHaveAttribute("href", "tel:0905373633");
+      expect(
+        within(footer).getByRole("link", { name: "Tổng quan" }),
+      ).toHaveAttribute("href", "/dashboard");
+      expect(
+        within(footer).getByRole("link", { name: "Tiến bộ" }),
+      ).toHaveAttribute("href", "/reports");
+      expect(
+        within(footer).getByRole("link", { name: "Lịch sử đọc" }),
+      ).toHaveAttribute("href", "/sessions");
+      expect(
+        within(footer).getByRole("link", { name: "Hồ sơ bé" }),
+      ).toHaveAttribute("href", "/children");
+      expect(
+        within(footer).getByRole("link", { name: "Hồ sơ phụ huynh" }),
+      ).toHaveAttribute("href", "/profile");
+      expect(screen.getAllByRole("contentinfo")).toHaveLength(1);
+    }
+    const nav = within(
+      screen.getByRole("navigation", { name: "Điều hướng dành cho ba mẹ" }),
+    );
+    if (pathname === "/my-books" || pathname.startsWith("/reports")) {
+      const group = nav.getByRole("button", { name: label });
+      expect(group).toHaveAttribute("data-current", "true");
+      expect(group).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(group);
+      expect(group).toHaveAttribute("aria-expanded", "true");
+    }
+    expect(nav.getByRole("link", { name: label })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(nav.getAllByRole("link", { current: "page" })).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Mở menu tài khoản" }));
     expect(screen.getByRole("menu")).toBeInTheDocument();
     expect(

@@ -325,7 +325,15 @@ async function seedBrowserSession(page: Page) {
 
 export async function installApiFixture(
   page: Page,
-  options: { signedIn?: boolean; childAlias?: string } = {},
+  options: {
+    signedIn?: boolean;
+    childAlias?: string;
+    additionalChildren?: readonly {
+      id: string;
+      alias: string;
+      grade: number;
+    }[];
+  } = {},
 ): Promise<BrowserApiState> {
   const state: BrowserApiState = {
     catalogStatus: 200,
@@ -360,6 +368,17 @@ export async function installApiFixture(
     alias: options.childAlias ?? child.alias,
     settings: { ...child.settings },
   };
+  const children = () =>
+    state.emptyChildren
+      ? []
+      : [
+          childState,
+          ...(options.additionalChildren ?? []).map((item) => ({
+            ...childState,
+            ...item,
+            settings: { ...childState.settings },
+          })),
+        ];
   const headers = {
     "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers":
@@ -895,9 +914,9 @@ export async function installApiFixture(
           email_verified: true,
           contact_info_status: "available",
           avatar_url: null,
-          children: state.emptyChildren ? [] : [childState],
+          children: children(),
         },
-        children: state.emptyChildren ? [] : [childState],
+        children: children(),
         latest_sessions_by_child: {},
       });
     if (path === "/profiles/me")
@@ -910,7 +929,7 @@ export async function installApiFixture(
         contact_phone: "+84900000000",
         email_verified: true,
         contact_info_status: "available",
-        children: state.emptyChildren ? [] : [childState],
+        children: children(),
       });
     if (path === "/parent-notifications/preferences")
       return respond(route, {
@@ -928,8 +947,7 @@ export async function installApiFixture(
         updated_at: timestamp,
       });
     if (path === "/parent-notifications/history") return respond(route, []);
-    if (path === "/profiles/children")
-      return respond(route, state.emptyChildren ? [] : [childState]);
+    if (path === "/profiles/children") return respond(route, children());
     if (path === `/profiles/children/${ids.child}`)
       return respond(route, childState);
     if (path.startsWith("/profiles/children/")) return respond(route, {}, 404);

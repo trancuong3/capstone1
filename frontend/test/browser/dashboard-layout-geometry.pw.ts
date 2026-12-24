@@ -119,13 +119,12 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
     page.getByRole("heading", { name: "Góc đọc gia đình" }),
   ).toBeVisible();
 
-  const childButton = page.getByRole("button", {
-    name: `${child.alias}, lớp ${child.grade}`,
-  });
-  await expect(childButton).toBeVisible();
-  if ((await childButton.getAttribute("aria-pressed")) !== "true") {
-    await childButton.click();
-  }
+  // Only one profile is available. A family can start reading without clicking a picker.
+  const childButton = page.getByTestId("header-child-switcher");
+  await expect(childButton).toHaveAccessibleName(
+    `Bé đang chọn: ${child.alias}, bấm để đổi`,
+  );
+  await expect(childButton).toHaveAttribute("aria-expanded", "false");
 
   await expect(page.getByRole("region", { name: "Chọn bé" })).toHaveCount(0);
   await expect(
@@ -140,6 +139,7 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
   const trainLaunchBtn = page.getByTestId("five-minute-train-launch-btn");
 
   await expect(desk).toBeVisible();
+  await expect(desk.getByRole("button", { name: /Cú/ })).toHaveCount(1);
   const practice = desk.getByRole("link", { name: "Ôn từ nhanh" });
   await expect(practice).toHaveAttribute(
     "href",
@@ -154,6 +154,9 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
     await expect(deskIllustration).toHaveCount(0);
   }
   await expect(trainCard).toBeVisible();
+  await expect(
+    page.getByRole("banner").getByTestId("viread-assistant-launcher"),
+  ).toBeVisible();
   await expect(trainLaunchBtn).toHaveAttribute(
     "href",
     `/learning-train?childId=${ids.child}&from=dashboard`,
@@ -211,6 +214,19 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
     expect(trainBtnBox!.width).toBeGreaterThanOrEqual(280);
   }
 
+  const tiles = page.locator(
+    '[data-testid="family-reading-desk"] img[data-activity-art]',
+  );
+  await expect(tiles).toHaveCount(3);
+  const sheets = await tiles.evaluateAll(async (nodes) => {
+    const images = nodes as HTMLImageElement[];
+    await Promise.all(images.map((img) => img.decode()));
+    return images.map((img) => img.currentSrc);
+  });
+  expect(new Set(sheets).size).toBe(1);
+  expect(Number(new URL(sheets[0]).searchParams.get("w"))).toBeLessThanOrEqual(
+    384,
+  );
   await maybeCapture(page, `dashboard-bookshelf-${testInfo.project.name}.png`);
 
   // Switch to Reading Passport tab and verify full-width expansion
@@ -279,6 +295,19 @@ test("keeps the child switcher, reading and play usable on small phones, tablets
     }, scale);
     await expect(picker).toBeVisible();
     await expect(practice).toBeVisible();
+    if (width === 320 && scale === 100) {
+      await page.evaluate(() =>
+        window.scrollTo({ top: 0, behavior: "instant" }),
+      );
+      const choose = page
+        .getByTestId("family-reading-desk")
+        .getByRole("button", { name: "Chọn sách" });
+      const cta = await choose.boundingBox();
+      const nav = await page.getByTestId("mobile-bottom-nav").boundingBox();
+      expect(cta).not.toBeNull();
+      expect(nav).not.toBeNull();
+      expect(cta!.y + cta!.height).toBeLessThanOrEqual(nav!.y);
+    }
     await practice.scrollIntoViewIfNeeded();
     await practice.click({ trial: true });
     const pageWidth = await page.evaluate(() => ({
@@ -405,3 +434,59 @@ test("Arabic mobile navigation preserves the direction and keeps all five contro
   await page.keyboard.press("Enter");
   await expect(launcher).toBeFocused();
 });
+
+test("multi-child family requires an explicit choice and preserves the selected child's practice route", async ({
+  page,
+}) => {
+  const second = {
+    id: "22222222-2222-4222-8222-222222222229",
+    alias: "Bé thứ hai",
+    grade: 3,
+  };
+  const api = await installApiFixture(page, { additionalChildren: [second] });
+  await page.goto("/dashboard");
+  const chooser = page.getByRole("region", { name: "Chọn bé" });
+  const first = chooser.getByRole("button", {
+    name: `${child.alias}, lớp ${child.grade}`,
+  });
+  const other = chooser.getByRole("button", {
+    name: `${second.alias}, lớp ${second.grade}`,
+  });
+  await expect(first).toHaveAttribute("aria-pressed", "false");
+  await expect(other).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("quick-practice-link")).toHaveCount(0);
+  await first.click();
+  await expect(first).toHaveAttribute("aria-pressed", "true");
+  await expect(other).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("header-child-switcher")).toHaveAccessibleName(
+    new RegExp(child.alias),
+  );
+  await expect(page.getByTestId("quick-practice-link")).toHaveAttribute(
+    "href",
+    `/entertainment?practice=1&childId=${ids.child}`,
+  );
+  expect(api.unexpected).toEqual([]);
+});
+
+for (const reason of ["invalid", "change", "missing"]) {
+  test(`single-child explicit ${reason} chooser does not silently select a child`, async ({
+    page,
+  }) => {
+    await installApiFixture(page);
+    await page.goto(`/dashboard?focus=child-selection&reason=${reason}`);
+    const choice = page
+      .getByRole("region", { name: "Chọn bé" })
+      .getByRole("button", { name: `${child.alias}, lớp ${child.grade}` });
+    await expect(choice).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByTestId("quick-practice-link")).toHaveCount(0);
+    await choice.click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(
+      page.getByTestId("header-child-switcher"),
+    ).toHaveAccessibleName(new RegExp(child.alias));
+    await expect(page.getByTestId("quick-practice-link")).toHaveAttribute(
+      "href",
+      `/entertainment?practice=1&childId=${ids.child}`,
+    );
+  });
+}
