@@ -226,14 +226,22 @@ async function enter(page: Page) {
   await expect(page).toHaveURL(/\/karaoke(?:\?|$)/);
   const mobileBottomNav = page.getByTestId("mobile-bottom-nav");
   if (await mobileBottomNav.isVisible()) {
+    const play = mobileBottomNav.getByRole("link", {
+      name: "Chơi",
+      exact: true,
+    });
+    await expect(play).toHaveAttribute("href", "/entertainment");
+    await expect(play).toHaveAttribute("aria-current", "page");
     await mobileBottomNav.getByRole("button", { name: /Thêm/ }).click();
     const sheet = page.getByRole("dialog", { name: "Tính năng khác" });
     await expect(sheet).toBeVisible();
-    await expect(sheet.getByRole("link", { name: /Giải trí/ })).toHaveAttribute(
-      "aria-current",
-      "page",
+    await expect(sheet.getByRole("link", { name: /Giải trí/ })).toHaveCount(0);
+    await expect(sheet.getByRole("link", { name: "Tiến bộ" })).toHaveAttribute(
+      "href",
+      "/reports",
     );
     await sheet.getByRole("button", { name: /Đóng/ }).click();
+    await expect(play).toHaveAttribute("aria-current", "page");
   } else {
     await expect(
       page.getByRole("link", { name: "Giải trí", exact: true }),
