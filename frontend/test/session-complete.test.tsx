@@ -163,6 +163,15 @@ describe("SessionComplete component", () => {
       />,
     );
 
+    const practice = screen.getByRole("link", { name: "Ôn từ nhanh" });
+    expect(practice).toHaveAttribute(
+      "href",
+      `/entertainment?practice=1&childId=${childFixture.id}`,
+    );
+    expect(
+      practice.compareDocumentPosition(screen.getByText("5 phút")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     const gameLink = screen.getByRole("link", { name: /Chơi game/i });
     expect(
       screen.getByRole("link", { name: "Đọc lại phần này" }),
@@ -195,6 +204,9 @@ describe("SessionComplete component", () => {
       />,
     );
 
+    expect(
+      screen.queryByRole("link", { name: "Ôn từ nhanh" }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("link", { name: /Chơi game/i }),
     ).not.toBeInTheDocument();

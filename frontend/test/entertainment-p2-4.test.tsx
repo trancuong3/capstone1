@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useAppStore } from "@/components/providers/app-store-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EntertainmentScreen } from "@/components/entertainment/entertainment-screen";
@@ -360,22 +361,26 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
 
   it("uses validated selected child instead of children[0] and updates recommendations when switching child", async () => {
     const user = userEvent.setup();
+    function SimulatedHeader() {
+      const { selectChild } = useAppStore();
+      return (
+        <button type="button" onClick={() => selectChild(CHILD_ONE.id)}>
+          Switch child
+        </button>
+      );
+    }
 
     render(
       <AppServicesProvider>
         <WithSelectedChild childId={CHILD_TWO_ID}>
+          <SimulatedHeader />
           <EntertainmentScreen />
         </WithSelectedChild>
       </AppServicesProvider>,
     );
 
-    const selector = (await screen.findByTestId(
-      "hub-child-selector",
-    )) as HTMLSelectElement;
-    expect(selector.className).toContain("min-h-12");
-    expect(selector.value).toBe(CHILD_TWO_ID);
-
-    await screen.findByText(/Chào Bé Bình/i);
+    expect(screen.queryByTestId("hub-child-selector")).toBeNull();
+    await screen.findByText("bình minh");
     expect(
       fetchMock.mock.calls.some(([url]) =>
         String(url).includes(
@@ -384,9 +389,10 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
       ),
     ).toBe(true);
 
-    await user.selectOptions(selector, CHILD_ONE.id);
+    await user.click(screen.getByRole("button", { name: "Switch child" }));
 
-    await screen.findByText(/Chào Bé An/i);
+    await screen.findByText("nắng mai");
+    expect(screen.queryByText("bình minh")).toBeNull();
     await waitFor(() => {
       expect(
         fetchMock.mock.calls.some(([url]) =>
@@ -415,7 +421,7 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
       </AppServicesProvider>,
     );
 
-    await screen.findByTestId("hub-child-selector");
+    await screen.findByTestId("hub-active-child-badge");
     await screen.findByTestId("memory-game-screen");
 
     act(() => {

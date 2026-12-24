@@ -99,18 +99,18 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
     const dashboardTab = within(nav).getByRole("link", { name: "Tổng quan" });
     const booksTab = within(nav).getByRole("link", { name: "Sách" });
     const scanTab = within(nav).getByRole("link", { name: "Quét" });
-    const reportsTab = within(nav).getByRole("link", { name: "Tiến bộ" });
+    const playTab = within(nav).getByRole("link", { name: "Chơi" });
     const moreButton = within(nav).getByRole("button", { name: "Thêm" });
 
     expect(dashboardTab).toHaveAttribute("aria-current", "page");
     expect(booksTab).toHaveAttribute("href", "/books");
     expect(scanTab).toHaveAttribute("href", "/book-scanner");
-    expect(reportsTab).toHaveAttribute("href", "/reports");
+    expect(playTab).toHaveAttribute("href", "/entertainment");
     for (const control of [
       dashboardTab,
       booksTab,
       scanTab,
-      reportsTab,
+      playTab,
       moreButton,
     ]) {
       expect(control.className).toContain("min-h-12");
@@ -129,8 +129,9 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
       within(dialog).getByRole("link", { name: /Lịch sử/ }),
     ).toHaveAttribute("href", "/sessions");
     expect(
-      within(dialog).getByRole("link", { name: /Giải trí/ }),
-    ).toHaveAttribute("href", "/entertainment");
+      within(dialog).getByRole("link", { name: "Tiến bộ" }),
+    ).toHaveAttribute("href", "/reports");
+    expect(within(dialog).queryByRole("link", { name: "Chơi" })).toBeNull();
     expect(
       within(dialog).getByRole("link", { name: /Từ cần luyện/ }),
     ).toHaveAttribute("href", "/reports/difficult-words");
@@ -139,6 +140,140 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
     expect(
       screen.queryByRole("dialog", { name: "Tính năng khác" }),
     ).not.toBeInTheDocument();
+  });
+
+  it.each(["/entertainment", "/entertainment/memory-game", "/karaoke/player"])(
+    "keeps Play active throughout %s",
+    (pathname) => {
+      render(<MobileBottomNav pathname={pathname} />);
+      expect(screen.getByRole("link", { name: "Chơi" })).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+    },
+  );
+
+  it("keeps progress and word practice distinct, and restores keyboard focus", async () => {
+    const user = userEvent.setup();
+    render(<MobileBottomNav pathname="/reports/difficult-words" />);
+    const more = screen.getByRole("button", { name: "Thêm" });
+    more.focus();
+    await user.keyboard("{Enter}");
+    const sheet = within(screen.getByRole("dialog"));
+    expect(sheet.getByRole("link", { name: "Tiến bộ" })).not.toHaveAttribute(
+      "aria-current",
+    );
+    expect(sheet.getByRole("link", { name: "Từ cần luyện" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await user.keyboard("{Escape}");
+    expect(more).toHaveFocus();
+  });
+
+  it("lets a keyboard user choose a child in the shared header without leaving the game", async () => {
+    const user = userEvent.setup();
+    navigationState.pathname = "/entertainment";
+    render(
+      withAuthFixture(
+        <AppStoreProvider>
+          <AppShell>
+            <div>Trò chơi</div>
+          </AppShell>
+        </AppStoreProvider>,
+        createAuthServiceFixture(),
+        { session: authSessionFixture },
+      ),
+    );
+    const toggle = await screen.findByRole("button", { name: "Đổi nhanh bé" });
+    expect(toggle).toHaveAttribute("data-testid", "header-child-switcher");
+    toggle.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("option", { name: /Bé An/ })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(toggle).toHaveFocus();
+    expect(toggle).toHaveAccessibleName(/Bé An/);
+    expect(navigationState.replace).not.toHaveBeenCalled();
+  });
+
+  it("shows newly added profiles in the game header after leaving child management", async () => {
+    const user = userEvent.setup();
+    const auth = createAuthServiceFixture();
+    const shell = () =>
+      withAuthFixture(
+        <AppStoreProvider initialChildId="child-1">
+          <AppShell>
+            <div>ViRead</div>
+          </AppShell>
+        </AppStoreProvider>,
+        auth,
+        { session: authSessionFixture },
+      );
+    const original = await profileServiceMock.getDashboardSummary();
+    navigationState.pathname = "/children";
+    const view = render(shell());
+    await waitFor(() =>
+      expect(profileServiceMock.getDashboardSummary).toHaveBeenCalledTimes(2),
+    );
+    profileServiceMock.getDashboardSummary.mockResolvedValue({
+      ...original,
+      children: [
+        ...original.children,
+        { ...original.children[0], id: "child-2", alias: "Bé Mai" },
+      ],
+    });
+    clearUserCache();
+    navigationState.pathname = "/entertainment";
+    view.rerender(shell());
+    await user.click(await screen.findByTestId("header-child-switcher"));
+    expect(await screen.findByRole("option", { name: /Bé Mai/ })).toBeVisible();
+  });
+
+  it("clears the previous child's game and legacy word parameters when changing profiles", async () => {
+    navigationState.pathname = "/entertainment/sentence-shooter";
+    const summary = await profileServiceMock.getDashboardSummary();
+    profileServiceMock.getDashboardSummary.mockResolvedValue({
+      ...summary,
+      children: [
+        ...summary.children,
+        { ...summary.children[0], id: "child-2", alias: "Bé Lan" },
+      ],
+    });
+    window.history.replaceState(
+      null,
+      "",
+      navigationState.pathname +
+        "?mode=magic-quest&focus=voi&focusWords=voi&targetWords=voi",
+    );
+    const user = userEvent.setup();
+    try {
+      render(
+        withAuthFixture(
+          <AppStoreProvider initialChildId="child-1">
+            <AppShell>
+              <input aria-label="Câu trả lời" defaultValue="" />
+            </AppShell>
+          </AppStoreProvider>,
+          createAuthServiceFixture(),
+          { session: authSessionFixture },
+        ),
+      );
+      const switcher = await screen.findByTestId("header-child-switcher");
+      await user.type(
+        screen.getByRole("textbox", { name: "Câu trả lời" }),
+        "câu của An",
+      );
+      await user.click(switcher);
+      await user.click(await screen.findByRole("option", { name: /Bé Lan/ }));
+      expect(switcher).toHaveAccessibleName(/Bé Lan/);
+      expect(screen.getByRole("textbox", { name: "Câu trả lời" })).toHaveValue(
+        "",
+      );
+      expect(window.location.search).toBe("?mode=magic-quest");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("collapses AppShell mobile header and bottom nav on viread:immersive-mode and purges user cache on sign-out", async () => {

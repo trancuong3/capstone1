@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -216,7 +217,7 @@ def get_memory_ai_config() -> MemoryAiConfig:
 
 
 def _normalize_exact_vi(text: str) -> str:
-    lowered = re.sub(r"[^\w\s]", " ", text.casefold(), flags=re.UNICODE)
+    lowered = re.sub(r"[^\w\s]", " ", unicodedata.normalize("NFC", text).casefold(), flags=re.UNICODE)
     return " ".join(lowered.split())
 
 
@@ -295,18 +296,12 @@ def _object_matches_in_text(obj: SceneObjectSpec, exact_padded: str, folded_padd
         if _contains_phrase(exact_padded, exact_phrase):
             return phrase
 
-    # Pass 2: folded Vietnamese match (supports unaccented typing / STT variance)
-    # Guard against short 1-word homograph collision only when exact text has a different accented form
+    # Support plain keyboard input without collapsing different *written*
+    # tones. "ca" can stand in for "cá", whereas "cà" cannot.
     for phrase in ordered:
         folded_phrase = fold_vietnamese(phrase)
-        if not folded_phrase:
-            continue
-        if len(folded_phrase.split()) >= 2 or len(folded_phrase) >= 3:
-            if _contains_phrase(folded_padded, folded_phrase):
-                return phrase
-        elif _contains_phrase(folded_padded, folded_phrase):
+        if _contains_phrase(folded_padded, folded_phrase) and _contains_phrase(exact_padded, folded_phrase):
             return phrase
-
     return None
 
 
@@ -359,7 +354,8 @@ def detect_mentioned_object_ids(scene_spec: SceneSpec, text: str) -> set[str]:
 
 def _format_object_fact_vi(obj: SceneObjectSpec) -> str:
     count_prefix = f"{obj.count} " if obj.count > 1 else "1 "
-    return f"{count_prefix}{obj.name_vi} màu {obj.color_vi} (góc {obj.position_zone})"
+    color = f" màu {obj.color_vi}" if obj.color_vi else ""
+    return f"{count_prefix}{obj.name_vi}{color} (vùng {obj.position_zone})"
 
 
 # Nhớ tranh đạt 3 sao từ 80 điểm, 2 sao từ 50. Mức
@@ -540,6 +536,7 @@ def evaluate_memory_attempt_deterministic(
     color_hits = 0
     count_hits = 0
     position_hits = 0
+    non_color_details = 0
 
     for obj in scene_spec.objects:
         matched_phrase = _object_matches_in_text(obj, full_exact_padded, full_folded_padded)
@@ -562,7 +559,7 @@ def evaluate_memory_attempt_deterministic(
             )
 
             attrs = ["object"]
-            if _color_matches_in_scope(
+            if obj.color_vi is not None and _color_matches_in_scope(
                 obj.color_vi,
                 local_folded_padded,
                 allow_generic_green_blue=allow_generic_green_blue,
@@ -575,6 +572,9 @@ def evaluate_memory_attempt_deterministic(
             if _position_matches_in_scope(obj.position_zone, local_folded_padded):
                 attrs.append("position")
                 position_hits += 1
+
+            if obj.color_vi is None:
+                non_color_details += int("count" in attrs) + int("position" in attrs)
 
             extras_vi: list[str] = []
             if "color" in attrs:
@@ -644,10 +644,10 @@ def evaluate_memory_attempt_deterministic(
     focus_word_feedback_vi = _build_focus_word_feedback_vi(scene_spec, used_focus_words)
 
     if stage == "RECALL":
-        # Mỗi nhóm tính theo tổng số đồ vật. Nhận ra vật chiếm 72 điểm, nêu màu thêm tối đa 14,
-        # số lượng và vị trí mỗi phần thêm tối đa 7.
+        # Each object is worth the same. For a multicolour subject, split
+        # the colour points equally between the count and the position.
         base_object_score = 72.0 * (len(matched_facts) / total_objects)
-        color_bonus = 14.0 * (color_hits / total_objects)
+        color_bonus = (14.0 * color_hits + 7.0 * non_color_details) / total_objects
         count_bonus = 7.0 * (count_hits / total_objects)
         position_bonus = 7.0 * (position_hits / total_objects)
         factual_score = int(round(base_object_score + color_bonus + count_bonus + position_bonus))

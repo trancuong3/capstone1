@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   BarChart3,
   Camera,
+  Check,
   History,
   Music2,
   Plus,
@@ -32,6 +33,8 @@ interface MobileDashboardProps {
   isLoading: boolean;
   selectionRequired: boolean;
   invalidSelection: boolean;
+  pendingSelection?: React.ReactNode;
+  showProfilePicker: boolean;
   selectionSectionRef: RefObject<HTMLElement | null>;
   onSelectChild: (child: ChildProfileDTO) => void;
   onChildSettingsUpdated?: (updatedChild: ChildProfileDTO) => void;
@@ -51,105 +54,170 @@ export function MobileDashboard({
   isLoading,
   selectionRequired,
   invalidSelection,
+  pendingSelection,
+  showProfilePicker,
   selectionSectionRef,
   onSelectChild,
   onChildSettingsUpdated,
   onReadingAction,
 }: MobileDashboardProps) {
   const t = useTranslations();
+  const desk = (
+    <FamilyReadingDesk
+      key={selectedChild?.id ?? "family"}
+      child={selectedChild}
+      hasProfiles={profiles.length > 0}
+      isLoadingProfiles={isLoading}
+      latestSession={latestSessionForSelected}
+      summarySource={summarySource}
+      onChooseBook={() => onReadingAction("/books")}
+    />
+  );
 
   return (
     <section className="flex w-full flex-col gap-4 pb-2">
-      <header className="flex items-center justify-between gap-2">
+      <header className="flex flex-wrap items-center justify-between gap-x-2">
         <h1 className="book-title text-xl leading-tight text-ink">
           {t("parent.dashboard.familyTitle")}
         </h1>
-        <Link
-          href="/children"
-          className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
-        >
-          <UsersRound aria-hidden="true" size={16} />
-          <span>{t("parent.dashboard.manageProfiles")}</span>
-        </Link>
-      </header>
-      {comfortNote}
-
-      <section
-        id="child-selection"
-        ref={selectionSectionRef}
-        tabIndex={-1}
-        aria-labelledby="child-selection-title"
-        aria-busy={isLoading ? "true" : undefined}
-        className={cn(
-          "scroll-mt-6 rounded-2xl focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
-          selectionRequired && "family-profiles-prompt",
-        )}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2
-            id="child-selection-title"
-            className="text-lg font-extrabold text-ink"
+        <div className="flex items-center gap-1">
+          <Link
+            href="/children"
+            aria-label={t("parent.dashboard.manageProfiles")}
+            title={t("parent.dashboard.manageProfiles")}
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-full text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
           >
-            {t("parent.dashboard.selectChildHeading")}
-          </h2>
-          {!isLoading && profiles.length > 0 ? (
+            <UsersRound aria-hidden="true" size={19} />
+            <span
+              className={
+                showProfilePicker ? undefined : "hidden min-[500px]:inline"
+              }
+            >
+              {t("parent.dashboard.manageProfiles")}
+            </span>
+          </Link>
+          {!showProfilePicker ? (
             <Link
               href="/children/new"
-              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-2xl border border-border bg-white px-3 text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              aria-label={t("parent.dashboard.createChildLink")}
+              title={t("parent.dashboard.createChildLink")}
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-border bg-white text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
             >
-              <Plus aria-hidden="true" size={16} />
-              <span>{t("parent.dashboard.createChildLink")}</span>
+              <Plus aria-hidden="true" size={20} />
             </Link>
           ) : null}
         </div>
-        {selectionRequired && profiles.length > 0 ? (
-          <p
-            role="status"
-            className="mt-2 rounded-control bg-warning-surface px-3 py-2 text-sm font-semibold leading-snug text-warning"
-          >
-            {invalidSelection
-              ? t("parent.dashboard.invalidSelectionNotice")
-              : t("parent.dashboard.missingSelectionNotice")}
-          </p>
-        ) : null}
-        {isLoading ? (
-          <div
-            className="mt-3 flex flex-col gap-2.5"
-            aria-label={t("parent.dashboard.loadingChildrenAria")}
-          >
-            <span className="sr-only" role="status">
-              {t("common.states.loading")}
-            </span>
-            <Skeleton className="h-20 w-full rounded-control" />
-            <Skeleton className="h-20 w-full rounded-control" />
-          </div>
-        ) : profiles.length ? (
-          <div className="mt-2 flex flex-col gap-2.5 [&>button]:rounded-2xl">
-            {profiles.map((child) => (
-              <ChildProfileCard
-                key={child.id}
-                child={child}
-                selected={selectedChild?.id === child.id}
-                onSelect={() => onSelectChild(child)}
-              />
-            ))}
-          </div>
-        ) : (
-          <p className="mt-2 text-body leading-relaxed text-muted">
-            {t("parent.dashboard.emptyChildrenDescription")}
-          </p>
-        )}
-      </section>
+      </header>
+      {comfortNote}
+      {selectedChild && !selectionRequired ? desk : null}
 
-      <FamilyReadingDesk
-        key={selectedChild?.id ?? "family"}
-        child={selectedChild}
-        hasProfiles={profiles.length > 0}
-        isLoadingProfiles={isLoading}
-        latestSession={latestSessionForSelected}
-        summarySource={summarySource}
-        onChooseBook={() => onReadingAction("/books")}
-      />
+      {showProfilePicker ? (
+        <section
+          id="child-selection"
+          ref={selectionSectionRef}
+          tabIndex={-1}
+          aria-labelledby="child-selection-title"
+          aria-busy={isLoading ? "true" : undefined}
+          className={cn(
+            "scroll-mt-6 rounded-2xl focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+            selectionRequired && "family-profiles-prompt",
+          )}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2
+              id="child-selection-title"
+              className="text-lg font-extrabold text-ink"
+            >
+              {t("parent.dashboard.selectChildHeading")}
+            </h2>
+            {!isLoading && profiles.length > 0 ? (
+              <Link
+                href="/children/new"
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-2xl border border-border bg-white px-3 text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <Plus aria-hidden="true" size={16} />
+                <span>{t("parent.dashboard.createChildLink")}</span>
+              </Link>
+            ) : null}
+          </div>
+          {selectionRequired && profiles.length > 0 ? (
+            <p
+              role="status"
+              className="mt-2 rounded-control bg-warning-surface px-3 py-2 text-sm font-semibold leading-snug text-warning"
+            >
+              <span>
+                {invalidSelection
+                  ? t("parent.dashboard.invalidSelectionNotice")
+                  : t("parent.dashboard.missingSelectionNotice")}
+              </span>
+              {pendingSelection}
+            </p>
+          ) : null}
+          {isLoading ? (
+            <div
+              className="mt-3 flex flex-col gap-2.5"
+              aria-label={t("parent.dashboard.loadingChildrenAria")}
+            >
+              <span className="sr-only" role="status">
+                {t("common.states.loading")}
+              </span>
+              <Skeleton className="h-20 w-full rounded-control" />
+              <Skeleton className="h-20 w-full rounded-control" />
+            </div>
+          ) : selectedChild && !selectionRequired ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              {profiles.map((child) => {
+                const active = child.id === selectedChild.id;
+                return (
+                  <button
+                    key={child.id}
+                    type="button"
+                    aria-label={t("parent.children.cardAria", {
+                      alias: child.alias,
+                      grade: child.grade,
+                    })}
+                    aria-pressed={active}
+                    onClick={() => onSelectChild(child)}
+                    className={cn(
+                      "inline-flex min-h-12 min-w-0 max-w-full items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                      active
+                        ? "border-primary/35 bg-sky text-primary-hover"
+                        : "border-border bg-white text-ink hover:bg-sky/50",
+                    )}
+                  >
+                    {active ? (
+                      <Check aria-hidden="true" className="size-4 shrink-0" />
+                    ) : null}
+                    <bdi className="[overflow-wrap:anywhere]">
+                      {child.alias}
+                    </bdi>
+                    <span className="text-xs font-semibold text-muted">
+                      {t("parent.children.gradeLabel", { grade: child.grade })}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : profiles.length ? (
+            <div className="mt-2 flex flex-col gap-2.5 [&>button]:rounded-2xl">
+              {profiles.map((child) => (
+                <ChildProfileCard
+                  key={child.id}
+                  child={child}
+                  selected={selectedChild?.id === child.id}
+                  onSelect={() => onSelectChild(child)}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="mt-2 text-body leading-relaxed text-muted">
+              {t("parent.dashboard.emptyChildrenDescription")}
+            </p>
+          )}
+        </section>
+      ) : null}
+
+      {!selectedChild || selectionRequired ? desk : null}
 
       {!isLoading && selectedChild ? (
         <FiveMinuteTrainCtaCard
@@ -171,7 +239,7 @@ export function MobileDashboard({
           aria-labelledby="reading-actions-title"
           className="flex flex-col gap-3"
         >
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-3">
             <h2
               id="reading-actions-title"
               className="text-lg font-extrabold text-ink"

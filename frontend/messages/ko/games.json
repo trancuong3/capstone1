@@ -206,6 +206,8 @@
       "creative": "5. 이야기 이어가기",
       "summary": "6. 요약"
     },
+    "options": "음성 및 게임 설정",
+    "customize": "그림과 시간 직접 선택",
     "chooseThemeHeading": "마음에 드는 그림 주제를 고르세요",
     "randomThemeButton": "무작위 선택",
     "timerHeading": "관찰 시간 (직접 선택)",

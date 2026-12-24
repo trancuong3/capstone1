@@ -1134,15 +1134,12 @@ test.describe("F-03: Profiles & Family", () => {
           name: "Góc đọc gia đình",
         }),
       ).toBeVisible();
-      await expect(parent.page.locator("#child-selection-title")).toHaveText(
-        "Chọn bé",
+      const reader = parent.page.getByTestId("header-child-switcher");
+      await expect(reader).toBeVisible();
+      await expect(reader).toHaveAccessibleName(/Bé An/);
+      await expect(parent.page.locator("#child-selection-title")).toHaveCount(
+        0,
       );
-
-      const childButton = parent.page.getByRole("button", {
-        name: "Bé An, lớp 2",
-      });
-      await expect(childButton).toBeVisible();
-      await expect(childButton).toHaveAttribute("aria-pressed", "true");
 
       errors.assertNoErrors();
     } finally {

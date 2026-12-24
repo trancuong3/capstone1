@@ -206,6 +206,8 @@
       "creative": "5. Suite de l'histoire",
       "summary": "6. Bilan"
     },
+    "options": "Voix et options du jeu",
+    "customize": "Choisir l’image et la durée",
     "chooseThemeHeading": "Choisis ton thème d'image",
     "randomThemeButton": "Aléatoire",
     "timerHeading": "Temps d'observation (à ton rythme)",

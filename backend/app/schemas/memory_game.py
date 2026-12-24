@@ -48,13 +48,39 @@ class ObjectHintTiers(BaseModel):
     tier_3: str = Field(..., min_length=1, max_length=240)
 
 
+IllustrationEffect = Literal[
+    "still", "fly", "sing", "swim", "sleep", "sparkle", "eat", "beside", "above", "below", "rain",
+]
+
+
+class WordIllustration(BaseModel):
+    """Immutable scene instructions, never a URL, external prompt or markup."""
+
+    subject: str = Field(..., min_length=1, max_length=1)
+    companion: str | None = Field(None, min_length=1, max_length=1)
+    effect: IllustrationEffect = "still"
+
+
+class PracticePictureRead(BaseModel):
+    """Minimal picture data for one authorised word in the short practice round."""
+
+    word: str
+    sprite_key: str
+    count: int = Field(ge=1, le=3)
+    color_hex: str
+    color_stroke_hex: str
+    color_light_hex: str
+    illustration: WordIllustration | None = None
+
+
 class SceneObjectSpec(BaseModel):
     id: str = Field(..., min_length=1, max_length=64)
     sprite_key: str = Field(..., min_length=1, max_length=64)
     name_vi: str = Field(..., min_length=1, max_length=80)
     category_vi: str = Field(..., min_length=1, max_length=80)
     aliases_vi: list[str] = Field(default_factory=list)
-    color_vi: CanonicalColorVi
+    # Multicolour artwork has no single colour to grade.
+    color_vi: CanonicalColorVi | None
     color_hex: str = Field(..., min_length=4, max_length=16)
     color_stroke_hex: str = Field(..., min_length=4, max_length=16)
     color_light_hex: str = Field(..., min_length=4, max_length=16)
@@ -65,6 +91,8 @@ class SceneObjectSpec(BaseModel):
     action_vi: str = Field(..., min_length=1, max_length=160)
     hint_tiers: ObjectHintTiers
     is_focus_word: bool = False
+    focus_word_vi: str | None = Field(None, max_length=48)
+    illustration: WordIllustration | None = None
 
 
 class SceneBackdropSpec(BaseModel):
@@ -179,7 +207,7 @@ class MatchedFactRead(BaseModel):
     object_id: str
     sprite_key: str
     name_vi: str
-    color_vi: str
+    color_vi: str | None
     count: int = Field(..., ge=1, le=3)
     position_zone: PositionZone
     matched_attributes: list[str] = Field(default_factory=list)
@@ -191,7 +219,7 @@ class MissedFactRead(BaseModel):
     object_id: str
     sprite_key: str
     name_vi: str
-    color_vi: str
+    color_vi: str | None
     count: int = Field(..., ge=1, le=3)
     position_zone: PositionZone
     detail_vi: str

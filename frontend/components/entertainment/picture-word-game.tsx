@@ -24,7 +24,7 @@ interface WordCard {
   word: string;
   hint: string;
   illustration?: ReactNode;
-  priority?: boolean;
+  priority?: boolean | number;
 }
 
 interface WordGameProps {
@@ -75,7 +75,7 @@ function uniqueCards(cards: readonly WordCard[]) {
 // Deal on a deliberate click. A live transcript or timer re-render never moves the answers.
 function deal(cards: readonly WordCard[]) {
   const questions = shuffle(cards).sort(
-    (a, b) => Number(!!b.priority) - Number(!!a.priority),
+    (a, b) => Number(b.priority ?? 0) - Number(a.priority ?? 0),
   );
   // Mỗi lượt có tối đa năm câu. Một câu ghép đáp án với
   // tối đa hai thẻ khác rồi xáo vị trí để bé tự chọn.
