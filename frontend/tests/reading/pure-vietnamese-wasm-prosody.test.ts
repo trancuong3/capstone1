@@ -477,6 +477,43 @@ describe("Pure Vietnamese WASM TTS prosody & worker normalization", () => {
     );
   });
 
+  it("preserves grouped decimal quantities in Vietnamese reading text", () => {
+    for (const [source, expected] of [
+      [
+        "Độ dài 1.234,56 mét.",
+        "Độ dài một nghìn hai trăm ba mươi tư phẩy năm mươi sáu mét.",
+      ],
+      ["Khối lượng 2.000,05 gam.", "Khối lượng hai nghìn phẩy không năm gam."],
+      [
+        "Giảm 1.234,56%.",
+        "Giảm một nghìn hai trăm ba mươi tư phẩy năm mươi sáu phần trăm.",
+      ],
+      ["Có 1.234 học sinh.", "Có một nghìn hai trăm ba mươi tư học sinh."],
+      [
+        "Số 1.000.001,0005.",
+        "Số một triệu không trăm linh một phẩy không không không năm.",
+      ],
+      ["Điểm 3,5.", "Điểm ba phẩy năm."],
+    ]) {
+      expect(normalizeVietnameseSpeechForWasmTts(source)).toBe(expected);
+    }
+  });
+
+  it("preserves every fractional digit in percentages", () => {
+    for (const [source, expected] of [
+      [
+        "Giảm 1.234,0005%.",
+        "Giảm một nghìn hai trăm ba mươi tư phẩy không không không năm phần trăm.",
+      ],
+      ["Giảm 0,0005%.", "Giảm không phẩy không không không năm phần trăm."],
+      ["Tỉ lệ 0,00123%.", "Tỉ lệ không phẩy không không một hai ba phần trăm."],
+      ["Giảm 25%.", "Giảm hai mươi lăm phần trăm."],
+      ["Giảm 0.0005%.", "Giảm không phẩy không không không năm phần trăm."],
+    ]) {
+      expect(normalizeVietnameseSpeechForWasmTts(source)).toBe(expected);
+    }
+  });
+
   it("preserves line breaks and narrative ellipses (never 'chỗ trống'), and frames quoted target words", () => {
     const poem = normalizeVietnameseSpeechForWasmTts(
       "Trăm năm trong cõi người ta\nChữ “tài” chữ 'mệnh' khéo là ghét nhau…",
