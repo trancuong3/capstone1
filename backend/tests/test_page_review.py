@@ -23,7 +23,7 @@ from app.services.ocr_ai.page_review import (
     complete_text_report, current_review, review_page,
 )
 from app.services.ocr_ai.page_vision import PageVision, ReviewUnavailable
-from app.services.ocr_ai.printed_text import ClippedPrint, UnaccountedPrint
+from app.services.ocr_ai.printed_text import ClippedPrint, PrintReaderUnavailable, UnaccountedPrint
 from tests.page_review_fixtures import checked_chunk
 
 TEXT = "Nắng đã lên cao rồi.\nBé An vui lắm."
@@ -365,6 +365,24 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((decision.status, decision.reason), (REVIEW_REQUIRED, "CHECK_DETAIL_TEXT"))
         self.assertIsNone(decision.receipt)
         self.vision.proofread.assert_not_called()
+
+    async def test_print_reader_diagnostics_are_fixed_codes_and_never_approve(self):
+        for code in (
+            "PRINT_READER_DEPENDENCY_UNAVAILABLE",
+            "PRINT_MODEL_UNAVAILABLE",
+            "PRINT_READER_INIT_FAILED",
+            "PRINT_READER_RECOGNITION_FAILED",
+            "PRINT_READER_BUSY",
+            "fixture private path and child text",
+        ):
+            with self.subTest(code=code):
+                self.vision.read_print.side_effect = PrintReaderUnavailable(code)
+                decision = await self.run_check()
+                self.assertEqual(decision.status, UNAVAILABLE)
+                self.assertEqual(decision.reason, code if code.startswith("PRINT_") else "PRINT_READER_UNAVAILABLE")
+                self.assertFalse(decision.approved)
+                self.assertIsNone(decision.receipt)
+        self.vision.proofread.assert_not_awaited()
 
     async def test_high_confidence_text_cannot_clear_a_cut_letter_or_uncertain_print(self):
         self.vision.read_print.side_effect = ClippedPrint("CHECK_FRAMING")
