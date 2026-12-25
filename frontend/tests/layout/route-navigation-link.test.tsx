@@ -1,10 +1,14 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ReactNode } from "react";
+import { BookOpen } from "lucide-react";
+import { MobileMoreSheet } from "@/components/layout/mobile-more-sheet";
 import { RouteNavigationLink } from "@/components/common/route-navigation-link";
 import {
   MobileBottomNav,
   ADMIN_MOBILE_PRIMARY_TABS,
+  ADMIN_MOBILE_MORE_ITEMS,
+  PARENT_MOBILE_MORE_ITEMS,
 } from "@/components/layout/mobile-bottom-nav";
 
 const mock = vi.hoisted(() => ({ pending: false }));
@@ -138,6 +142,51 @@ describe("Bounded route navigation warmup", () => {
     );
     view.unmount();
   });
+  it.each([
+    ["parent", PARENT_MOBILE_MORE_ITEMS],
+    ["admin", ADMIN_MOBILE_MORE_ITEMS],
+  ] as const)("never prefetches links in the %s More sheet", (_, items) => {
+    setConnection({ effectiveType: "4g" });
+    render(
+      <MobileMoreSheet
+        isOpen
+        items={items}
+        onClose={vi.fn()}
+        pathname="/dashboard"
+      />,
+    );
+    const links = within(screen.getByRole("dialog")).getAllByRole("link");
+    expect(links).toHaveLength(items.length);
+    for (const link of links)
+      expect(link).toHaveAttribute("data-prefetch", "false");
+  });
+
+  it("keeps the clicked More-sheet link mounted to show real pending feedback", () => {
+    const items = [{ href: "/reports", label: "Tiến bộ", icon: BookOpen }];
+    const onClose = vi.fn();
+    const sheet = (isOpen: boolean) => (
+      <MobileMoreSheet
+        isOpen={isOpen}
+        items={items}
+        onClose={onClose}
+        pathname="/dashboard"
+      />
+    );
+    const view = render(sheet(true));
+    const link = within(screen.getByRole("dialog")).getByRole("link");
+    expect(link).toHaveAttribute("data-prefetch", "false");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    mock.pending = true;
+    view.rerender(sheet(false));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(link.isConnected).toBe(true);
+    expect(screen.getByRole("status")).toHaveTextContent("Đang tải");
+    mock.pending = false;
+    view.rerender(sheet(false));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("shows feedback on actual Next pending state and clears when interrupted or completed", () => {
     const view = render(
       <RouteNavigationLink href="/books">Books</RouteNavigationLink>,

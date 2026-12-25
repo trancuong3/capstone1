@@ -250,11 +250,13 @@ function FamilyNavigation({ pathname }: { pathname: string }) {
           </span>
           <ChevronDown aria-hidden="true" className="size-4 shrink-0" />
         </button>
-        {open ? (
-          <div id="family-tools-menu" className="family-tools-panel">
-            {familyLinks.map(link)}
-          </div>
-        ) : null}
+        <div
+          id="family-tools-menu"
+          className="family-tools-panel"
+          hidden={!open}
+        >
+          {familyLinks.map(link)}
+        </div>
       </div>
     </div>
   );

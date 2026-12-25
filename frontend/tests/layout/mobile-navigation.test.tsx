@@ -119,6 +119,14 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
     await user.keyboard("{Escape}");
     expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await user.click(trigger);
+    const selected = primary.getByRole("link", { name: "Từ cần luyện" });
+    await user.click(selected);
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(
+      primary.queryByRole("link", { name: "Từ cần luyện" }),
+    ).not.toBeInTheDocument();
+    expect(selected.isConnected).toBe(true);
   });
 
   it("renders 5 primary mobile tabs with >=48dp touch targets and opens the slide-up More sheet", async () => {
