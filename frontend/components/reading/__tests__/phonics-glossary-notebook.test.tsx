@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -261,6 +261,146 @@ describe("Feature #6: PhonicsLessonCard Glossary Tab + Sổ Từ Hay + Game Brid
     ).toBeInTheDocument();
     expect(screen.getByTestId("notebook-word-list")).toHaveTextContent(
       "lung linh",
+    );
+  });
+
+  it("distinguishes loading, failed and confirmed empty notebook reads", async () => {
+    const user = userEvent.setup();
+    let rejectLoad!: (reason: Error) => void;
+    const pending = new Promise<VocabularyNotebookListDTO>(
+      (_resolve, reject) => {
+        rejectLoad = reject;
+      },
+    );
+    const listNotebook = vi
+      .fn<VocabularyNotebookService["listNotebook"]>()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce({
+        child_id: CHILD_ID,
+        total: 0,
+        storytelling_words: [],
+        items: [],
+      });
+    const service: VocabularyNotebookService = {
+      explainWord: vi.fn(),
+      listNotebook,
+      saveWord: vi.fn(),
+      deleteWord: vi.fn(),
+    };
+    render(
+      <VocabularyNotebookDrawer
+        childId={CHILD_ID}
+        onClose={vi.fn()}
+        open
+        service={service}
+      />,
+    );
+    expect(screen.getByTestId("notebook-total-badge")).not.toHaveTextContent(
+      "0 từ",
+    );
+    expect(screen.getByText("Đang tải Sổ Từ Hay…")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("notebook-empty-state"),
+    ).not.toBeInTheDocument();
+    await act(async () => rejectLoad(new Error("mock unavailable")));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Chưa tải được Sổ Từ Hay",
+    );
+    expect(screen.getByTestId("notebook-total-badge")).not.toHaveTextContent(
+      "0 từ",
+    );
+    expect(
+      screen.queryByTestId("notebook-empty-state"),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(
+      await screen.findByTestId("notebook-empty-state"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("notebook-total-badge")).toHaveTextContent(
+      "0 từ",
+    );
+    expect(listNotebook).toHaveBeenCalledTimes(2);
+    expect(service.saveWord).not.toHaveBeenCalled();
+    expect(service.deleteWord).not.toHaveBeenCalled();
+  });
+
+  it("ignores an aborted old notebook request and refreshes on reopening", async () => {
+    let resolveOld!: (data: VocabularyNotebookListDTO) => void;
+    const pending = new Promise<VocabularyNotebookListDTO>((resolve) => {
+      resolveOld = resolve;
+    });
+    const otherChildId = "77777777-7777-4777-8777-777777777777";
+    const item = {
+      ...makeFavoriteItem("trồng", "34"),
+      child_profile_id: otherChildId,
+    };
+    const listNotebook = vi
+      .fn<VocabularyNotebookService["listNotebook"]>()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce({
+        child_id: otherChildId,
+        total: 3,
+        storytelling_words: [item.word],
+        items: [item],
+      })
+      .mockResolvedValueOnce({
+        child_id: otherChildId,
+        total: 0,
+        storytelling_words: [],
+        items: [],
+      });
+    const service: VocabularyNotebookService = {
+      explainWord: vi.fn(),
+      listNotebook,
+      saveWord: vi.fn(),
+      deleteWord: vi.fn(),
+    };
+    const onNotebookChange = vi.fn();
+    const baseProps = { onClose: vi.fn(), service, onNotebookChange };
+    const { rerender } = render(
+      <VocabularyNotebookDrawer {...baseProps} childId={CHILD_ID} open />,
+    );
+    const oldSignal = listNotebook.mock.calls[0][2];
+    rerender(
+      <VocabularyNotebookDrawer {...baseProps} childId={otherChildId} open />,
+    );
+    expect(oldSignal?.aborted).toBe(true);
+    expect(await screen.findByTestId("notebook-word-list")).toHaveTextContent(
+      "trồng",
+    );
+    expect(screen.getByTestId("notebook-total-badge")).toHaveTextContent(
+      "3 từ",
+    );
+    await act(async () =>
+      resolveOld({
+        child_id: CHILD_ID,
+        total: 1,
+        storytelling_words: ["cũ"],
+        items: [makeFavoriteItem("cũ", "35")],
+      }),
+    );
+    expect(onNotebookChange).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("notebook-word-list")).not.toHaveTextContent(
+      "cũ",
+    );
+    rerender(
+      <VocabularyNotebookDrawer
+        {...baseProps}
+        childId={otherChildId}
+        open={false}
+      />,
+    );
+    rerender(
+      <VocabularyNotebookDrawer {...baseProps} childId={otherChildId} open />,
+    );
+    expect(screen.getByTestId("notebook-total-badge")).not.toHaveTextContent(
+      "3 từ",
+    );
+    expect(
+      await screen.findByTestId("notebook-empty-state"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("notebook-total-badge")).toHaveTextContent(
+      "0 từ",
     );
   });
 
