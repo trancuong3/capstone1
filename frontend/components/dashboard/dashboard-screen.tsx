@@ -22,11 +22,13 @@ import {
   useEffectEvent,
   useRef,
   useState,
+  useTransition,
 } from "react";
 
 import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
 import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import { Button } from "@/components/common/button";
+import { NavigationPendingFeedback } from "@/components/common/route-navigation-link";
 import { ProfileAvatar } from "@/components/common/profile-avatar";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
@@ -125,6 +127,7 @@ function FamilyHome({ userId }: { userId: string | null }) {
   const { t } = useI18n();
   const isMobile = useIsMobileViewport();
   const { push, replace } = useRouter();
+  const [isNavigating, startNavigation] = useTransition();
   const searchParams = useSearchParams();
   const profileService = useProfileService();
   const {
@@ -258,9 +261,10 @@ function FamilyHome({ userId }: { userId: string | null }) {
   const resumeAfterSelection = useEffectEvent(() => {
     const qrBook = selectedQrBookPath(searchParams);
     if (pendingAction) setPendingAction(null);
-    if (qrBook) replace(qrBook);
-    else if (pendingAction) push(pendingAction);
-    else if (searchParams.toString()) replace("/dashboard");
+    if (qrBook) startNavigation(() => replace(qrBook));
+    else if (pendingAction) startNavigation(() => push(pendingAction));
+    else if (searchParams.toString())
+      startNavigation(() => replace("/dashboard"));
   });
 
   // A one-child household needs no chooser on a normal visit. Never infer
@@ -360,9 +364,9 @@ function FamilyHome({ userId }: { userId: string | null }) {
         focusSelectionSection();
         return;
       }
-      push(destination);
+      startNavigation(() => push(destination));
     },
-    [focusSelectionSection, push, selectedChildId],
+    [focusSelectionSection, push, selectedChildId, startNavigation],
   );
 
   const handleChildSettingsUpdated = useCallback(
@@ -498,7 +502,9 @@ function FamilyHome({ userId }: { userId: string | null }) {
     hydrateTeacherVoiceFromChildProfile(child, { force: true });
     // Confirming the already selected profile does not trigger a store change.
     if (child.id === selectedChildId && searchParams.toString()) {
-      replace(selectedQrBookPath(searchParams) ?? "/dashboard");
+      startNavigation(() =>
+        replace(selectedQrBookPath(searchParams) ?? "/dashboard"),
+      );
     }
   };
 
@@ -648,6 +654,7 @@ function FamilyHome({ userId }: { userId: string | null }) {
 
   return (
     <section className={cn(styles.home, !isMobile && "family-dashboard")}>
+      <NavigationPendingFeedback pending={isNavigating} />
       <header className={styles.masthead}>
         <h1 className="book-title">{t("parent.dashboard.familyTitle")}</h1>
         <div className={styles.manage}>

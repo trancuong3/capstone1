@@ -1,5 +1,6 @@
 """Scoped Parent catalog tests. No live database or Supabase calls."""
 import os
+import unicodedata
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -11,7 +12,7 @@ os.environ["SUPABASE_KEY"] = "isolated-test-key"
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
 from sqlalchemy.dialects import postgresql
 from app.api.deps import get_current_parent_id, get_db
 from app.models import Book
@@ -45,6 +46,46 @@ class CatalogSafetySqlTests(unittest.TestCase):
         self.assertTrue(
             any(value == ["ACTIVE", "PROCESSING"] for value in query.params.values())
         )
+
+
+class CatalogVietnameseSearchPredicateTests(unittest.TestCase):
+    def test_synthetic_sql_predicate_keeps_accents_and_literals(self):
+        # SQLite emulates just PostgreSQL's normalize/translate/lower for this
+        # isolated predicate; the actual private-catalog PG path is covered
+        # separately by the disposable PostgreSQL integration fixture.
+        engine = create_engine("sqlite://")
+        try:
+            with engine.connect() as db:
+                raw = db.connection.driver_connection
+                raw.create_function("normalize", 1, lambda value: unicodedata.normalize("NFC", value) if value is not None else None)
+                raw.create_function("translate", 3, lambda value, source, target: value.translate(str.maketrans(source, target)) if value is not None else None)
+                raw.create_function("lower", 1, lambda value: value.lower() if value is not None else None)
+                db.exec_driver_sql("CREATE TABLE books (name TEXT, title TEXT, author TEXT)")
+                db.exec_driver_sql("INSERT INTO books VALUES (?, ?, ?)", [
+                    (None, "Mầm xanh nhỏ", None),
+                    (None, "Mâm cơm", None),
+                    (None, "Đường đi", "Đặng"),
+                    (None, "Bé học", None),
+                    (None, "Mã_%", None),
+                    (None, "Mã XY", None),
+                    (None, "Ma\u0302\u0300m khác", None),
+                    ("Tên dự phòng Đỏ", "Không tên", None),
+                ])
+                def titles(query):
+                    return set(db.scalars(select(Book.Title).where(CatalogRepository.parent_search_condition(query))).all())
+
+                self.assertEqual(titles("mam"), {"Mầm xanh nhỏ", "Mâm cơm", "Ma\u0302\u0300m khác"})
+                self.assertEqual(titles("mầm"), {"Mầm xanh nhỏ", "Ma\u0302\u0300m khác"})
+                self.assertEqual(titles("ma\u0302\u0300m"), titles("mầm"))
+                self.assertEqual(titles("mâm"), {"Mâm cơm"})
+                self.assertEqual(titles("duong"), {"Đường đi"})
+                self.assertEqual(titles("DANG"), {"Đường đi"})
+                self.assertEqual(titles("ten du phong do"), {"Không tên"})
+                self.assertEqual(titles("ma_%"), {"Mã_%"})
+                self.assertEqual(titles("%"), {"Mã_%"})
+                self.assertEqual(titles("' OR 1=1 --"), set())
+        finally:
+            engine.dispose()
 
 
 class CatalogTests(unittest.IsolatedAsyncioTestCase):
@@ -92,6 +133,32 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("page_review", query.params.values())
         self.assertIn("transcription_matches", query.params.values())
         self.assertIn("%mèo\\_\\%%", query.params.values())
+
+    async def test_parent_catalog_search_folds_only_unaccented_input_and_retains_scope(self):
+        db = MagicMock()
+        db.execute = AsyncMock(return_value=MagicMock())
+        db.execute.return_value.scalars.return_value.all.return_value = []
+        repository = CatalogRepository(db)
+        await repository.list("  mam_%\\  ", "Tác giả", 2, actor_id=ACTOR, include_private=True)
+        unaccented = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+        sql = str(unaccented)
+        self.assertIn("translate(normalize(books.title)", sql)
+        self.assertIn("books.owner_parent_id", sql)
+        self.assertIn("books.mingrade <=", sql)
+        self.assertIn("books.maxgrade >=", sql)
+        self.assertIn("books.author =", sql)
+        self.assertIn(ACTOR, unaccented.params.values())
+        self.assertIn("%mam\\_\\%\\\\%", unaccented.params.values())
+        self.assertIn("ESCAPE", sql)
+        self.assertIn("ORDER BY books.title, books.id", sql)
+
+        # Explicit accents are precise; canonically decomposed input uses NFC.
+        await repository.list("ma\u0302\u0300m", None, None)
+        accented = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+        self.assertNotIn("translate(normalize(books.title)", str(accented))
+        self.assertIn("normalize(books.title)", str(accented))
+        self.assertIn("%mầm%", accented.params.values())
+        self.assertNotIn("%mam%", accented.params.values())
 
     async def test_missing_book_returns_404(self):
         repository = MagicMock()

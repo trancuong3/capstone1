@@ -233,6 +233,13 @@ export async function matchesEditionContents(
   }
 }
 
+export class ReviewedEditionStorageError extends Error {
+  constructor() {
+    super("This offline edition could not be saved.");
+    this.name = "ReviewedEditionStorageError";
+  }
+}
+
 export async function recordReviewedEdition(
   owner: string,
   book: string,
@@ -252,6 +259,6 @@ export async function recordReviewedEdition(
   const stamp = "checked:" + globalThis.crypto.randomUUID() + ":" + digest;
   write(owner, book, stamp);
   if (!hasCurrentEdition(owner, book, stamp))
-    throw new Error("This offline edition could not be saved.");
+    throw new ReviewedEditionStorageError();
   return stamp;
 }

@@ -429,6 +429,8 @@ export interface ReadingSessionDetailDTO extends HistorySessionSummaryDTO {
 export interface SessionHistoryResponseDTO {
   readonly sessions: readonly HistorySessionSummaryDTO[];
   readonly next_cursor: string | null;
+  /** IDs on this page that the ownership-scoped book batch could not find. */
+  readonly unavailable_book_ids?: readonly UUID[];
 }
 
 export interface ComprehensionChoiceUI {

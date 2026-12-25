@@ -26,6 +26,8 @@ export const wordGlossaryVi = {
   drawerSubtitle:
     "Riêng tư trong gia đình • Nghe lại nghĩa hay mang từ sang trò chơi kể chuyện",
   privateBadge: "Riêng tư gia đình",
+  loadingNotebook: "Đang tải Sổ Từ Hay…",
+  notebookLoadError: "Chưa tải được Sổ Từ Hay. Bé thử lại nhé!",
   wordCountBadge: "{count} từ đã lưu",
   emptyTitle: "Sổ Từ Hay chưa có từ nào",
   emptyDescription:

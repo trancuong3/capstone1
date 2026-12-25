@@ -237,6 +237,9 @@ class HistorySessionSummaryRead(SessionSummaryRead):
 class SessionHistoryRead(BaseModel):
     sessions: list[HistorySessionSummaryRead]
     next_cursor: str | None
+    # Only IDs on this page absent from the completed, ownership-scoped book lookup.
+    # Older or invalid metadata still uses the separate historical book endpoint.
+    unavailable_book_ids: list[UUID] = Field(default_factory=list)
 
 
 class SessionEventRead(BaseModel):
