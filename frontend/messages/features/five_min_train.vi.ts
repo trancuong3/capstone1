@@ -84,9 +84,9 @@ export const fiveMinTrainVi: MessageTree = {
   completed: {
     badge: "Ga Về Đích · Hoàn thành êm ái",
     evidenceSummary:
-      "Đã ghi nhận {count} minh chứng kỹ năng vào hồ sơ học tập riêng tư của gia đình.",
+      "Đã lưu tiến độ luyện tập. Số minh chứng kỹ năng được đánh giá: {count}.",
     noMicEvidenceNote:
-      "Lượt hoàn thành ở chế độ Nghe & Chạm được ghi nhận trung thực là ước lượng nhẹ nhàng, không tạo áp lực điểm số.",
+      "Nghe & Chạm hỗ trợ luyện tập, không chấm giọng hay quy đổi lượt hoàn thành thành điểm.",
     naturalBreakHeading: "Nghỉ mắt thư giãn sau 5 phút",
     restartOptional: "Xem lại lộ trình hôm nay",
   },

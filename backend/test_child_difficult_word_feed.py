@@ -260,6 +260,9 @@ class ChildDifficultWordFeedTests(unittest.IsolatedAsyncioTestCase):
         evidence = [
             (["nghiêng"], 0.88, now, "train5m:legacy:c3",
              {"origin": "DAILY_FIVE_MINUTE_TRAIN", "car": "c3", "interaction_mode": "NO_MIC_TOUCH"}),
+            (["nghiêng"], 0.85, now, "train5m:legacy:c1",
+             {"origin": "DAILY_FIVE_MINUTE_TRAIN", "car": "c1", "interaction_mode": "VOICE"}),
+            (["nghiêng"], 0.88, now, "train5m:legacy:c2", {}),
             (["nghiêng"], 0.85, now, str(uuid4()), {"assessment_status": "CORRECT"}),
         ]
         db = _FakeFeedDB(events=events, evidence=evidence)
