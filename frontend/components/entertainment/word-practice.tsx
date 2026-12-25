@@ -134,10 +134,13 @@ export function WordPractice({
               className="text-base font-extrabold text-primary"
               aria-live="polite"
             >
-              {t("hub.progress", { current: step + 1, total: round.length })}
+              {t(sampleMode ? "hub.sampleProgress" : "hub.progress", {
+                current: step + 1,
+                total: round.length,
+              })}
             </p>
             <h1 ref={heading} tabIndex={-1} className={styles.roundTitle}>
-              {t("hub.chooseWord")}
+              {t(sampleMode ? "hub.sampleChoose" : "hub.chooseWord")}
             </h1>
             <WordQuestion
               key={step}
@@ -171,9 +174,13 @@ export function WordPractice({
               className="mx-auto size-16 rounded-full bg-emerald-100 p-3 text-primary"
             />
             <h1 ref={heading} tabIndex={-1} className={styles.roundTitle}>
-              {t("hub.roundComplete", { count: round.length })}
+              {t(sampleMode ? "hub.sampleRoundComplete" : "hub.roundComplete", {
+                count: round.length,
+              })}
             </h1>
-            <p className="text-base font-bold">{t("hub.trySentence")}</p>
+            <p className="text-base font-bold">
+              {t(sampleMode ? "hub.sampleTrySentence" : "hub.trySentence")}
+            </p>
             <div className={styles.chips}>
               {round.map((word) => (
                 <button
@@ -207,7 +214,9 @@ export function WordPractice({
                 onClick={() => restart(retry)}
               >
                 <Repeat2 aria-hidden="true" className="size-6 shrink-0" />
-                {t("hub.retryRound", { count: retry.length })}
+                {t(sampleMode ? "hub.sampleRetryRound" : "hub.retryRound", {
+                  count: retry.length,
+                })}
               </button>
             )}
             <button
@@ -366,7 +375,7 @@ function WordQuestion({
       </p>
       {correct ? (
         <button className={styles.primary} type="button" onClick={onNext}>
-          {t("hub.nextWord")}
+          {t(sampleMode ? "hub.sampleNext" : "hub.nextWord")}
           <ArrowRight
             aria-hidden="true"
             className="viread-rtl-flip size-5 shrink-0"
