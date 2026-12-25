@@ -11,7 +11,7 @@ import math
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy import select
@@ -113,6 +113,8 @@ logger = logging.getLogger(__name__)
 STAGING_TTL_DAYS = 7
 ADMIN_REVIEW_TTL_DAYS = 30
 VALID_SOURCE_TYPES = set(SOURCE_TYPE_LABELS.keys())
+# A dedicated namespace binds the client operation to its authenticated owner.
+_SCAN_SAVE_OPERATION_NAMESPACE = UUID("a56ace9a-98e5-4d75-9855-51d078037651")
 _ALLOWED_SCAN_IMAGE_MIMES = {
     "",
     "application/octet-stream",
@@ -823,6 +825,70 @@ class ParentPrivateBookService:
         )
 
     # Lưu trang vừa quét vào cuốn mới hoặc cuốn đang có của phụ huynh và trả điểm đến sau khi ghi.
+    async def _scan_save_replay(
+        self, actor_id: UUID, submission_id: UUID, request_hash: str
+    ) -> ParentSaveFromScanResponse | None:
+        row = await self.repo.get_owned_scan_save(actor_id, submission_id)
+        if row is None:
+            return None
+        meta = row.OcrMetaJson
+        if (
+            not isinstance(meta, dict)
+            or meta.get("source") != "book_scanner_instant_save"
+            or meta.get("scan_save_request_sha256") != request_hash
+        ):
+            raise HTTPException(
+                status_code=409, detail={"code": "SCAN_SAVE_OPERATION_CONFLICT"},
+            )
+        # A replay acknowledges a previously committed operation, not a new
+        # review. Never present a removed, superseded or blocked page as ready.
+        unavailable = HTTPException(
+            status_code=409, detail={"code": "SCAN_SAVE_REPLAY_UNAVAILABLE"},
+        )
+        if (
+            row.WorkflowStatus != "ADDED_TO_BOOK"
+            or row.CommittedPageId is None
+            or row.CommittedRevisionId is None
+        ):
+            raise unavailable
+        book = await self.repo.get_owned_private_book(row.BookId, actor_id)
+        if book is None or not await self.repo.is_private_book_readable(book.Id, actor_id):
+            raise unavailable
+        committed = await self.repo.get_committed_page(book.Id, row.CommittedPageId)
+        if committed is None:
+            raise unavailable
+        page, revision = committed
+        if (
+            revision is None
+            or revision.Id != row.CommittedRevisionId
+            or page.PageNumber != row.TargetPageNumber
+            or revision.VerificationStatus != "VERIFIED"
+            or page.ImagePath != row.SourceStoragePath
+        ):
+            raise unavailable
+        revision_meta = revision.ProcessingMeta
+        if (
+            not isinstance(revision_meta, dict)
+            or revision_meta.get("source_image_path") != page.ImagePath
+            or revision_meta.get("source_image_sha256") != row.SourceSha256
+            or not current_review(
+                revision_meta.get("page_review"),
+                image_sha256=row.SourceSha256,
+                text=revision.VerifiedText or "",
+                context=book_context(book.Title, book.Author),
+            )
+        ):
+            raise unavailable
+        return ParentSaveFromScanResponse(
+            book_id=book.Id,
+            page_id=page.Id,
+            page_number=int(page.PageNumber),
+            revision_id=revision.Id,
+            title=str(book.Title),
+            visibility_scope="PARENT_PRIVATE",
+            reader_href=f"/books/{book.Id}?pageId={page.Id}",
+        )
+
     async def save_from_scan(
         self,
         actor_id: UUID,
@@ -836,6 +902,7 @@ class ParentPrivateBookService:
         words_json: str | None = None,
         source_type: str = "OWNED_PHYSICAL_BOOK",
         source_note: str | None = None,
+        operation_id: UUID | None = None,
     ) -> ParentSaveFromScanResponse:
         """1-Tap Save from `/book-scanner`: create a new PARENT_PRIVATE book or append a ready-to-read page."""
         await self._require_parent(actor_id)
@@ -941,6 +1008,14 @@ class ParentPrivateBookService:
                     detail="Định dạng tệp ảnh không được hỗ trợ. Vui lòng dùng ảnh JPEG, PNG hoặc WebP.",
                 )
 
+        clean_note = (source_note or "").strip()[:1000] or None
+        if source_type == "OTHER" and len(clean_note or "") < 10:
+            raise HTTPException(status_code=422, detail="Cần bổ sung nguồn sử dụng trang sách.")
+        sub_uuid = (
+            uuid5(_SCAN_SAVE_OPERATION_NAMESPACE, f"{actor_id}:{operation_id}")
+            if operation_id is not None else uuid4()
+        )
+
         # Release any read transaction BEFORE spooling image bytes & uploading to Storage
         await self.repo.rollback()
 
@@ -953,6 +1028,31 @@ class ParentPrivateBookService:
             )
 
         try:
+            # Hash canonical fields and the exact incoming bytes. The durable
+            # key is never derived from the title, text or image alone.
+            request_hash = hashlib.sha256(json.dumps({
+                "version": 1,
+                "source_sha256": spooled.source_sha256,
+                "source_file_name": raw_filename,
+                "content_type": raw_mime,
+                "text": clean_text,
+                "words": aligned_words,
+                "mode": clean_mode,
+                "title": (title or "").strip() if clean_mode == "create_book" else None,
+                "target_book_id": str(target_book_id) if clean_mode == "append_page" else None,
+                "min_grade": min_grade,
+                "max_grade": max_grade,
+                "source_type": source_type,
+                "source_note": clean_note,
+            }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+            if operation_id is not None:
+                try:
+                    replay = await self._scan_save_replay(actor_id, sub_uuid, request_hash)
+                finally:
+                    # Never hold a database transaction across raster/AI work.
+                    await self.repo.rollback()
+                if replay is not None:
+                    return replay
             with iter_rasterized_spooled_document(spooled) as (
                 source_file_name,
                 source_format,
@@ -997,9 +1097,6 @@ class ParentPrivateBookService:
         cand_hash = compute_candidate_hash(
             clean_text, source_sha256=img_sha, is_image_only=False
         )
-        clean_note = (source_note or "").strip()[:1000] or None
-        if source_type == "OTHER" and len(clean_note or "") < 10:
-            raise HTTPException(status_code=422, detail="Cần bổ sung nguồn sử dụng trang sách.")
         # The form is untrusted. Review the exact stored raster and the final text,
         # including edits, before any permanent upload or readable row is created.
         context = book_context(resolved_title, resolved_author)
@@ -1018,13 +1115,13 @@ class ParentPrivateBookService:
         book_uuid = uuid4() if clean_mode == "create_book" else target_book_id
         assert book_uuid is not None
         page_uuid = uuid4()
-        sub_uuid = uuid4()
         batch_uuid = uuid4()
         permanent_path = (
             f"private-books/{actor_id}/{book_uuid}/pages/{page_uuid}/rev-1.{page_img.extension}"
         )
 
         uploaded_permanent = False
+        commit_attempted = False
         try:
             await asyncio.to_thread(
                 upload_object,
@@ -1151,7 +1248,7 @@ class ParentPrivateBookService:
                 BatchTotalPages=1,
                 SourcePageNumber=1,
                 TargetPageNumber=page_number,
-                IdempotencyKey=f"from-scan-{sub_uuid.hex[:20]}",
+                IdempotencyKey=f"from-scan-{sub_uuid.hex}",
                 SourceFileName=source_file_name,
                 SourceFormat=source_format,
                 SourceStoragePath=permanent_path,
@@ -1166,7 +1263,10 @@ class ParentPrivateBookService:
                 OcrStatus="COMPLETED",
                 OcrText=clean_text,
                 OcrWordsJson=aligned_words,
-                OcrMetaJson={"source": "book_scanner_instant_save"},
+                OcrMetaJson={
+                    "source": "book_scanner_instant_save",
+                    "scan_save_request_sha256": request_hash,
+                },
                 OcrHash=safety_content_hash(clean_text),
                 IsImageOnly=False,
                 ProofreadStatus="COMPLETED",
@@ -1213,18 +1313,64 @@ class ParentPrivateBookService:
             committed_page_id = created_page.Id
             committed_rev_id = created_rev.Id
             committed_title = str(book_row.Title)
+            commit_attempted = True
             await self.repo.commit()
-        except Exception:
-            await self.repo.rollback()
-            if uploaded_permanent:
+        except Exception as exc:
+            rolled_back = False
+            try:
+                await self.repo.rollback()
+                rolled_back = True
+            except Exception as rollback_error:
+                log_diagnostic(logger, logging.WARNING, event="scan_save_rollback_unconfirmed",
+                               stage="rollback", exception=rollback_error)
+
+            if commit_attempted:
+                # A disconnect at COMMIT is ambiguous: the row may already
+                # reference our uploaded object. Never blindly remove it.
+                if rolled_back:
+                    try:
+                        replay = await self._scan_save_replay(actor_id, sub_uuid, request_hash)
+                    except HTTPException:
+                        raise
+                    except Exception as reconcile_error:
+                        log_diagnostic(logger, logging.WARNING, event="scan_save_reconcile_failed",
+                                       stage="commit", exception=reconcile_error)
+                    else:
+                        if replay is not None:
+                            return replay
+                log_diagnostic(logger, logging.WARNING, event="scan_save_outcome_unknown",
+                               stage="commit", exception=exc)
+                raise HTTPException(
+                    status_code=503, detail={"code": "SCAN_SAVE_OUTCOME_UNKNOWN"},
+                ) from None
+
+            if uploaded_permanent and rolled_back:
+                # Attempt-specific UUIDs ensure a concurrent loser cannot
+                # delete the winning attempt's distinct storage path.
                 try:
                     await asyncio.to_thread(
                         delete_object,
                         permanent_path,
                         bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET,
                     )
-                except Exception:
-                    pass
+                except Exception as cleanup_error:
+                    log_diagnostic(logger, logging.WARNING, event="scan_save_cleanup_failed",
+                                   stage="rollback", exception=cleanup_error)
+            if isinstance(exc, IntegrityError) and operation_id is not None and rolled_back:
+                # A concurrently committed operation with the same owner/key
+                # is fenced by the existing submission primary key.
+                try:
+                    replay = await self._scan_save_replay(actor_id, sub_uuid, request_hash)
+                except HTTPException:
+                    raise
+                except Exception as reconcile_error:
+                    log_diagnostic(logger, logging.WARNING, event="scan_save_reconcile_failed",
+                                   stage="concurrent_replay", exception=reconcile_error)
+                    raise HTTPException(
+                        status_code=503, detail={"code": "SCAN_SAVE_OUTCOME_UNKNOWN"},
+                    ) from None
+                if replay is not None:
+                    return replay
             raise
 
         return ParentSaveFromScanResponse(

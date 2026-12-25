@@ -8,11 +8,23 @@ import {
   Lock,
   X,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { useI18n } from "@/hooks/use-i18n";
+import { useAuthRuntime } from "@/hooks/use-auth-runtime";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
+import { getApiActorGeneration } from "@/lib/api/read-cache";
+import { scanSaveOperationCache } from "@/lib/reading/scan-save-operation";
 import { useParentPrivateBookService } from "@/hooks/use-parent-private-book-service";
 import { createParentPrivateBookService } from "@/lib/api/parent-private-book-service";
 import { isServiceError } from "@/lib/api/service-error";
@@ -52,6 +64,7 @@ export interface SaveScanToMyBooksModalProps {
   readonly open: boolean;
   readonly file: File | null;
   readonly fileName: string;
+  readonly scanJobId?: string;
   readonly ocrText: string;
   readonly ocrWords?: ReadonlyArray<{
     readonly word_index?: number;
@@ -75,6 +88,7 @@ export function SaveScanToMyBooksModal(props: SaveScanToMyBooksModalProps) {
 function SaveScanToMyBooksModalContent({
   file,
   fileName,
+  scanJobId,
   ocrText,
   ocrWords,
   defaultGrade = 2,
@@ -82,6 +96,13 @@ function SaveScanToMyBooksModalContent({
   onSaved,
 }: SaveScanToMyBooksModalProps) {
   const { t, formatNumber, formatDate } = useI18n();
+  const authRuntime = useAuthRuntime();
+  const actorId =
+    authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? null;
+  const actorGeneration = useApiActorGeneration();
+  const activeSubmit = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
+  const actorRef = useRef(actorId);
   const privateBookService = useParentPrivateBookService();
   const headingId = useId();
 
@@ -111,6 +132,15 @@ function SaveScanToMyBooksModalContent({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedResult, setSavedResult] =
     useState<SaveScanToMyBooksResponseDTO | null>(null);
+
+  useLayoutEffect(() => {
+    actorRef.current = actorId;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeSubmit.current?.abort();
+    };
+  }, [actorId, actorGeneration]);
 
   const wordCount = useMemo(
     () => tokenizeScannedTextToWords(ocrText).length,
@@ -165,7 +195,7 @@ function SaveScanToMyBooksModalContent({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving) return;
+    if (saving || activeSubmit.current) return;
     if (!file) {
       setErrorMsg(t("scanInstant.saveModal.missingFileError"));
       return;
@@ -175,14 +205,17 @@ function SaveScanToMyBooksModalContent({
       return;
     }
 
+    const controller = new AbortController();
+    const submittedActor = actorId;
+    const submittedGeneration = getApiActorGeneration();
+    activeSubmit.current = controller;
     setSaving(true);
     setErrorMsg(null);
     try {
       const saveFn =
         privateBookService.saveFromScan?.bind(privateBookService) ??
         createParentPrivateBookService().saveFromScan!;
-      const response = await saveFn({
-        image: file,
+      const fields = {
         fileName: fileName || file.name || "scan-page.jpg",
         ocr_text: ocrText,
         mode,
@@ -191,17 +224,53 @@ function SaveScanToMyBooksModalContent({
         target_book_id: mode === "append_page" ? targetBookId : null,
         words: ocrWords ?? null,
         source_type: "OWNED_PHYSICAL_BOOK",
-      });
+      } as const;
+      const operation = await scanSaveOperationCache.get(
+        file,
+        actorId,
+        scanJobId ?? null,
+        fields,
+      );
+      // Hashing and deferred API setup must not transfer a previous actor's
+      // scan after logout, a role/account change or unmount.
+      if (
+        controller.signal.aborted ||
+        actorRef.current !== submittedActor ||
+        getApiActorGeneration() !== submittedGeneration
+      )
+        return;
+      const response = await saveFn(
+        {
+          image: file,
+          ...fields,
+          operation_id: operation.id,
+        },
+        controller.signal,
+      );
+      operation.confirm();
+      if (
+        controller.signal.aborted ||
+        getApiActorGeneration() !== submittedGeneration
+      )
+        return;
       setSavedResult(response);
       onSaved?.(response);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        getApiActorGeneration() !== submittedGeneration
+      )
+        return;
       const detail =
         isServiceError(err) && err.message
           ? err.message
           : t("scanInstant.saveModal.saveErrorFallback");
       setErrorMsg(detail);
     } finally {
-      setSaving(false);
+      if (activeSubmit.current === controller) {
+        activeSubmit.current = null;
+        if (mounted.current) setSaving(false);
+      }
     }
   };
 
