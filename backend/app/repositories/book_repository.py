@@ -281,7 +281,7 @@ class CatalogRepository:
 
     @classmethod
     def parent_search_condition(cls, search: str):
-        """Shared catalog search: ASCII matches folded Vietnamese; accents stay precise.
+        """ASCII input also matches folded Vietnamese; explicit accents stay precise.
 
         PostgreSQL normalize(text) defaults to NFC and translate() is built in.
         The map and escaped LIKE pattern are bound values, not SQL fragments.
@@ -314,8 +314,7 @@ class CatalogRepository:
         )
         query = select(Book).where(condition)
         if search and search.strip():
-            pattern = self.search_pattern(search)
-            query = query.where(or_(Book.Name.ilike(pattern, escape="\\"), Book.Title.ilike(pattern, escape="\\"), Book.Author.ilike(pattern, escape="\\")))
+            query = query.where(self.parent_search_condition(search))
         if author is not None:
             query = query.where(Book.Author == author)
         if grade is not None:

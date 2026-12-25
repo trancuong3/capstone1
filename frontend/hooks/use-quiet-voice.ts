@@ -24,8 +24,16 @@ function availableVoice() {
   }
 }
 
-function localVoicePresent() {
-  return Boolean(availableVoice());
+// A stable primitive snapshot lets the UI follow delayed voiceschanged and
+// changes between two eligible voices, not just presence/absence. Voice names
+// are device metadata and are displayed locally, never sent to a provider.
+function displayVoiceName(voice: SpeechSynthesisVoice): string {
+  return typeof voice.name === "string" ? voice.name.trim().slice(0, 100) : "";
+}
+
+function availableVoiceName(): string | false {
+  const voice = availableVoice();
+  return voice ? displayVoiceName(voice) : false;
 }
 
 export interface QuietVoicePart {
@@ -40,6 +48,7 @@ export function useQuietVoice() {
   const [playingPhrase, setPlayingPhrase] = useState(false);
   const [step, setStep] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
+  const [playingVoiceName, setPlayingVoiceName] = useState<string | null>(null);
   const active = useRef<SpeechSynthesisUtterance | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const generation = useRef(0);
@@ -65,6 +74,7 @@ export function useQuietVoice() {
     setPlayingPhrase(false);
     setWordOffset(null);
     setFailed(false);
+    setPlayingVoiceName(null);
   }, [release]);
 
   const subscribe = useCallback(
@@ -77,7 +87,7 @@ export function useQuietVoice() {
       }
       if (!synth) return () => {};
       function refresh() {
-        if (!localVoicePresent()) stop();
+        if (availableVoiceName() === false) stop();
         notify();
       }
       synth.addEventListener?.("voiceschanged", refresh);
@@ -85,11 +95,15 @@ export function useQuietVoice() {
     },
     [stop],
   );
-  const canListen = useSyncExternalStore<boolean | null>(
+  const availableName = useSyncExternalStore<string | false | null>(
     subscribe,
-    localVoicePresent,
+    availableVoiceName,
     () => null,
   );
+  const canListen = availableName === null ? null : availableName !== false;
+  // Preserve the actual utterance name during playback even if the browser
+  // updates the preferred eligible voice. A later part updates its own label.
+  const voiceName = canListen ? (playingVoiceName ?? availableName) : null;
 
   useEffect(() => {
     function onVisibility() {
@@ -119,6 +133,7 @@ export function useQuietVoice() {
     release();
     setWordOffset(null);
     setFailed(false);
+    setPlayingVoiceName(null);
     const id = generation.current;
     function fail() {
       if (id !== generation.current) return;
@@ -142,6 +157,7 @@ export function useQuietVoice() {
         output.voice = voice;
         output.lang = voice.lang;
         output.rate = 0.8;
+        setPlayingVoiceName(displayVoiceName(voice));
         active.current = output;
         setWordOffset(null);
         onPart?.(index);
@@ -185,6 +201,7 @@ export function useQuietVoice() {
 
   return {
     canListen,
+    voiceName: typeof voiceName === "string" ? voiceName : null,
     step: playingPhrase ? null : step,
     playingPhrase,
     wordOffset,
