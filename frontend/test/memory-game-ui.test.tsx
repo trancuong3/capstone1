@@ -16,6 +16,10 @@ import {
   MemorySceneCanvas,
   MemoryWordIllustration,
 } from "@/components/entertainment/memory-game/memory-scene-canvas";
+import {
+  setEntertainmentPreferences,
+  getEntertainmentPreferences,
+} from "@/hooks/use-entertainment-preferences";
 import { createMemoryGameService } from "@/lib/api/memory-game-service";
 import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
 import {
@@ -622,6 +626,106 @@ describe("MemoryGameScreen", () => {
     vi.unstubAllGlobals();
   });
 
+  it("never arms a microphone on typed recall or advancing to creative with autopilot enabled", async () => {
+    const old = getEntertainmentPreferences();
+    setEntertainmentPreferences({ autopilotEnabled: true, calmSound: false });
+    const start = vi.fn();
+    class Recognition {
+      start = start;
+      abort = vi.fn();
+      stop = vi.fn();
+    }
+    vi.stubGlobal("SpeechRecognition", Recognition);
+    const user = userEvent.setup({ delay: null });
+    try {
+      renderScreen();
+      await user.click(await screen.findByTestId("start-memory-game-btn"));
+      await user.click(await screen.findByTestId("finish-observe-btn"));
+      expect(start).not.toHaveBeenCalled();
+      await user.type(
+        screen.getByTestId("recall-textarea"),
+        "Bé thấy diều giấy đỏ",
+      );
+      await user.click(screen.getByTestId("submit-recall-btn"));
+      await user.click(await screen.findByTestId("go-creative-stage-btn"));
+      expect(start).not.toHaveBeenCalled();
+      await user.click(screen.getByTestId("creative-voice-btn"));
+      await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+      await user.type(screen.getByTestId("creative-textarea"), "Bé kể chuyện");
+      expect(start).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByTestId("submit-creative-btn"));
+      await screen.findByTestId("summary-stage");
+      const attempts = fetchMock.mock.calls.filter(([url]) =>
+        url.endsWith("/attempts"),
+      );
+      expect(
+        attempts.map(([, init]) => JSON.parse(String(init?.body)).input_mode),
+      ).toEqual(["TEXT", "TEXT"]);
+    } finally {
+      setEntertainmentPreferences(old);
+    }
+  });
+
+  it("replaces unsupported evaluation claims from a legacy provider without altering content scores or scene clues", async () => {
+    const unsupported = "Giọng đọc của bé thật rõ ràng và đáng yêu quá đi thôi";
+    const normal = createFetchResponder();
+    fetchMock.mockImplementation(async (url, init) => {
+      if (!url.endsWith("/attempts")) return normal(url, init);
+      const { stage } = JSON.parse(String(init?.body));
+      const base =
+        stage === "RECALL" ? recallSubmitPayload : creativeSubmitPayload;
+      const payload: MemoryAttemptSubmitDTO = {
+        session: { ...base.session, best_factual_score: 69 },
+        attempt: {
+          ...base.attempt,
+          factual_score: 69,
+          ai_provider: "gemini",
+          evaluation: {
+            ...base.attempt.evaluation,
+            factual_score: 69,
+            ai_provider: "gemini",
+            praise_message_vi: unsupported,
+            story_praise_vi: unsupported,
+            next_tip_vi: unsupported,
+            creative_followup_vi: unsupported,
+          },
+        },
+      };
+      return Response.json(payload);
+    });
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(await screen.findByTestId("start-memory-game-btn"));
+    await user.click(await screen.findByTestId("finish-observe-btn"));
+    await user.type(
+      screen.getByTestId("recall-textarea"),
+      "Bé thấy diều giấy đỏ",
+    );
+    await user.click(screen.getByTestId("submit-recall-btn"));
+    await screen.findByTestId("reveal-stage");
+    expect(screen.getByTestId("factual-score-card")).toHaveTextContent(
+      "69/100",
+    );
+    expect(screen.queryAllByText(unsupported)).toHaveLength(0);
+    expect(
+      screen.getByTestId("missed-fact-obj_3_sunflower"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(sampleSceneSpec.creative_prompt_vi),
+    ).toBeInTheDocument();
+    await user.click(screen.getByTestId("go-creative-stage-btn"));
+    await user.type(screen.getByTestId("creative-textarea"), "Bé kể chuyện");
+    await user.click(screen.getByTestId("submit-creative-btn"));
+    await screen.findByTestId("summary-stage");
+    expect(screen.getByTestId("factual-score-value")).toHaveTextContent(
+      "69/100",
+    );
+    expect(screen.getByTestId("creative-score-value")).toHaveTextContent(
+      "92/100",
+    );
+    expect(screen.queryAllByText(unsupported)).toHaveLength(0);
+  });
+
   it("offers the recommended round before optional manual controls", async () => {
     renderScreen();
     const quick = await screen.findByTestId("memory-quick-play-btn");
@@ -1015,12 +1119,21 @@ describe("MemoryGameScreen", () => {
     await user.click(await screen.findByTestId("finish-observe-btn"));
     const box = await screen.findByTestId("recall-textarea");
     await user.type(box, "Bé thấy");
-    // Editing cancels any automatic take opened on entry. Only observe the new manual take.
+    // Explicit voice capture may append to typed text, but must preserve typed provenance.
     abort.mockClear();
     await user.click(screen.getByTestId("recall-voice-btn"));
     await user.click(screen.getByTestId("recall-voice-btn"));
     await waitFor(() => expect(box).toHaveValue("Bé thấy chiếc diều đỏ."));
     expect(abort).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("submit-recall-btn"));
+    await screen.findByTestId("reveal-stage");
+    const attempt = fetchMock.mock.calls.find(([url]) =>
+      url.endsWith("/attempts"),
+    );
+    expect(JSON.parse(String(attempt?.[1]?.body))).toMatchObject({
+      response_text: "Bé thấy chiếc diều đỏ.",
+      input_mode: "TEXT",
+    });
   });
 
   it("holds submission until the final word arrives, but lets typing cancel the pending take", async () => {
@@ -1119,7 +1232,7 @@ describe("MemoryGameScreen", () => {
     });
     await waitFor(() => expect(attempts()).toHaveLength(1));
     expect(JSON.parse(String(attempts()[0][1]?.body))).toMatchObject({
-      input_mode: "VOICE",
+      input_mode: "TEXT",
       response_text: "Bé thấy chiếc diều màu đỏ",
     });
   });
@@ -1175,7 +1288,7 @@ describe("MemoryGameScreen", () => {
       }
       await waitFor(() => expect(attempts()).toHaveLength(1));
       expect(JSON.parse(String(attempts()[0][1]?.body))).toMatchObject({
-        input_mode: "VOICE",
+        input_mode: "TEXT",
         response_text: "Bé thấy chiếc diều đỏ",
       });
     },
