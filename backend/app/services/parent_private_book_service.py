@@ -1010,9 +1010,17 @@ class ParentPrivateBookService:
         if not review.approved or not current_review(
             review.receipt, image_sha256=img_sha, text=clean_text, context=context,
         ):
+            # Expose only stable, safe reason classes. A held or mismatched
+            # receipt is not a successful save, even when the earlier scan passed.
+            if review.status == UNAVAILABLE:
+                code = "SCAN_SAVE_REVIEW_UNAVAILABLE"
+            elif review.reason == "CHECK_FRAMING" and not review.approved:
+                code = "SCAN_SAVE_CHECK_FRAMING"
+            else:
+                code = "SCAN_SAVE_REVIEW_REQUIRED"
             raise HTTPException(
                 status_code=503 if review.status == UNAVAILABLE else 422,
-                detail="Chưa thể xác minh đầy đủ chính tả, nội dung và hình ảnh. Trang chưa được thêm vào sách của bé.",
+                detail={"code": code},
             )
         assert review.receipt is not None
         book_uuid = uuid4() if clean_mode == "create_book" else target_book_id
