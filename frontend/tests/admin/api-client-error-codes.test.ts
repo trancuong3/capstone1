@@ -18,6 +18,7 @@ vi.mock("@/lib/supabase/config", () => ({
 }));
 
 import { requestApi } from "@/lib/api/api-client";
+import { createParentPrivateBookService } from "@/lib/api/parent-private-book-service";
 
 describe("api-client structured backend error code translation", () => {
   const originalFetch = global.fetch;
@@ -61,6 +62,41 @@ describe("api-client structured backend error code translation", () => {
       ).rejects.toThrow(expectedSnippet);
     }
   });
+
+  it.each([
+    ["SCAN_SAVE_REVIEW_REQUIRED", 422, "Cần kiểm tra lại chính tả"],
+    ["SCAN_SAVE_CHECK_FRAMING", 422, "chụp lại toàn bộ trang"],
+    ["SCAN_SAVE_REVIEW_UNAVAILABLE", 503, "chưa hoàn tất kiểm tra an toàn"],
+    [
+      "Chưa thể xác minh đầy đủ chính tả, nội dung và hình ảnh. Trang chưa được thêm vào sách của bé.",
+      422,
+      "Trang chưa được lưu",
+    ],
+  ] as const)(
+    "explains a blocked scan save (%s) without retrying the upload",
+    async (code, status, snippet) => {
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: code.startsWith("SCAN_SAVE_")
+              ? { code, message: "private raw model error" }
+              : code,
+          }),
+          { status, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+      global.fetch = fetchMock as typeof fetch;
+      await expect(
+        createParentPrivateBookService().saveFromScan!({
+          image: new File(["fake"], "page.png", { type: "image/png" }),
+          ocr_text: "Con mèo nhỏ.",
+          mode: "create_book",
+          title: "Sách thử",
+        }),
+      ).rejects.toThrow(snippet);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("never reflects unallowlisted internal diagnostic messages or raw SQL", async () => {
     global.fetch = vi.fn().mockResolvedValue(

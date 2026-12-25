@@ -18,6 +18,9 @@
     "invalidTransition": "此操作对于当前状态已不再适用。请刷新页面后重试。"
   },
   "backend": {
+    "scanSaveReviewRequired": "页面未保存。添加到孩子的图书之前，需要检查拼写、内容和图片。",
+    "scanSaveReviewUnavailable": "因未能完成安全检查，页面未保存。等待期间可以选择已通过审核的图书。",
+    "scanSaveCheckFraming": "页面未保存。请检查照片边缘；如果文字可能被截断，请重新拍摄整页，并在文字周围留出空白。",
     "copyrightScannerNotConfigured": "暂无自动版权检查工具，请在批准前确认使用授权。",
     "bookApprovalRequiresCurrentChecks": "每页有效内容均需先完成文字识别、拼写检查与儿童安全审查，方可批准图书。",
     "highSeverityContentBlocked": "本书包含高风险内容，不符合儿童阅读标准，已被拦截。",
