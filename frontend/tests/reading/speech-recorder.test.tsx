@@ -204,6 +204,59 @@ describe("useSpeechRecorder", () => {
     expect(result.current.isRecording).toBe(false);
   });
 
+  it("starts a fresh mic attempt immediately after stopping a pending permission request", async () => {
+    let grantOld!: (stream: MediaStream) => void;
+    const stopOld = vi.fn();
+    const oldStream = {
+      getTracks: () => [{ readyState: "live", stop: stopOld }],
+    } as unknown as MediaStream;
+    getUserMedia.mockReturnValueOnce(
+      new Promise<MediaStream>((resolve) => {
+        grantOld = resolve;
+      }),
+    );
+    const { result } = renderHook(() => useSpeechRecorder());
+    let first: Promise<unknown> = Promise.resolve();
+    let retry: Promise<unknown> = Promise.resolve();
+    act(() => {
+      first = result.current
+        .start({ mode: "child-passage" })
+        .catch((e: unknown) => e);
+    });
+    try {
+      await act(async () => {
+        expect(await result.current.stop()).toBeNull();
+        retry = result.current
+          .start({ mode: "child-passage" })
+          .catch((e: unknown) => e);
+      });
+      // The initial permission request is deliberately still unresolved.
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        expect(await retry).toBeUndefined();
+      });
+      expect(FakeMediaRecorder.instances).toHaveLength(1);
+      expect(result.current.isRecording).toBe(true);
+      expect(result.current.getStream()).toBe(microphoneStream);
+
+      await act(async () => {
+        grantOld(oldStream);
+        expect(await first).toMatchObject({ name: "AbortError" });
+      });
+      expect(stopOld).toHaveBeenCalledOnce();
+      expect(stopTrack).not.toHaveBeenCalled();
+      expect(result.current.getStream()).toBe(microphoneStream);
+      expect(result.current.isRecording).toBe(true);
+    } finally {
+      // Even on the failing baseline, settle the held request and release only test resources.
+      grantOld(oldStream);
+      await act(async () => {
+        await Promise.all([first, retry]);
+        result.current.cancel();
+      });
+    }
+  });
+
   it("times out a stalled child-passage permission request and releases a late grant without affecting a retry", async () => {
     vi.useFakeTimers();
     let grant: (stream: MediaStream) => void = () => undefined;

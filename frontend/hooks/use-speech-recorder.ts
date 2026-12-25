@@ -546,6 +546,11 @@ export function useSpeechRecorder(
     const recorder = recorderRef.current;
 
     if (!recorder || recorder.state === "inactive") {
+      // No active capture remains. A new retry must not join the permission
+      // or start promise just invalidated above; late grants are still released
+      // by their own generation checks without touching the new stream.
+      prepareRef.current = null;
+      startRef.current = null;
       const finalBlob = chunksRef.current.length
         ? new Blob(chunksRef.current, {
             type:
