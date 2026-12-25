@@ -1,4 +1,6 @@
 {
+  "offlinePackReview": "Das Offline-Lesepaket konnte nicht mit den geprüften Inhalten abgeglichen werden. Öffne das Buch erneut, wenn es bereit ist.",
+  "offlinePackStorage": "Dieses Gerät konnte das Offline-Lesepaket nicht speichern. Prüfe den freien Speicherplatz und die Speicherberechtigungen des Browsers und versuche es erneut.",
   "generic": "Ein Fehler ist aufgetreten. Bitte versuchen Sie es später erneut.",
   "network": "Verbindung fehlgeschlagen. Bitte prüfe deine Internetverbindung und versuche es erneut.",
   "authRequired": "Die Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.",
