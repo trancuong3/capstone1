@@ -360,6 +360,35 @@ describe("Mô phỏng và quyền camera", () => {
     },
   );
 
+  it.each(["NotAllowedError", "NotFoundError"] as const)(
+    "releases the prepared model without retrying the desktop camera when the prompt fails with %s",
+    async (errorName) => {
+      Object.assign(navigator, { platform: "Win32", userAgent: "Windows NT" });
+      request.mockRejectedValueOnce(new DOMException("Test", errorName));
+      const { ended, worker, close, video } = await openCamera("reader");
+      try {
+        expect(request).not.toHaveBeenCalled();
+        worker.send({ type: "ready" });
+        await vi.waitFor(() =>
+          expect(ended).toHaveBeenCalledExactlyOnceWith(
+            errorName === "NotAllowedError" ? "denied" : "unavailable",
+          ),
+        );
+        expect(worker.terminate).toHaveBeenCalledOnce();
+        expect(video.srcObject).toBeNull();
+        expect(request).toHaveBeenCalledOnce();
+        expect(bitmap).not.toHaveBeenCalled();
+        worker.send({ type: "ready" });
+        await Promise.resolve();
+        expect(request).toHaveBeenCalledOnce();
+        expect(bitmap).not.toHaveBeenCalled();
+      } finally {
+        close();
+      }
+      expect(worker.terminate).toHaveBeenCalledOnce();
+    },
+  );
+
   it("thiếu khả năng xử lý tại máy thì không mở luồng camera", async () => {
     vi.stubGlobal("OffscreenCanvas", undefined);
     const { ended } = await openCamera();

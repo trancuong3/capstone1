@@ -421,6 +421,37 @@ describe("Shared reading preparation", () => {
     ).toBe(true);
   });
 
+  it("keeps no-mic reading unscored on a failed page fetch and retries the same page only", async () => {
+    const user = userEvent.setup();
+    const preload = vi
+      .spyOn(voice, "preloadReadingVoiceEngines")
+      .mockResolvedValue(undefined);
+    const packs: URL[] = [];
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname !== quietPath) return dataResponse(input);
+      packs.push(url);
+      if (packs.length === 1)
+        throw new TypeError("Synthetic network unavailable");
+      return quietResponse(pageForTrial(secondPage, "Nắng lên."));
+    });
+    renderPreparation({ pageId: secondPage.page_id });
+    await user.click(await screen.findByRole("button", { name: quietOpen }));
+    expect(await screen.findByText(/Chưa mở được trang này/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Nắng" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Bé" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(await screen.findByRole("button", { name: "Nắng" })).toBeVisible();
+    expect(packs).toHaveLength(2);
+    expect(packs[0].search).toBe(packs[1].search);
+    expect(packs[0].searchParams.get("page_id")).toBe(secondPage.page_id);
+    expect(packs[0].searchParams.get("text_only")).toBe("true");
+    expect(requestAccessMock).not.toHaveBeenCalled();
+    expect(createSessionMock).not.toHaveBeenCalled();
+    expect(preload).not.toHaveBeenCalled();
+    expect(pushMock).not.toHaveBeenCalled();
+  });
+
   it("rejects stale revisions and retries only the selected page without silently showing the first page", async () => {
     const user = userEvent.setup();
     let attempts = 0;
