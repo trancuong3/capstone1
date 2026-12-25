@@ -1,7 +1,7 @@
 """History contracts: isolated repositories/HTTP dependencies, never a live DB."""
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -258,6 +258,14 @@ class HistoryHttpContractTests(unittest.TestCase):
         response = self.client.get(f"/reading/history?child_id={CHILD}")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["sessions"][0]["state"], "IN_PROGRESS")
+
+    def test_wire_contract_distinguishes_batch_absence_from_legacy_missing_metadata(self):
+        self.repo.books_by_ids = AsyncMock(return_value={})
+        response = self.client.get(f"/reading/history?child_id={CHILD}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["unavailable_book_ids"], [str(BOOK)])
+        self.assertIsNone(response.json()["sessions"][0]["book"])
+        self.repo.books_by_ids.assert_awaited_once_with([BOOK], ACTOR)
 
     def test_foreign_detail_is_not_found_before_optional_queries(self):
         self.repo.session.return_value = None

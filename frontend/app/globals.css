@@ -1316,6 +1316,14 @@ button:disabled {
   animation: viread-nav-progress 1s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .viread-nav-progress-bar {
+    animation: none;
+    transform: none;
+    width: 100%;
+  }
+}
+
 a[href]:active,
 button:not(:disabled):active {
   transform: scale(0.985);
