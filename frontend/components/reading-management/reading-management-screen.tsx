@@ -135,12 +135,23 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
   const [remindersPage, setRemindersPage] = useState(1);
   const [duePage, setDuePage] = useState(1);
   const requestIdRef = useRef(0);
+  const actionChildRef = useRef(childId);
+
+  useEffect(() => {
+    actionChildRef.current = childId;
+  }, [childId]);
 
   const currentRequestKey = `${childId}:${reloadKey}`;
   const hasReadingData =
     Boolean(childId) && loadedRequestKey.startsWith(`${childId}:`);
   const isReadingDataLoading =
     Boolean(childId) && settledRequestKey !== currentRequestKey;
+  const managementDataState =
+    loadedRequestKey === currentRequestKey
+      ? "ready"
+      : isReadingDataLoading
+        ? "loading"
+        : "unavailable";
   const selectedChild = useMemo(
     () => children.find((child) => child.id === childId) ?? null,
     [children, childId],
@@ -160,7 +171,11 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
       hydrateTeacherVoiceFromChildProfile(nextChild, { force: true });
     }
     requestIdRef.current += 1;
+    actionChildRef.current = nextChildId;
     setChildId(nextChildId);
+    // A→B→A must not reuse A's old settled/loaded key after arrays were cleared.
+    setLoadedRequestKey("");
+    setSettledRequestKey("");
     setGoals([]);
     setPlans([]);
     setCollections([]);
@@ -301,29 +316,51 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
     t,
   ]);
 
-  async function runAction(
+  async function runAction<T>(
     key: string,
-    operation: () => Promise<unknown>,
+    operation: () => Promise<T>,
     message: string,
+    onSaved?: (saved: T) => void,
   ): Promise<boolean> {
     if (busyKey) return false;
+    const actionChildId = childId;
     setBusyKey(key);
     setError("");
     setSuccess("");
     try {
-      await operation();
+      const saved = await operation();
+      // An old child’s completed save must not replace the newly selected
+      // child’s data or announce success in the wrong profile.
+      if (actionChildRef.current !== actionChildId) return false;
+      // Fence any outstanding list request before accepting the server reply.
+      requestIdRef.current += 1;
+      onSaved?.(saved);
       setSuccess(message);
       setActiveForm(null);
       setReloadKey((value) => value + 1);
       return true;
     } catch (failure) {
-      setError(
-        conflictMessage(failure) ?? t("readingManagement.mutationUnconfirmed"),
-      );
+      if (actionChildRef.current === actionChildId) {
+        setError(
+          conflictMessage(failure) ??
+            t("readingManagement.mutationUnconfirmed"),
+        );
+      }
       return false;
     } finally {
       setBusyKey("");
     }
+  }
+
+  function acceptSavedGoal(saved: ReadingGoalDTO) {
+    // The validated mutation response contains the server-computed value and
+    // progress; never manufacture a goal or its counters from form inputs.
+    if (saved.child_id !== actionChildRef.current) return;
+    setGoals((current) =>
+      current.some((goal) => goal.id === saved.id)
+        ? current.map((goal) => (goal.id === saved.id ? saved : goal))
+        : [saved, ...current],
+    );
   }
 
   async function submitGoal(event: FormEvent<HTMLFormElement>) {
@@ -347,6 +384,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
           timezone: "Asia/Ho_Chi_Minh",
         }),
       t("readingManagement.notices.goalSaved"),
+      acceptSavedGoal,
     );
   }
 
@@ -361,6 +399,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
       "goal-" + goal.id,
       () => service.transitionGoal(goal.id, next),
       t("readingManagement.notices.goalStatusUpdated"),
+      acceptSavedGoal,
     );
   }
 
@@ -374,8 +413,18 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
       "goal-edit-" + goal.id,
       () => service.updateGoal(goal.id, { target_value: target }),
       t("readingManagement.notices.goalTargetUpdated"),
+      acceptSavedGoal,
     );
     setEditingGoalId("");
+  }
+
+  function acceptSavedPlan(saved: ReadingPlanDTO) {
+    if (saved.child_id !== actionChildRef.current) return;
+    setPlans((current) =>
+      current.some((plan) => plan.id === saved.id)
+        ? current.map((plan) => (plan.id === saved.id ? saved : plan))
+        : [saved, ...current],
+    );
   }
 
   async function submitPlan(event: FormEvent<HTMLFormElement>) {
@@ -411,6 +460,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
           "plan-edit-" + editingPlanId,
           () => service.updatePlan(editingPlanId, values),
           t("readingManagement.notices.planUpdated"),
+          acceptSavedPlan,
         )
       : await runAction(
           "plan-create",
@@ -421,6 +471,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
               ...values,
             }),
           t("readingManagement.notices.planCreated"),
+          acceptSavedPlan,
         );
     if (saved) {
       setEditingPlanId("");
@@ -450,6 +501,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
       "plan-transition-" + plan.id,
       () => service.transitionPlan(plan.id, next),
       messages[next],
+      acceptSavedPlan,
     );
   }
 
@@ -569,13 +621,19 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
     {
       key: "GOALS" as const,
       label: t("readingManagement.summaryRunningGoals"),
-      value: goals.filter(isRunningGoal).length,
+      value:
+        managementDataState !== "ready" && goals.length === 0
+          ? "—"
+          : goals.filter(isRunningGoal).length,
       icon: <Target className="size-4" />,
     },
     {
       key: "PLANS" as const,
       label: t("readingManagement.summaryActivePlans"),
-      value: plans.filter(isRunningPlan).length,
+      value:
+        managementDataState !== "ready" && plans.length === 0
+          ? "—"
+          : plans.filter(isRunningPlan).length,
       icon: <CalendarDays className="size-4" />,
     },
     {
@@ -609,6 +667,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
   const plansSection = (
     <ReadingPlansSection
       plans={plans}
+      dataState={managementDataState}
       page={plansPage}
       onPageChange={setPlansPage}
       busyKey={busyKey}
@@ -634,6 +693,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
   const goalsSection = (
     <ReadingGoalsSection
       goals={goals}
+      dataState={managementDataState}
       page={goalsPage}
       onPageChange={setGoalsPage}
       busyKey={busyKey}

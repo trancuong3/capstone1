@@ -442,6 +442,403 @@ describe("F11 mobile screens (< 768px) & /studio/tasks refresh stability", () =>
     expect(container.querySelector(".figma-form-page")).not.toBeNull();
   });
 
+  it("keeps the confirmed goal visible throughout a slow or failed reload after saving", async () => {
+    const savedGoal = {
+      id: "ef000000-0000-4000-8000-000000000001",
+      child_id: TEST_CHILD_ID,
+      metric: "MINUTES",
+      target_value: 10,
+      period: "DAILY",
+      starts_on: "2026-11-28",
+      ends_on: null,
+      timezone: "Asia/Ho_Chi_Minh",
+      status: "ACTIVE",
+      phase: "RUNNING",
+      current_value: 3,
+      progress_percent: 30,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+    let resolveInitial!: (response: Response) => void;
+    let resolveSaved!: (response: Response) => void;
+    let resolveReload!: (response: Response) => void;
+    let resolveAfterFailure!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => {
+      resolveInitial = resolve;
+    });
+    const saveResponse = new Promise<Response>((resolve) => {
+      resolveSaved = resolve;
+    });
+    const slowReload = new Promise<Response>((resolve) => {
+      resolveReload = resolve;
+    });
+    const afterFailure = new Promise<Response>((resolve) => {
+      resolveAfterFailure = resolve;
+    });
+    let goalReads = 0;
+    let goalWrites = 0;
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/profiles/children") return Response.json([childFixture]);
+      if (path === "/books/catalog") return Response.json([bookFixture]);
+      if (path === "/reading-management/goals") {
+        if (init?.method === "POST") {
+          goalWrites += 1;
+          expect(JSON.parse(String(init.body)).target_value).toBe(10);
+          return saveResponse;
+        }
+        goalReads += 1;
+        return goalReads === 1
+          ? first
+          : goalReads === 2
+            ? slowReload
+            : afterFailure;
+      }
+      if (path.startsWith("/reading-management/")) return Response.json([]);
+      throw new Error(`Unexpected route: ${path}`);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    await waitFor(() => expect(goalReads).toBe(1));
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Đang tải dữ liệu của bé…")).toBeVisible();
+    await act(async () => resolveInitial(Response.json([])));
+    expect(
+      await screen.findByText("Bé chưa có mục tiêu đọc nào."),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Thêm mục tiêu" }));
+    const target = screen.getByRole("spinbutton");
+    await user.clear(target);
+    await user.type(target, "10");
+    await user.click(screen.getByRole("button", { name: "Tạo mục tiêu" }));
+    await waitFor(() => expect(goalWrites).toBe(1));
+    expect(screen.queryByText("Đã lưu mục tiêu đọc.")).not.toBeInTheDocument();
+    expect(screen.queryByText("3/10")).not.toBeInTheDocument();
+    await act(async () => resolveSaved(Response.json(savedGoal)));
+    await screen.findByText("Đã lưu mục tiêu đọc.");
+    await waitFor(() => expect(goalReads).toBe(2));
+
+    const region = within(screen.getByRole("region", { name: "Mục tiêu đọc" }));
+    expect(region.getByText("3/10")).toBeVisible();
+    expect(region.getByText(/Đang cập nhật mục tiêu đọc/)).toBeVisible();
+    expect(
+      region.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    await act(async () =>
+      resolveReload(
+        Response.json({ detail: "fixture failure" }, { status: 400 }),
+      ),
+    );
+    expect(
+      await region.findByText(/Chưa tải lại được mục tiêu đọc/),
+    ).toBeVisible();
+    expect(region.getByText("3/10")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Tải lại" }));
+    await waitFor(() => expect(goalReads).toBe(3));
+    expect(region.getByText("3/10")).toBeVisible();
+    await act(async () =>
+      resolveAfterFailure(
+        Response.json([
+          { ...savedGoal, current_value: 4, progress_percent: 40 },
+        ]),
+      ),
+    );
+    expect(await region.findByText("4/10")).toBeVisible();
+    expect(
+      region.queryByText(
+        /Đang cập nhật mục tiêu đọc|Chưa tải lại được mục tiêu đọc/,
+      ),
+    ).not.toBeInTheDocument();
+    expect(goalWrites).toBe(1);
+  });
+
+  it("never labels a failed or pending goal read as an empty goal list", async () => {
+    let reads = 0;
+    let resolveEmpty!: (response: Response) => void;
+    let resolveFailed!: (response: Response) => void;
+    const empty = new Promise<Response>((resolve) => {
+      resolveEmpty = resolve;
+    });
+    const refreshFailure = new Promise<Response>((resolve) => {
+      resolveFailed = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/profiles/children") return Response.json([childFixture]);
+      if (path === "/books/catalog") return Response.json([bookFixture]);
+      if (path === "/reading-management/goals") {
+        reads += 1;
+        if (reads === 1)
+          return Response.json({ detail: "fixture failure" }, { status: 400 });
+        return reads === 2 ? empty : refreshFailure;
+      }
+      if (path.startsWith("/reading-management/")) return Response.json([]);
+      throw new Error(`Unexpected route: ${path}`);
+    });
+    const user = userEvent.setup();
+    render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    await screen.findByText(/Chưa tải được dữ liệu quản lý đọc/);
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Mục tiêu đọc" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Tải lại" }));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(screen.getByText("Đang tải dữ liệu của bé…")).toBeVisible();
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    await act(async () => resolveEmpty(Response.json([])));
+    await screen.findByText("Bé chưa có mục tiêu đọc nào.");
+
+    await user.click(screen.getByRole("button", { name: "Tải lại" }));
+    await waitFor(() => expect(reads).toBe(3));
+    const region = within(screen.getByRole("region", { name: "Mục tiêu đọc" }));
+    expect(region.getByText(/Đang cập nhật mục tiêu đọc/)).toBeVisible();
+    expect(
+      region.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    expect(region.getByText("—")).toBeVisible();
+    await act(async () =>
+      resolveFailed(
+        Response.json({ detail: "fixture failure" }, { status: 400 }),
+      ),
+    );
+    expect(
+      await region.findByText(/Chưa tải lại được mục tiêu đọc/),
+    ).toBeVisible();
+    expect(
+      region.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not reuse a cleared goal snapshot when switching away and back before reads settle", async () => {
+    const secondChild = {
+      ...childFixture,
+      id: "ef000000-0000-4000-8000-000000000002",
+      alias: "Bé B",
+    };
+    let firstReads = 0;
+    let secondReads = 0;
+    let resolveFirst!: (response: Response) => void;
+    let resolveSecond!: (response: Response) => void;
+    const firstReload = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondLoad = new Promise<Response>((resolve) => {
+      resolveSecond = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/profiles/children")
+        return Response.json([childFixture, secondChild]);
+      if (url.pathname === "/books/catalog")
+        return Response.json([bookFixture]);
+      if (url.pathname === "/reading-management/goals") {
+        if (url.searchParams.get("child_id") === secondChild.id) {
+          secondReads += 1;
+          return secondLoad;
+        }
+        firstReads += 1;
+        return firstReads === 1 ? Response.json([]) : firstReload;
+      }
+      if (url.pathname.startsWith("/reading-management/"))
+        return Response.json([]);
+      throw new Error(`Unexpected route: ${url.pathname}`);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    await screen.findByText("Bé chưa có mục tiêu đọc nào.");
+    const chooser = screen.getByRole("combobox", { name: "Hồ sơ bé" });
+    await user.selectOptions(chooser, secondChild.id);
+    await waitFor(() => expect(secondReads).toBe(1));
+    await user.selectOptions(chooser, TEST_CHILD_ID);
+    await waitFor(() => expect(firstReads).toBe(2));
+    expect(screen.getByText("Đang tải dữ liệu của bé…")).toBeVisible();
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    await act(async () => resolveSecond(Response.json([])));
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    await act(async () => resolveFirst(Response.json([])));
+    expect(
+      await screen.findByText("Bé chưa có mục tiêu đọc nào."),
+    ).toBeVisible();
+  });
+
+  it("preserves confirmed plan creation, pause and resume through delayed and out-of-order refreshes", async () => {
+    const plan = {
+      id: "ef000000-0000-4000-8000-000000000003",
+      child_id: TEST_CHILD_ID,
+      book_id: null,
+      book_title: null,
+      title: "Kế hoạch kiểm thử",
+      target_minutes: 20,
+      weekdays: [0, 2, 4],
+      starts_on: "2026-11-28",
+      ends_on: null,
+      timezone: "Asia/Ho_Chi_Minh",
+      status: "ACTIVE",
+      phase: "RUNNING",
+      scheduled_days_this_week: 3,
+      completed_days_this_week: 1,
+      progress_percent: 33,
+      completed_at: null,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+    const paused = {
+      ...plan,
+      status: "PAUSED",
+      updated_at: "2026-11-28T03:00:01Z",
+    };
+    const resumed = { ...plan, updated_at: "2026-11-28T03:00:02Z" };
+    const deferred = () => {
+      let resolve!: (response: Response) => void;
+      const promise = new Promise<Response>((done) => {
+        resolve = done;
+      });
+      return { promise, resolve };
+    };
+    const createWrite = deferred(),
+      pauseWrite = deferred(),
+      resumeWrite = deferred();
+    const createRead = deferred(),
+      pauseRead = deferred(),
+      resumeRead = deferred();
+    let reads = 0;
+    const writes: string[] = [];
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/profiles/children") return Response.json([childFixture]);
+      if (path === "/books/catalog") return Response.json([bookFixture]);
+      if (path === "/reading-management/plans") {
+        if (init?.method === "POST") {
+          writes.push("CREATE");
+          const body = JSON.parse(String(init.body));
+          expect(body.target_minutes).toBe(20);
+          expect(body.weekdays).toEqual([0, 2, 4]);
+          expect(body.book_id).toBeNull();
+          return createWrite.promise;
+        }
+        reads += 1;
+        if (reads === 1) return Response.json([]);
+        if (reads === 2) return createRead.promise;
+        if (reads === 3) return pauseRead.promise;
+        return resumeRead.promise;
+      }
+      if (path === `/reading-management/plans/${plan.id}/transition`) {
+        const status = JSON.parse(String(init?.body)).status;
+        writes.push(status);
+        if (writes.length > 3) {
+          return Response.json(
+            { detail: "fixture mutation failure" },
+            { status: 400 },
+          );
+        }
+        return status === "PAUSED" ? pauseWrite.promise : resumeWrite.promise;
+      }
+      if (path.startsWith("/reading-management/")) return Response.json([]);
+      throw new Error(`Unexpected route: ${path}`);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    await screen.findByText("Chưa có kế hoạch đọc tuần");
+    await user.click(screen.getByRole("button", { name: "Thêm kế hoạch" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Tên kế hoạch" }),
+      plan.title,
+    );
+    await user.click(screen.getByRole("button", { name: "Tạo kế hoạch tuần" }));
+    await waitFor(() => expect(writes).toEqual(["CREATE"]));
+    expect(
+      screen.queryByText("Đã tạo kế hoạch đọc tuần."),
+    ).not.toBeInTheDocument();
+    await act(async () => createWrite.resolve(Response.json(plan)));
+    await screen.findByText("Đã tạo kế hoạch đọc tuần.");
+    await waitFor(() => expect(reads).toBe(2));
+
+    const region = within(
+      screen.getByRole("region", { name: "Kế hoạch đọc trong tuần" }),
+    );
+    expect(region.getByRole("heading", { name: plan.title })).toBeVisible();
+    expect(region.getByText(/Đang cập nhật kế hoạch đọc/)).toBeVisible();
+    expect(
+      region.queryByText("Chưa có kế hoạch đọc tuần"),
+    ).not.toBeInTheDocument();
+
+    await user.click(region.getByRole("button", { name: "Tạm dừng" }));
+    await waitFor(() => expect(writes).toEqual(["CREATE", "PAUSED"]));
+    expect(screen.queryByText("Đã tạm dừng kế hoạch.")).not.toBeInTheDocument();
+    expect(region.getByRole("button", { name: "Tạm dừng" })).toBeDisabled();
+    await act(async () => pauseWrite.resolve(Response.json(paused)));
+    await screen.findByText("Đã tạm dừng kế hoạch.");
+    await waitFor(() => expect(reads).toBe(3));
+    expect(region.getByRole("button", { name: "Tiếp tục" })).toBeVisible();
+    // The pre-pause GET returns late. It must not restore the old ACTIVE card.
+    await act(async () => createRead.resolve(Response.json([plan])));
+    expect(region.getByRole("button", { name: "Tiếp tục" })).toBeVisible();
+
+    await user.click(region.getByRole("button", { name: "Tiếp tục" }));
+    await waitFor(() => expect(writes).toEqual(["CREATE", "PAUSED", "ACTIVE"]));
+    expect(screen.queryByText("Đã tiếp tục kế hoạch.")).not.toBeInTheDocument();
+    await act(async () => resumeWrite.resolve(Response.json(resumed)));
+    await screen.findByText("Đã tiếp tục kế hoạch.");
+    await waitFor(() => expect(reads).toBe(4));
+    expect(region.getByRole("button", { name: "Tạm dừng" })).toBeVisible();
+    // Older PAUSED reply cannot overwrite the confirmed resume.
+    await act(async () => pauseRead.resolve(Response.json([paused])));
+    expect(region.getByRole("button", { name: "Tạm dừng" })).toBeVisible();
+    await act(async () =>
+      resumeRead.resolve(
+        Response.json({ detail: "fixture failure" }, { status: 400 }),
+      ),
+    );
+    expect(
+      await region.findByText(/Chưa tải lại được kế hoạch đọc/),
+    ).toBeVisible();
+    expect(region.getByRole("button", { name: "Tạm dừng" })).toBeVisible();
+    expect(writes).toHaveLength(3);
+
+    await user.click(region.getByRole("button", { name: "Tạm dừng" }));
+    await waitFor(() => expect(writes).toHaveLength(4));
+    await waitFor(() =>
+      expect(region.getByRole("button", { name: "Tạm dừng" })).toBeEnabled(),
+    );
+    expect(screen.queryByText("Đã tạm dừng kế hoạch.")).not.toBeInTheDocument();
+    expect(
+      region.queryByRole("button", { name: "Tiếp tục" }),
+    ).not.toBeInTheDocument();
+    expect(reads).toBe(4);
+  });
+
   it("renders BookScannerScreen idle actions with full-width >= 44px mobile buttons", async () => {
     apiFetchFixture.mockImplementation(async (input) => {
       const path = new URL(String(input)).pathname;
