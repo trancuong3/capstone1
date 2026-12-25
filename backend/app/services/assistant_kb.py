@@ -917,6 +917,58 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
     ),
     KbArticle(
+        id="view_scanned_page_after_save",
+        title_vi="Xem trang vừa quét và lưu sách riêng",
+        title_en="View a scanned page and save it to My Books",
+        scopes=_PARENT_ONLY,
+        route_prefixes=("/studio/tasks", "/book-scanner", "/my-books"),
+        keywords=(
+            "lam sao xem sach toi vua quet xong",
+            "where are my newly scanned books",
+            "toi quet xong nhung chua luu",
+            "toi quet xong va da luu",
+            "xem sach vua quet",
+            "xem trang vua quet",
+            "luu trang vua quet",
+            "view scanned page",
+            "save scanned page",
+        ),
+        short_answer_vi=(
+            "Quét xong không có nghĩa là đã lưu sách. Nếu chưa thấy thông báo "
+            "“Đã lưu vào Sách của tôi!”, hãy ở Quét sách, bấm **Lưu vào Sách của tôi** "
+            "và hoàn tất lưu. Nếu lưu thành công, mở **Sách của tôi** để xem lại. "
+            "Nếu báo lỗi, thử lưu lại; đừng rời kết quả quét khi chưa lưu được."
+        ),
+        detailed_answer_vi=(
+            "Quét nhanh nhận diện chữ để đọc ngay, không tự lưu vào Sách của tôi.\n"
+            "1. Nếu chưa thấy thông báo “Đã lưu vào Sách của tôi!”, ở kết quả Quét sách "
+            "bấm **Lưu vào Sách của tôi**. Chọn tạo sách riêng mới hoặc thêm vào sách đã có, "
+            "rồi bấm **Lưu thành sách mới** hoặc **Thêm làm trang tiếp theo**.\n"
+            "2. Nếu lưu thành công, mở trang đã lưu hoặc chọn **Xem trong Sách của tôi** "
+            "để xem lại.\n"
+            "3. Nếu báo lỗi lưu, giữ kết quả quét và thử lưu lại. Nếu ảnh không còn sau khi "
+            "tải lại trang, chọn lại ảnh để quét. Mình chưa xác nhận được trang này đã lưu hay chưa."
+        ),
+        short_answer_en=(
+            "A completed scan is not a saved book. If you haven't seen “Saved to My Books!”, "
+            "stay in Book Scanner, tap **Save to My Books**, and complete the save. "
+            "If saved successfully, open **My Books**. If saving fails, retry without leaving the scan."
+        ),
+        detailed_answer_en=(
+            "Quick Scan recognizes text for immediate reading, but does not automatically save a book.\n"
+            "1. If you haven't seen “Saved to My Books!”, tap **Save to My Books** on the scan result. "
+            "Choose a new private book or an existing book, then tap **Save as new book** "
+            "or **Append as next page**.\n"
+            "2. If saved successfully, open the saved page or choose **View in My Books**.\n"
+            "3. If saving fails, keep the scan result and retry. If the image is gone after a reload, "
+            "select it again to scan. I cannot confirm whether this particular page was saved."
+        ),
+        actions=(
+            KbAction("Mở Quét sách", "Open Book Scanner", "/book-scanner"),
+            KbAction("Mở Sách của tôi", "Open My Books", "/my-books"),
+        ),
+    ),
+    KbArticle(
         id="book_scanner_and_my_books",
         title_vi="Quét sách giấy (OCR) và Sách của tôi",
         title_en="Book Scanner (OCR) and My Books",

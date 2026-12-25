@@ -53,6 +53,31 @@ class AssistantConversationTests(unittest.TestCase):
                 top = retrieve_kb_matches(question, role_scope="parent", current_path="/dashboard")[0]
                 self.assertEqual(article, top.article.id)
 
+    def test_scan_result_guidance_uses_explicit_save_confirmation(self):
+        cases = (
+            ("Làm sao xem sách tôi vừa quét xong?", "vi", "Lưu vào Sách của tôi", "Đã lưu vào Sách của tôi!", "Nếu"),
+            ("Where are my newly scanned books?", "en", "Save to My Books", "Saved to My Books!", "If"),
+            ("Tôi quét xong nhưng chưa lưu", "vi", "Lưu vào Sách của tôi", "Đã lưu vào Sách của tôi!", "Nếu"),
+            ("Tôi quét xong và đã lưu", "vi", "Lưu vào Sách của tôi", "Đã lưu vào Sách của tôi!", "Nếu"),
+        )
+        for question, locale, save, success, conditional in cases:
+            for bandwidth in ("low", "high"):
+                with self.subTest(question=question, bandwidth=bandwidth):
+                    response = self.ask(question, path="/studio/tasks", locale=locale, bandwidth_profile=bandwidth)
+                    self.assertEqual(response.provider_id, "viread_kb")
+                    self.assertEqual(response.source_tier, "tier_0_kb")
+                    self.assertFalse(response.live_grounded)
+                    self.assertIn(save, response.reply)
+                    self.assertIn(success, response.reply)
+                    self.assertIn(conditional, response.reply)
+                    self.assertEqual({action.href for action in response.quick_actions}, {"/book-scanner", "/my-books"})
+        self.assertEqual(self.network_calls, 0)
+        for role in ("public", "admin"):
+            self.assertFalse(any(
+                match.article.id == "view_scanned_page_after_save"
+                for match in retrieve_kb_matches(cases[0][0], role_scope=role, current_path="/")
+            ))
+
     def test_standalone_question_in_thread_stays_fast_and_focused(self):
         reply = self.ask("Quét sách giấy như thế nào?", "Làm sao đổi mật khẩu?")
         self.assertEqual(self.network_calls, 0)

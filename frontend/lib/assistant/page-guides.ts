@@ -2063,6 +2063,32 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
   {
     scopes: ["parent"],
     keywords: [
+      "lam sao xem sach toi vua quet xong",
+      "where are my newly scanned books",
+      "toi quet xong nhung chua luu",
+      "toi quet xong va da luu",
+      "xem sach vua quet",
+      "xem trang vua quet",
+      "luu trang vua quet",
+      "view scanned page",
+      "save scanned page",
+    ],
+    replyVi:
+      "Quét nhanh nhận diện chữ để đọc ngay, không tự lưu vào Sách của tôi.\n1. Nếu chưa thấy thông báo “Đã lưu vào Sách của tôi!”, ở kết quả Quét sách bấm **Lưu vào Sách của tôi**. Chọn tạo sách riêng mới hoặc thêm vào sách đã có, rồi bấm **Lưu thành sách mới** hoặc **Thêm làm trang tiếp theo**.\n2. Nếu lưu thành công, mở trang đã lưu hoặc chọn **Xem trong Sách của tôi**.\n3. Nếu báo lỗi lưu, giữ kết quả quét và thử lưu lại. Nếu ảnh không còn sau khi tải lại trang, chọn lại ảnh để quét. Mình chưa xác nhận được trang này đã lưu hay chưa.",
+    replyEn:
+      "Quick Scan recognizes text for immediate reading, but does not automatically save a book.\n1. If you haven't seen “Saved to My Books!”, tap **Save to My Books** on the scan result. Choose a new private book or an existing book, then tap **Save as new book** or **Append as next page**.\n2. If saved successfully, open the saved page or choose **View in My Books**.\n3. If saving fails, keep the scan result and retry. If the image is gone after a reload, select it again to scan. I cannot confirm whether this particular page was saved.",
+    briefVi:
+      "Quét xong không có nghĩa là đã lưu sách. Nếu chưa thấy “Đã lưu vào Sách của tôi!”, bấm **Lưu vào Sách của tôi** và hoàn tất lưu. Nếu thành công, mở **Sách của tôi**; nếu lỗi, giữ kết quả quét và thử lưu lại.",
+    briefEn:
+      "A completed scan is not a saved book. If you haven't seen “Saved to My Books!”, tap **Save to My Books** and complete the save. If successful, open **My Books**; if saving fails, keep the scan result and retry.",
+    actions: [
+      { labelVi: "Quét sách", labelEn: "Book Scanner", href: "/book-scanner" },
+      { labelVi: "Sách của tôi", labelEn: "My Books", href: "/my-books" },
+    ],
+  },
+  {
+    scopes: ["parent"],
+    keywords: [
       "quet sach va sach cua toi",
       "sach cua toi va quet sach",
       "khac nhau giua quet sach",
