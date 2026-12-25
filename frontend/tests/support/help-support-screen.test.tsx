@@ -126,6 +126,61 @@ describe("HelpSupportScreen", () => {
     expect(submitFeedbackMock).not.toHaveBeenCalled();
   });
 
+  it("shows field-level validation on blur and focuses the first invalid field on submit", async () => {
+    const user = userEvent.setup();
+    submitFeedbackMock.mockResolvedValue({
+      accepted: true,
+      delivery_status: "accepted_by_smtp",
+      detail: "mock",
+    });
+    render(withAuthFixture(<HelpSupportScreen />, createAuthServiceFixture()));
+    await user.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
+    const subject = screen.getByRole("textbox", { name: "Tiêu đề" });
+    const message = screen.getByRole("textbox", { name: "Nội dung" });
+    const email = screen.getByRole("textbox", { name: "Email liên hệ" });
+    await waitFor(() => expect(email).toHaveValue("parent@example.com"));
+    expect(subject).not.toHaveAttribute("aria-invalid", "true");
+    await user.click(subject);
+    await user.tab();
+    expect(subject).toHaveAttribute("aria-invalid", "true");
+    expect(subject).toHaveAccessibleDescription("Vui lòng nhập Tiêu đề.");
+    expect(submitFeedbackMock).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
+    expect(subject).toHaveFocus();
+    expect(message).toHaveAttribute("aria-invalid", "true");
+    expect(submitFeedbackMock).not.toHaveBeenCalled();
+
+    fireEvent.change(subject, { target: { value: "x".repeat(121) } });
+    fireEvent.change(message, { target: { value: "x".repeat(5001) } });
+    fireEvent.change(email, { target: { value: "bad-email" } });
+    await user.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
+    expect(subject).toHaveFocus();
+    expect(subject).toHaveAccessibleDescription(
+      "Tiêu đề hoặc nội dung vượt quá giới hạn cho phép.",
+    );
+    expect(message).toHaveAttribute("aria-invalid", "true");
+    expect(email).toHaveAccessibleDescription(
+      "Email liên hệ chưa đúng định dạng.",
+    );
+    expect(submitFeedbackMock).not.toHaveBeenCalled();
+
+    fireEvent.change(subject, { target: { value: "  Tiêu đề thử  " } });
+    fireEvent.change(message, { target: { value: "  Nội dung thử  " } });
+    fireEvent.change(email, { target: { value: "PARENT@EXAMPLE.COM" } });
+    expect(subject).not.toHaveAttribute("aria-invalid", "true");
+    expect(message).not.toHaveAttribute("aria-invalid", "true");
+    expect(email).not.toHaveAttribute("aria-invalid", "true");
+    await user.click(screen.getByRole("button", { name: "Gửi phản hồi" }));
+    await waitFor(() => expect(submitFeedbackMock).toHaveBeenCalledTimes(1));
+    expect(submitFeedbackMock).toHaveBeenCalledWith({
+      category: "technical_issue",
+      subject: "Tiêu đề thử",
+      message: "Nội dung thử",
+      contact_email: "parent@example.com",
+    });
+  });
+
   it("renders mobile support layout on < 768px with >= 44px FAQ summaries and focuses feedback editor", async () => {
     vi.stubGlobal(
       "matchMedia",
