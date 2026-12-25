@@ -213,6 +213,24 @@ export const parentPageSubmissionSchema = z.object({
   tool_check_scope: toolCheckScopeSchema,
   tool_check_findings_count: z.number().int().nonnegative(),
   tool_check_parent_notice: z.string().nullable(),
+  tool_check_review_reasons: z
+    .array(z.string())
+    .transform((values) =>
+      values.filter(
+        (
+          value,
+        ): value is
+          | "TEXT_CONTENT"
+          | "IMAGE_REVIEW"
+          | "TEXT_QUALITY"
+          | "RIGHTS_DECLARATION" =>
+          value === "TEXT_CONTENT" ||
+          value === "IMAGE_REVIEW" ||
+          value === "TEXT_QUALITY" ||
+          value === "RIGHTS_DECLARATION",
+      ),
+    )
+    .optional(),
   tool_check_policy_blocked: z.boolean(),
   tool_check_workflow_id: z.guid().nullable(),
   tool_check_error_code: z.string().nullable(),

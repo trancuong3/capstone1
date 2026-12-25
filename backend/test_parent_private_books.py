@@ -35,6 +35,36 @@ from app.services.ocr_inference_job_service import OcrInferenceJobService
 from app.services.parent_private_book_service import ParentPrivateBookService
 
 
+class ParentSafeReviewReasonTests(unittest.TestCase):
+    def test_parent_review_reasons_are_broad_known_and_deduplicated(self):
+        from app.services.parent_private_book_service import _parent_review_reasons
+
+        fixture = SimpleNamespace(
+            WorkflowStatus="NEEDS_ADMIN_REVIEW",
+            ToolCheckFindingsJson=[
+                {"source": "RULE", "category": "CHECK_FRAMING", "excerpt": "PRIVATE_IMAGE"},
+                {"source": "RULE", "category": "CHECK_IMAGE"},
+                {"source": "RULE", "category": "PRINT_DIFFERS"},
+                {"source": "CHILD_SAFETY", "category": "OTHER_SENSITIVE", "explanation": "PRIVATE_MODEL_OUTPUT"},
+                {"source": "RIGHTS_DECLARATION", "category": "RIGHTS_BASIS_UNSPECIFIED"},
+                {"source": "RULE", "category": "UNRECOGNIZED_PRIVATE_CODE"},
+                {"source": "RULE", "category": {"not": "a code"}},
+                None,
+            ],
+        )
+        self.assertEqual(
+            _parent_review_reasons(fixture),
+            ["IMAGE_REVIEW", "RIGHTS_DECLARATION", "TEXT_CONTENT", "TEXT_QUALITY"],
+        )
+        fixture.WorkflowStatus = "PENDING_ADMIN"
+        self.assertEqual(len(_parent_review_reasons(fixture)), 4)
+        fixture.WorkflowStatus = "CHECKING"
+        self.assertEqual(_parent_review_reasons(fixture), [])
+        fixture.WorkflowStatus = "NEEDS_ADMIN_REVIEW"
+        fixture.ToolCheckFindingsJson = [{"source": "RULE", "category": "UNKNOWN"}]
+        self.assertEqual(_parent_review_reasons(fixture), [])
+
+
 class _HttpStatusError(RuntimeError):
     def __init__(self, status_code: int, message: str = "upstream error") -> None:
         super().__init__(message)

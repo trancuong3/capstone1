@@ -2566,7 +2566,7 @@ test("Flow 7: Parent Progress Report with non-diagnostic EntertainmentLearningSu
       "Báo cáo này tổng hợp hoạt động Học mà Chơi để hỗ trợ luyện đọc tại nhà, không phải đánh giá hay chẩn đoán y khoa.",
     observed_skills_count: 2,
     estimated_skills_count: 1,
-    unknown_skills_count: 1,
+    unknown_skills_count: 2,
     skills: [
       {
         skill_key: "sentence_ordering",
@@ -2603,6 +2603,18 @@ test("Flow 7: Parent Progress Report with non-diagnostic EntertainmentLearningSu
         high_confidence_count: 1,
         last_observed_at: stamp,
         source_modules: ["KARAOKE"],
+      },
+      {
+        skill_key: "reading_fluency",
+        label_vi: "Đọc trôi chảy",
+        domain: "READING_WORDS",
+        status: "UNKNOWN",
+        mastery_pct: null,
+        confidence: 0,
+        evidence_count: 0,
+        high_confidence_count: 0,
+        last_observed_at: null,
+        source_modules: [],
       },
       {
         skill_key: "visual_memory_creative",
@@ -2707,12 +2719,31 @@ test("Flow 7: Parent Progress Report with non-diagnostic EntertainmentLearningSu
     page.getByTestId("reports-misread-words-reinforced"),
   ).toContainText("6");
   await expect(page.getByText("Kỹ năng đã quan sát rõ")).toBeVisible();
-  await expect(page.getByText("Sắp xếp trật tự câu tiếng Việt")).toBeVisible();
+  const sentenceOrdering = page.getByRole("listitem").filter({
+    has: page.getByText("Sắp xếp trật tự câu tiếng Việt", { exact: true }),
+  });
   await expect(
-    page.getByText("Bé chưa luyện hoạt động thuộc nhóm kỹ năng này", {
-      exact: false,
-    }),
+    sentenceOrdering.getByText("6 bằng chứng", { exact: true }),
   ).toBeVisible();
+  await expect(
+    sentenceOrdering.getByText("88%", { exact: true }),
+  ).toBeVisible();
+
+  // Zero assessment evidence is not proof that practice did not happen.
+  // Never display a reading-proficiency score when no assessed fluency exists.
+  for (const label of ["Đọc trôi chảy", "Ghi nhớ chi tiết & sáng tạo"]) {
+    const unknownSkill = page.getByRole("listitem").filter({
+      has: page.getByText(label, { exact: true }),
+    });
+    await expect(
+      unknownSkill.getByText("0 bằng chứng", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      unknownSkill.getByText("Chưa đủ dữ liệu", { exact: true }),
+    ).toBeVisible();
+    await expect(unknownSkill.getByText(/\d+%/)).toHaveCount(0);
+    await expect(unknownSkill).not.toContainText("Bé chưa luyện");
+  }
   await expect(page.getByRole("link", { name: "Mở bài hát" })).toHaveAttribute(
     "href",
     `/karaoke/${songId}`,

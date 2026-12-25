@@ -1,4 +1,6 @@
 {
+  "offlinePackReview": "No se pudo verificar el paquete sin conexión con el contenido revisado. Vuelve a abrir el libro cuando esté listo.",
+  "offlinePackStorage": "Este dispositivo no pudo guardar el paquete de lectura sin conexión. Comprueba el espacio disponible y los permisos de almacenamiento del navegador e inténtalo de nuevo.",
   "generic": "Se ha producido un error. Inténtalo de nuevo más tarde.",
   "network": "No se pudo conectar. Revisa tu conexión a internet e inténtalo de nuevo.",
   "authRequired": "La sesión ha caducado. Inicia sesión de nuevo.",
@@ -18,6 +20,9 @@
     "invalidTransition": "Esta acción ya no es válida para el estado actual. Recarga la página e inténtalo de nuevo."
   },
   "backend": {
+    "scanSaveReviewRequired": "La página no se ha guardado. Hay que revisar la ortografía, el contenido y las imágenes antes de añadirla a los libros del niño.",
+    "scanSaveReviewUnavailable": "La página no se ha guardado porque no se pudieron completar las comprobaciones de seguridad. Puedes elegir un libro aprobado mientras esperas.",
+    "scanSaveCheckFraming": "La página no se ha guardado. Revisa los bordes de la foto; si puede haber texto cortado, vuelve a fotografiar toda la página dejando espacio alrededor del texto.",
     "copyrightScannerNotConfigured": "La comprobación automática de derechos de autor no está disponible. Confirma los derechos de uso antes de aprobar.",
     "bookApprovalRequiresCurrentChecks": "Cada página activa debe completar reconocimiento de texto, ortografía y seguridad infantil antes de aprobar el libro.",
     "highSeverityContentBlocked": "Este libro contiene contenido no recomendado para niños y está bloqueado.",
@@ -181,6 +186,9 @@
     "difficultWordStorageUnavailable": "El guardado del historial de práctica de palabras no está disponible ahora. Inténtalo más tarde.",
     "difficultWordAlreadyCompleted": "Esta sesión de práctica ya ha sido registrada. Por favor, comience una nueva.",
     "difficultWordAttemptNotFound": "Esta sesión de práctica no se encontró en el perfil del niño.",
+    "scanSaveOperationConflict": "Esta operación de guardado ya se utilizó con otro contenido o destino. Revisa Mis libros antes de iniciar un nuevo guardado.",
+    "scanSaveReplayUnavailable": "La página o el libro del guardado anterior ya no está listo para leer. Revisa Mis libros; no se ha creado un duplicado.",
+    "scanSaveOutcomeUnknown": "No se pudo confirmar el resultado del guardado. Revisa Mis libros antes de volver a intentarlo y no crees una copia nueva.",
     "invalidPracticeWord": "La palabra a practicar no es válida.",
     "emptyAudio": "No se grabó audio. Por favor, intente hablar de nuevo.",
     "audioTooLarge": "La grabación es demasiado larga. Por favor, mantenga su grabación en una sola palabra.",

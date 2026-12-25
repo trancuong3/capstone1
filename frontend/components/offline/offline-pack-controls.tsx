@@ -15,6 +15,7 @@ import { Button } from "@/components/common/button";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n } from "@/hooks/use-i18n";
+import { describeOfflinePackFailure } from "@/lib/offline/offline-pack-errors";
 import {
   drainOfflineSessionOutbox,
   generateUuidV4,
@@ -211,6 +212,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     total: number;
   } | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [downloadRetryable, setDownloadRetryable] = useState(false);
   const [isOfflineNow, setIsOfflineNow] = useState<boolean>(() =>
     typeof navigator !== "undefined" ? navigator.onLine === false : false,
   );
@@ -234,6 +236,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     const items = await listOfflineBookPacks(
       effectiveParentId,
       effectiveChildId,
+      { requireDurableStorage: true },
     );
     setPacks(items);
   }, [effectiveChildId, effectiveParentId]);
@@ -243,7 +246,9 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     const syncPacksAsync = () => {
       const loadPromise =
         effectiveParentId && effectiveChildId
-          ? listOfflineBookPacks(effectiveParentId, effectiveChildId)
+          ? listOfflineBookPacks(effectiveParentId, effectiveChildId, {
+              requireDurableStorage: true,
+            })
           : Promise.resolve<StoredOfflineBookPackSummary[]>([]);
       void loadPromise.then((items) => {
         if (active) setPacks(items);
@@ -333,6 +338,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       if (busyAction !== "idle" || weeklyBookIds.length === 0) return;
       setBusyAction("downloading");
       setErrorText(null);
+      setDownloadRetryable(false);
       setWeeklyProgress({ done: 0, total: weeklyBookIds.length });
       try {
         void registerOfflineServiceWorker();
@@ -342,11 +348,14 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
           bookIds: weeklyBookIds,
           fetchManifest: props.fetchManifest,
           fetchBinary: props.fetchBinary,
+          requireDurableStorage: true,
           onProgress: (done, total) => setWeeklyProgress({ done, total }),
         });
         await refreshPacks();
-      } catch {
-        setErrorText(t("offlinePack.controls.downloadError"));
+      } catch (error) {
+        const failure = describeOfflinePackFailure(error);
+        setDownloadRetryable(failure.retryable);
+        setErrorText(t(failure.messageKey));
       } finally {
         setBusyAction("idle");
         setWeeklyProgress(null);
@@ -491,6 +500,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     }
     setBusyAction("downloading");
     setErrorText(null);
+    setDownloadRetryable(false);
     try {
       void registerOfflineServiceWorker();
       await downloadAndSaveOfflineBookPack({
@@ -499,10 +509,13 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
         bookId: props.bookId,
         fetchManifest: props.fetchManifest,
         fetchBinary: props.fetchBinary,
+        requireDurableStorage: true,
       });
       await refreshPacks();
-    } catch {
-      setErrorText(t("offlinePack.controls.downloadError"));
+    } catch (error) {
+      const failure = describeOfflinePackFailure(error);
+      setDownloadRetryable(failure.retryable);
+      setErrorText(t(failure.messageKey));
     } finally {
       setBusyAction("idle");
     }
@@ -530,6 +543,16 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
   // này đi cùng mọi sự kiện khi có mạng trở lại.
   const handleOpenOfflineReader = async () => {
     if (!effectiveParentId || !effectiveChildId || !currentPack) return;
+    const persisted = await listOfflineBookPacks(
+      effectiveParentId,
+      effectiveChildId,
+      { requireDurableStorage: true },
+    );
+    if (!persisted.some((pack) => pack.bookId === props.bookId)) {
+      setPacks(persisted);
+      setErrorText(t("errors.offlinePackStorage"));
+      return;
+    }
     const offlineSessionUuid = generateUuidV4();
     const sessionRouteId = `offline-${offlineSessionUuid}`;
     const fallbackChild: ChildProfileDTO = effectiveChildObj ?? {
@@ -600,13 +623,20 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
             <span>
               {busyAction === "downloading"
                 ? t("offlinePack.controls.downloadingSingle")
-                : t("offlinePack.controls.downloadSingle")}
+                : downloadRetryable
+                  ? t("common.actions.retry")
+                  : t("offlinePack.controls.downloadSingle")}
             </span>
             <span className="text-muted">
               (~{formatMegabytes(estBytes)} MB)
             </span>
           </button>
         )}
+        {errorText ? (
+          <p role="alert" className="w-full text-xs font-semibold text-danger">
+            {errorText}
+          </p>
+        ) : null}
       </div>
     );
   }
@@ -623,10 +653,13 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <CloudOff aria-hidden="true" className="size-5 text-primary" />
           <span className="text-sm font-extrabold text-ink sm:text-base">
-            {currentPack
-              ? t("offlinePack.controls.downloadedBadge")
-              : t("offlinePack.controls.downloadSingle")}
+            {t("offlinePack.controls.fullReaderHeading")}
           </span>
+          {currentPack ? (
+            <span className="text-xs font-bold text-success-ink">
+              {t("offlinePack.controls.downloadedBadge")}
+            </span>
+          ) : null}
           <span
             data-testid="offline-pack-size-estimate"
             className="rounded-full bg-canvas px-2.5 py-0.5 text-xs font-semibold text-muted"
@@ -647,6 +680,9 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
         />
       </div>
 
+      <p className="text-xs leading-relaxed text-muted">
+        {t("offlinePack.controls.fullReaderDescription")}
+      </p>
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-canvas/70 px-3 py-2 text-xs text-muted">
         <span
           data-testid="offline-wasm-stt-status"
@@ -707,9 +743,11 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
           <Download aria-hidden="true" className="size-4" />
           {busyAction === "downloading"
             ? t("offlinePack.controls.downloadingSingle")
-            : currentPack
-              ? t("offlinePack.controls.redownloadSingle")
-              : t("offlinePack.controls.downloadSingle")}
+            : downloadRetryable
+              ? t("common.actions.retry")
+              : currentPack
+                ? t("offlinePack.controls.redownloadSingle")
+                : t("offlinePack.controls.fullReaderDownload")}
         </Button>
 
         {currentPack && isOfflineNow && props.onOpenOffline ? (

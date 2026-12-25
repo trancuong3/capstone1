@@ -60,7 +60,15 @@ export function QuietReadingPage({
   const atEnd = group === groups.length - 1 && !navigation.next;
   const root = useRef<HTMLDivElement>(null);
   const player = useQuietVoice();
-  const { canListen, playingPhrase, listen, wordOffset, failed, stop } = player;
+  const {
+    canListen,
+    voiceName,
+    playingPhrase,
+    listen,
+    wordOffset,
+    failed,
+    stop,
+  } = player;
   const [throughPage, setThroughPage] = useState(false);
   const readingThrough = playingPhrase && throughPage;
   const readingOne = playingPhrase && !throughPage;
@@ -243,6 +251,20 @@ export function QuietReadingPage({
           <div className="mt-2">
             <QuietPhonics key={hint?.id} lesson={lesson} player={player} />
           </div>
+        ) : null}
+        {canListen && (text || lesson?.supported) ? (
+          <p
+            className="mt-2 text-xs leading-relaxed [overflow-wrap:anywhere]"
+            data-testid="quiet-device-voice"
+          >
+            {t("preparation.quietDeviceVoice")}
+            {voiceName ? (
+              <>
+                {" "}
+                · <bdi>{voiceName}</bdi>
+              </>
+            ) : null}
+          </p>
         ) : null}
         {failed ? (
           <p className="mt-2 text-sm" role="status">

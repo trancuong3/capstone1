@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
@@ -58,7 +59,9 @@ from app.services.picture_description_ai import (
     _build_next_prompt_question,
     _count_meaningful_words,
     _select_scaffolding_step,
+    apply_cumulative_observation_guidance,
     build_deterministic_picture_guide,
+    detect_mentioned_guide_clues,
     detect_used_target_words,
     evaluate_description_with_guide_fallback,
     resolve_provider_tier,
@@ -1239,6 +1242,7 @@ class PictureDescriptionService:
         session_id: UUID,
         payload: PictureEvaluateRequest,
     ) -> PictureEvaluateResponse:
+        started = perf_counter()
         await self._require_parent(actor_id)
         # Đọc phiên đúng chủ và tách dữ liệu cần dùng
         # trước khi tải ảnh hoặc gọi dịch vụ phân tích.
@@ -1260,12 +1264,18 @@ class PictureDescriptionService:
             payload.target_words if payload.target_words is not None else list(guide.target_words)
         )
 
+        history_started = perf_counter()
         previous_transcript: str | None = None
         previous_score: int | None = None
         previous_tip: str | None = None
+        previous_clues: list[str] = []
+        sample_key = session.SampleKey if session.SourceType == "SAMPLE" else None
         if int(session.AttemptsCount) > 0:
             prior_attempts = await self.repository.list_attempts(session.Id)
             await self.repository.db.rollback()
+            # The repository is scoped to the owned session. Defend against an
+            # inconsistent projection before using any attempt in guidance.
+            prior_attempts = [attempt for attempt in prior_attempts if attempt.SessionId == session.Id]
             if prior_attempts:
                 latest_prior = prior_attempts[0]
                 previous_transcript = latest_prior.TranscriptText
@@ -1275,7 +1285,20 @@ class PictureDescriptionService:
                     if isinstance(raw_tip, str) and raw_tip.strip():
                         previous_tip = raw_tip.strip()
 
+            previous_clues = detect_mentioned_guide_clues(
+                vocabulary=guide.suggested_vocabulary,
+                transcripts=[
+                    attempt.TranscriptText
+                    for attempt in prior_attempts
+                    if isinstance(attempt.FeedbackPayload, dict)
+                    and attempt.FeedbackPayload.get("is_relevant") is True
+                ],
+                sample_key=sample_key,
+            )
+        history_ms = int((perf_counter() - history_started) * 1000)
+        image_started = perf_counter()
         image_bytes, image_mime = await self._load_bytes_for_session(session)
+        image_ms = int((perf_counter() - image_started) * 1000)
 
         resolved_teacher_gender = (
             payload.teacher_gender
@@ -1292,6 +1315,7 @@ class PictureDescriptionService:
                 except Exception:
                     resolved_teacher_gender = None
 
+        evaluation_started = perf_counter()
         try:
             eval_kwargs: dict[str, Any] = {
                 "image_bytes": image_bytes,
@@ -1309,6 +1333,10 @@ class PictureDescriptionService:
                 "scene_summary": guide.scene_summary,
                 "suggested_vocabulary": guide.suggested_vocabulary,
             }
+            if previous_clues and self._supports_kwarg(
+                self.ai_client.evaluate_description, "previously_mentioned_clues"
+            ):
+                eval_kwargs["previously_mentioned_clues"] = previous_clues
             if resolved_teacher_gender and self._supports_kwarg(
                 self.ai_client.evaluate_description, "teacher_gender"
             ):
@@ -1348,6 +1376,8 @@ class PictureDescriptionService:
                 )
             else:
                 raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+        evaluation_ms = int((perf_counter() - evaluation_started) * 1000)
 
         # Guarantee consistent V4 pedagogical fields even when mocked AI clients return legacy payloads.
         detected_targets = detect_used_target_words(payload.transcript_text, active_target_words)
@@ -1398,6 +1428,16 @@ class PictureDescriptionService:
             }
         )
 
+        feedback = apply_cumulative_observation_guidance(
+            feedback=feedback,
+            guide=guide,
+            previous_clues=previous_clues,
+            child_transcript=payload.transcript_text,
+            child_grade=session.ChildGrade,
+            sample_key=sample_key,
+        )
+
+        persist_started = perf_counter()
         now = datetime.now(timezone.utc)
         # Giữ điểm và sao cao nhất. Một mô tả đúng chủ đề với kỷ lục ít nhất hai sao đủ hoàn
         # thành, thử lại không làm mất trạng thái này.
@@ -1482,6 +1522,21 @@ class PictureDescriptionService:
             self._to_session_read, updated_session, all_attempts
         )
         attempt_read = self._to_attempt_read(saved_attempt)
+        finished = perf_counter()
+        total_ms = int((finished - started) * 1000)
+        # One content-free timing summary for slow responses only. Never log
+        # child/session/actor identifiers, transcript, image path or prompts.
+        if total_ms >= 1000:
+            logger.info(
+                "picture_evaluate_timing followup=%s history_ms=%d image_ms=%d "
+                "evaluation_ms=%d persist_and_response_ms=%d total_ms=%d",
+                bool(int(session.AttemptsCount)),
+                history_ms,
+                image_ms,
+                evaluation_ms,
+                int((finished - persist_started) * 1000),
+                total_ms,
+            )
         return PictureEvaluateResponse(
             session=session_read,
             latest_attempt=attempt_read,

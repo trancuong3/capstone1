@@ -2,6 +2,15 @@ import type { MessageTree } from "@/lib/i18n/types";
 
 export const offlinePackVi = {
   controls: {
+    fullReaderHeading: "Luyện đọc ngoại tuyến theo hồ sơ bé",
+    fullReaderDescription:
+      "Lưu bài đọc đã duyệt cho hồ sơ bé, kèm ảnh và âm thanh mẫu nếu có. Bộ nhận diện giọng nói tải riêng.",
+    fullReaderDownload: "Tải gói luyện đọc ngoại tuyến",
+    quietHeading: "Đọc văn bản ngoại tuyến",
+    quietDescription:
+      "Lưu văn bản đã duyệt của cuốn sách theo tài khoản phụ huynh, không tải ảnh hay âm thanh. Bé đánh dấu tiến độ đọc thủ công.",
+    quietDownload: "Tải bản chữ ngoại tuyến",
+    quietDownloadingText: "Đang tải văn bản đã duyệt…",
     downloadSingle: "Tải đọc ngoại tuyến",
     downloadingSingle: "Đang tải gói ngoại tuyến...",
     downloadedBadge: "Đã tải ngoại tuyến",

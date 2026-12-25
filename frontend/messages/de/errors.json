@@ -1,4 +1,6 @@
 {
+  "offlinePackReview": "Das Offline-Lesepaket konnte nicht mit den geprüften Inhalten abgeglichen werden. Öffne das Buch erneut, wenn es bereit ist.",
+  "offlinePackStorage": "Dieses Gerät konnte das Offline-Lesepaket nicht speichern. Prüfe den freien Speicherplatz und die Speicherberechtigungen des Browsers und versuche es erneut.",
   "generic": "Ein Fehler ist aufgetreten. Bitte versuchen Sie es später erneut.",
   "network": "Verbindung fehlgeschlagen. Bitte prüfe deine Internetverbindung und versuche es erneut.",
   "authRequired": "Die Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.",
@@ -18,6 +20,9 @@
     "invalidTransition": "Diese Aktion ist für den aktuellen Zustand nicht mehr gültig. Bitte laden Sie die Seite neu und versuchen Sie es erneut."
   },
   "backend": {
+    "scanSaveReviewRequired": "Die Seite wurde nicht gespeichert. Rechtschreibung, Inhalt und Bilder müssen vor dem Hinzufügen zu den Büchern des Kindes geprüft werden.",
+    "scanSaveReviewUnavailable": "Die Seite wurde nicht gespeichert, weil die Sicherheitsprüfungen nicht abgeschlossen werden konnten. Wählen Sie in der Zwischenzeit ein freigegebenes Buch.",
+    "scanSaveCheckFraming": "Die Seite wurde nicht gespeichert. Prüfen Sie die Bildränder. Falls Text abgeschnitten sein könnte, fotografieren Sie die ganze Seite erneut mit etwas Abstand um den Text.",
     "copyrightScannerNotConfigured": "Automatische Urheberrechtsprüfung nicht verfügbar. Bitte Nutzungsrechte vor Freigabe bestätigen.",
     "bookApprovalRequiresCurrentChecks": "Jede aktive Seite benötigt Texterkennung, Rechtschreib- und Kindersicherheitsprüfung vor der Buchfreigabe.",
     "highSeverityContentBlocked": "Dieses Buch enthält für Kinder ungeeignete Inhalte und ist blockiert.",
@@ -181,6 +186,9 @@
     "difficultWordStorageUnavailable": "Speichern des Wortübungsverlaufs ist derzeit nicht verfügbar. Bitte später erneut versuchen.",
     "difficultWordAlreadyCompleted": "Diese Übungseinheit wurde bereits aufgezeichnet. Bitte beginne eine neue Einheit.",
     "difficultWordAttemptNotFound": "Diese Übungseinheit wurde im Profil des Kindes nicht gefunden.",
+    "scanSaveOperationConflict": "Dieser Speichervorgang wurde bereits mit anderem Inhalt oder einem anderen Ziel verwendet. Prüfen Sie Meine Bücher, bevor Sie einen neuen Vorgang starten.",
+    "scanSaveReplayUnavailable": "Die Seite oder das Buch aus dem vorherigen Speichervorgang ist nicht mehr lesebereit. Prüfen Sie Meine Bücher; es wurde keine Kopie erstellt.",
+    "scanSaveOutcomeUnknown": "Das Speicherergebnis konnte nicht bestätigt werden. Prüfen Sie Meine Bücher vor einem neuen Versuch und erstellen Sie keine neue Kopie.",
     "invalidPracticeWord": "Das zu übende Wort ist ungültig.",
     "emptyAudio": "Kein Audio aufgenommen. Bitte versuche noch einmal zu sprechen.",
     "audioTooLarge": "Die Aufnahme ist zu lang. Bitte halte deine Aufnahme auf ein einzelnes Wort beschränkt.",

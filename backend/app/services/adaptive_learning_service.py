@@ -23,6 +23,7 @@ from app.services.child_difficult_word_feed import (
 )
 from app.services.difficult_words_service import normalize_vietnamese_practice_word
 from app.services.games.memory_scene_generator import illustrate_practice_words
+from app.services.learning_evidence_provenance import is_unscored_train_completion
 from app.schemas.adaptive_learning import (
     AdaptiveProfileRead,
     CrossGameRecommendationRead,
@@ -52,7 +53,9 @@ from app.schemas.adaptive_learning import (
 
 NON_DIAGNOSTIC_DISCLAIMER_VI = (
     "Tổng hợp này phản ánh các lượt luyện tập thực tế của bé trên ViRead để ba mẹ đồng hành "
-    "tại nhà; không phải bài kiểm tra IQ hay chẩn đoán y khoa/tâm lý."
+    "tại nhà; không phải bài kiểm tra IQ hay chẩn đoán y khoa/tâm lý. "
+    "Điểm đọc trôi chảy dựa trên kết quả đối chiếu lời đọc. Hoàn thành toa luyện, nghe mẫu "
+    "hoặc chạm chọn được ghi nhận là hoạt động đã thực hiện, không tự tạo điểm kỹ năng."
 )
 
 # Canonical 16-skill taxonomy aligned with MOET GDPT 2018 Vietnamese Language Grades 1–5.
@@ -73,7 +76,7 @@ SKILL_TAXONOMY: tuple[SkillTaxonomyItem, ...] = (
         skill_key="reading_fluency",
         label_vi="Đọc trôi chảy",
         domain="READING_WORDS",
-        description_vi="Nhịp đọc đều, ngắt nghỉ tự nhiên theo dấu câu.",
+        description_vi="Ước tính từ đối chiếu lời đọc, từ lặp và ngập ngừng; không đo ngữ điệu trực tiếp.",
     ),
     SkillTaxonomyItem(
         skill_key="reading_comprehension",
@@ -156,6 +159,39 @@ SKILL_TAXONOMY: tuple[SkillTaxonomyItem, ...] = (
 )
 
 VALID_SKILL_KEYS: frozenset[str] = frozenset(item.skill_key for item in SKILL_TAXONOMY)
+
+# Internal completion ledger, not a skill or mastery observation. The existing
+# table requires a numeric score; zero confidence and no practice words make the
+# reserved row purely bookkeeping without a schema migration.
+TRAIN_COMPLETION_KEY = "train_completion_only"
+
+
+def _has_reading_fluency_provenance(row: object) -> bool:
+    """Recognize the observed reading-comparison evidence written by the server.
+
+    Historical train scores were completion-derived, not acoustic measurements.
+    Existing legitimate comparison rows contain a report UUID and alignment
+    counts; unknown or absent provenance must not yield a fluency percentage.
+    """
+    if (
+        getattr(row, "SourceModule", None) != "READING"
+        or getattr(row, "EvidenceType", None) != "OBSERVED"
+    ):
+        return False
+    try:
+        UUID(str(getattr(row, "SourceRecordId", None)))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    metadata = getattr(row, "MetadataJson", None)
+    if not isinstance(metadata, dict):
+        return False
+    if metadata.get("origin") == "DAILY_FIVE_MINUTE_TRAIN" or metadata.get("completion_only"):
+        return False
+    return all(
+        type(metadata.get(key)) is int and metadata[key] >= 0
+        for key in ("hesitations", "repeated_words")
+    )
+
 
 GAME_SKILL_MAP: dict[GameKey, tuple[str, ...]] = {
     "PICTURE_DESCRIPTION": (
@@ -515,6 +551,14 @@ class AdaptiveLearningService:
 
         for row in explicit_rows:
             if row.SkillKey not in VALID_SKILL_KEYS:
+                continue
+            # Legacy train scores came from completion flags/defaults or raw
+            # client-provided values, not authoritative scored module records.
+            if is_unscored_train_completion(
+                row.SourceRecordId, getattr(row, "MetadataJson", None)
+            ):
+                continue
+            if row.SkillKey == "reading_fluency" and not _has_reading_fluency_provenance(row):
                 continue
             if row.SourceRecordId:
                 seen_records.add((row.SourceModule, row.SourceRecordId, row.SkillKey))
@@ -1003,6 +1047,10 @@ class AdaptiveLearningService:
 
         reinforced_norms: set[str] = set()
         for row in explicit_rows:
+            if is_unscored_train_completion(
+                getattr(row, "SourceRecordId", None), getattr(row, "MetadataJson", None)
+            ):
+                continue
             if getattr(row, "SkillKey", None) == "difficult_word_mastery":
                 score_raw = float(getattr(row, "ScoreNormalized", 0.0) or 0.0)
                 if score_raw > 1.0:
@@ -1167,6 +1215,11 @@ class AdaptiveLearningService:
         parent_id: UUID,
         payload: SkillEvidenceCreate,
     ) -> SkillEvidenceRead:
+        if payload.skill_key == "reading_fluency":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Reading fluency requires server-generated reading comparison evidence",
+            )
         if payload.skill_key not in VALID_SKILL_KEYS:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1595,85 +1648,52 @@ class AdaptiveLearningService:
                 detail="At least one train car must be completed",
             )
 
-        clean_words = [
-            w.strip() for w in payload.practiced_words if isinstance(w, str) and w.strip()
-        ][:10]
-
-        # Chỉ chạm tạo bằng chứng ước tính. Lượt có giọng nói được ghi là đã quan sát với độ tin
-        # cậy tùy chế độ.
-        if payload.interaction_mode == "NO_MIC_TOUCH":
-            evidence_type = "ESTIMATED"
-            base_conf = 0.58
-        elif payload.interaction_mode == "MIXED":
-            evidence_type = "OBSERVED"
-            base_conf = 0.72
-        else:
-            evidence_type = "OBSERVED"
-            base_conf = 0.80
-
         completion_token = (payload.client_completion_id or payload.train_id).strip()[:48]
         difficulty = max(1, min(5, int(child.Grade)))
 
-        # Chuẩn hóa từng điểm về khoảng 0–1. Khi giao diện chỉ gửi cờ hoàn thành, dùng điểm mặc
-        # định của đúng hoạt động.
-        def _car_score(car_key: str, default: float = 0.85) -> float:
-            raw = payload.car_scores.get(car_key, default)
-            try:
-                return max(0.0, min(1.0, float(raw)))
-            except (TypeError, ValueError):
-                return default
-
-        planned_specs: list[tuple[str, str, str, float]] = []
-        if payload.car_1_completed:
-            planned_specs.append(
-                ("c1", "difficult_word_mastery", "DIFFICULT_WORD", _car_score("car_1", 0.85))
+        # The completion endpoint has no authenticated assessment record IDs:
+        # mode is global; car_scores is unverified client input. Preserve progress
+        # with completion-only markers, not manufactured skill scores. Real game,
+        # difficult-word and reading assessment records are aggregated separately.
+        completed_cars = [
+            (suffix, activity)
+            for suffix, activity, completed in (
+                ("c1", "WARMUP_WORDS", payload.car_1_completed),
+                ("c2", payload.car_2_game_key, payload.car_2_completed),
+                ("c3", payload.car_3_finish_mode, payload.car_3_completed),
             )
-        if payload.car_2_completed:
-            if payload.car_2_game_key == "PICTURE_DESCRIPTION":
-                planned_specs.append(
-                    ("c2", "descriptive_speaking", "PICTURE_DESCRIPTION", _car_score("car_2", 0.86))
-                )
-            else:
-                planned_specs.append(
-                    ("c2", "sentence_ordering", "SENTENCE_SHOOTER", _car_score("car_2", 0.88))
-                )
-        if payload.car_3_completed:
-            if payload.car_3_finish_mode == "SLOW_KARAOKE_085X":
-                planned_specs.append(
-                    ("c3", "lyric_delivery", "KARAOKE", _car_score("car_3", 0.86))
-                )
-            else:
-                planned_specs.append(
-                    ("c3", "reading_fluency", "READING", _car_score("car_3", 0.88))
-                )
-
-        recorded_items: list[SkillEvidenceRead] = []
-        for suffix, skill_key, source_module, score_val in planned_specs:
+            if completed
+        ]
+        for suffix, activity in completed_cars:
             source_record_id = f"train5m:{completion_token}:{suffix}"[:64]
-            ev_create = SkillEvidenceCreate(
-                skill_key=skill_key,
-                source_module=source_module,  # type: ignore[arg-type]
-                source_record_id=source_record_id,
-                evidence_type=evidence_type,  # type: ignore[arg-type]
-                score_normalized=score_val,
-                confidence=base_conf,
-                difficulty_level=difficulty,
-                practice_words=clean_words,
-                metadata_json={
-                    "origin": "DAILY_FIVE_MINUTE_TRAIN",
-                    "train_id": payload.train_id,
-                    "train_completion_key": completion_token,
-                    "interaction_mode": payload.interaction_mode,
-                    "duration_seconds": payload.duration_seconds,
-                    "car": suffix,
-                },
-            )
             try:
-                created = await self.record_evidence(child_id, parent_id, ev_create)
-                recorded_items.append(created)
-            except HTTPException as exc:
-                if exc.status_code != status.HTTP_409_CONFLICT:
-                    raise
+                await self.repository.create_evidence(
+                    child_id=child_id,
+                    parent_id=parent_id,
+                    skill_key=TRAIN_COMPLETION_KEY,
+                    # Train completion is a single module, regardless of the
+                    # selected exercise. A replay cannot change its dedupe scope.
+                    source_module="READING",
+                    source_record_id=source_record_id,
+                    evidence_type="ESTIMATED",
+                    score_normalized=0.0,  # NOT NULL sentinel, never a skill score.
+                    confidence=0.0,
+                    difficulty_level=difficulty,
+                    practice_words=[],
+                    metadata_json={
+                        "origin": "DAILY_FIVE_MINUTE_TRAIN",
+                        "train_id": payload.train_id,
+                        "train_completion_key": completion_token,
+                        "interaction_mode": payload.interaction_mode,
+                        "duration_seconds": payload.duration_seconds,
+                        "car": suffix,
+                        "activity": activity,
+                        "completion_only": True,
+                    },
+                )
+                await self.repository.db.commit()
+            except IntegrityError:
+                await self.repository.db.rollback()
 
         recent_evidence = await self.repository.list_skill_evidence(child_id, window_days=2)
         completed_keys_today: set[str] = {completion_token}
@@ -1696,12 +1716,12 @@ class AdaptiveLearningService:
             child_id=child.Id,
             child_alias=child.Alias,
             interaction_mode=payload.interaction_mode,
-            recorded_evidence_count=len(recorded_items),
-            evidence_items=recorded_items,
+            recorded_evidence_count=0,
+            evidence_items=[],
             today_completed_trains_count=max(1, len(completed_keys_today)),
             celebration_title_vi=f"Chuyến tàu 5 phút của {child.Alias} đã cập bến êm ái!",
             natural_break_cue_vi=(
-                f"Tuyệt lắm {child.Alias}! Mình đã hoàn thành trọn vẹn 3 toa luyện đọc hôm nay. "
+                f"Tuyệt lắm {child.Alias}! Mình đã hoàn thành phần luyện hôm nay. "
                 "Giờ bé hãy đóng màn hình, nhìn cây xanh hoặc khoảng xa 20 giây và nghỉ ngơi thoải mái nhé."
             ),
             completed_at=now_utc,

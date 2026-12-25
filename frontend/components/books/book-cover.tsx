@@ -65,6 +65,8 @@ export interface BookCoverProps {
   author?: string | null;
   grade?: string | null;
   coverSourceType?: AssetSourceType | null;
+  /** Explicitly requested by a marked story owner; never infer from title. */
+  neutralFallbackLabel?: string;
 }
 
 // Dùng ảnh bìa hợp lệ khi có và giữ bìa tạo từ metadata khi tải ảnh gặp lỗi.
@@ -79,6 +81,7 @@ export function BookCover({
   author,
   grade,
   coverSourceType,
+  neutralFallbackLabel,
 }: BookCoverProps) {
   // Editing tools pass an explicit draft preview. Catalog cards and the
   // child reader only receive a verified asset through their own book.
@@ -219,6 +222,51 @@ export function BookCover({
             </h2>
           </div>
         ) : null}
+      </div>
+    );
+  }
+
+  // A family-composed story without a usable reviewed cover gets a plain
+  // metadata jacket, not a seemingly story-specific random illustration.
+  // Keep the existing authenticated image handling above intact.
+  if (!resolvedImageSrc && neutralFallbackLabel) {
+    return (
+      <div
+        aria-label={neutralFallbackLabel + ": " + displayTitle}
+        className={cn(
+          "relative flex flex-col items-center justify-center gap-1 overflow-hidden border border-border bg-cream px-1 text-center text-ink shadow-xs",
+          hero ? "rounded-control" : "rounded-card",
+          !hasExplicitWidth && "w-full",
+          compact
+            ? "shrink-0"
+            : !hasExplicitHeight && (hero ? "h-[205px]" : "h-[260px]"),
+          className,
+        )}
+        data-cover-source="METADATA_RENDER"
+        data-cover-scene="neutral"
+        role="img"
+        style={coverDimensions}
+      >
+        <BookOpen
+          aria-hidden="true"
+          className={compact ? "size-5 shrink-0" : "size-12 shrink-0"}
+        />
+        {showTitle ? (
+          <span
+            className="line-clamp-3 break-words px-2 text-sm font-extrabold"
+            lang="vi"
+          >
+            {displayTitle}
+          </span>
+        ) : null}
+        <span
+          className={cn(
+            "break-words font-semibold text-muted",
+            compact ? "text-[9px] leading-tight" : "text-xs",
+          )}
+        >
+          {neutralFallbackLabel}
+        </span>
       </div>
     );
   }
