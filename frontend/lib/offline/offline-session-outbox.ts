@@ -257,10 +257,22 @@ export async function enqueueOfflineSessionEvent(
   const parentId = input.parentAccountId.trim();
   const childId = input.childProfileId.trim();
   const partitionKey = buildOfflinePartitionKey(parentId, childId);
-  const clientEventId = input.clientEventId?.trim() || generateUuidV4();
+  const stableId = input.clientEventId?.trim();
+  const clientEventId = stableId || generateUuidV4();
   const storageKey = `${partitionKey}|ev:${clientEventId}`;
-
+  const sameEvent = (candidate: StoredOutboxRecord) =>
+    candidate.storageKey === storageKey &&
+    candidate.partitionKey === partitionKey &&
+    candidate.parentAccountId === parentId &&
+    candidate.childProfileId === childId &&
+    Boolean(candidate.payload) &&
+    candidate.payload.client_event_id === clientEventId &&
+    candidate.payload.client_session_id === input.clientSessionId.trim() &&
+    candidate.payload.book_id === input.bookId.trim() &&
+    candidate.payload.event_kind === (input.eventKind ?? "WORD_ATTEMPT");
   const existing = memoryOutbox.get(storageKey);
+  if (existing && !sameEvent(existing))
+    throw new Error("OUTBOX_EVENT_SCOPE_MISMATCH");
   if (existing && !input.requirePersistence) {
     return existing;
   }
@@ -310,6 +322,8 @@ export async function enqueueOfflineSessionEvent(
 
   // A final page or session is only saved once IndexedDB commits the transaction.
   // Transient events can still use the in-memory fallback.
+  let selected = existing ?? record;
+  let scopeConflict = false;
   const db = await openOutboxDb();
   const persisted =
     db &&
@@ -318,26 +332,92 @@ export async function enqueueOfflineSessionEvent(
         const tx = db.transaction(OUTBOX_STORE, "readwrite");
         tx.oncomplete = () => resolve(true);
         tx.onerror = tx.onabort = () => resolve(false);
-        tx.objectStore(OUTBOX_STORE).put(existing ?? record);
+        const store = tx.objectStore(OUTBOX_STORE);
+        if (stableId) {
+          // Read and write in a single transaction: a concurrent tab or reload
+          // must reuse the first pending payload instead of replacing its time,
+          // page or evidence with a new value under the same event identifier.
+          const lookup = store.get(storageKey);
+          lookup.onsuccess = () => {
+            const prior =
+              (lookup.result as StoredOutboxRecord | undefined) ??
+              memoryOutbox.get(storageKey);
+            if (prior) {
+              if (!sameEvent(prior)) {
+                scopeConflict = true;
+                tx.abort();
+                return;
+              }
+              selected = prior;
+            }
+            store.put(selected);
+          };
+        } else {
+          store.put(selected);
+        }
       } catch {
         resolve(false);
       }
     }));
   safeCloseOutboxDb(db);
+  if (scopeConflict) throw new Error("OUTBOX_EVENT_SCOPE_MISMATCH");
   // Khi thao tác yêu cầu lưu bền vững, phải đợi giao dịch IndexedDB hoàn tất. Nếu không ghi
   // được, màn đọc cần giữ kết quả để thử lại.
   if (!persisted && input.requirePersistence) {
     throw new Error("OUTBOX_STORAGE_UNAVAILABLE");
   }
-  if (existing) return existing;
-  memoryOutbox.set(storageKey, record);
+  if (!persisted && stableId) {
+    const concurrent = memoryOutbox.get(storageKey);
+    if (concurrent) {
+      if (!sameEvent(concurrent))
+        throw new Error("OUTBOX_EVENT_SCOPE_MISMATCH");
+      return concurrent;
+    }
+  }
+  memoryOutbox.set(storageKey, selected);
   const meta = partitionSyncMeta.get(partitionKey);
   if (meta) {
     partitionSyncMeta.set(partitionKey, { ...meta, lastError: null });
   }
 
   emitOutboxChange();
-  return record;
+  return selected;
+}
+
+/** One start per logical reading session, even when React rehydrates it twice.
+ * Reserve the client session UUID as the start-event ID. Existing pending
+ * legacy random starts keep their original payload and ID. New sessions still
+ * receive a new UUID from the explicit open-reader action. */
+export async function enqueueOfflineSessionStart(
+  input: Pick<
+    EnqueueOfflineEventInput,
+    | "parentAccountId"
+    | "childProfileId"
+    | "clientSessionId"
+    | "bookId"
+    | "pageId"
+    | "pageRevisionId"
+  >,
+): Promise<StoredOutboxRecord> {
+  const pending = await listPendingOutboxEvents(
+    input.parentAccountId,
+    input.childProfileId,
+  );
+  const prior = pending.find(
+    (record) =>
+      record.payload?.event_kind === "SESSION_START" &&
+      record.payload.client_session_id === input.clientSessionId.trim(),
+  );
+  if (prior) {
+    if (prior.payload.book_id !== input.bookId.trim())
+      throw new Error("OUTBOX_EVENT_SCOPE_MISMATCH");
+    return prior;
+  }
+  return enqueueOfflineSessionEvent({
+    ...input,
+    clientEventId: input.clientSessionId,
+    eventKind: "SESSION_START",
+  });
 }
 
 export async function listPendingOutboxEvents(

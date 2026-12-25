@@ -674,6 +674,74 @@ class TestMemoryGameApiAndIdor(unittest.TestCase):
     def tearDown(self):
         memory_route._build_service = self._orig_build
 
+    def test_text_and_transcript_attempts_use_only_content_based_feedback(self):
+        calls = []
+        unsupported = "Giọng đọc của bé thật rõ ràng và đáng yêu quá đi thôi."
+
+        def provider(request: httpx.Request) -> httpx.Response:
+            calls.append(request.method)
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": json.dumps({
+                        "praise_message_vi": unsupported,
+                        "story_praise_vi": unsupported,
+                        "next_tip_vi": unsupported,
+                        "creative_followup_vi": unsupported,
+                    })}}]
+                },
+            )
+
+        self.service.evaluator = MemoryGameEvaluator(
+            config=MemoryAiConfig(enabled=True, groq_api_key="mock-test-key"),
+            transport=httpx.MockTransport(provider),
+        )
+        for input_mode in ("TEXT", "VOICE"):
+            with self.subTest(input_mode=input_mode):
+                created = self.client.post(
+                    "/games/memory/sessions",
+                    json={
+                        "child_id": str(self.child_a),
+                        "theme_key": "sunny_garden",
+                        "timer_mode": "30S",
+                        "recall_mode": "FREE_RECALL",
+                        "scene_seed": 2026,
+                    },
+                )
+                self.assertEqual(created.status_code, 201)
+                session = created.json()
+                first = session["scene_spec"]["objects"][0]
+                endpoint = f'/games/memory/sessions/{session["id"]}/attempts'
+                for stage, response in (
+                    ("RECALL", f'Bé thấy {first["name_vi"]} màu {first["color_vi"]}.'),
+                    ("CREATIVE", f'Sau đó {first["name_vi"]} cùng các bạn đi tìm cầu vồng.'),
+                ):
+                    before = len(calls)
+                    result = self.client.post(
+                        endpoint,
+                        json={"stage": stage, "input_mode": input_mode,
+                              "response_text": response, "teacher_gender": "female"},
+                    )
+                    self.assertEqual(result.status_code, 200)
+                    attempt = result.json()["attempt"]
+                    from app.schemas.memory_game import SceneSpec
+                    expected = evaluate_memory_attempt_deterministic(
+                        scene_spec=SceneSpec.model_validate(session["scene_spec"]),
+                        stage=stage,
+                        response_text=response,
+                        prior_best_factual_score=session["best_factual_score"],
+                        prior_best_creative_score=session["best_creative_score"],
+                        teacher_gender="female",
+                    )
+                    self.assertEqual(attempt["input_mode"], input_mode)
+                    self.assertEqual(attempt["factual_score"], expected.factual_score)
+                    self.assertEqual(attempt["creative_score"], expected.creative_score)
+                    self.assertEqual(attempt["evaluation"]["matched_facts"],
+                                     expected.model_dump(mode="json")["matched_facts"])
+                    self.assertNotIn(unsupported, json.dumps(attempt["evaluation"], ensure_ascii=False))
+                    self.assertEqual(len(calls), before, "Transcript-only attempts must not invoke a freeform feedback provider")
+                    session = result.json()["session"]
+
     def test_full_api_lifecycle_and_evidence_recording(self):
         # 1. GET /themes (unfiltered + personalized with child_id + IDOR 404 check)
         themes_resp = self.client.get("/games/memory/themes")
