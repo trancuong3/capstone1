@@ -23,7 +23,7 @@ export interface ReadingCollectionsSectionProps {
   readonly page: number;
   readonly onPageChange: (next: number) => void;
   readonly busyKey: string;
-  readonly isLoading: boolean;
+  readonly dataState: "ready" | "loading" | "unavailable";
   readonly onToggleCollection: (
     bookId: string,
     type: BookCollectionType,
@@ -40,7 +40,7 @@ export function ReadingCollectionsSection({
   page,
   onPageChange,
   busyKey,
-  isLoading,
+  dataState,
   onToggleCollection,
   onReload,
 }: ReadingCollectionsSectionProps) {
@@ -73,6 +73,7 @@ export function ReadingCollectionsSection({
   return (
     <section
       aria-label={t("readingManagement.collectionsSectionAria")}
+      aria-busy={dataState === "loading"}
       className="min-w-0 rounded-card border border-border bg-white p-3.5"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
@@ -91,6 +92,19 @@ export function ReadingCollectionsSection({
           </span>
         </div>
       </div>
+
+      {dataState !== "ready" ? (
+        <p
+          role="status"
+          className="mb-2 rounded-control bg-canvas/70 px-3 py-2 text-sm text-muted"
+        >
+          {t(
+            dataState === "loading"
+              ? "readingManagement.collectionsRefreshing"
+              : "readingManagement.collectionsRefreshFailed",
+          )}
+        </p>
+      ) : null}
 
       {collections.length > 0 ? (
         <div
@@ -138,9 +152,11 @@ export function ReadingCollectionsSection({
       ) : null}
 
       {collections.length === 0 ? (
-        <p className="mt-2 rounded-control border border-dashed border-border/80 bg-canvas/50 px-3 py-3 text-center text-sm text-muted">
-          {t("readingManagement.collectionsEmpty")}
-        </p>
+        dataState === "ready" ? (
+          <p className="mt-2 rounded-control border border-dashed border-border/80 bg-canvas/50 px-3 py-3 text-center text-sm text-muted">
+            {t("readingManagement.collectionsEmpty")}
+          </p>
+        ) : null
       ) : filteredCollections.length === 0 ? (
         <p className="mt-2 rounded-control border border-dashed border-border/80 bg-canvas/50 px-3 py-3 text-center text-sm text-muted">
           {t("readingManagement.collectionsEmptyFiltered")}
@@ -217,7 +233,7 @@ export function ReadingCollectionsSection({
       <VerifiedBookPicker
         key={childId}
         books={books}
-        busy={Boolean(busyKey) || isLoading}
+        busy={Boolean(busyKey) || dataState === "loading"}
         childId={childId}
         collections={collections}
         onReload={onReload}
