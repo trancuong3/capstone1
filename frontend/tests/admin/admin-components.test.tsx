@@ -388,7 +388,7 @@ describe("admin components", () => {
       `Đang xử lý ${adminBookListItemFixture.processing_count}`,
     );
     expect(pageStatus).toHaveTextContent(
-      `Đã duyệt ${adminBookListItemFixture.verified_count}`,
+      `Đã xác minh chữ ${adminBookListItemFixture.verified_count}`,
     );
     services.books.list.mockResolvedValueOnce([retired]);
     await user.selectOptions(screen.getByLabelText("Vòng đời"), "RETIRED");
