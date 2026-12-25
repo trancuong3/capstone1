@@ -263,6 +263,11 @@ class ParentPrivatePageRead(BaseModel):
     created_at: datetime
 
 
+ParentToolReviewReason = Literal[
+    "TEXT_CONTENT", "IMAGE_REVIEW", "TEXT_QUALITY", "RIGHTS_DECLARATION"
+]
+
+
 class ParentPageSubmissionRead(BaseModel):
     id: UUID
     book_id: UUID
@@ -304,6 +309,7 @@ class ParentPageSubmissionRead(BaseModel):
     tool_check_scope: ToolCheckScopeRead
     tool_check_findings_count: int = 0
     tool_check_parent_notice: str | None = None
+    tool_check_review_reasons: list[ParentToolReviewReason] = Field(default_factory=list)
     tool_check_policy_blocked: bool = False
     tool_check_workflow_id: UUID | None = None
     tool_check_error_code: str | None = None
