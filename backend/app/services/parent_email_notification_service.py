@@ -574,6 +574,24 @@ class ParentEmailNotificationService:
     ) -> int:
         """Evaluate weekly digest, inactivity alert, and milestones for active parents."""
         now = now or datetime.now(timezone.utc)
+        dispatch_started = time.monotonic()
+
+        async def await_stage(stage, awaitable):
+            stage_started = time.monotonic()
+            try:
+                return await awaitable
+            except (asyncio.CancelledError, TimeoutError):
+                # A cron deadline cancels the in-flight operation. Record only
+                # the fixed stage name and durations; never a parent, recipient,
+                # payload, exception message, or delivery result.
+                logger.warning(
+                    "parent_email_engagement_interrupted stage=%s stage_ms=%d elapsed_ms=%d",
+                    stage,
+                    round((time.monotonic() - stage_started) * 1000),
+                    round((time.monotonic() - dispatch_started) * 1000),
+                )
+                raise
+
         if not parent_email_delivery_is_configured():
             return 0
         if recipient_resolver is get_verified_parent_email:
@@ -582,7 +600,9 @@ class ParentEmailNotificationService:
                 return 0
 
         is_ready_fn = getattr(self.repo, "is_storage_ready", None)
-        if is_ready_fn is not None and not await is_ready_fn():
+        if is_ready_fn is not None and not await await_stage(
+            "storage_readiness", is_ready_fn()
+        ):
             log_diagnostic(
                 logger,
                 logging.WARNING,
@@ -596,11 +616,15 @@ class ParentEmailNotificationService:
         # đã lỗi thời trước khi xét hạn mức và giờ yên tĩnh.
         recover_fn = getattr(self.repo, "recover_stale_sending", None)
         if recover_fn is not None:
-            await recover_fn(now, stale_after=SENDING_STALE_AFTER)
+            await await_stage(
+                "recover_stale_sending", recover_fn(now, stale_after=SENDING_STALE_AFTER)
+            )
 
         expire_retries_fn = getattr(self.repo, "expire_stale_retries", None)
         if expire_retries_fn is not None:
-            await expire_retries_fn(now, max_attempts=MAX_DELIVERY_ATTEMPTS)
+            await await_stage(
+                "expire_stale_retries", expire_retries_fn(now, max_attempts=MAX_DELIVERY_ATTEMPTS)
+            )
 
         global_cap = resolve_max_daily_emails_global()
         global_sent_today = 0
@@ -608,7 +632,12 @@ class ParentEmailNotificationService:
         if inspect.iscoroutinefunction(count_global_fn):
             try:
                 global_sent_today = max(
-                    0, int(await count_global_fn(now - timedelta(hours=24)) or 0)
+                    0,
+                    int(
+                        await await_stage(
+                            "count_global_sent", count_global_fn(now - timedelta(hours=24))
+                        ) or 0
+                    )
                 )
             except Exception as exc:
                 log_diagnostic(
@@ -621,7 +650,7 @@ class ParentEmailNotificationService:
                 global_sent_today = 0
         global_remaining = max(0, global_cap - global_sent_today)
         if global_remaining <= 0:
-            await self._release_db()
+            await await_stage("release_db", self._release_db())
             return 0
         effective_max_emails = (
             min(max_emails, global_remaining)
@@ -660,14 +689,20 @@ class ParentEmailNotificationService:
                 break
 
             if after_created_at is not None and after_id is not None:
-                bundles = await self.repo.list_active_parents_with_children(
-                    limit=batch_limit,
-                    after_created_at=after_created_at,
-                    after_id=after_id,
+                bundles = await await_stage(
+                    "list_candidates",
+                    self.repo.list_active_parents_with_children(
+                        limit=batch_limit,
+                        after_created_at=after_created_at,
+                        after_id=after_id,
+                    ),
                 )
             else:
-                bundles = await self.repo.list_active_parents_with_children(
-                    limit=batch_limit
+                bundles = await await_stage(
+                    "list_candidates",
+                    self.repo.list_active_parents_with_children(
+                        limit=batch_limit
+                    ),
                 )
             if not bundles:
                 break
@@ -717,7 +752,9 @@ class ParentEmailNotificationService:
             if candidate_entries:
                 candidate_parent_ids = [b.parent_id for b, _, _, _ in candidate_entries]
                 if batch_summaries_fn is not None:
-                    raw_summaries = await batch_summaries_fn(candidate_parent_ids, now)
+                    raw_summaries = await await_stage(
+                        "delivery_summaries", batch_summaries_fn(candidate_parent_ids, now)
+                    )
                     prefetched_summaries = {
                         pid: _snapshot_summary(summary)
                         for pid, summary in raw_summaries.items()
@@ -737,8 +774,11 @@ class ParentEmailNotificationService:
                     ]
 
                 if candidate_entries and batch_retries_fn is not None:
-                    raw_retries = await batch_retries_fn(
-                        [b.parent_id for b, _, _, _ in candidate_entries]
+                    raw_retries = await await_stage(
+                        "retry_deliveries",
+                        batch_retries_fn(
+                            [b.parent_id for b, _, _, _ in candidate_entries]
+                        ),
                     )
                     prefetched_retries = {
                         key: _snapshot_retry(row) for key, row in raw_retries.items()
@@ -788,10 +828,13 @@ class ParentEmailNotificationService:
                         if needs_digest:
                             digest_child_ids.update(c.Id for c in bundle.children)
 
-                    raw_snapshots = await batch_snapshots_fn(
-                        all_children,
-                        now,
-                        digest_child_ids=digest_child_ids,
+                    raw_snapshots = await await_stage(
+                        "activity_snapshots",
+                        batch_snapshots_fn(
+                            all_children,
+                            now,
+                            digest_child_ids=digest_child_ids,
+                        ),
                     )
                     prefetched_snapshots = {
                         cid: _snapshot_activity(snap)
@@ -799,7 +842,7 @@ class ParentEmailNotificationService:
                     }
 
             # Release read transaction after all ORM objects on this page have been snapshotted.
-            await self._release_db()
+            await await_stage("release_db", self._release_db())
 
             for bundle, prefs, _zone, _local_now in candidate_entries:
                 if delivered >= effective_max_emails:
@@ -807,21 +850,24 @@ class ParentEmailNotificationService:
                 if deadline is not None and time.monotonic() >= deadline:
                     break
                 remaining_cap = max(0, effective_max_emails - delivered)
-                delivered += await self._process_parent_bundle(
-                    bundle,
-                    now,
-                    recipient_resolver=memoized_resolver,
-                    message_sender=message_sender,
-                    effective_prefs=prefs,
-                    prefetched_summary=(
-                        prefetched_summaries.get(bundle.parent_id)
-                        if prefetched_summaries is not None
-                        else None
+                delivered += await await_stage(
+                    "process_parent_bundle",
+                    self._process_parent_bundle(
+                        bundle,
+                        now,
+                        recipient_resolver=memoized_resolver,
+                        message_sender=message_sender,
+                        effective_prefs=prefs,
+                        prefetched_summary=(
+                            prefetched_summaries.get(bundle.parent_id)
+                            if prefetched_summaries is not None
+                            else None
+                        ),
+                        prefetched_retries=prefetched_retries,
+                        prefetched_snapshots=prefetched_snapshots,
+                        max_emails_remaining=remaining_cap,
+                        deadline=deadline,
                     ),
-                    prefetched_retries=prefetched_retries,
-                    prefetched_snapshots=prefetched_snapshots,
-                    max_emails_remaining=remaining_cap,
-                    deadline=deadline,
                 )
 
             if page_size < batch_limit:
@@ -831,7 +877,7 @@ class ParentEmailNotificationService:
             after_created_at = last_bundle_created_at
             after_id = last_bundle_parent_id
 
-        await self._release_db()
+        await await_stage("release_db", self._release_db())
         return delivered
 
     async def _process_parent_bundle(

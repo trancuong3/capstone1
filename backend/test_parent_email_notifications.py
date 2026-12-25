@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 import unittest
@@ -337,6 +338,47 @@ class PureRuleTests(unittest.TestCase):
 
 
 class ScenarioAndAntiSpamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_engagement_cancelled_preflight_logs_stage_without_email(self):
+        repo = FakeNotificationRepo()
+        started = asyncio.Event()
+
+        async def slow_readiness():
+            started.set()
+            await asyncio.Event().wait()
+
+        repo.is_storage_ready = AsyncMock(side_effect=slow_readiness)
+        resolver = AsyncMock(side_effect=AssertionError("no recipient lookup"))
+        sender = MagicMock(side_effect=AssertionError("no actual email"))
+        service = ParentEmailNotificationService(repo)
+
+        with patch(
+            "app.services.parent_email_notification_service.parent_email_delivery_is_configured",
+            return_value=True,
+        ), self.assertLogs(
+            "app.services.parent_email_notification_service", level="WARNING"
+        ) as captured:
+            async def dispatch():
+                return await service.dispatch_engagement_emails(
+                    SUNDAY_MORNING_UTC,
+                    recipient_resolver=resolver,
+                    message_sender=sender,
+                    max_seconds=10,
+                )
+            task = asyncio.create_task(dispatch())
+            await asyncio.wait_for(started.wait(), timeout=2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        self.assertEqual(len(captured.output), 1)
+        self.assertRegex(
+            captured.output[0],
+            r"parent_email_engagement_interrupted stage=storage_readiness stage_ms=\d+ elapsed_ms=\d+$",
+        )
+        resolver.assert_not_awaited()
+        sender.assert_not_called()
+        self.assertEqual(repo.deliveries, [])
+
     async def test_weekly_digest_sends_once_on_sunday_and_suppresses_inactivity_same_day(self):
         child = make_child(CHILD_A_ID, "Bé An")
         bundle = ActiveParentBundle(

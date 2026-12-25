@@ -1850,6 +1850,52 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     expect(abortedCount).toBe(0);
   });
 
+  it("shows a scheduled email dispatcher timeout as degraded, not offline", async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (!String(url).endsWith("/system/admin/health")) {
+        return Promise.resolve(Response.json({}));
+      }
+      return Promise.resolve(
+        Response.json({
+          overall_status: "DEGRADED",
+          checked_at: timestamp,
+          services: [
+            {
+              id: "parent_email_dispatcher",
+              label: "Parent Email Dispatcher",
+              status: "UNAVAILABLE",
+              detail_status: "failed",
+              checked_at: timestamp,
+              safe_message: "Lần xử lý gần nhất đã vượt quá thời gian chờ.",
+              last_error: "TimeoutError",
+              last_success_at: timestamp,
+              queue_depth: 0,
+              service_group: "workers",
+              execution_mode: "cron_scheduled",
+              criticality: "optional",
+            },
+          ],
+          audio_cache: null,
+          audio_cache_error: null,
+        }),
+      );
+    });
+    render(
+      <AdminServicesProvider>
+        <AdminHealthScreen />
+      </AdminServicesProvider>,
+    );
+    expect(
+      await screen.findByTestId("operational-state-parent_email_dispatcher"),
+    ).toHaveTextContent("Suy giảm");
+    expect(
+      screen.getByText("Lần xử lý gần nhất đã vượt quá thời gian chờ."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("worker-metrics-parent_email_dispatcher"),
+    ).toBeInTheDocument();
+  });
+
   it("orders parent_email_dispatcher inside cloud workers ahead of parent_email_delivery", async () => {
     fetchMock.mockImplementation((url: string) => {
       if (String(url).endsWith("/system/admin/health")) {
