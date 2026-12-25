@@ -243,6 +243,7 @@ describe("Deep Audit P0/P1 Regressions (Mũi A–F)", () => {
 
     it("authenticates WS via first JSON frame (never bearer.<jwt> subprotocol), preserves msg.words, and tolerates 1-sample clip", async () => {
       const sentFrames: string[] = [];
+      let sentPcmFrames = 0;
       const createdProtocols: Array<string | string[] | undefined> = [];
       let latestSocket: FakeWs | null = null;
 
@@ -266,6 +267,7 @@ describe("Deep Audit P0/P1 Regressions (Mũi A–F)", () => {
         }
         send(data: string | ArrayBuffer) {
           if (typeof data === "string") sentFrames.push(data);
+          else sentPcmFrames += 1;
         }
         close() {
           this.readyState = 3;
@@ -315,7 +317,12 @@ describe("Deep Audit P0/P1 Regressions (Mũi A–F)", () => {
         token: "fresh-jwt-2",
       });
 
-      // Mark ready & emit final with words
+      // Use the negotiated turn on the reconnected socket, not an invented
+      // turn ID: the worker echoes the client's start/flush turn IDs.
+      const resumedStart = JSON.parse(sentFrames[3]);
+      expect(resumedStart.type).toBe("start");
+      expect(resumedStart.turn_id).toBeTruthy();
+
       const receivedEvents: Array<{
         words?: readonly unknown[] | null;
         text?: string;
@@ -330,22 +337,25 @@ describe("Deep Audit P0/P1 Regressions (Mũi A–F)", () => {
       latestSocket!.onmessage?.({
         data: JSON.stringify({ type: "ready" }),
       } as MessageEvent);
-      latestSocket!.onmessage?.({
+      const words = [
+        { text: "bé", start: 0.1, end: 0.3, type: "word" },
+        { text: "lan", start: 0.35, end: 0.6, type: "word" },
+      ];
+      const finalFrame = {
         data: JSON.stringify({
           type: "final",
           text: "bé lan",
-          turn_id: "spont_1",
-          words: [
-            { text: "bé", start: 0.1, end: 0.3, type: "word" },
-            { text: "lan", start: 0.35, end: 0.6, type: "word" },
-          ],
+          turn_id: resumedStart.turn_id,
+          words,
         }),
-      } as MessageEvent);
+      } as MessageEvent;
 
-      expect(receivedEvents).toHaveLength(1);
-      expect(receivedEvents[0].words).toHaveLength(2);
+      // Ready alone does not own a speech segment.
+      latestSocket!.onmessage?.(finalFrame);
+      expect(receivedEvents).toHaveLength(0);
 
-      // Verify 1 clipped sample in a 1-second chunk produces OK, NOT CLIPPING
+      // Stream a real synthetic segment before accepting its final. Verify
+      // that 1 clipped sample in a 1-second chunk still produces OK.
       const cleanSpeech = new Float32Array(16000).fill(0.08);
       cleanSpeech[500] = 0.997;
       (
@@ -357,6 +367,13 @@ describe("Deep Audit P0/P1 Regressions (Mũi A–F)", () => {
         }
       ).computeAudioQuality(1000);
       expect(q.status).toBe("OK");
+      expect(sentPcmFrames).toBeGreaterThan(0);
+
+      latestSocket!.onmessage?.(finalFrame);
+      expect(receivedEvents).toHaveLength(1);
+      expect(receivedEvents[0].text).toBe("bé lan");
+      expect(receivedEvents[0].words).toEqual(words);
+      rec.abort();
     });
 
     it("does not flush truncated mid-sentence audio over WS when speech started before wsReady", async () => {
