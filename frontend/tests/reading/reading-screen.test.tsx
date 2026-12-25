@@ -272,6 +272,8 @@ function createReadingFixtures() {
       selectPage: vi
         .fn<ReadingServices["pageMatchService"]["selectPage"]>()
         .mockResolvedValue(pageFive),
+      prefetchPage:
+        undefined as ReadingServices["pageMatchService"]["prefetchPage"],
     },
     readingService: {
       create: vi
@@ -2867,6 +2869,77 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       );
     });
   });
+
+  it.each([true, false])(
+    "manual page turn reuses only a confirmed matching prefetch (matching=%s)",
+    async (matchesRevision) => {
+      const prefetchedPage = matchesRevision
+        ? pageFive
+        : { ...pageFive, page_revision_id: pageFour.page_revision_id };
+      const prefetchPage = vi.fn().mockResolvedValue(prefetchedPage);
+      services.pageMatchService.prefetchPage = prefetchPage;
+      const committed = Promise.withResolvers<ReadingSessionPageProgressDTO>();
+      const fallbackPage = Promise.withResolvers<ReadingPageDTO>();
+      services.readingService.getCurrentPage
+        .mockResolvedValueOnce(pageFour)
+        .mockReturnValue(fallbackPage.promise);
+      services.readingService.navigateToPage.mockReturnValueOnce(
+        committed.promise,
+      );
+      const user = userEvent.setup();
+      renderReading("reading");
+      try {
+        await screen.findByLabelText("Trang sách 4");
+        await waitFor(() =>
+          expect(prefetchPage).toHaveBeenCalledWith(
+            TEST_SESSION_ID,
+            pageFive.page_id,
+            pageFive.page_revision_id,
+            expect.any(AbortSignal),
+          ),
+        );
+        await user.click(
+          screen.getByRole("button", { name: "Trang tiếp theo" }),
+        );
+        await waitFor(() =>
+          expect(services.readingService.navigateToPage).toHaveBeenCalledOnce(),
+        );
+        expect(screen.getByLabelText("Trang sách 4")).toBeVisible();
+        expect(screen.queryByLabelText("Trang sách 5")).not.toBeInTheDocument();
+        const initialCalls =
+          services.readingService.getCurrentPage.mock.calls.length;
+        await act(async () =>
+          committed.resolve({
+            ...pageProgressFixture,
+            current_page_id: pageFive.page_id,
+            current_page_number: pageFive.page_number,
+            current_index: 1,
+          }),
+        );
+        if (matchesRevision) {
+          expect(
+            await screen.findByLabelText("Trang sách 5", {}, { timeout: 1000 }),
+          ).toBeVisible();
+          expect(services.readingService.getCurrentPage).toHaveBeenCalledTimes(
+            initialCalls,
+          );
+        } else {
+          await waitFor(() =>
+            expect(
+              services.readingService.getCurrentPage,
+            ).toHaveBeenCalledTimes(initialCalls + 1),
+          );
+          expect(
+            screen.queryByLabelText("Trang sách 5"),
+          ).not.toBeInTheDocument();
+          await act(async () => fallbackPage.resolve(pageFive));
+          expect(await screen.findByLabelText("Trang sách 5")).toBeVisible();
+        }
+      } finally {
+        fallbackPage.resolve(pageFive);
+      }
+    },
+  );
 
   it.each([
     ["manual", false],
