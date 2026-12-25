@@ -1737,6 +1737,60 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     ).toBeInTheDocument();
   });
 
+  it("warns when the current verified revision lacks a current page-review receipt without starting any review job", async () => {
+    const services = createAdminServiceFixture();
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
+    expect(
+      screen.getByText(
+        "Chưa có kết quả đầy đủ cho ảnh và chữ trên trang này. Bé chưa thể đọc trang này.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Bản này đang được dùng làm nội dung đọc chính thức/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
+    ).toBeEnabled();
+    expect(services.revisions.createDraft).not.toHaveBeenCalled();
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  });
+
+  it("describes a stored approved receipt without claiming the whole book is eligible", async () => {
+    const services = createAdminServiceFixture();
+    services.ocr.getRevision.mockResolvedValue({
+      ...adminR2Fixture,
+      ocr_metadata: { page_review: { status: "APPROVED" } },
+    });
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
+    expect(
+      screen.getByText(
+        "Sách chỉ xuất hiện trong thư viện của bé khi tất cả trang thuộc phạm vi xuất bản đáp ứng điều kiện kiểm duyệt hiện hành.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Bản này đang được dùng làm nội dung đọc chính thức/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "Chưa có kết quả đầy đủ cho ảnh và chữ trên trang này. Bé chưa thể đọc trang này.",
+      ),
+    ).not.toBeInTheDocument();
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+  });
+
   it("disables draft creation when a historical verified revision is selected", async () => {
     const services = createAdminServiceFixture();
     const user = userEvent.setup();
@@ -1755,6 +1809,14 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       name: /Tạo bản nháp để sửa nội dung/,
     });
     expect(createButton).toBeDisabled();
+    expect(
+      screen.queryByText(/Bản này đang được dùng làm nội dung đọc chính thức/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "Chưa có kết quả đầy đủ cho ảnh và chữ trên trang này. Bé chưa thể đọc trang này.",
+      ),
+    ).not.toBeInTheDocument();
     expect(services.revisions.createDraft).not.toHaveBeenCalled();
   });
 
