@@ -3,6 +3,7 @@ export function durableStorageDouble() {
   const rows = new Map<string, unknown>();
   const blobs = new Map<string, unknown>();
   const sessions = new Map<string, unknown>();
+  const events = new Map<string, unknown>();
   let failure: "error" | "abort" | null = null;
   const db = {
     close: () => undefined,
@@ -36,15 +37,23 @@ export function durableStorageDouble() {
         },
         objectStore: (name: string) => {
           const store =
-            name === "blobs" ? blobs : name === "sessions" ? sessions : rows;
+            name === "blobs"
+              ? blobs
+              : name === "sessions"
+                ? sessions
+                : name === "events"
+                  ? events
+                  : rows;
           return {
             put: (record: {
               key?: string;
+              storageKey?: string;
               partitionBookKey?: string;
               blobKey?: string;
               sessionKey?: string;
             }) => {
               const key =
+                record.storageKey ??
                 record.blobKey ??
                 record.sessionKey ??
                 record.partitionBookKey ??

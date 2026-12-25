@@ -41,6 +41,7 @@ import { resolveOfflineReadingSessionFallback } from "@/lib/offline/offline-read
 import {
   drainOfflineSessionOutbox,
   enqueueOfflineSessionEvent,
+  enqueueOfflineSessionStart,
   getOfflineOutboxStatusSnapshot,
   installOfflineOutboxReconnectAutoDrain,
   listPendingOutboxEvents,
@@ -339,6 +340,173 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
       pageRevisions: [{ page_id: "p2", page_revision_id: "withdrawn" }],
     });
     expect(await resolveOfflineReadingSessionFallback(session)).toBeNull();
+  });
+
+  it("queues one unscored SESSION_START for repeated hydration of the same offline session, not another child or a genuinely new session", async () => {
+    const manifest = makeManifest({});
+    const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    await saveOfflineBookPack({ ...owner, manifest });
+    const child = {
+      id: CHILD_A1,
+      parent_id: PARENT_A,
+      alias: "An",
+      grade: 1 as const,
+      settings: {},
+      created_at: "2026-11-28T07:00:00Z",
+    };
+    const bind = async (clientSessionId: string) =>
+      saveOfflineSessionDescriptor({
+        ...owner,
+        sessionId: `offline-${clientSessionId}`,
+        clientSessionId,
+        bookId: manifest.book_id,
+        child,
+        startPageId: null,
+        endPageId: null,
+        currentPageId: null,
+      });
+    const first = await bind("88888888-8888-4888-8888-888888888888");
+    setNavigatorOnline(false);
+    const hydrate = (sessionId: string) =>
+      resolveOfflineReadingSessionFallback({ ...owner, sessionId });
+    const copies = await Promise.all([
+      hydrate(first.sessionId),
+      hydrate(first.sessionId),
+    ]);
+    for (const result of copies) {
+      expect(result?.context.clientSessionId).toBe(first.clientSessionId);
+      expect(result?.completion.score).toBeNull();
+    }
+    const starts = await listPendingOutboxEvents(PARENT_A, CHILD_A1);
+    // A StrictMode remount or a repeated load of the same descriptor is one
+    // logical reading start. Assert the actual synthetic event/session IDs.
+    expect(
+      starts.map(({ payload }) => ({
+        id: payload.client_event_id,
+        session: payload.client_session_id,
+        kind: payload.event_kind,
+      })),
+    ).toEqual([
+      {
+        id: expect.any(String),
+        session: first.clientSessionId,
+        kind: "SESSION_START",
+      },
+    ]);
+    const preserved = starts[0]!.payload;
+    expect(preserved).not.toHaveProperty("score");
+    expect(preserved).not.toHaveProperty("initial_assessment");
+    expect(preserved).not.toHaveProperty("transcript");
+    await hydrate(first.sessionId);
+    expect(
+      (await listPendingOutboxEvents(PARENT_A, CHILD_A1)).map(
+        (record) => record.payload,
+      ),
+    ).toEqual([preserved]);
+    expect(
+      await resolveOfflineReadingSessionFallback({
+        ...owner,
+        childProfileId: CHILD_A2,
+        sessionId: first.sessionId,
+      }),
+    ).toBeNull();
+    expect(await listPendingOutboxEvents(PARENT_A, CHILD_A2)).toEqual([]);
+    const second = await bind("99999999-9999-4999-8999-999999999999");
+    await hydrate(second.sessionId);
+    const events = await listPendingOutboxEvents(PARENT_A, CHILD_A1);
+    expect(
+      events.map((record) => record.payload.client_session_id).sort(),
+    ).toEqual([first.clientSessionId, second.clientSessionId].sort());
+    expect(
+      new Set(events.map((record) => record.payload.client_event_id)).size,
+    ).toBe(2);
+  });
+
+  it("preserves an already pending legacy random SESSION_START for the same logical session", async () => {
+    const manifest = makeManifest({});
+    const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    const clientSessionId = "88888888-8888-4888-8888-888888888888";
+    const sessionId = `offline-${clientSessionId}`;
+    await saveOfflineBookPack({ ...owner, manifest });
+    await saveOfflineSessionDescriptor({
+      ...owner,
+      sessionId,
+      clientSessionId,
+      bookId: manifest.book_id,
+      child: {
+        id: CHILD_A1,
+        parent_id: PARENT_A,
+        alias: "An",
+        grade: 1,
+        settings: {},
+        created_at: "2026-11-28T07:00:00Z",
+      },
+      startPageId: null,
+      endPageId: null,
+      currentPageId: null,
+    });
+    const old = await enqueueOfflineSessionEvent({
+      ...owner,
+      clientSessionId,
+      bookId: manifest.book_id,
+      pageId: manifest.pages[0]!.page_id,
+      pageRevisionId: manifest.pages[0]!.page_revision_id,
+      eventKind: "SESSION_START",
+    });
+    expect(old.payload.client_event_id).not.toBe(clientSessionId);
+    setNavigatorOnline(false);
+    expect(
+      await resolveOfflineReadingSessionFallback({ ...owner, sessionId }),
+    ).not.toBeNull();
+    expect(
+      (await listPendingOutboxEvents(PARENT_A, CHILD_A1)).map(
+        (record) => record.payload,
+      ),
+    ).toEqual([old.payload]);
+  });
+
+  it("reuses a persisted start payload after memory reset and rejects a reused stable identity for another book", async () => {
+    const durable = durableStorageDouble();
+    vi.stubGlobal("indexedDB", {
+      open: (name: string) =>
+        name === "viread-offline-session-outbox-v1"
+          ? durable.open()
+          : unavailableIdbOpen(),
+    });
+    const first = {
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+      clientSessionId: "88888888-8888-4888-8888-888888888888",
+      bookId: "33333333-3333-4333-8333-333333333333",
+      pageId: "44444444-4444-4444-8444-444444444444",
+      pageRevisionId: "55555555-5555-4555-8555-555555555555",
+    };
+    const saved = await enqueueOfflineSessionStart(first);
+    expect(saved.payload.client_event_id).toBe(first.clientSessionId);
+    resetOfflineOutboxForTests();
+    const replay = await enqueueOfflineSessionStart({
+      ...first,
+      pageId: "44444444-4444-4444-8444-444444444445",
+    });
+    expect(replay.payload).toEqual(saved.payload);
+    resetOfflineOutboxForTests();
+    // Even the low-level enqueue cannot overwrite the same persistent ID.
+    const repeated = await enqueueOfflineSessionEvent({
+      ...first,
+      clientEventId: first.clientSessionId,
+      eventKind: "SESSION_START",
+      occurredAt: "2026-12-25T00:00:00Z",
+    });
+    expect(repeated.payload).toEqual(saved.payload);
+    await expect(
+      enqueueOfflineSessionStart({ ...first, bookId: "other-book" }),
+    ).rejects.toThrow("OUTBOX_EVENT_SCOPE_MISMATCH");
+    expect(
+      (await listPendingOutboxEvents(PARENT_A, CHILD_A1)).map(
+        (record) => record.payload,
+      ),
+    ).toEqual([saved.payload]);
+    expect(await listPendingOutboxEvents(PARENT_A, CHILD_A2)).toEqual([]);
   });
 
   it("blocks missing, altered and reordered words and ambiguous pages before downloading media", async () => {
