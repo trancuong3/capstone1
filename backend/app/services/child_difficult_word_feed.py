@@ -41,7 +41,7 @@ from app.services.difficult_words_service import (
     normalize_vietnamese_practice_word,
 )
 from app.services.reading_assessment import initial_snapshot
-from app.services.learning_evidence_provenance import is_unscored_train_finish
+from app.services.learning_evidence_provenance import is_unscored_train_completion
 
 
 DEFAULT_WINDOW_DAYS = 90
@@ -548,8 +548,8 @@ class ChildDifficultWordFeed:
         reinforced_today: set[str] = set()
         for row in evidence_rows:
             practice_words, score_raw, created_at, source_record_id, metadata = row
-            # Hoàn thành toa nghe/chạm không chứng minh từng từ đã được luyện đúng.
-            if is_unscored_train_finish(source_record_id, metadata):
+            # Hoàn thành toa luyện không chứng minh từng từ đã được đánh giá đúng.
+            if is_unscored_train_completion(source_record_id, metadata):
                 continue
             # Lịch sử cũ có thể lưu điểm trên thang 100.
             # Đưa về cùng thang 0–1 trước khi xét mốc 0,75.

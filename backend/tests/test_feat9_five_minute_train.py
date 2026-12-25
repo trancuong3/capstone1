@@ -3,7 +3,7 @@
 Covers:
 1. 3-car generation with spaced difficult words & phonics syllable hints + Toa 2 exact seeding + Toa 3 passage / 0.85x slow Karaoke
 2. Cold-start child fallback with grade-appropriate Vietnamese words (Grades 1..5)
-3. Completion skill evidence recording (VOICE -> OBSERVED, NO_MIC_TOUCH -> ESTIMATED, idempotent replay)
+3. Completion bookkeeping without invented skill percentages (voice/touch and idempotent replay)
 4. Cross-parent 403/404 household isolation & unauthenticated rejection
 5. Mandatory `Cache-Control: private, no-store` headers on GET and POST
 """
@@ -312,7 +312,7 @@ class FiveMinuteReadingTrainTests(unittest.TestCase):
         repo = _InMemoryAdaptiveRepo(children=[child])
         client = self._build_test_client(repo, {"parent_id": parent_id})
 
-        # 1. Complete in NO_MIC_TOUCH mode -> records ESTIMATED evidence cleanly without blocking
+        # 1. Touch completion saves progress, not a skill observation.
         payload_no_mic = {
             "train_id": f"train-{child_id}-2026-11-28",
             "client_completion_id": "comp-nomic-001",
@@ -334,7 +334,7 @@ class FiveMinuteReadingTrainTests(unittest.TestCase):
         done_body = res_complete.json()
         self.assertEqual(done_body["visibility"], "PARENT_PRIVATE")
         self.assertEqual(done_body["interaction_mode"], "NO_MIC_TOUCH")
-        self.assertEqual(done_body["recorded_evidence_count"], 2)
+        self.assertEqual(done_body["recorded_evidence_count"], 0)
         self.assertNotIn("train_completion_only", {r["skill_key"] for r in done_body["evidence_items"]})
         self.assertEqual(done_body["today_completed_trains_count"], 1)
         self.assertIn("nghỉ", done_body["natural_break_cue_vi"].lower())
@@ -343,7 +343,7 @@ class FiveMinuteReadingTrainTests(unittest.TestCase):
         self.assertEqual(len(stored_rows), 3)
         self.assertEqual(
             {r.SkillKey for r in stored_rows},
-            {"difficult_word_mastery", "sentence_ordering", "train_completion_only"},
+            {"train_completion_only"},
         )
         self.assertTrue(
             all(r.EvidenceType == "ESTIMATED" and r.Confidence < 0.60 for r in stored_rows)
@@ -364,7 +364,7 @@ class FiveMinuteReadingTrainTests(unittest.TestCase):
         self.assertTrue(refreshed.json()["completed_today"])
         self.assertEqual(refreshed.json()["today_completed_count"], 1)
 
-        # 4. VOICE mode records high-confidence OBSERVED evidence
+        # 4. VOICE mode alone does not prove any per-car assessment.
         res_voice = client.post(
             f"/learning/children/{child_id}/daily-five-minute-train/complete",
             json={
@@ -376,11 +376,11 @@ class FiveMinuteReadingTrainTests(unittest.TestCase):
             },
         )
         self.assertEqual(res_voice.status_code, 200)
-        self.assertEqual(res_voice.json()["recorded_evidence_count"], 2)
+        self.assertEqual(res_voice.json()["recorded_evidence_count"], 0)
         self.assertEqual(res_voice.json()["today_completed_trains_count"], 2)
         newest = [r for r in repo.evidence_by_child[child_id] if r.EvidenceType == "OBSERVED"]
-        self.assertEqual(len(newest), 2)
-        self.assertTrue(all(r.Confidence >= 0.75 for r in newest))
+        self.assertEqual(len(newest), 0)
+        self.assertEqual(len(repo.evidence_by_child[child_id]), 6)
 
     def test_historical_train_fluency_is_not_acoustic_assessment(self) -> None:
         parent_id, child_id = uuid4(), uuid4()
@@ -467,6 +467,137 @@ class FiveMinuteReadingTrainTests(unittest.TestCase):
         })
         self.assertEqual(submitted.status_code, 422)
         self.assertEqual(len(repo.evidence_by_child[child_id]), 4)
+
+    def test_no_unverified_skill_score_for_completed_warmup_or_game(self) -> None:
+        parent_id, child_id = uuid4(), uuid4()
+        child = SimpleNamespace(Id=child_id, ParentId=parent_id, Alias="Bé Demo", Grade=2, Settings={})
+        repo = _InMemoryAdaptiveRepo(children=[child])
+        client = self._build_test_client(repo, {"parent_id": parent_id})
+        base = f"/learning/children/{child_id}"
+        for car, game, mode in (
+            ("c1", "SENTENCE_SHOOTER", "NO_MIC_TOUCH"),
+            ("c2", "SENTENCE_SHOOTER", "NO_MIC_TOUCH"),
+            ("c2", "PICTURE_DESCRIPTION", "MIXED"),
+            ("c1", "PICTURE_DESCRIPTION", "VOICE"),
+        ):
+            payload = {
+                "train_id": f"train-{child_id}", "client_completion_id": f"{car}-{game}-{mode}",
+                "interaction_mode": mode, "duration_seconds": 30,
+                "car_1_completed": car == "c1", "car_2_completed": car == "c2",
+                "car_3_completed": False, "car_2_game_key": game,
+                "practiced_words": ["hạt đậu", "xanh"],
+            }
+            if mode != "NO_MIC_TOUCH":
+                # No matching authoritative scoring record; arbitrary client number is not evidence.
+                payload["car_scores"] = {"car_1": 1.0, "car_2": 0.99}
+            for _ in range(2):
+                result = client.post(base + "/daily-five-minute-train/complete", json=payload)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json()["recorded_evidence_count"], 0)
+                self.assertEqual(result.json()["evidence_items"], [])
+        # The same completion ID cannot create another ledger row merely by changing
+        # the selected game or the unverified score in a retried request.
+        replay = client.post(base + "/daily-five-minute-train/complete", json={
+            **payload, "car_2_game_key": "SENTENCE_SHOOTER", "car_scores": {"car_1": 0.1}
+        })
+        self.assertEqual(replay.status_code, 200)
+        rows = repo.evidence_by_child[child_id]
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(
+            row.SkillKey == "train_completion_only"
+            and row.Confidence == 0 and row.MetadataJson["completion_only"] and not row.PracticeWords
+            for row in rows
+        ))
+        daily = client.get(base + "/daily-five-minute-train").json()
+        self.assertTrue(daily["completed_today"])
+        self.assertEqual(daily["today_completed_count"], 4)
+        for endpoint in ("/profile", "/parent-analytics"):
+            report = client.get(base + endpoint).json()
+            self.assertTrue(all(s["mastery_pct"] is None and s["evidence_count"] == 0 for s in report["skills"]))
+        self.assertEqual(client.get(base + "/parent-analytics").json()["reading_misread_words_reinforced"], 0)
+
+    def test_historical_train_warmup_and_game_defaults_do_not_overwrite_scored_module_evidence(self) -> None:
+        parent_id, child_id = uuid4(), uuid4()
+        child = SimpleNamespace(Id=child_id, ParentId=parent_id, Alias="Bé Demo", Grade=2, Settings={})
+        now = datetime.now(timezone.utc)
+        repo = _InMemoryAdaptiveRepo(children=[child])
+        # Construct exact legacy completion-only origin, including a record with no metadata
+        # but the old train completion ID format.
+        def ev(skill, module, record_id, score, words, metadata):
+            return SimpleNamespace(
+                Id=uuid4(), ChildId=child_id, SkillKey=skill, SourceModule=module,
+                SourceRecordId=record_id, EvidenceType="OBSERVED", ScoreNormalized=score,
+                Confidence=0.8, MetadataJson=metadata, CreatedAt=now, PracticeWords=words,
+            )
+        legacy = [
+            ev("difficult_word_mastery", "DIFFICULT_WORD", "train5m:legacy:c1", 0.85,
+               ["hạt đậu"], {"origin": "DAILY_FIVE_MINUTE_TRAIN", "car": "c1", "interaction_mode": "VOICE"}),
+            ev("descriptive_speaking", "PICTURE_DESCRIPTION", "train5m:legacy:c2", 0.86, ["hạt đậu"], {}),
+            ev("sentence_ordering", "SENTENCE_SHOOTER", "train5m:legacy-2:c2", 0.88, [], {}),
+        ]
+        repo.evidence_by_child[child_id] = legacy[:]
+        client = self._build_test_client(repo, {"parent_id": parent_id})
+        base = f"/learning/children/{child_id}"
+        result = client.get(base + "/parent-analytics").json()
+        self.assertTrue(all(s["mastery_pct"] is None and s["evidence_count"] == 0 for s in result["skills"]))
+        self.assertEqual(result["reading_misread_words_reinforced"], 0)
+
+        genuine = ev("difficult_word_mastery", "DIFFICULT_WORD", str(uuid4()), 1.0,
+                     ["chim sẻ"], {"assessment_status": "CORRECT"})
+        repo.evidence_by_child[child_id].append(genuine)
+        repo.shooter_sessions[child_id] = [
+            SimpleNamespace(Id=uuid4(), Status="COMPLETED", TotalRounds=3,
+                            CompletedRounds=3, CorrectCount=2, MistakeCount=1,
+                            HintCount=0, TotalStars=6, CreatedAt=now, CompletedAt=now)
+        ]
+        repo.picture_sessions[child_id] = [
+            SimpleNamespace(Id=uuid4(), BestScore=7, AttemptsCount=1,
+                            CreatedAt=now, UpdatedAt=now)
+        ]
+        result = client.get(base + "/parent-analytics").json()
+        skills = {s["skill_key"]: s for s in result["skills"]}
+        self.assertEqual((skills["difficult_word_mastery"]["mastery_pct"], skills["difficult_word_mastery"]["evidence_count"]), (100, 1))
+        self.assertEqual((skills["descriptive_speaking"]["mastery_pct"], skills["descriptive_speaking"]["evidence_count"]), (70, 1))
+        self.assertEqual(skills["sentence_ordering"]["evidence_count"], 1)
+        self.assertEqual(result["reading_misread_words_reinforced"], 1)
+        self.assertEqual(len(repo.evidence_by_child[child_id]), 4)
+
+    def test_mixed_voice_warmup_and_typed_picture_completion_preserve_real_content_score(self):
+        parent_id, child_id = uuid4(), uuid4()
+        child = SimpleNamespace(Id=child_id, ParentId=parent_id, Alias="Bé Demo", Grade=2, Settings={})
+        now = datetime.now(timezone.utc)
+        # A separately evaluated typed picture-description result
+        # represents content evidence, not microphone/fluency evidence.
+        repo = _InMemoryAdaptiveRepo(
+            children=[child],
+            picture_sessions={child_id: [
+                SimpleNamespace(Id=uuid4(), BestScore=6.3, AttemptsCount=1,
+                                CreatedAt=now, UpdatedAt=now)
+            ]},
+        )
+        client = self._build_test_client(repo, {"parent_id": parent_id})
+        base = f"/learning/children/{child_id}"
+        payload = {
+            "train_id": f"train-{child_id}", "client_completion_id": "mixed-warmup-typed",
+            "interaction_mode": "MIXED", "duration_seconds": 30,
+            "car_1_completed": True, "car_2_completed": True, "car_3_completed": True,
+            "car_2_game_key": "PICTURE_DESCRIPTION", "car_3_finish_mode": "SHORT_PASSAGE",
+            "practiced_words": ["hạt đậu"],
+        }
+        response = client.post(base + "/daily-five-minute-train/complete", json=payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["recorded_evidence_count"], 0)
+        report = client.get(base + "/parent-analytics").json()
+        skills = {s["skill_key"]: s for s in report["skills"]}
+        self.assertEqual((skills["descriptive_speaking"]["mastery_pct"], skills["descriptive_speaking"]["evidence_count"]), (63, 1))
+        self.assertEqual((skills["visual_observation"]["mastery_pct"], skills["visual_observation"]["evidence_count"]), (63, 1))
+        # The combined mode and duration floor are not evidence of acoustic
+        # evaluation in any car, including the voice warmup.
+        for key in ("reading_fluency", "lyric_delivery", "difficult_word_mastery"):
+            self.assertIsNone(skills[key]["mastery_pct"])
+            self.assertEqual(skills[key]["evidence_count"], 0)
+        self.assertEqual(report["reading_misread_words_reinforced"], 0)
+        self.assertTrue(all(r.MetadataJson["completion_only"] for r in repo.evidence_by_child[child_id]))
 
     def test_cross_parent_isolation_and_unauthenticated_access_blocked(self) -> None:
         owner_parent_id = uuid4()

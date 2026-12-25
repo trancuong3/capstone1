@@ -118,7 +118,7 @@ function createMockAdaptiveService(
         child_id: MOCK_CHILD.id,
         child_alias: MOCK_CHILD.alias,
         interaction_mode: payload.interaction_mode ?? modeExpected,
-        recorded_evidence_count: 3,
+        recorded_evidence_count: 0,
         evidence_items: [],
         today_completed_trains_count: 1,
         celebration_title_vi: "Chuyến tàu 5 phút của Bé An đã cập bến êm ái!",
@@ -246,6 +246,11 @@ describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
     expect(
       screen.getByText(/nhìn cây xanh hoặc khoảng xa 20 giây/),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Đã lưu tiến độ luyện tập. Số minh chứng kỹ năng được đánh giá: 0/,
+      ),
+    ).toBeInTheDocument();
 
     expect(completeDailyFiveMinuteTrain).toHaveBeenCalledWith(
       MOCK_CHILD.id,
@@ -340,6 +345,9 @@ describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
 
     expect(
       await screen.findByTestId("train-completed-cue"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Nghe & Chạm hỗ trợ luyện tập, không chấm giọng/),
     ).toBeInTheDocument();
     expect(completeDailyFiveMinuteTrain).toHaveBeenCalledWith(
       MOCK_CHILD.id,
