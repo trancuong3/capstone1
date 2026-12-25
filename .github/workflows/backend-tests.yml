@@ -78,6 +78,7 @@ jobs:
         run: >-
           sudo python3 -B .github/scripts/configure_ubuntu_apt.py --install
           libgl1 libgomp1 tesseract-ocr tesseract-ocr-vie postgresql-client
+          libreoffice-writer fonts-crosextra-carlito fonts-liberation fonts-dejavu-core
 
       - name: Install backend dependencies
         run: |
@@ -91,6 +92,12 @@ jobs:
           tesseract --version
           tesseract --list-langs
           python -c "import pytesseract; print(pytesseract.__version__)"
+
+      - name: Verify native DOCX rendering dependencies
+        run: |
+          command -v soffice
+          soffice --version
+          fc-match Calibri
 
       - name: Prepare disposable Karaoke and Phase 7 databases
         run: |
