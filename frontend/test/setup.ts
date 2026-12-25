@@ -36,6 +36,7 @@ if (
 vi.mock("next/link", async () => {
   const { createElement } = await import("react");
   return {
+    useLinkStatus: () => ({ pending: false }),
     default: ({
       href,
       children,

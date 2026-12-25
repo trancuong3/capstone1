@@ -209,6 +209,133 @@ describe.each([
   });
 });
 
+describe("Progress navigation request ordering", () => {
+  it("starts both progress reads for the validated selected child before profiles finish", async () => {
+    const children = Promise.withResolvers<Response>();
+    const base = `/system/progress/${TEST_CHILD_ID}`;
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/profiles/children") return children.promise;
+      if (path === `${base}/periods`)
+        return Response.json({ items: [], next_cursor: null });
+      if (path === base) return Response.json(progressReportFixture);
+      return respond(url);
+    });
+    render(historyForValidatedChild(childFixture, 1, <ProgressReportScreen />));
+    try {
+      await waitFor(() => {
+        const paths = fetchMock.mock.calls.map(
+          ([url]) => new URL(url).pathname,
+        );
+        expect(paths).toHaveLength(3);
+        expect(paths).toEqual(
+          expect.arrayContaining([
+            "/profiles/children",
+            `${base}/periods`,
+            base,
+          ]),
+        );
+      });
+      // Reads may overlap; ownership must still be rechecked before display.
+      expect(
+        screen.queryByRole("heading", {
+          name: `Tiến bộ của ${childFixture.alias}`,
+        }),
+      ).not.toBeInTheDocument();
+    } finally {
+      children.resolve(Response.json([childFixture, secondChild]));
+    }
+    expect(
+      await screen.findByRole("heading", {
+        name: `Tiến bộ của ${childFixture.alias}`,
+      }),
+    ).toBeVisible();
+    const reportPaths = fetchMock.mock.calls
+      .map(([url]) => new URL(url).pathname)
+      .filter((path) => path === "/profiles/children" || path.startsWith(base));
+    expect(reportPaths).toHaveLength(3);
+    expect(reportPaths).toEqual(
+      expect.arrayContaining(["/profiles/children", `${base}/periods`, base]),
+    );
+  });
+
+  it("discards prefetched progress when the refreshed list no longer contains that child", async () => {
+    const children = Promise.withResolvers<Response>();
+    const oldBase = `/system/progress/${TEST_CHILD_ID}`;
+    const newBase = `/system/progress/${TEST_FOREIGN_CHILD_ID}`;
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/profiles/children") return children.promise;
+      if (path === `${oldBase}/periods` || path === `${newBase}/periods`)
+        return Response.json({ items: [], next_cursor: null });
+      if (path === oldBase) return Response.json(progressReportFixture);
+      if (path === newBase)
+        return Response.json({
+          ...progressReportFixture,
+          child_id: secondChild.id,
+          completed_sessions: 1,
+        });
+      return respond(url);
+    });
+    render(historyForValidatedChild(childFixture, 1, <ProgressReportScreen />));
+    try {
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.map(([url]) => new URL(url).pathname),
+        ).toContain(oldBase),
+      );
+      expect(
+        screen.queryByRole("heading", {
+          name: `Tiến bộ của ${childFixture.alias}`,
+        }),
+      ).not.toBeInTheDocument();
+    } finally {
+      children.resolve(Response.json([secondChild]));
+    }
+    expect(
+      await screen.findByRole("heading", {
+        name: `Tiến bộ của ${secondChild.alias}`,
+      }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("heading", {
+        name: `Tiến bộ của ${childFixture.alias}`,
+      }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("1 buổi")).toBeVisible();
+    expect(
+      fetchMock.mock.calls.map(([url]) => new URL(url).pathname),
+    ).toContain(newBase);
+  });
+
+  it("does not start progress reads for a selection belonging to a previous account", async () => {
+    const children = Promise.withResolvers<Response>();
+    fetchMock.mockImplementation(async (url: string) => {
+      if (new URL(url).pathname === "/profiles/children")
+        return children.promise;
+      throw new Error("Must not prefetch an unverified child's progress");
+    });
+    render(
+      historyForValidatedChild(
+        childFixture,
+        1,
+        <ProgressReportScreen />,
+        "10000000-0000-4000-8000-000000000002",
+      ),
+    );
+    try {
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe(
+        "/profiles/children",
+      );
+    } finally {
+      children.resolve(Response.json([childFixture]));
+    }
+    expect(await screen.findByText("Không tìm thấy báo cáo")).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("Reading history list", () => {
   it.each([
     { durations: [null, null], expected: "Chưa có dữ liệu" },
