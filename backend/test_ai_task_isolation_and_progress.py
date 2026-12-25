@@ -457,6 +457,57 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
         scan = next(item for item in feed if item["id"] == str(self.scan_parent_a.Id))
         self.assertEqual(scan["result_href"], "/book-scanner")
 
+    def test_admin_workflow_failed_safety_card_reports_real_retry_budget_and_safe_reason(self) -> None:
+        workflow = self.wf_admin_a
+        workflow.Status = "FAILED"
+        workflow.Stage = "CHILD_SAFETY_SCANNING"
+        workflow.Attempts = 5
+        workflow.CompletedChunks = workflow.TotalChunks = 1
+        workflow.ErrorCode = "PRINT_READER_UNAVAILABLE"
+        client = _build_test_app(self.state, {"id": self.admin_a})
+
+        response = client.get("/studio/admin/tasks")
+        self.assertEqual(response.status_code, 200)
+        item = next(task for task in response.json()["tasks"] if task["id"] == str(workflow.Id))
+        self.assertEqual((item["attempt_count"], item["max_attempts"]), (5, 5))
+        self.assertEqual((item["progress_pct"], item["progress_mode"]), (50.0, "staged"))
+        self.assertIsNone(item["progress_completed"])
+        self.assertIsNone(item["progress_total"])
+        self.assertIn("Bộ đọc chữ độc lập", item["error_message_vi"])
+        self.assertFalse(item["can_retry"])
+        self.assertFalse(item["can_cancel"])
+
+        workflow.Attempts = 6
+        workflow.ErrorCode = "PROVIDER_QUOTA"
+        detail = client.get(f"/studio/admin/tasks/{workflow.Id}").json()
+        self.assertEqual((detail["attempt_count"], detail["max_attempts"]), (6, 6))
+
+        workflow.ErrorCode = "untrusted provider message with private text"
+        detail = client.get(f"/studio/admin/tasks/{workflow.Id}").json()
+        self.assertNotIn("private text", detail["error_message_vi"])
+        self.assertEqual(detail["error_code"], "ADMIN_WORKFLOW_FAILED")
+        self.assertIn("chưa", detail["error_message_vi"].lower())
+
+        workflow.Status = "READY_FOR_ADMIN_REVIEW"
+        workflow.Stage = "READY_FOR_ADMIN_REVIEW"
+        workflow.Attempts = 0
+        workflow.ErrorCode = None
+        workflow.CandidateHash = "a" * 64
+        workflow.SafetyMetadata = {
+            "page_review_status": "REVIEW_REQUIRED",
+            "page_review_reason": "CHECK_FRAMING",
+            "content_hash": workflow.CandidateHash,
+        }
+        detail = client.get(f"/studio/admin/tasks/{workflow.Id}").json()
+        self.assertEqual(detail["status"], "WAITING_FOR_REVIEW")
+        self.assertIn("bốn mép ảnh gốc", detail["error_message_vi"])
+        self.assertNotIn("Bộ đọc chữ độc lập", detail["error_message_vi"])
+        self.assertFalse(detail["can_retry"])
+
+        workflow.CandidateHash = "b" * 64
+        stale = client.get(f"/studio/admin/tasks/{workflow.Id}").json()
+        self.assertIsNone(stale["error_message_vi"])
+
     def test_strict_four_actor_and_portal_isolation(self) -> None:
         active_actor = {"id": self.admin_a}
         client = _build_test_app(self.state, active_actor)

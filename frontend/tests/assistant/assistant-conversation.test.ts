@@ -191,4 +191,48 @@ describe("assistant conversation", () => {
     );
     expect(permissions.reply).toContain("Cho phép");
   });
+  it.each([
+    [
+      "Làm sao xem sách tôi vừa quét xong?",
+      "vi",
+      "Lưu vào Sách của tôi",
+      "Đã lưu vào Sách của tôi!",
+    ],
+    [
+      "Where are my newly scanned books?",
+      "en",
+      "Save to My Books",
+      "Saved to My Books!",
+    ],
+    [
+      "Tôi quét xong nhưng chưa lưu",
+      "vi",
+      "Lưu vào Sách của tôi",
+      "Đã lưu vào Sách của tôi!",
+    ],
+    [
+      "Tôi quét xong và đã lưu",
+      "vi",
+      "Lưu vào Sách của tôi",
+      "Đã lưu vào Sách của tôi!",
+    ],
+  ])(
+    "gives conditional scan-save guidance for %s",
+    (question, locale, save, success) => {
+      const answer = resolveOfflineAssistantReply(
+        question,
+        "/studio/tasks",
+        locale,
+        "high",
+      );
+      expect(answer.reply).toContain(save);
+      expect(answer.reply).toContain(success);
+      expect(answer.reply).toMatch(locale === "vi" ? /Nếu/ : /If/);
+      expect(answer.live_grounded).toBe(false);
+      expect(answer.quick_actions.map((action) => action.href)).toEqual([
+        "/book-scanner",
+        "/my-books",
+      ]);
+    },
+  );
 });

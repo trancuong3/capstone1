@@ -136,6 +136,10 @@ export function BookLibraryScreen() {
   });
   const searchField = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
+  function clearSearch() {
+    setSearch("");
+    searchField.current?.focus();
+  }
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const effectiveSearch = search.trim() ? debouncedSearch : "";
   const [page, setPage] = useState(1);
@@ -471,7 +475,7 @@ export function BookLibraryScreen() {
                   ref={searchField}
                   aria-label={t("catalog.searchAria")}
                   className={cn(
-                    "h-12 w-full text-ellipsis rounded-control border border-border bg-white ps-10 text-base text-ink outline-none placeholder:text-sm placeholder:text-muted focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                    "h-12 w-full text-ellipsis rounded-control border border-border bg-white ps-10 text-base text-ink outline-none placeholder:text-sm placeholder:text-muted focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary appearance-none [&::-webkit-search-cancel-button]:hidden",
                     search ? "pe-12" : "pe-2",
                   )}
                   onChange={(event) => setSearch(event.target.value)}
@@ -483,7 +487,7 @@ export function BookLibraryScreen() {
                   <button
                     aria-label={tCommon("languageSelector.clearSearch")}
                     className="absolute end-0.5 top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-control text-muted hover:text-ink focus-visible:outline-3 focus-visible:outline-primary"
-                    onClick={() => setSearch("")}
+                    onClick={clearSearch}
                     type="button"
                   >
                     <X aria-hidden="true" className="size-4" />
@@ -527,6 +531,19 @@ export function BookLibraryScreen() {
               <TextField
                 ref={searchField}
                 aria-label={t("catalog.searchAria")}
+                className="[&_input]:appearance-none [&_input::-webkit-search-cancel-button]:hidden"
+                endAdornment={
+                  search ? (
+                    <button
+                      aria-label={tCommon("languageSelector.clearSearch")}
+                      className="flex size-11 items-center justify-center rounded-control text-muted hover:text-ink focus-visible:outline-3 focus-visible:outline-primary"
+                      onClick={clearSearch}
+                      type="button"
+                    >
+                      <X aria-hidden="true" className="size-4" />
+                    </button>
+                  ) : undefined
+                }
                 label={t("catalog.searchLabel")}
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder={t("catalog.searchInputPlaceholder")}
