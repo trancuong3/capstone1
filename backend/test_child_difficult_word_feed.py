@@ -236,7 +236,7 @@ class ChildDifficultWordFeedTests(unittest.IsolatedAsyncioTestCase):
         ]
         # "nghiêng" was already strongly reinforced today (>= 0.75) -> down-ranked relative to "đồng"
         evidence = [
-            (["nghiêng"], 0.90, now - timedelta(minutes=20)),
+            (["nghiêng"], 0.90, now - timedelta(minutes=20), str(uuid4()), {"assessment_status": "CORRECT"}),
         ]
 
         db = _FakeFeedDB(reports=reports, attempts=attempts, evidence=evidence)
@@ -251,6 +251,24 @@ class ChildDifficultWordFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(norms.index("đồng"), norms.index("nghiêng"))
         nghieng = next(t for t in targets if t.normalized_word == "nghiêng")
         self.assertEqual(nghieng.reinforced_count, 1)
+
+    async def test_train_completion_does_not_count_as_word_reinforcement(self):
+        now = datetime(2026, 11, 27, 10, 0, tzinfo=timezone.utc)
+        events = [
+            ("WORD_RETRY", "FAILED", {"target_word": "nghiêng"}, now, uuid4(), uuid4(), "nghiêng"),
+        ]
+        evidence = [
+            (["nghiêng"], 0.88, now, "train5m:legacy:c3",
+             {"origin": "DAILY_FIVE_MINUTE_TRAIN", "car": "c3", "interaction_mode": "NO_MIC_TOUCH"}),
+            (["nghiêng"], 0.85, now, str(uuid4()), {"assessment_status": "CORRECT"}),
+        ]
+        db = _FakeFeedDB(events=events, evidence=evidence)
+        # One row came from completion-only car 3, not demonstrated word practice.
+        # The other row represents actual observed word practice.
+        # The production SELECT must include provenance for these rows.
+        targets = await ChildDifficultWordFeed(db).list_targets(uuid4(), uuid4(), limit=10, now=now)
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(targets[0].reinforced_count, 1)
 
     async def test_missing_optional_tables_degrade_safely_in_nested_transactions(self):
         now = datetime(2026, 11, 27, 10, 0, tzinfo=timezone.utc)

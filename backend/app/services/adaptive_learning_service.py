@@ -23,6 +23,7 @@ from app.services.child_difficult_word_feed import (
 )
 from app.services.difficult_words_service import normalize_vietnamese_practice_word
 from app.services.games.memory_scene_generator import illustrate_practice_words
+from app.services.learning_evidence_provenance import is_unscored_train_finish
 from app.schemas.adaptive_learning import (
     AdaptiveProfileRead,
     CrossGameRecommendationRead,
@@ -52,7 +53,9 @@ from app.schemas.adaptive_learning import (
 
 NON_DIAGNOSTIC_DISCLAIMER_VI = (
     "Tổng hợp này phản ánh các lượt luyện tập thực tế của bé trên ViRead để ba mẹ đồng hành "
-    "tại nhà; không phải bài kiểm tra IQ hay chẩn đoán y khoa/tâm lý."
+    "tại nhà; không phải bài kiểm tra IQ hay chẩn đoán y khoa/tâm lý. "
+    "Điểm đọc trôi chảy dựa trên kết quả đối chiếu lời đọc; nghe mẫu, chạm hoặc hoàn thành toa "
+    "luyện đọc không thay thế lượt đánh giá lời đọc."
 )
 
 # Canonical 16-skill taxonomy aligned with MOET GDPT 2018 Vietnamese Language Grades 1–5.
@@ -73,7 +76,7 @@ SKILL_TAXONOMY: tuple[SkillTaxonomyItem, ...] = (
         skill_key="reading_fluency",
         label_vi="Đọc trôi chảy",
         domain="READING_WORDS",
-        description_vi="Nhịp đọc đều, ngắt nghỉ tự nhiên theo dấu câu.",
+        description_vi="Ước tính từ đối chiếu lời đọc, từ lặp và ngập ngừng; không đo ngữ điệu trực tiếp.",
     ),
     SkillTaxonomyItem(
         skill_key="reading_comprehension",
@@ -156,6 +159,39 @@ SKILL_TAXONOMY: tuple[SkillTaxonomyItem, ...] = (
 )
 
 VALID_SKILL_KEYS: frozenset[str] = frozenset(item.skill_key for item in SKILL_TAXONOMY)
+
+# Internal completion ledger, not a skill or mastery observation. The existing
+# table requires a numeric score; zero confidence and no practice words make the
+# reserved row purely bookkeeping without a schema migration.
+TRAIN_COMPLETION_KEY = "train_completion_only"
+
+
+def _has_reading_fluency_provenance(row: object) -> bool:
+    """Recognize the observed reading-comparison evidence written by the server.
+
+    Historical train scores were completion-derived, not acoustic measurements.
+    Existing legitimate comparison rows contain a report UUID and alignment
+    counts; unknown or absent provenance must not yield a fluency percentage.
+    """
+    if (
+        getattr(row, "SourceModule", None) != "READING"
+        or getattr(row, "EvidenceType", None) != "OBSERVED"
+    ):
+        return False
+    try:
+        UUID(str(getattr(row, "SourceRecordId", None)))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    metadata = getattr(row, "MetadataJson", None)
+    if not isinstance(metadata, dict):
+        return False
+    if metadata.get("origin") == "DAILY_FIVE_MINUTE_TRAIN" or metadata.get("completion_only"):
+        return False
+    return all(
+        type(metadata.get(key)) is int and metadata[key] >= 0
+        for key in ("hesitations", "repeated_words")
+    )
+
 
 GAME_SKILL_MAP: dict[GameKey, tuple[str, ...]] = {
     "PICTURE_DESCRIPTION": (
@@ -515,6 +551,14 @@ class AdaptiveLearningService:
 
         for row in explicit_rows:
             if row.SkillKey not in VALID_SKILL_KEYS:
+                continue
+            # Old train finish records have default scores even on touch-only
+            # completion. Never interpret them as reading or singing evidence.
+            if row.SkillKey in {"reading_fluency", "lyric_delivery"} and is_unscored_train_finish(
+                row.SourceRecordId, getattr(row, "MetadataJson", None)
+            ):
+                continue
+            if row.SkillKey == "reading_fluency" and not _has_reading_fluency_provenance(row):
                 continue
             if row.SourceRecordId:
                 seen_records.add((row.SourceModule, row.SourceRecordId, row.SkillKey))
@@ -1167,6 +1211,11 @@ class AdaptiveLearningService:
         parent_id: UUID,
         payload: SkillEvidenceCreate,
     ) -> SkillEvidenceRead:
+        if payload.skill_key == "reading_fluency":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Reading fluency requires server-generated reading comparison evidence",
+            )
         if payload.skill_key not in VALID_SKILL_KEYS:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1638,14 +1687,38 @@ class AdaptiveLearningService:
                     ("c2", "sentence_ordering", "SENTENCE_SHOOTER", _car_score("car_2", 0.88))
                 )
         if payload.car_3_completed:
-            if payload.car_3_finish_mode == "SLOW_KARAOKE_085X":
-                planned_specs.append(
-                    ("c3", "lyric_delivery", "KARAOKE", _car_score("car_3", 0.86))
+            # The train submits completion flags and a global interaction mode,
+            # not a per-passage acoustic measurement. Its client score (if any)
+            # cannot certify fluent reading or lyric delivery. Keep completion
+            # independently for progress and replays, even for a car-3-only turn.
+            source_record_id = f"train5m:{completion_token}:c3"[:64]
+            try:
+                await self.repository.create_evidence(
+                    child_id=child_id,
+                    parent_id=parent_id,
+                    skill_key=TRAIN_COMPLETION_KEY,
+                    source_module=(
+                        "KARAOKE" if payload.car_3_finish_mode == "SLOW_KARAOKE_085X" else "READING"
+                    ),
+                    source_record_id=source_record_id,
+                    evidence_type="ESTIMATED",
+                    score_normalized=0.0,  # NOT NULL sentinel, never a skill score.
+                    confidence=0.0,
+                    difficulty_level=difficulty,
+                    practice_words=[],
+                    metadata_json={
+                        "origin": "DAILY_FIVE_MINUTE_TRAIN",
+                        "train_id": payload.train_id,
+                        "train_completion_key": completion_token,
+                        "interaction_mode": payload.interaction_mode,
+                        "duration_seconds": payload.duration_seconds,
+                        "car": "c3",
+                        "completion_only": True,
+                    },
                 )
-            else:
-                planned_specs.append(
-                    ("c3", "reading_fluency", "READING", _car_score("car_3", 0.88))
-                )
+                await self.repository.db.commit()
+            except IntegrityError:
+                await self.repository.db.rollback()
 
         recorded_items: list[SkillEvidenceRead] = []
         for suffix, skill_key, source_module, score_val in planned_specs:
