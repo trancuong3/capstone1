@@ -20,6 +20,7 @@ import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import { describeOfflinePackFailure } from "@/lib/offline/offline-pack-errors";
 import {
   enqueueOfflineReadingSession,
   fetchAndSaveOfflineReadingPack,
@@ -100,6 +101,7 @@ export function OfflinePackAndQrPanel({
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [downloading, setDownloading] = useState(false);
   const [downloadPct, setDownloadPct] = useState<number | null>(null);
+  const [downloadRetryable, setDownloadRetryable] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     readonly tone: "info" | "error";
@@ -123,10 +125,10 @@ export function OfflinePackAndQrPanel({
   const packStages = useMemo(
     () => [
       { atPct: 0, label: tCommon("aiProgress.preparing") },
-      { atPct: 35, label: t("offlinePack.stageDownloadingPages") },
+      { atPct: 35, label: tRoot("offlinePack.controls.quietDownloadingText") },
       { atPct: 75, label: t("offlinePack.stageSavingDevice") },
     ],
-    [t, tCommon],
+    [t, tCommon, tRoot],
   );
   const packProgress = useAiProgress({
     active: downloading,
@@ -142,7 +144,9 @@ export function OfflinePackAndQrPanel({
       return;
     }
     const [pack, outbox] = await Promise.all([
-      getStoredOfflineReadingPack(userId, book.id),
+      getStoredOfflineReadingPack(userId, book.id, {
+        requireDurableStorage: true,
+      }),
       listPendingOfflineSessions(userId),
     ]);
     setStoredPack(pack);
@@ -159,11 +163,13 @@ export function OfflinePackAndQrPanel({
   const handleDownloadPack = useCallback(async () => {
     if (!userId.trim() || downloading) return;
     setDownloading(true);
+    setDownloadRetryable(false);
     setDownloadPct(8);
     setStatusBanner(null);
     try {
       const saved = await fetchAndSaveOfflineReadingPack(userId, book.id, {
         onProgress: (pct) => setDownloadPct(pct),
+        requireDurableStorage: true,
       });
       setStoredPack(saved);
       setStatusBanner({
@@ -172,16 +178,15 @@ export function OfflinePackAndQrPanel({
           count: formatNumber(saved.pack.pages.length),
         }),
       });
-    } catch {
-      setStatusBanner({
-        tone: "error",
-        text: t("offlinePack.downloadError"),
-      });
+    } catch (error) {
+      const failure = describeOfflinePackFailure(error);
+      setDownloadRetryable(failure.retryable);
+      setStatusBanner({ tone: "error", text: tRoot(failure.messageKey) });
     } finally {
       setDownloading(false);
       setDownloadPct(null);
     }
-  }, [book.id, downloading, formatNumber, t, userId]);
+  }, [book.id, downloading, formatNumber, t, tRoot, userId]);
 
   const handleRemovePack = useCallback(async () => {
     if (!userId.trim()) return;
@@ -328,7 +333,7 @@ export function OfflinePackAndQrPanel({
 
   return (
     <section
-      aria-label={t("offlinePack.heading")}
+      aria-label={tRoot("offlinePack.controls.quietHeading")}
       className="rounded-card border border-border bg-white p-4"
       data-testid="offline-pack-and-qr-panel"
     >
@@ -337,7 +342,7 @@ export function OfflinePackAndQrPanel({
           <div className="flex flex-wrap items-center gap-2">
             <WifiOff aria-hidden="true" className="size-4 text-primary" />
             <h2 className="text-sm font-extrabold text-ink sm:text-base">
-              {t("offlinePack.heading")}
+              {tRoot("offlinePack.controls.quietHeading")}
             </h2>
             {storedPack ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
@@ -349,7 +354,7 @@ export function OfflinePackAndQrPanel({
             ) : null}
           </div>
           <p className="mt-1 text-xs leading-relaxed text-muted sm:text-sm">
-            {t("offlinePack.description")}
+            {tRoot("offlinePack.controls.quietDescription")}
           </p>
         </div>
 
@@ -367,7 +372,9 @@ export function OfflinePackAndQrPanel({
               variant="secondary"
             >
               <Download aria-hidden="true" className="size-4" />
-              {t("offlinePack.downloadButton")}
+              {downloadRetryable
+                ? t("catalog.retry")
+                : tRoot("offlinePack.controls.quietDownload")}
             </Button>
           ) : (
             <>
@@ -422,7 +429,8 @@ export function OfflinePackAndQrPanel({
           <AiProgressBar
             active
             label={
-              packProgress.stageLabel ?? t("offlinePack.stageDownloadingPages")
+              packProgress.stageLabel ??
+              tRoot("offlinePack.controls.quietDownloadingText")
             }
             percent={packProgress.percent}
             size="compact"

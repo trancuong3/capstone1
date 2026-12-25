@@ -20,7 +20,7 @@ import {
   Volume2,
   type LucideIcon,
 } from "lucide-react";
-import Link from "next/link";
+import { RouteNavigationLink } from "@/components/common/route-navigation-link";
 import { useState } from "react";
 
 import {
@@ -253,14 +253,14 @@ export function MobileBottomNav({
 
               if (isPrimaryAction) {
                 return (
-                  <Link
+                  <RouteNavigationLink
                     aria-current={active ? "page" : undefined}
                     className={cn(
                       "flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-control px-1 py-1.5 text-[11px] font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
                       active ? "text-primary-hover" : "text-primary",
                     )}
                     href={href}
-                    prefetch={false}
+                    warmCore={tabs === PARENT_MOBILE_PRIMARY_TABS}
                     key={href}
                     onClick={() => setOpenForPathname(null)}
                   >
@@ -278,19 +278,19 @@ export function MobileBottomNav({
                     <span className="mobile-nav-label max-w-full truncate leading-tight">
                       {resolvedLabel}
                     </span>
-                  </Link>
+                  </RouteNavigationLink>
                 );
               }
 
               return (
-                <Link
+                <RouteNavigationLink
                   aria-current={active ? "page" : undefined}
                   className={cn(
                     "flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-control px-1 py-2 text-[11px] font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
                     active ? "text-primary-hover" : "text-muted hover:text-ink",
                   )}
                   href={href}
-                  prefetch={false}
+                  warmCore={tabs === PARENT_MOBILE_PRIMARY_TABS}
                   key={href}
                   onClick={() => setOpenForPathname(null)}
                 >
@@ -306,7 +306,7 @@ export function MobileBottomNav({
                   <span className="mobile-nav-label max-w-full truncate leading-tight">
                     {resolvedLabel}
                   </span>
-                </Link>
+                </RouteNavigationLink>
               );
             },
           )}

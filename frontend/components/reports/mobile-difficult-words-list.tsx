@@ -23,6 +23,7 @@ interface MobileDifficultWordsListProps {
   readonly child: ChildProfileDTO;
   readonly childrenProfiles: readonly ChildProfileDTO[];
   readonly periodDays: number;
+  readonly periodContent?: ReactNode;
   readonly onPeriodDaysChange: (days: number) => void;
   readonly statusFilter: StatusFilterValue;
   readonly onStatusFilterChange: (next: StatusFilterValue) => void;
@@ -61,6 +62,7 @@ export function MobileDifficultWordsList({
   child,
   childrenProfiles,
   periodDays,
+  periodContent,
   onPeriodDaysChange,
   statusFilter,
   onStatusFilterChange,
@@ -202,7 +204,9 @@ export function MobileDifficultWordsList({
         </div>
       ) : null}
 
-      {words.length === 0 ? (
+      {periodContent ? (
+        periodContent
+      ) : words.length === 0 ? (
         <EmptyState
           action={
             <ButtonLink

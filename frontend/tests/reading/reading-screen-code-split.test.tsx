@@ -460,6 +460,123 @@ describe("M4-B ReadingScreen code-splitting", () => {
     expect(speechRecorderMock.start).not.toHaveBeenCalled();
   });
 
+  it("warms the quiz view and deferred tutor code without asking for a question", async () => {
+    vi.resetModules();
+    const imported = vi.fn();
+    const serviceImported = vi.fn();
+    const createService = vi.fn();
+    vi.doMock("@/lib/api/tutor-question-service", () => {
+      serviceImported();
+      return { createComprehensionService: createService };
+    });
+    vi.doMock("@/components/reading/comprehension-question", () => {
+      imported();
+      return {
+        ComprehensionQuestion: () => <div>Prepared quiz module</div>,
+      };
+    });
+
+    const services = createReadingFixtures();
+    const generation = Promise.withResolvers<{ total: number }>();
+    services.comprehensionService.prepareQuestions = vi.fn(
+      () => generation.promise,
+    );
+    servicesHook.mockReturnValue(services);
+    try {
+      const { ReadingScreen: IsolatedReadingScreen } =
+        await import("@/components/reading/reading-screen");
+      render(
+        <IsolatedReadingScreen
+          initialUiState="preparing-questions"
+          reconnectMode="recover"
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+      expect(
+        await screen.findByTestId("reading-review-transition"),
+      ).toBeVisible();
+      await waitFor(() => expect(imported).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(serviceImported).toHaveBeenCalledTimes(1));
+      expect(createService).not.toHaveBeenCalled();
+      expect(
+        screen.queryByText("Prepared quiz module"),
+      ).not.toBeInTheDocument();
+      expect(services.comprehensionService.getQuestion).not.toHaveBeenCalled();
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      await act(async () => generation.resolve({ total: 1 }));
+      expect(await screen.findByText("Prepared quiz module")).toBeVisible();
+      expect(imported).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("@/components/reading/comprehension-question");
+      vi.doUnmock("@/lib/api/tutor-question-service");
+      vi.resetModules();
+    }
+  });
+
+  it.each([
+    { saveData: true, effectiveType: "4g" },
+    { saveData: false, effectiveType: "3g" },
+  ])(
+    "preserves on-demand quiz loading with network hints %o",
+    async (hints) => {
+      const original = Object.getOwnPropertyDescriptor(navigator, "connection");
+      Object.defineProperty(navigator, "connection", {
+        configurable: true,
+        value: hints,
+      });
+      vi.resetModules();
+      const imported = vi.fn();
+      const serviceImported = vi.fn();
+      vi.doMock("@/lib/api/tutor-question-service", () => {
+        serviceImported();
+        return { createComprehensionService: vi.fn() };
+      });
+      vi.doMock("@/components/reading/comprehension-question", () => {
+        imported();
+        return { ComprehensionQuestion: () => <div>On-demand quiz</div> };
+      });
+      const services = createReadingFixtures();
+      const generation = Promise.withResolvers<{ total: number }>();
+      services.comprehensionService.prepareQuestions = vi.fn(
+        () => generation.promise,
+      );
+      servicesHook.mockReturnValue(services);
+      try {
+        const { ReadingScreen: IsolatedReadingScreen } =
+          await import("@/components/reading/reading-screen");
+        render(
+          <IsolatedReadingScreen
+            initialUiState="preparing-questions"
+            reconnectMode="recover"
+            sessionId={TEST_SESSION_ID}
+          />,
+        );
+        expect(
+          await screen.findByTestId("reading-review-transition"),
+        ).toBeVisible();
+        await waitFor(() =>
+          expect(
+            services.comprehensionService.prepareQuestions,
+          ).toHaveBeenCalled(),
+        );
+        expect(imported).not.toHaveBeenCalled();
+        expect(serviceImported).not.toHaveBeenCalled();
+        expect(
+          services.comprehensionService.getQuestion,
+        ).not.toHaveBeenCalled();
+        await act(async () => generation.resolve({ total: 1 }));
+        expect(await screen.findByText("On-demand quiz")).toBeVisible();
+        expect(imported).toHaveBeenCalledTimes(1);
+      } finally {
+        if (original) Object.defineProperty(navigator, "connection", original);
+        else Reflect.deleteProperty(navigator, "connection");
+        vi.doUnmock("@/components/reading/comprehension-question");
+        vi.doUnmock("@/lib/api/tutor-question-service");
+        vi.resetModules();
+      }
+    },
+  );
+
   it("renders dynamically split ComprehensionQuestion when initialUiState is question", async () => {
     render(
       <ReadingScreen

@@ -1316,6 +1316,14 @@ button:disabled {
   animation: viread-nav-progress 1s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .viread-nav-progress-bar {
+    animation: none;
+    transform: none;
+    width: 100%;
+  }
+}
+
 a[href]:active,
 button:not(:disabled):active {
   transform: scale(0.985);
@@ -1484,6 +1492,40 @@ body:has(
     break-inside: avoid;
     page-break-inside: avoid;
     box-shadow: none !important;
+  }
+
+  /* Parent progress reports: print the current report, not the app controls.
+     Scope fragmentation overrides to this report, leaving other print flows alone. */
+  body:has([data-print-report="progress"])
+    [data-testid="viread-assistant-launcher-wrap"],
+  body:has([data-print-report="progress"])
+    [data-testid="viread-assistant-panel"],
+  [data-print-report="progress"] [data-testid="five-minute-train-cta-card"],
+  [data-print-report="progress"] button,
+  [data-print-report="progress"] select,
+  [data-print-report="progress"] [role="radiogroup"],
+  [data-print-report="progress"] a {
+    display: none !important;
+  }
+
+  main:has([data-print-report="progress"]) {
+    padding: 0 !important;
+  }
+
+  [data-print-report="progress"],
+  [data-print-report="progress"] section,
+  [data-print-report="progress"] article {
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  [data-print-report="progress"] {
+    display: block;
+    max-width: none;
+  }
+
+  [data-print-report="progress"] > * + * {
+    margin-top: 8px;
   }
 
   /* Let long passages flow across sheets instead of moving the entire report. */

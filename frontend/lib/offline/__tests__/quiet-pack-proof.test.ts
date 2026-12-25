@@ -2,6 +2,7 @@ import { createHash, webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/api/api-client";
 import { ServiceError } from "@/lib/api/service-error";
+import { durableStorageDouble } from "@/test/fixtures/durable-offline-idb-fixture";
 import {
   clearAllOfflineReadingPacks,
   fetchAndSaveOfflineReadingPack,
@@ -413,5 +414,243 @@ describe("quiet offline copies", () => {
     finish(example());
     await expect(download).rejects.toThrow();
     expect(await listStoredOfflinePacksForUser(owner)).toEqual([]);
+  });
+  it("does not report a durable quiet pack if IndexedDB is unavailable", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    vi.spyOn(api, "requestApi").mockResolvedValueOnce(example());
+    await expect(
+      fetchAndSaveOfflineReadingPack(owner, book, {
+        requireDurableStorage: true,
+      }),
+    ).rejects.toThrow(/storage/i);
+    expect(await getStoredOfflineReadingPack(owner, book)).toBeNull();
+  });
+
+  it("only publishes a durable quiet copy after a completed write and retains a previously valid same-edition copy after failed update", async () => {
+    const storage = durableStorageDouble();
+    vi.stubGlobal("indexedDB", storage);
+    const request = vi.spyOn(api, "requestApi");
+    try {
+      storage.failNextWrite();
+      request.mockResolvedValueOnce(example());
+      await expect(
+        fetchAndSaveOfflineReadingPack(owner, book, {
+          requireDurableStorage: true,
+        }),
+      ).rejects.toThrow(/storage/i);
+      expect(storage.rows.size).toBe(0);
+      expect(await getStoredOfflineReadingPack(owner, book)).toBeNull();
+
+      request.mockResolvedValueOnce(example());
+      const original = await fetchAndSaveOfflineReadingPack(owner, book, {
+        requireDurableStorage: true,
+      });
+      expect(storage.rows.get(original.key)).toEqual(original);
+      expect(await getStoredOfflineReadingPack(owner, book)).toEqual(original);
+      const priorEdition = currentEdition(owner, book);
+      storage.failNextWrite("abort");
+      request.mockResolvedValueOnce(example());
+      await expect(
+        fetchAndSaveOfflineReadingPack(owner, book, {
+          requireDurableStorage: true,
+        }),
+      ).rejects.toThrow(/storage/i);
+      expect(storage.rows.get(original.key)).toEqual(original);
+      expect(currentEdition(owner, book)).toBe(priorEdition);
+      expect(await getStoredOfflineReadingPack(owner, book)).toEqual(original);
+    } finally {
+      vi.stubGlobal("indexedDB", undefined);
+    }
+  });
+  it("does not present a memory-only child pack as durably available", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    const copy = mediaCopy();
+    await expect(
+      downloadAndSaveOfflineBookPack({
+        ...copy,
+        fetchManifest: async () => copy.manifest,
+        requireDurableStorage: true,
+      }),
+    ).rejects.toThrow(/storage/i);
+    expect(
+      await listOfflineBookPacks(owner, child, { requireDurableStorage: true }),
+    ).toEqual([]);
+    await saveOfflineBookPack(copy);
+    expect(await listOfflineBookPacks(owner, child)).toHaveLength(1);
+    expect(
+      await listOfflineBookPacks(owner, child, { requireDurableStorage: true }),
+    ).toEqual([]);
+  });
+
+  it("keeps the prior child pack and its media when a same-edition durable replacement aborts", async () => {
+    const storage = durableStorageDouble();
+    vi.stubGlobal("indexedDB", storage);
+    vi.stubGlobal("IDBKeyRange", {
+      bound: (lower: string, upper: string) => ({ lower, upper }),
+    });
+    try {
+      const copy = mediaCopy();
+      const withMedia = {
+        ...copy,
+        pageImages: {
+          [page]: new Blob(["illustration"], { type: "image/webp" }),
+        },
+        requireDurableStorage: true,
+      };
+      storage.failNextWrite();
+      await expect(saveOfflineBookPack(withMedia)).rejects.toThrow(/storage/i);
+      expect(storage.rows.size).toBe(0);
+      expect(storage.blobs.size).toBe(0);
+      expect(
+        await listOfflineBookPacks(owner, child, {
+          requireDurableStorage: true,
+        }),
+      ).toEqual([]);
+      const original = await saveOfflineBookPack(withMedia);
+      expect(storage.rows.size).toBe(1);
+      expect(storage.blobs.size).toBe(1);
+      expect(
+        await listOfflineBookPacks(owner, child, {
+          requireDurableStorage: true,
+        }),
+      ).toEqual([original]);
+      const previousRows = structuredClone(storage.rows);
+      const previousBlobs = structuredClone(storage.blobs);
+      const priorEdition = currentEdition(owner, book);
+      storage.failNextWrite("abort");
+      await expect(
+        saveOfflineBookPack({ ...withMedia, pageImages: {} }),
+      ).rejects.toThrow(/storage/i);
+      expect(storage.rows).toEqual(previousRows);
+      expect(storage.blobs).toEqual(previousBlobs);
+      expect(currentEdition(owner, book)).toBe(priorEdition);
+      expect(
+        await listOfflineBookPacks(owner, child, {
+          requireDurableStorage: true,
+        }),
+      ).toEqual([original]);
+    } finally {
+      vi.stubGlobal("indexedDB", undefined);
+    }
+  });
+  it("reopens independent durable quiet and child packs after module reload without network and removes only one local fixture copy", async () => {
+    const quietStorage = durableStorageDouble();
+    const childStorage = durableStorageDouble();
+    vi.stubGlobal("indexedDB", {
+      open: (name: string) =>
+        name === "viread-offline-packs-v1"
+          ? quietStorage.open()
+          : childStorage.open(),
+    });
+    vi.stubGlobal("IDBKeyRange", {
+      bound: (lower: string, upper: string) => ({ lower, upper }),
+    });
+    try {
+      const base = example();
+      const pages = [0, 1, 2].map((i) => ({
+        ...base.pages[0],
+        page_id: `44444444-4444-4444-8444-44444444444${i}`,
+        page_revision_id: `55555555-5555-4555-8555-55555555555${i}`,
+        page_number: i + 1,
+      }));
+      const quiet = {
+        ...base,
+        book: { ...base.book, page_count: 3 },
+        reviewed_text_sha256: Object.fromEntries(
+          pages.map((p) => [p.page_revision_id, hash(p.text)]),
+        ),
+        reviewed_image_sha256: Object.fromEntries(
+          pages.map((p) => [p.page_revision_id, hash("illustration")]),
+        ),
+        pages,
+      };
+      const request = vi.spyOn(api, "requestApi").mockResolvedValueOnce(quiet);
+      await fetchAndSaveOfflineReadingPack(owner, book, {
+        requireDurableStorage: true,
+      });
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        `/reading/books/${book}/offline-pack?include_media=false`,
+        expect.anything(),
+        undefined,
+        { method: "GET", bypassCache: true },
+      );
+      const copy = mediaCopy();
+      const manifest = {
+        ...copy.manifest,
+        page_count: 3,
+        pages: pages.map((p) => ({
+          ...copy.manifest.pages[0],
+          page_id: p.page_id,
+          page_revision_id: p.page_revision_id,
+          page_number: p.page_number,
+          image_url: `https://fixture.invalid/${p.page_id}`,
+        })),
+      };
+      const releases: ((blob: Blob) => void)[] = [];
+      const fetchBinary = vi.fn(
+        () => new Promise<Blob>((resolve) => releases.push(resolve)),
+      );
+      const pending = downloadAndSaveOfflineBookPack({
+        ...copy,
+        fetchManifest: async () => manifest,
+        fetchBinary,
+        requireDurableStorage: true,
+      });
+      await vi.waitFor(() => expect(fetchBinary).toHaveBeenCalledTimes(3));
+      expect(childStorage.rows.size).toBe(0);
+      for (const release of releases)
+        release(new Blob(["illustration"], { type: "image/webp" }));
+      await pending;
+      expect(quietStorage.rows.size).toBe(1);
+      expect(childStorage.rows.size).toBe(1);
+      expect(childStorage.blobs.size).toBe(3);
+
+      // Module reload loses all module-level memory. Only mocked durable IDB
+      // and persisted edition markers remain. Any network attempt fails.
+      const disconnected = vi.fn(async () => {
+        throw new Error("offline");
+      });
+      vi.stubGlobal("fetch", disconnected);
+      vi.resetModules();
+      const quietReload = await import("@/lib/offline/offline-reading-pack");
+      const childReload = await import("@/lib/offline/reading-pack-store");
+      const restoredQuiet = await quietReload.getStoredOfflineReadingPack(
+        owner,
+        book,
+        { requireDurableStorage: true },
+      );
+      expect(restoredQuiet?.pack.pages.map((p) => p.page_revision_id)).toEqual(
+        pages.map((p) => p.page_revision_id),
+      );
+      const restoredChild = await childReload.getOfflineBookPack(
+        owner,
+        child,
+        book,
+      );
+      expect(restoredChild?.pages.map((p) => p.page_revision_id)).toEqual(
+        pages.map((p) => p.page_revision_id),
+      );
+      expect(
+        await childReload.listOfflineBookPacks(owner, child, {
+          requireDurableStorage: true,
+        }),
+      ).toHaveLength(1);
+      expect(disconnected).not.toHaveBeenCalled();
+      await quietReload.removeStoredOfflineReadingPack(owner, book);
+      expect(
+        await quietReload.getStoredOfflineReadingPack(owner, book, {
+          requireDurableStorage: true,
+        }),
+      ).toBeNull();
+      expect(
+        await childReload.listOfflineBookPacks(owner, child, {
+          requireDurableStorage: true,
+        }),
+      ).toHaveLength(1);
+      expect(childStorage.blobs.size).toBe(3);
+      expect(disconnected).not.toHaveBeenCalled();
+    } finally {
+      vi.stubGlobal("indexedDB", undefined);
+    }
   });
 });

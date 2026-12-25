@@ -1,4 +1,6 @@
 {
+  "offlinePackReview": "오프라인 읽기 꾸러미가 검토된 내용과 일치하는지 확인하지 못했습니다. 책이 준비되면 다시 열어 주세요.",
+  "offlinePackStorage": "이 기기에 오프라인 읽기 꾸러미를 저장하지 못했습니다. 저장 공간과 브라우저 저장 권한을 확인한 후 다시 시도해 주세요.",
   "generic": "오류가 발생했습니다. 나중에 다시 시도해 주세요.",
   "network": "연결할 수 없습니다. 인터넷 연결을 확인한 후 다시 시도해 주세요.",
   "authRequired": "로그인 세션이 만료되었습니다. 다시 로그인해 주세요.",
@@ -18,6 +20,9 @@
     "invalidTransition": "이 작업은 현재 상태에 더 이상 유효하지 않습니다. 페이지를 새로고침한 후 다시 시도해 주세요."
   },
   "backend": {
+    "scanSaveReviewRequired": "페이지가 저장되지 않았습니다. 아이의 책에 추가하기 전에 맞춤법, 내용 및 이미지를 확인해야 합니다.",
+    "scanSaveReviewUnavailable": "안전 검사를 완료하지 못해 페이지가 저장되지 않았습니다. 기다리는 동안 승인된 책을 선택할 수 있습니다.",
+    "scanSaveCheckFraming": "페이지가 저장되지 않았습니다. 사진 가장자리를 확인하세요. 글자가 잘렸을 수 있다면 글자 주변에 여백을 두고 페이지 전체를 다시 촬영하세요.",
     "copyrightScannerNotConfigured": "자동 저작권 확인을 사용할 수 없습니다. 승인 전에 이용 권한을 확인해 주세요.",
     "bookApprovalRequiresCurrentChecks": "책을 승인하려면 활성 페이지마다 글자 인식, 맞춤법, 어린이 안전 검사가 완료되어야 합니다.",
     "highSeverityContentBlocked": "이 책에는 어린이에게 부적절한 내용이 포함되어 있어 차단되었습니다.",
@@ -181,6 +186,9 @@
     "difficultWordStorageUnavailable": "단어 연습 기록 저장이 일시적으로 어렵습니다. 잠시 후 다시 시도해 주세요.",
     "difficultWordAlreadyCompleted": "이 연습 세션은 이미 기록되었습니다. 새로운 세션을 시작해 주세요.",
     "difficultWordAttemptNotFound": "아이의 프로필에서 이 연습 세션을 찾을 수 없습니다.",
+    "scanSaveOperationConflict": "이 저장 작업은 다른 내용이나 저장 대상에 이미 사용되었습니다. 새 저장을 시작하기 전에 내 책을 확인하세요.",
+    "scanSaveReplayUnavailable": "이전에 저장한 페이지 또는 책을 더 이상 읽을 수 없습니다. 내 책을 확인하세요. 중복 사본은 생성되지 않았습니다.",
+    "scanSaveOutcomeUnknown": "저장 결과를 확인하지 못했습니다. 다시 시도하기 전에 내 책을 확인하고 새 사본을 만들지 마세요.",
     "invalidPracticeWord": "연습할 단어가 유효하지 않습니다.",
     "emptyAudio": "녹음된 오디오가 없습니다. 다시 시도해 주세요.",
     "audioTooLarge": "녹음 시간이 너무 깁니다. 단어 하나만 짧게 녹음해 주세요.",

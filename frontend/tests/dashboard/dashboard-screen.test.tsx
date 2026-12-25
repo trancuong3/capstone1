@@ -188,6 +188,34 @@ describe("DashboardScreen with real API adapters", () => {
     expect(routerReplaceMock).not.toHaveBeenCalled();
   });
 
+  it("shows pending navigation feedback while an owned child opens the library", async () => {
+    apiFetchFixture.mockResolvedValue(
+      Response.json({
+        profile,
+        children: [childFixture],
+        latest_sessions_by_child: {},
+      }),
+    );
+    const navigation = Promise.withResolvers<void>();
+    routerPushMock.mockReturnValueOnce(navigation.promise);
+    renderDashboard(profile.id);
+    await screen.findByRole("link", { name: "Ôn từ nhanh" });
+    const user = userEvent.setup();
+    try {
+      await user.click(screen.getByRole("button", { name: "Chọn sách" }));
+      expect(routerPushMock).toHaveBeenCalledOnce();
+      expect(routerPushMock).toHaveBeenCalledWith("/books");
+      expect(
+        screen.getByTestId("navigation-pending-status"),
+      ).toBeInTheDocument();
+    } finally {
+      await act(async () => navigation.resolve());
+    }
+    expect(
+      screen.queryByTestId("navigation-pending-status"),
+    ).not.toBeInTheDocument();
+  });
+
   it.each(["change", "invalid", "missing"])(
     "does not auto-select even a sole profile on a %s prompt",
     async (reason) => {

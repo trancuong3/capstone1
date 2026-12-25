@@ -33,6 +33,7 @@ import { ButtonSizeContext } from "@/components/common/button";
 import { registerOverlayLayer } from "@/components/common/modal";
 import { resolveDisplayName } from "@/components/common/profile-avatar";
 import { ViReadLogo } from "@/components/common/viread-logo";
+import { RouteNavigationLink } from "@/components/common/route-navigation-link";
 import { dispatchI18nAuthSync } from "@/components/i18n/i18n-provider";
 import { AssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
 import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
@@ -200,19 +201,19 @@ function FamilyNavigation({ pathname }: { pathname: string }) {
   }: (typeof navigationItemsConfig)[number]) {
     const active = isAppShellNavItemActive(pathname, href);
     return (
-      <Link
+      <RouteNavigationLink
         aria-current={active ? "page" : undefined}
         className="family-destination"
         href={href}
         key={href}
         onClick={() => setOpen(false)}
-        prefetch={false}
+        warmCore
       >
         <span className="family-destination-icon" aria-hidden="true">
           <Icon className="size-5 shrink-0" strokeWidth={2.2} />
         </span>
         <span className="[overflow-wrap:anywhere]">{t(labelKey)}</span>
-      </Link>
+      </RouteNavigationLink>
     );
   }
 

@@ -286,10 +286,19 @@ function SessionHistoryContent({
         // Ưu tiên metadata sách đi kèm phiên. Khi cần tải riêng, dùng chung yêu cầu cho các phiên
         // tham chiếu cùng sách.
         const bookPromises = new Map<string, Promise<BookDetailDTO | null>>();
+        const unavailableBookIds = new Set(history.unavailable_book_ids);
         const items = await Promise.all(
           history.sessions.map(async (session) => {
             if (session.book && session.book.id === session.book_id) {
               return mapSessionHistoryItem(session, child, session.book);
+            }
+            // The authorized history response explicitly confirmed that this book
+            // was absent from its ownership-scoped batch. No duplicate GET is needed.
+            if (
+              session.book === null &&
+              unavailableBookIds.has(session.book_id)
+            ) {
+              return mapSessionHistoryItem(session, child, null);
             }
             // A removed book must not hide this child's other sessions.
             let bookPromise = bookPromises.get(session.book_id);
