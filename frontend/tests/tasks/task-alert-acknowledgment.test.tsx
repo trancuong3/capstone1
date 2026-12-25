@@ -694,6 +694,76 @@ describe("AI Task Center alert acknowledgment after reading & interacting", () =
     ).not.toBeInTheDocument();
   });
 
+  it("distinguishes a failed safety attempt from a newer review hold on the Admin tasks page", async () => {
+    navigationMock.pathname = "/admin/tasks";
+    const failed = makeTask({
+      id: "page-old-failure",
+      source: "admin_ai_workflow",
+      job_type: "ADMIN_AI_WORKFLOW",
+      title_vi: "Soát lỗi AI & Kiểm tra an toàn",
+      status: "FAILED",
+      stage: "CHILD_SAFETY_SCANNING",
+      stage_label_vi: "Kiểm tra an toàn trẻ em",
+      attempt_count: 5,
+      max_attempts: 5,
+      progress_pct: 50,
+      progress_mode: "staged",
+      progress_completed: null,
+      progress_total: null,
+      progress_unit: null,
+      error_code: "PRINT_READER_UNAVAILABLE",
+      error_message_vi:
+        "Bộ đọc chữ độc lập chưa hoàn tất kiểm tra. Trang chưa được duyệt.",
+      can_retry: false,
+    });
+    const waiting = makeTask({
+      ...failed,
+      id: "page-new-hold",
+      status: "WAITING_FOR_REVIEW",
+      status_label_vi: "Cần xác minh",
+      stage: "READY_FOR_ADMIN_REVIEW",
+      stage_label_vi: "Chờ quản trị viên xác minh",
+      attempt_count: 0,
+      progress_pct: 100,
+      progress_completed: 1,
+      progress_total: 1,
+      progress_unit: "đoạn",
+      error_code: null,
+      error_message_vi:
+        "Chưa đủ điều kiện cho trẻ đọc. Kiểm tra bốn mép ảnh gốc.",
+    });
+    const service = createMockService(makeFeed([failed, waiting]));
+    render(
+      <AiTaskCenterProvider
+        actorId="admin-1"
+        actorRole="admin"
+        service={service}
+      >
+        <StudioTasksPageScreen viewMode="admin" />
+      </AiTaskCenterProvider>,
+    );
+
+    const old = within(
+      await screen.findByTestId("studio-task-row-page-old-failure"),
+    );
+    expect(old.getByText("Lần thử 5/5")).toBeVisible();
+    expect(old.getByText("Ước tính")).toBeVisible();
+    expect(old.getByText("50%")).toBeVisible();
+    expect(old.getByText(/Bộ đọc chữ độc lập/)).toBeVisible();
+    expect(old.queryByText("PRINT_READER_UNAVAILABLE")).not.toBeInTheDocument();
+    expect(old.queryByText("1/1 đoạn")).not.toBeInTheDocument();
+
+    const recent = within(
+      await screen.findByTestId("studio-task-row-page-new-hold"),
+    );
+    expect(recent.getByText(/Kiểm tra bốn mép ảnh gốc/)).toHaveClass(
+      "bg-amber-50",
+    );
+    expect(recent.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(recent.queryByText("100%")).not.toBeInTheDocument();
+    expect(recent.queryByText(/Bộ đọc chữ độc lập/)).not.toBeInTheDocument();
+  });
+
   it("acknowledges alerts when visiting StudioTasksPageScreen directly while preserving real summary counts", async () => {
     navigationMock.pathname = "/admin/tasks";
     const failedTask = makeTask({

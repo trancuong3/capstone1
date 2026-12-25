@@ -33,6 +33,7 @@ from app.models import (
     SmartStudioJob,
 )
 from app.policies.book_access import is_book_private
+from app.repositories.admin_ai_workflow_repository import effective_admin_workflow_max_attempts
 from app.repositories.global_tasks_repository import (
     GlobalTasksRepository,
     _is_missing_table_error,
@@ -1460,12 +1461,61 @@ class GlobalTasksService:
         completed = max(0, min(completed_chunks, total_chunks)) if total_chunks > 0 else None
         total = total_chunks if total_chunks > 0 else None
         unit = "đoạn" if total_chunks > 0 else None
+        # Failed workflows can carry counts from an earlier proofread or
+        # text-only scan. They do not measure completion of the image gate.
+        if raw_status == "FAILED":
+            completed = total = unit = None
         pct, progress_mode = compute_admin_workflow_progress(
             status=raw_status,
             stage=str(wf.Stage or "PROOFREADING"),
             completed_chunks=completed_chunks,
             total_chunks=total_chunks,
         )
+        attempts = int(wf.Attempts or 0)
+        # The worker may already have consumed the extended quota budget.
+        max_attempts = max(attempts, effective_admin_workflow_max_attempts(wf.ErrorCode))
+        print_errors = {
+            "PRINT_READER_UNAVAILABLE", "PRINT_READER_DEPENDENCY_UNAVAILABLE",
+            "PRINT_MODEL_UNAVAILABLE", "PRINT_READER_INIT_FAILED",
+            "PRINT_READER_RECOGNITION_FAILED", "PRINT_READER_BUSY",
+        }
+        quota_errors = {"ALL_PROVIDERS_SKIPPED", "PROVIDER_QUOTA", "QUOTA_EXHAUSTED", "RATE_LIMIT"}
+        other_safe_errors = {
+            "INVALID_EVIDENCE", "INVALID_JSON", "MISSING_REQUIRED_FIELDS",
+            "INVALID_OUTPUT_SCHEMA", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE",
+            "PROVIDER_SAFETY_HOLD", "INCOMPLETE_TEXT_CHECK", "PAGE_IMAGE_UNAVAILABLE",
+            "INVALID_AI_CONFIGURATION", "AI_UNAVAILABLE", "INVALID_WORKFLOW_STAGE",
+        }
+        # A provider's unexpected error text must never be echoed in this feed.
+        safe_error = (
+            wf.ErrorCode if wf.ErrorCode in print_errors | quota_errors | other_safe_errors
+            else "ADMIN_WORKFLOW_FAILED" if wf.ErrorCode else None
+        )
+        message = None
+        if raw_status == "FAILED":
+            if safe_error in print_errors:
+                message = (
+                    "Bộ đọc chữ độc lập chưa hoàn tất kiểm tra. "
+                    "Kiểm tra cấu hình hoặc trạng thái bộ đọc trước khi chạy lại; trang chưa được duyệt."
+                )
+            elif safe_error in quota_errors:
+                message = "Hạn mức hoặc dịch vụ AI đang bị giới hạn. Trang chưa có kết quả duyệt đầy đủ."
+            else:
+                message = "Tác vụ thất bại; chưa có kết quả duyệt đầy đủ. Xem chi tiết trang để kiểm tra bước lỗi."
+        elif mapped_status == "WAITING_FOR_REVIEW" and isinstance(wf.SafetyMetadata, dict):
+            if (
+                wf.SafetyMetadata.get("page_review_status") == "REVIEW_REQUIRED"
+                and wf.CandidateHash
+                and wf.SafetyMetadata.get("content_hash") == wf.CandidateHash
+            ):
+                if wf.SafetyMetadata.get("page_review_reason") == "CHECK_FRAMING":
+                    message = (
+                        "Chưa đủ điều kiện cho trẻ đọc. Kiểm tra bốn mép ảnh gốc; "
+                        "nếu chữ bị cắt hoặc sát mép, hãy chụp lại toàn bộ trang có đủ lề."
+                    )
+                else:
+                    message = "Cần xác minh thêm trước khi trẻ có thể đọc. Xem chi tiết trang để biết bước cần xử lý."
+
         created_at = wf.CreatedAt or datetime.now(timezone.utc)
         updated_at = wf.UpdatedAt or created_at
         item = GlobalTaskItem(
@@ -1486,8 +1536,8 @@ class GlobalTasksService:
             stage=str(wf.Stage or "PROOFREADING"),
             stage_label_vi=_stage_label(str(wf.Stage or "PROOFREADING")),
             priority=60,
-            attempt_count=int(wf.Attempts or 0),
-            max_attempts=3,
+            attempt_count=attempts,
+            max_attempts=max_attempts,
             progress_completed=completed,
             progress_total=total,
             progress_unit=unit,
@@ -1501,7 +1551,8 @@ class GlobalTasksService:
                 book_id=wf.BookId,
                 book_page_id=wf.PageId,
             ),
-            error_code=wf.ErrorCode,
+            error_code=safe_error,
+            error_message_vi=message,
             created_at=created_at,
             updated_at=updated_at,
             completed_at=wf.OcrApprovedAt,
