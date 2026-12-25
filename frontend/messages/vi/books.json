@@ -326,6 +326,7 @@
       "previewHint": "Truyện chưa được lưu. Ba mẹ có 30 phút để đọc và chọn bản muốn lưu vào tủ sách gia đình.",
       "editIdea": "Sửa ý tưởng",
       "rewrite": "Viết bản khác",
+      "defaultCover": "Bìa mặc định",
       "saveBook": "Lưu vào tủ sách",
       "wordsError": "Chọn tối đa 6 từ hoặc cụm từ. Mỗi cụm có 1–5 tiếng, tối đa 40 ký tự và chỉ gồm chữ, khoảng trắng hoặc dấu gạch nối.",
       "unavailableError": "Chưa kết nối được dịch vụ viết truyện. Ba mẹ vui lòng thử lại sau.",

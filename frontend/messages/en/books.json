@@ -326,6 +326,7 @@
       "previewHint": "This story hasn’t been saved. You have 30 minutes to review it and save the version you like.",
       "editIdea": "Edit idea",
       "rewrite": "Write another version",
+      "defaultCover": "Default cover",
       "saveBook": "Save to bookshelf",
       "wordsError": "Choose up to 6 words or phrases. Use 1–5 syllables and up to 40 characters per phrase, with letters, spaces or hyphens only.",
       "unavailableError": "The story service is unavailable. Please try again later.",
