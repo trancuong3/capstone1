@@ -1425,6 +1425,46 @@ function ReadingSessionScreen({
   const helpedWordIdsRef = useRef<Set<string>>(new Set());
   /** Words the app encouraged the child past after the allowed attempts. */
   const gaveUpWordIdsRef = useRef<Set<string>>(new Set());
+  const quizModuleWarmRef = useRef(false);
+  useEffect(() => {
+    if (
+      quizModuleWarmRef.current ||
+      isOfflinePackMode ||
+      !services.comprehensionService?.prepareQuestions ||
+      (!retryPrompt &&
+        !retryMode &&
+        uiState !== "finishing" &&
+        uiState !== "preparing-questions")
+    )
+      return;
+    const connection = (
+      navigator as Navigator & {
+        connection?: { saveData?: boolean; effectiveType?: string };
+      }
+    ).connection;
+    if (
+      !navigator.onLine ||
+      document.hidden ||
+      connection?.saveData ||
+      ["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? "")
+    )
+      return;
+
+    // Warm only the code for the next scene while the child finishes reading
+    // or the server prepares the quiz. Do not mount it, fetch a question or
+    // open the microphone before the verified review transition.
+    quizModuleWarmRef.current = true;
+    void import("@/components/reading/comprehension-question").catch(() => {
+      // The normal dynamic loader remains the authoritative retry/error path.
+      quizModuleWarmRef.current = false;
+    });
+  }, [
+    isOfflinePackMode,
+    retryMode,
+    retryPrompt,
+    services.comprehensionService,
+    uiState,
+  ]);
   useEffect(() => {
     if (uiState !== "preparing-questions") return;
 
