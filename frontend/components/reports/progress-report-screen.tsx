@@ -627,6 +627,21 @@ function ProgressReportContent({
     );
 
   const { child, children, report, periods } = state;
+  // A certificate is a factual record of a completed reading session, not
+  // a reward invented from an empty, unavailable or different child's report.
+  const certificateReport =
+    state.reportStatus === "ready" &&
+    report?.child_id === child.id &&
+    (!selected ||
+      (report.period_start === selected.period_start &&
+        report.period_end === selected.period_end)) &&
+    report.availability.metrics === "available" &&
+    report.data_status !== "unsupported" &&
+    typeof report.completed_sessions === "number" &&
+    Number.isInteger(report.completed_sessions) &&
+    report.completed_sessions > 0
+      ? report
+      : null;
   const allDifficultWords = report?.difficult_words ?? [];
   const totalDifficultWordPages = Math.max(
     1,
@@ -801,6 +816,7 @@ function ProgressReportContent({
 
   return (
     <section
+      data-print-report="progress"
       className={
         isMobile
           ? "viread-print-sheet flex w-full flex-col gap-4 pb-2"
@@ -862,7 +878,7 @@ function ProgressReportContent({
         </>
       ) : (
         <>
-          <header className="flex flex-col gap-2 border-b border-border pb-2.5 lg:flex-row lg:items-center lg:justify-between">
+          <header className="viread-no-print flex flex-col gap-2 border-b border-border pb-2.5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
               <h1 className="book-title text-heading text-ink">
                 {t("overview.childTitle", { alias: child.alias })}
@@ -887,25 +903,40 @@ function ProgressReportContent({
                 <Button
                   className="w-auto"
                   data-testid="download-progress-certificate-btn"
+                  disabled={!certificateReport}
+                  aria-describedby={
+                    certificateReport
+                      ? undefined
+                      : "progress-certificate-unavailable"
+                  }
                   fullWidth={false}
                   onClick={() => {
-                    const reportData = state.report;
-                    const sessionsCount = reportData?.completed_sessions ?? 0;
-                    const firstPassCorrect =
-                      reportData?.assessment?.first_pass_correct ?? 0;
-                    const firstPassIncorrect =
-                      reportData?.assessment?.first_pass_incorrect ?? 0;
-                    const wordsRead = firstPassCorrect + firstPassIncorrect;
+                    // Keep the same eligibility guard inside the export action.
+                    const reportData = certificateReport;
+                    if (!reportData || !reportData.completed_sessions) return;
+                    const sessionsCount = reportData.completed_sessions;
+                    const correct = reportData.assessment?.first_pass_correct;
+                    const incorrect =
+                      reportData.assessment?.first_pass_incorrect;
+                    const wordsScored =
+                      typeof correct === "number" &&
+                      Number.isInteger(correct) &&
+                      correct >= 0 &&
+                      typeof incorrect === "number" &&
+                      Number.isInteger(incorrect) &&
+                      incorrect >= 0
+                        ? correct + incorrect
+                        : 0;
                     const accuracyText =
-                      wordsRead > 0
-                        ? `${Math.round((firstPassCorrect / wordsRead) * 100)}%`
-                        : reportData?.comprehension_accuracy != null
-                          ? `${Math.round(reportData.comprehension_accuracy * 100)}%`
-                          : "—";
+                      wordsScored > 0 && typeof correct === "number"
+                        ? `${Math.round((correct / wordsScored) * 100)}%`
+                        : "—";
                     void downloadMilestoneCertificatePng({
                       brandLabel: "VIREAD · HỘ CHIẾU ĐỌC SÁCH",
                       heading: t("printCertificate.certificateHeading"),
-                      subtitle: t("printCertificate.certificateSubtitle"),
+                      subtitle: t(
+                        "printCertificate.progressCertificateSubtitle",
+                      ),
                       awardedToLabel: t("printCertificate.awardedTo"),
                       childName: child.alias,
                       gradeLabel: `Lớp ${child.grade}`,
@@ -913,11 +944,14 @@ function ProgressReportContent({
                         "printCertificate.progressAchievement",
                         {
                           alias: child.alias,
+                          sessions: sessionsCount,
+                          start: reportData.period_start,
+                          end: reportData.period_end,
                         },
                       ),
                       statsLine: t("printCertificate.progressStatsLine", {
                         sessions: sessionsCount,
-                        words: wordsRead,
+                        words: wordsScored > 0 ? wordsScored : "—",
                         accuracy: accuracyText,
                       }),
                       issuedDateLabel: t("printCertificate.issuedOn", {
@@ -938,6 +972,14 @@ function ProgressReportContent({
                   <Award aria-hidden="true" className="size-4" />
                   {t("printCertificate.downloadCertificateAction")}
                 </Button>
+                {!certificateReport ? (
+                  <p
+                    className="basis-full text-xs text-muted"
+                    id="progress-certificate-unavailable"
+                  >
+                    {t("printCertificate.certificateUnavailableHint")}
+                  </p>
+                ) : null}
               </div>
 
               <ProgressReportFilters
@@ -1011,6 +1053,7 @@ function ProgressReportContent({
           ) : report ? (
             <div className="flex flex-col gap-1.5 lg:flex-row lg:items-center lg:justify-between">
               <SegmentedFilterBar
+                className="viread-no-print"
                 ariaLabel={t("overview.focusAria")}
                 onChange={setFocus}
                 options={focusOptions}

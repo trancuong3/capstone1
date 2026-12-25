@@ -85,7 +85,7 @@ export function MobileProgressReport({
 
   return (
     <div className="flex w-full flex-col gap-4">
-      <header className="flex flex-col gap-2.5">
+      <header className="viread-no-print flex flex-col gap-2.5">
         <h1 className="book-title text-heading leading-tight text-ink">
           {t("overview.childTitle", { alias: child.alias })}
         </h1>
@@ -100,6 +100,7 @@ export function MobileProgressReport({
       </header>
 
       <ProgressReportFilters
+        className="viread-no-print"
         childId={child.id}
         childrenProfiles={childrenProfiles}
         hasMore={periods.next_cursor !== null}
