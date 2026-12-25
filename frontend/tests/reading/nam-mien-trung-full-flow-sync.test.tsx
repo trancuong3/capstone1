@@ -503,7 +503,30 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
         accent_hex: "#F7B731",
         mood_vi: "Nắng sớm dịu nhẹ",
       },
-      objects: [],
+      objects: [
+        {
+          id: "obj-cat",
+          sprite_key: "cat",
+          name_vi: "chú mèo",
+          category_vi: "động vật",
+          aliases_vi: ["mèo"],
+          color_vi: "cam",
+          color_hex: "#f59e0b",
+          color_stroke_hex: "#b45309",
+          color_light_hex: "#fef3c7",
+          shape_cue: "circle",
+          count: 1,
+          position_zone: "giữa",
+          bbox: { x: 0.4, y: 0.4, w: 0.2, h: 0.2 },
+          action_vi: "đang chơi",
+          hint_tiers: {
+            tier_1: "Có một bạn mèo",
+            tier_2: "Bạn mèo màu cam",
+            tier_3: "Bạn mèo ở giữa",
+          },
+          is_focus_word: false,
+        },
+      ],
       observation_tips_vi: [],
       guided_questions_vi: [],
       creative_prompt_vi: "Kể tiếp cùng cô nhé!",
@@ -574,6 +597,13 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
           return Response.json(memorySession, { status: 201 });
         }
         if (path === `/games/memory/sessions/${TEST_SESSION_ID}/attempts`) {
+          expect(init?.method).toBe("POST");
+          expect(JSON.parse(String(init?.body))).toMatchObject({
+            stage: "RECALL",
+            input_mode: "TEXT",
+            response_text: "Mèo cam",
+            teacher_gender: "male",
+          });
           return Response.json({
             attempt: {
               id: "55555555-5555-4555-8555-555555555555",
@@ -590,15 +620,27 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
                 factual_score: 85,
                 creative_score: 0,
                 stars: 3,
-                matched_facts: [],
+                matched_facts: [
+                  {
+                    object_id: "obj-cat",
+                    sprite_key: "cat",
+                    name_vi: "chú mèo",
+                    color_vi: "cam",
+                    count: 1,
+                    position_zone: "giữa",
+                    matched_attributes: ["object", "color"],
+                    detail_vi: "Bé nhớ đúng chú mèo màu cam!",
+                    bbox: sceneSpec.objects[0]!.bbox,
+                  },
+                ],
                 missed_facts: [],
                 creative_highlights: [],
                 story_anchors: [],
                 praise_message_vi: "Cô khen bé có trí nhớ rất tốt!",
                 story_praise_vi: "Tuyệt vời!",
                 next_tip_vi: "",
-                creative_followup_vi: "Kể tiếp cùng cô nhé!",
-                support_summary_vi: "",
+                creative_followup_vi: "Cô muốn bé nói lại lời khen tự do!",
+                support_summary_vi: "Cô nghe giọng đọc của bé rất rõ!",
                 used_focus_words: [],
                 ai_provider: "deterministic-v4",
               },
@@ -640,12 +682,39 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
     expect(playCalls[0]!.lockedVoiceId).toBe(NAM_MIEN_TRUNG_VOICE_ID);
     expect(playCalls[0]!.lockedSpeed).toBe(NAM_MIEN_TRUNG_SPEED);
 
-    // Submit recall -> backend "Cô khen bé..." MUST render as "Thầy khen bé..."
+    // Submit text -> content-based recognition, not unsupported legacy praise.
     await user.type(screen.getByTestId("recall-textarea"), "Mèo cam");
     await user.click(screen.getByTestId("submit-recall-btn"));
     expect(
-      await screen.findByText("Thầy khen bé có trí nhớ rất tốt!"),
+      await screen.findByText("Bé nhớ rất đúng (1): chú mèo.", { exact: true }),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("factual-score-card")).toHaveTextContent(
+      "85/100",
+    );
+    expect(
+      screen.queryByText(/(?:Cô|Thầy) khen bé có trí nhớ rất tốt!/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/giọng đọc của bé rất rõ|lời khen tự do/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Kể tiếp cùng thầy nhé!", { exact: true }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByTestId("go-creative-stage-btn"));
+    expect(
+      await screen.findByText("Kể tiếp cùng thầy nhé!", { exact: true }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Nghe câu hỏi$/u }));
+    await waitFor(() =>
+      expect(
+        playCalls.some((call) => call.text.includes("Kể tiếp cùng thầy nhé!")),
+      ).toBe(true),
+    );
+    for (const call of playCalls) {
+      expect(call.lockedVoiceId).toBe(NAM_MIEN_TRUNG_VOICE_ID);
+      expect(call.lockedSpeed).toBe(NAM_MIEN_TRUNG_SPEED);
+    }
+    expect(rawSpeakSpy).not.toHaveBeenCalled();
   });
 
   it("syncs Nam Miền Trung @ 0.85x in PictureDescriptionScreen, adapts teacher UI + spoken feedback to Thầy, and keeps picture vocab 'cô giáo' verbatim", async () => {

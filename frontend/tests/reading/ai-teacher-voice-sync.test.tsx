@@ -631,15 +631,27 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
           factual_score: 90,
           creative_score: 0,
           stars: 3,
-          matched_facts: [],
+          matched_facts: [
+            {
+              object_id: "obj-1",
+              sprite_key: "cat",
+              name_vi: "chú mèo",
+              color_vi: "vàng",
+              count: 1,
+              position_zone: "giữa",
+              matched_attributes: ["object", "color", "count", "position"],
+              detail_vi: "Bé nhớ đúng chú mèo màu vàng ở giữa!",
+              bbox: { x: 0.4, y: 0.4, w: 0.2, h: 0.2 },
+            },
+          ],
           missed_facts: [],
           creative_highlights: [],
           story_anchors: [],
           praise_message_vi: "Cô khen bé có trí nhớ rất tốt!",
           story_praise_vi: "",
           next_tip_vi: "",
-          creative_followup_vi: "Cô mời bé kể tiếp câu chuyện nhé!",
-          support_summary_vi: "Cô ghi nhận bé tự nhớ giỏi!",
+          creative_followup_vi: "Cô muốn bé nói lại lời khen tự do!",
+          support_summary_vi: "Cô nghe giọng đọc của bé rất rõ!",
           used_focus_words: [],
           ai_provider: "deterministic-v4",
         },
@@ -659,24 +671,41 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
         "33333333-3333-4333-8333-333333333333",
         expect.objectContaining({
           stage: "RECALL",
+          input_mode: "TEXT",
+          response_text: "Có một chú mèo vàng ở giữa",
           teacher_gender: "male",
         }),
       );
     });
-    // UI praise, creative_followup_vi, support_summary_vi, and creative_prompt_vi all adapt "Cô" -> "Thầy"
+    // Assessed content and server score survive; old freeform praise and
+    // unsupported acoustic/support claims do not. The scene-owned prompt still
+    // adapts the actual teacher self-reference from Cô to Thầy.
     expect(
-      await screen.findByText(/Thầy khen bé có trí nhớ rất tốt!/),
+      await screen.findByText("Bé nhớ rất đúng (1): chú mèo.", { exact: true }),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("factual-score-card")).toHaveTextContent(
+      "90/100",
+    );
+    expect(
+      screen.queryByText(/(?:Cô|Thầy) khen bé có trí nhớ rất tốt!/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/giọng đọc của bé rất rõ/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/lời khen tự do/)).not.toBeInTheDocument();
     expect(
       screen.getByText(/Thầy mời bé kể tiếp câu chuyện nhé!/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Thầy ghi nhận bé tự nhớ giỏi!/),
     ).toBeInTheDocument();
     await user.click(screen.getByTestId("go-creative-stage-btn"));
     expect(
       await screen.findByText(/Thầy mời bé kể tiếp câu chuyện nhé!/),
     ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Nghe câu hỏi$/u }));
+    expect(speechPlayerPlayMock).toHaveBeenCalledWith(
+      expect.stringContaining("Thầy mời bé kể tiếp câu chuyện nhé!"),
+      expect.objectContaining({ utteranceKind: "game_prompt" }),
+    );
+    expect(rawSpeakSpy).not.toHaveBeenCalled();
   });
 
   it("TtsPlayback skips female precomputed catalog MP3 when Male AI Teacher is selected and synthesizes exact male voice", async () => {

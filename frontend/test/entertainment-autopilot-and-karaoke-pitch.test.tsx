@@ -652,6 +652,12 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
     expect(
       screen.queryByTestId("memory-mic-countdown"),
     ).not.toBeInTheDocument();
+    expect(recorderMock.start).not.toHaveBeenCalled();
+    // The child explicitly chooses voice in the recall phase.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("recall-voice-btn"));
+      await vi.advanceTimersByTimeAsync(350);
+    });
     expect(recorderMock.start).toHaveBeenCalledTimes(1);
 
     // Clicking stop on recall-voice-btn stops recorder and transcribes via server STT!
@@ -666,7 +672,7 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
       (screen.getByTestId("recall-textarea") as HTMLTextAreaElement).value,
     ).toContain("diều giấy");
 
-    // Submitting voice RECALL enters REVEAL with 6s Autopilot Round-2 countdown -> auto-opens CREATIVE & mic at 0ms!
+    // Voice RECALL still advances after the reveal countdown; the next phase requires its own voice press.
     await act(async () => {
       fireEvent.click(screen.getByTestId("submit-recall-btn"));
       await Promise.resolve();
@@ -687,7 +693,19 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
     expect(
       screen.queryByTestId("memory-mic-countdown"),
     ).not.toBeInTheDocument();
+    expect(recorderMock.start).toHaveBeenCalledTimes(1);
+    // Returning to the active creative phase does not silently re-arm the mic.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("creative-voice-btn"));
+      await vi.advanceTimersByTimeAsync(350);
+    });
     expect(recorderMock.start).toHaveBeenCalledTimes(2);
+    act(() => document.dispatchEvent(new Event("viread:android-background")));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(recorderMock.start).toHaveBeenCalledTimes(2);
+    expect(recorderMock.cancel).toHaveBeenCalled();
   });
 
   it("exposes KaraokeStage Autopilot toggle that arms reference melody guide and focus word badges", async () => {

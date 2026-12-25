@@ -507,7 +507,7 @@ function makeMemoryEvaluation(): MemoryEvaluationDTO {
     missed_facts: [],
     creative_highlights: [],
     story_anchors: [],
-    praise_message_vi: "Bé quan sát rất tinh mắt!",
+    praise_message_vi: "Giọng đọc của bé thật rõ ràng và đáng yêu quá đi thôi",
     story_praise_vi: "",
     next_tip_vi: "Kể thêm một câu chuyện tưởng tượng nhé.",
     creative_followup_vi: "Nếu chú mèo thức dậy thì sẽ làm gì?",
@@ -1158,7 +1158,7 @@ describe("Child Autopilot UX V4.1", () => {
     });
   });
 
-  it("Memory Game shows quick-play CTA + focus words, ?autoplay=1 picks theme_key=undefined, auto-speaks cue/recall, waits 280ms, and auto-submits after 2.5s silence", async () => {
+  it("Memory Game auto-speaks cue and recall without a mic, then auto-submits after 2.5s silence after an explicit voice press", async () => {
     vi.stubGlobal("SpeechRecognition", FakeSpeechRecognition);
     const memSession = makeMemorySession(2);
     const memoryMock = createMemoryServiceMock(memSession);
@@ -1194,7 +1194,7 @@ describe("Child Autopilot UX V4.1", () => {
       expect.objectContaining({ utteranceKind: "game_prompt" }),
     );
 
-    // Timer hits 0 -> enters RECALL -> speaks prompt -> 280ms cooldown -> arms SpeechRecognition
+    // Timer hits 0 -> enters RECALL -> speaks prompt; no permission request.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2200);
       await Promise.resolve();
@@ -1208,6 +1208,13 @@ describe("Child Autopilot UX V4.1", () => {
     });
 
     expect(screen.getByTestId("recall-textarea")).toBeInTheDocument();
+    expect(FakeSpeechRecognition.instances).toHaveLength(0);
+    expect(recorderStartMock).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("recall-voice-btn"));
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(FakeSpeechRecognition.instances).toHaveLength(1);
     const recognition = FakeSpeechRecognition.instances[0];
     expect(recognition).toBeDefined();
 
@@ -1238,10 +1245,13 @@ describe("Child Autopilot UX V4.1", () => {
       "Bé đã dùng trúng từ khó con mèo!",
     );
     expect(speechPlayMock).toHaveBeenCalledWith(
-      expect.stringContaining("Bé quan sát rất tinh mắt!"),
+      expect.stringContaining("Bé nhớ rất đúng (1): con mèo."),
       expect.objectContaining({ utteranceKind: "game_prompt" }),
     );
 
+    expect(
+      speechPlayMock.mock.calls.map(([text]) => String(text)).join(" "),
+    ).not.toContain("Giọng đọc của bé thật rõ ràng");
     await act(async () => {
       fireEvent.click(screen.getByTestId("reveal-play-new-btn"));
       await Promise.resolve();
@@ -1264,6 +1274,13 @@ describe("Child Autopilot UX V4.1", () => {
           await vi.advanceTimersByTimeAsync(ms);
         });
       }
+      expect(FakeSpeechRecognition.instances).toHaveLength(0);
+      expect(recorderStartMock).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("recall-voice-btn"));
+        await vi.advanceTimersByTimeAsync(350);
+      });
+      expect(FakeSpeechRecognition.instances).toHaveLength(1);
       const mic = FakeSpeechRecognition.instances[0]!;
       const phrase = "con mèo vàng đang ngủ";
       await act(async () => {
@@ -1369,8 +1386,14 @@ describe("Child Autopilot UX V4.1", () => {
       await Promise.resolve();
     });
 
+    expect(screen.queryByTestId("memory-voice-notice")).not.toBeInTheDocument();
+    expect(recorderStartMock).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("recall-voice-btn"));
+      await vi.advanceTimersByTimeAsync(350);
+    });
     expect(screen.getByTestId("memory-voice-notice")).toHaveTextContent(
-      "Bé chạm Kể bằng giọng nói hoặc gõ chữ những chi tiết bé nhớ được nhé.",
+      "Trình duyệt này chưa hỗ trợ ghi âm giọng nói. Bé hãy gõ câu trả lời vào ô bên dưới nhé.",
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
