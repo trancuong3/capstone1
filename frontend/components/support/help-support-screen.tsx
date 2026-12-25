@@ -29,6 +29,45 @@ type SupportErrorState =
   | { readonly kind: "email" }
   | { readonly kind: "submit"; readonly rawMessage?: string };
 
+type FeedbackField = "subject" | "message" | "contactEmail";
+type FeedbackFieldError = "required" | "length" | "email";
+type FeedbackFieldErrors = Record<FeedbackField, FeedbackFieldError | null>;
+
+const feedbackFields = ["subject", "message", "contactEmail"] as const;
+const feedbackFieldIds: Record<FeedbackField, string> = {
+  subject: "support-subject",
+  message: "support-message",
+  contactEmail: "support-contact-email",
+};
+
+function validateFeedbackFields(
+  subject: string,
+  message: string,
+  contactEmail: string,
+): FeedbackFieldErrors {
+  const normalizedSubject = subject.trim();
+  const normalizedMessage = message.trim();
+  const normalizedEmail = contactEmail.trim().toLowerCase();
+  return {
+    subject: !normalizedSubject
+      ? "required"
+      : normalizedSubject.length > 120
+        ? "length"
+        : null,
+    message: !normalizedMessage
+      ? "required"
+      : normalizedMessage.length > 5000
+        ? "length"
+        : null,
+    contactEmail: !normalizedEmail
+      ? "required"
+      : normalizedEmail.length > 254 ||
+          !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
+        ? "email"
+        : null,
+  };
+}
+
 const categoryValues: readonly SupportFeedbackCategory[] = [
   "technical_issue",
   "feature_feedback",
@@ -78,6 +117,56 @@ function SupportFeedbackEditor({
 }: SupportFeedbackEditorProps) {
   const { t, formatNumber } = useI18n();
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const [touched, setTouched] = useState<
+    Partial<Record<FeedbackField, boolean>>
+  >({});
+  const errors = validateFeedbackFields(subject, message, contactEmail);
+  const revealField = (field: FeedbackField) =>
+    setTouched((previous) => ({ ...previous, [field]: true }));
+  const visibleError = (field: FeedbackField) =>
+    touched[field] ? errors[field] : null;
+  const fieldLabel = (field: FeedbackField) =>
+    t(
+      `parent.support.${field === "contactEmail" ? "contactEmailLabel" : field === "subject" ? "subjectLabel" : "messageLabel"}`,
+    );
+  const fieldErrorMessage = (field: FeedbackField) => {
+    const error = visibleError(field);
+    if (error === "required")
+      return t("validation.required", { field: fieldLabel(field) });
+    if (error === "length") return t("validation.supportLengthExceeded");
+    if (error === "email") return t("validation.supportContactEmailInvalid");
+    return null;
+  };
+  const fieldError = (field: FeedbackField) => {
+    const message = fieldErrorMessage(field);
+    return message ? (
+      <p
+        className="text-xs font-semibold text-red-700"
+        id={`${feedbackFieldIds[field]}-error`}
+      >
+        {message}
+      </p>
+    ) : null;
+  };
+  const fieldValidationProps = (field: FeedbackField) => ({
+    "aria-invalid": visibleError(field) ? true : undefined,
+    "aria-describedby": visibleError(field)
+      ? `${feedbackFieldIds[field]}-error`
+      : undefined,
+    onBlur: () => revealField(field),
+  });
+  const handleEditorSubmit = (event: FormEvent<HTMLFormElement>) => {
+    const firstInvalid = feedbackFields.find((field) => errors[field]);
+    if (firstInvalid) {
+      setTouched({ subject: true, message: true, contactEmail: true });
+      event.currentTarget
+        .querySelector<HTMLElement>(`#${feedbackFieldIds[firstInvalid]}`)
+        ?.focus();
+    } else {
+      setTouched({});
+    }
+    onSubmit(event);
+  };
 
   useLayoutEffect(() => {
     window.scrollTo?.({ top: 0, behavior: "instant" });
@@ -122,7 +211,7 @@ function SupportFeedbackEditor({
         <form
           className="flex flex-col gap-4 sm:grid sm:grid-cols-2"
           noValidate
-          onSubmit={onSubmit}
+          onSubmit={handleEditorSubmit}
         >
           <div className="flex min-h-[72px] min-w-0 flex-col gap-1 rounded-control border border-border bg-white px-4 py-3">
             <label
@@ -157,11 +246,13 @@ function SupportFeedbackEditor({
             <input
               className="min-h-11 w-full min-w-0 flex-1 bg-transparent text-start text-body text-ink outline-none focus-visible:outline-2 focus-visible:outline-primary"
               id="support-subject"
+              {...fieldValidationProps("subject")}
               maxLength={120}
               onChange={(event) => onSubjectChange(event.target.value)}
               required
               value={subject}
             />
+            {fieldError("subject")}
             <span className="text-end text-xs text-muted tabular-nums">
               {t("parent.support.charCount", {
                 count: formatNumber(subject.length),
@@ -180,6 +271,7 @@ function SupportFeedbackEditor({
             <textarea
               className="min-h-36 resize-y bg-transparent text-start text-body leading-6 text-ink outline-none focus-visible:outline-2 focus-visible:outline-primary"
               id="support-message"
+              {...fieldValidationProps("message")}
               maxLength={5000}
               onChange={(event) => onMessageChange(event.target.value)}
               placeholder={t("parent.support.messagePlaceholder")}
@@ -187,6 +279,7 @@ function SupportFeedbackEditor({
               rows={6}
               value={message}
             />
+            {fieldError("message")}
             <span className="text-end text-xs text-muted tabular-nums">
               {t("parent.support.charCount", {
                 count: formatNumber(message.length),
@@ -206,12 +299,14 @@ function SupportFeedbackEditor({
               autoComplete="email"
               className="min-h-11 w-full min-w-0 flex-1 bg-transparent text-start text-body text-ink outline-none focus-visible:outline-2 focus-visible:outline-primary"
               id="support-contact-email"
+              {...fieldValidationProps("contactEmail")}
               maxLength={254}
               onChange={(event) => onContactEmailChange(event.target.value)}
               required
               type="email"
               value={contactEmail}
             />
+            {fieldError("contactEmail")}
           </div>
 
           <Button
@@ -282,19 +377,14 @@ export function HelpSupportScreen() {
     const normalizedMessage = message.trim();
     const normalizedEmail = contactEmail.trim().toLowerCase();
 
-    if (!normalizedSubject || !normalizedMessage || !normalizedEmail) {
-      setErrorState({ kind: "required" });
-      return;
-    }
-    if (normalizedSubject.length > 120 || normalizedMessage.length > 5000) {
-      setErrorState({ kind: "length" });
-      return;
-    }
-    if (
-      normalizedEmail.length > 254 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
-    ) {
-      setErrorState({ kind: "email" });
+    // The submit boundary shares the same validation as inline field help.
+    // Never rely on browser maxlength or blur alone to reject invalid input.
+    const errors = validateFeedbackFields(subject, message, contactEmail);
+    const invalid = (["required", "length", "email"] as const).find((kind) =>
+      feedbackFields.some((field) => errors[field] === kind),
+    );
+    if (invalid) {
+      setErrorState({ kind: invalid });
       return;
     }
 

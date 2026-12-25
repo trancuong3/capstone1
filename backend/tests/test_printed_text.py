@@ -194,6 +194,24 @@ class PrintedTextTests(unittest.TestCase):
         self.assertEqual(self.reader.Recognize.call_count, 4)
         self.reader.SetSourceResolution.assert_not_called()
 
+    def test_unavailable_reader_distinguishes_safe_failure_categories(self):
+        cases = (
+            ("PRINT_READER_DEPENDENCY_UNAVAILABLE", patch.dict(sys.modules, {"tesserocr": None})),
+            ("PRINT_MODEL_UNAVAILABLE", patch.object(printed_text, "installed_data", return_value=None)),
+            ("PRINT_READER_INIT_FAILED", patch.object(self.api, "side_effect", RuntimeError("private path or text"))),
+            ("PRINT_READER_RECOGNITION_FAILED", patch.object(self.reader.Recognize, "return_value", False)),
+            ("PRINT_READER_RECOGNITION_FAILED", patch.object(self.reader.Recognize, "side_effect", RuntimeError("private path or text"))),
+        )
+        for code, failing in cases:
+            with self.subTest(code=code), patch.object(printed_text, "installed_data", return_value=self.directory), failing:
+                with self.assertRaises(Exception) as caught:
+                    printed_text.read_print(self.source)
+                self.assertEqual(getattr(caught.exception, "code", None), code)
+                self.assertEqual(str(caught.exception), code)
+            self.api.side_effect = None
+            self.reader.Recognize.side_effect = None
+            self.reader.Recognize.return_value = True
+
     def test_no_data_dictionary_enabled_and_incomplete_read_are_all_errors(self):
         with patch.object(printed_text, "installed_data", return_value=None):
             with self.assertRaises(RuntimeError):

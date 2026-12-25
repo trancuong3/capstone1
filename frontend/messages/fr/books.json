@@ -489,7 +489,7 @@
     "toolScopeNoCopyright": "aucun outil de balayage des droits d'auteur automatique pour l'instant",
     "toolScopeChunks": "{checked}/{total} segments vérifiés",
     "reasonAdded": "Cette page a été ajoutée au livre de lecture.",
-    "reasonBlocked": "Le contenu enfreint les normes de sécurité pour les enfants. Veuillez modifier le contenu ou remplacer l'image de la page.",
+    "reasonBlocked": "La page est temporairement bloquée faute de vérification complète de sa sécurité. Consultez le motif, corrigez la page ou demandez un examen à l’administrateur.",
     "reasonChecking": "Reconnaissance du texte, orthographe et sécurité en cours.",
     "reviewReasons": {
       "TEXT_CONTENT": "Le contenu doit faire l’objet d’un examen supplémentaire pour les enfants. Vérifiez le texte et demandez un examen à l’administrateur.",

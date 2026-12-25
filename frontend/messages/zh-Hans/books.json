@@ -489,7 +489,7 @@
     "toolScopeNoCopyright": "暂无自动版权扫描工具",
     "toolScopeChunks": "已检查 {checked}/{total} 个片段",
     "reasonAdded": "此页面已添加到阅读书目中。",
-    "reasonBlocked": "内容违反儿童安全标准。请编辑内容或更换页面图片。",
+    "reasonBlocked": "由于安全性尚未得到充分验证，页面已暂时拦截。请查看审核原因，修改页面或提交管理员审核。",
     "reasonChecking": "正在识别文字、检查拼写并审核安全。",
     "reviewReasons": {
       "TEXT_CONTENT": "内容是否适合儿童需要进一步核查。请检查文字并请管理员审核。",

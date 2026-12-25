@@ -87,9 +87,9 @@ export const fiveMinTrainEn: MessageTree = {
   completed: {
     badge: "Arrival Station · Calmly Completed",
     evidenceSummary:
-      "Recorded {count} skill evidence entries in your family's private learning profile.",
+      "Practice progress saved. Assessed skill evidence: {count}.",
     noMicEvidenceNote:
-      "Listen & Tap completions are recorded honestly as gentle estimated practice with zero score pressure.",
+      "Listen & Tap supports practice without grading voice or turning completion into a score.",
     naturalBreakHeading: "Healthy eye rest after 5 minutes",
     restartOptional: "Review today's track",
   },

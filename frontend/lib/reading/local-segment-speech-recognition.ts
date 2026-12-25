@@ -2005,8 +2005,24 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           }
         : undefined;
 
+      // A socket can still deliver frames from a previous segment after a
+      // flush, including after its final has transferred to HTTP fallback.
+      // Only the current streaming turn owns live interim/spontaneous results.
+      const isCurrentStreamingTurn =
+        this.wsStreamingCurrentSegment &&
+        this.wsReady &&
+        !this.wsDisabledForRun &&
+        Boolean(msg.turn_id) &&
+        msg.turn_id === this.wsCurrentTurnId;
+
       if (msg.type === "interim") {
-        if (!this.active || this.stopping || !this.inSpeech || !rawText) {
+        if (
+          !isCurrentStreamingTurn ||
+          !this.active ||
+          this.stopping ||
+          !this.inSpeech ||
+          !rawText
+        ) {
           return;
         }
         if (this.segmentInterims[this.segmentInterims.length - 1] !== rawText) {
@@ -2064,14 +2080,14 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         return;
       }
 
-      // Final message
-      this.consecutiveTechnicalFailures = 0;
-      lastLocalSttOutageAt = 0;
+      // A pending client flush owns its final even after the next turn starts.
       const pendingKey = msg.turn_id ?? "";
       const pending = this.wsPendingByTurnId.get(pendingKey);
       if (pending) {
         this.wsPendingByTurnId.delete(pendingKey);
         if (!pending.settled) {
+          this.consecutiveTechnicalFailures = 0;
+          lastLocalSttOutageAt = 0;
           pending.settled = true;
           clearTimeout(pending.fallbackTimer);
           const reconciled = rawText
@@ -2094,8 +2110,18 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         return;
       }
 
-      // Spontaneous final from WS without a preceding client flush (e.g. safety cap)
-      if (!rawText || (!this.active && !this.stopping)) return;
+      // Only a genuinely current turn may deliver a spontaneous final (e.g.
+      // the server safety cap). A missing pending entry alone cannot prove
+      // that: completed, replayed and timed-out WS turns have none either.
+      if (
+        !isCurrentStreamingTurn ||
+        !rawText ||
+        (!this.active && !this.stopping)
+      ) {
+        return;
+      }
+      this.consecutiveTechnicalFailures = 0;
+      lastLocalSttOutageAt = 0;
       const now =
         typeof performance !== "undefined" ? performance.now() : Date.now();
       const voicedSpeechMs = (this.voicedSamples / TARGET_SAMPLE_RATE) * 1000;
