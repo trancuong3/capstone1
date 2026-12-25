@@ -13,7 +13,7 @@ const WORDS = [
   "bướm bay",
 ];
 
-test("a direct child link opens five local sample words without scoring or generating art", async ({
+test("a direct child link offers five local sample phrases without scoring or generating art", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -73,11 +73,15 @@ test("a direct child link opens five local sample words without scoring or gener
   );
   await page.goto(`/entertainment?practice=1&childId=${ids.child}&from=desk`);
   const round = page.getByTestId("word-practice");
-  await expect(round.getByText("Từ mẫu", { exact: true })).toBeVisible({
+  const sampleOffer = page.getByRole("button", { name: "Chơi 5 cụm mẫu" });
+  await expect(sampleOffer).toBeVisible({ timeout: 60_000 });
+  await expect(round).toHaveCount(0);
+  await sampleOffer.click();
+  await expect(round.getByText("Cụm mẫu", { exact: true })).toBeVisible({
     timeout: 60_000,
   });
   for (const [i, word] of WORDS.entries()) {
-    await expect(round.getByText(`Từ ${i + 1}/5`)).toBeVisible();
+    await expect(round.getByText(`Cụm ${i + 1}/5`)).toBeVisible();
     await expect(round.getByTestId("practice-cue")).not.toContainText(word);
     await expect(
       round.locator("[data-subject][data-effect]").first(),
@@ -87,14 +91,16 @@ test("a direct child link opens five local sample words without scoring or gener
       .getByRole("button", { name: word, exact: true })
       .click();
     if (i < WORDS.length - 1)
-      await round.getByRole("button", { name: "Từ tiếp theo" }).click();
+      await round.getByRole("button", { name: "Cụm tiếp theo" }).click();
   }
   await expect(
-    round.getByRole("heading", { name: "Con đã ghép đúng 5 từ!" }),
+    round.getByRole("heading", { name: "Con đã ghép đúng 5 cụm!" }),
   ).toBeVisible();
-  await expect(round.getByText("Từ mẫu", { exact: true })).toBeVisible();
+  await expect(round.getByText("Cụm mẫu", { exact: true })).toBeVisible();
   await round.getByRole("button", { name: "Chọn trò khác" }).click();
-  await expect(page.getByRole("button", { name: "Ôn từ nhanh" })).toBeFocused();
+  await expect(
+    page.getByRole("button", { name: "Chơi 5 cụm mẫu" }),
+  ).toBeFocused();
   expect(new URL(page.url()).search).toBe("?from=desk");
   const profilePath = `/profiles/children/${ids.child}`;
   const recPath = `/learning/children/${ids.child}/recommendations`;
@@ -144,7 +150,7 @@ test("the selected child's dashboard opens actual review words before local exam
   await expect(round.getByText("Từ 1/1", { exact: true })).toBeVisible({
     timeout: 60_000,
   });
-  await expect(round.getByText("Từ mẫu", { exact: true })).toHaveCount(0);
+  await expect(round.getByText("Cụm mẫu", { exact: true })).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get("childId")).toBe(ids.child);
   const widths = await page.evaluate(() => ({
     client: document.documentElement.clientWidth,

@@ -25,6 +25,22 @@ REVIEW_DATA = BACKEND / "tessdata" / "review"
 _NATIVE_SLOT = threading.Lock()
 
 
+class PrintReaderUnavailable(RuntimeError):
+    """A fixed operational reason; never expose native exception text."""
+
+    _CODES = frozenset({
+        "PRINT_READER_BUSY",
+        "PRINT_READER_DEPENDENCY_UNAVAILABLE",
+        "PRINT_MODEL_UNAVAILABLE",
+        "PRINT_READER_INIT_FAILED",
+        "PRINT_READER_RECOGNITION_FAILED",
+    })
+
+    def __init__(self, code: str) -> None:
+        self.code = code if isinstance(code, str) and code in self._CODES else "PRINT_READER_UNAVAILABLE"
+        super().__init__(self.code)
+
+
 class ClippedPrint(ValueError):
     """A detected word touches the image boundary and may be incomplete."""
 
@@ -372,13 +388,16 @@ def _recognize(data: bytes, *, sparse: bool) -> str:
     # A new instance per image prevents recognition state crossing families.
     # Bound native memory on small web workers, even if a coroutine is cancelled.
     if not _NATIVE_SLOT.acquire(timeout=12):
-        raise TimeoutError("PRINT_READER_BUSY")
+        raise PrintReaderUnavailable("PRINT_READER_BUSY")
     try:
-        import tesserocr
+        try:
+            import tesserocr
+        except (ImportError, OSError):
+            raise PrintReaderUnavailable("PRINT_READER_DEPENDENCY_UNAVAILABLE") from None
 
         directory = installed_data()
         if not directory:
-            raise RuntimeError("PRINT_MODEL_UNAVAILABLE")
+            raise PrintReaderUnavailable("PRINT_MODEL_UNAVAILABLE")
         with Image.open(io.BytesIO(data)) as image:
             if getattr(image, "n_frames", 1) != 1 or image.width * image.height > 25_000_000:
                 raise ValueError("INVALID_PRINT_SOURCE")
@@ -395,30 +414,37 @@ def _recognize(data: bytes, *, sparse: bool) -> str:
         settings = {"load_system_dawg": "0", "load_freq_dawg": "0"}
         if shaded:
             settings.update(thresholding_method="2", thresholding_kfactor="0.34")
-        with tesserocr.PyTessBaseAPI(
-            path=directory.as_posix() + "/", lang="vie", oem=tesserocr.OEM.LSTM_ONLY,
-            psm=tesserocr.PSM.SPARSE_TEXT if sparse else tesserocr.PSM.SINGLE_BLOCK,
-            variables=settings,
-        ) as reader:
-            if any(reader.GetBoolVariable(k) is not False for k in ("load_system_dawg", "load_freq_dawg")):
-                raise RuntimeError("INVALID_PRINT_READER")
-            reader.SetImage(_level_plain_paper(page) if shaded else page)
-            if shaded:
-                if (reader.GetIntVariable("thresholding_method") != 2
-                        or reader.GetDoubleVariable("thresholding_kfactor") != 0.34):
-                    raise RuntimeError("INVALID_PRINT_READER")
-                # Tesseract derives its Sauvola window from the source DPI.
-                # Use a stable scale even when the phone removes the EXIF tag.
-                reader.SetSourceResolution(300)
-            if not reader.Recognize(8000):
-                raise RuntimeError("INCOMPLETE_PRINT_READING")
-            text = reader.GetUTF8Text()
-            if not isinstance(text, str):
-                raise RuntimeError("INCOMPLETE_PRINT_READING")
-            if not sparse and text.strip():
-                _check_print_bounds(reader, page, tesserocr, shaded=shaded, original=original, angle=angle)
-                if not (_RISING.isdisjoint(text) and _FALLING.isdisjoint(text)):
-                    _check_tone_strokes(reader, page, tesserocr)
-            return text
+        phase = "PRINT_READER_INIT_FAILED"
+        try:
+            with tesserocr.PyTessBaseAPI(
+                path=directory.as_posix() + "/", lang="vie", oem=tesserocr.OEM.LSTM_ONLY,
+                psm=tesserocr.PSM.SPARSE_TEXT if sparse else tesserocr.PSM.SINGLE_BLOCK,
+                variables=settings,
+            ) as reader:
+                if any(reader.GetBoolVariable(k) is not False for k in ("load_system_dawg", "load_freq_dawg")):
+                    raise PrintReaderUnavailable("PRINT_READER_INIT_FAILED")
+                reader.SetImage(_level_plain_paper(page) if shaded else page)
+                if shaded:
+                    if (reader.GetIntVariable("thresholding_method") != 2
+                            or reader.GetDoubleVariable("thresholding_kfactor") != 0.34):
+                        raise PrintReaderUnavailable("PRINT_READER_INIT_FAILED")
+                    # Tesseract derives its Sauvola window from the source DPI.
+                    # Use a stable scale even when the phone removes the EXIF tag.
+                    reader.SetSourceResolution(300)
+                phase = "PRINT_READER_RECOGNITION_FAILED"
+                if not reader.Recognize(8000):
+                    raise PrintReaderUnavailable("PRINT_READER_RECOGNITION_FAILED")
+                text = reader.GetUTF8Text()
+                if not isinstance(text, str):
+                    raise PrintReaderUnavailable("PRINT_READER_RECOGNITION_FAILED")
+                if not sparse and text.strip():
+                    _check_print_bounds(reader, page, tesserocr, shaded=shaded, original=original, angle=angle)
+                    if not (_RISING.isdisjoint(text) and _FALLING.isdisjoint(text)):
+                        _check_tone_strokes(reader, page, tesserocr)
+                return text
+        except (ClippedPrint, UnaccountedPrint, PrintReaderUnavailable):
+            raise
+        except Exception:
+            raise PrintReaderUnavailable(phase) from None
     finally:
         _NATIVE_SLOT.release()

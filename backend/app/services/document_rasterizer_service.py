@@ -1094,7 +1094,50 @@ def _iter_docx_pages(source: bytes | BinaryIO) -> Iterator[RasterizedDocumentPag
     # renderer the same opportunity without loading the complete DOCX in RAM.
     converted_pdf = _try_libreoffice_docx_to_pdf(source)
     if converted_pdf is not None:
-        yield from _iter_pdf_pages(converted_pdf)
+        # LibreOffice represents an empty DOCX as a pure-white PDF page. Do
+        # not emit any pages until at least one rendered page is nonwhite.
+        # Preserve genuine blank pages in mixed documents, including their
+        # original source numbers. Only leading compressed blank pages are
+        # retained, bounded by the PDF page limit and the existing spool RAM
+        # threshold; never retain multiple decoded page canvases.
+        leading: list[tuple[int, str, str, int, int, int]] = []
+        visible = False
+        converted_pages = _iter_pdf_pages(converted_pdf)
+        try:
+            with tempfile.SpooledTemporaryFile(
+                max_size=_UPLOAD_SPOOL_RAM_THRESHOLD_BYTES, mode="w+b"
+            ) as blank_spool:
+                for page in converted_pages:
+                    if not visible:
+                        with Image.open(BytesIO(page.image_bytes)) as rendered:
+                            white = rendered.mode == "RGB" and rendered.getextrema() == ((255, 255),) * 3
+                        if white:
+                            blank_spool.write(page.image_bytes)
+                            leading.append((
+                                page.source_page, page.content_type, page.extension,
+                                page.width, page.height, len(page.image_bytes),
+                            ))
+                            continue
+                        visible = True
+                        blank_spool.seek(0)
+                        for number, mime, extension, width, height, size in leading:
+                            yield RasterizedDocumentPage(
+                                source_page=number,
+                                image_bytes=blank_spool.read(size),
+                                content_type=mime,
+                                extension=extension,
+                                width=width,
+                                height=height,
+                            )
+                        leading.clear()
+                    yield page
+                if not visible:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="No usable text was detected in the uploaded document",
+                    )
+        finally:
+            converted_pages.close()
         return
     if isinstance(source, (bytes, bytearray)):
         doc_stream: BinaryIO = BytesIO(source)

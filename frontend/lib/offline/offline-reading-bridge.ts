@@ -4,7 +4,7 @@
  */
 
 import {
-  enqueueOfflineSessionEvent,
+  enqueueOfflineSessionStart,
   generateUuidV4,
 } from "@/lib/offline/offline-session-outbox";
 import {
@@ -187,14 +187,13 @@ export async function resolveOfflineReadingSessionFallback(options: {
 
   // Xếp sự kiện bắt đầu kèm bản trang đang mở để các
   // lượt sau có thể cùng gắn vào một phiên khi đồng bộ.
-  await enqueueOfflineSessionEvent({
+  await enqueueOfflineSessionStart({
     parentAccountId: parentId,
     childProfileId: childId,
     clientSessionId,
     bookId: loadedPack.book.id,
     pageId: currentPage.page_id,
     pageRevisionId: currentPage.page_revision_id,
-    eventKind: "SESSION_START",
   }).catch(() => undefined);
 
   if (

@@ -298,6 +298,86 @@ class DocumentRasterizerTests(unittest.TestCase):
         self.assertEqual(len(pages), 1)
         convert.assert_called_once_with(source)
 
+    def test_full_renderer_rejects_all_white_docx_before_emitting_any_page(self):
+        from app.services.document_rasterizer_service import _iter_docx_pages
+
+        raw = _make_docx_bytes(paragraphs=[])
+        converted = _make_pdf_bytes(["", ""])
+        for source in (raw, BytesIO(raw)):
+            with self.subTest(stream=isinstance(source, BytesIO)), patch(
+                "app.services.document_rasterizer_service._try_libreoffice_docx_to_pdf",
+                return_value=converted,
+            ):
+                pages = _iter_docx_pages(source)
+                with self.assertRaises(HTTPException) as raised:
+                    next(pages)
+                self.assertEqual(raised.exception.status_code, 422)
+
+    def test_full_renderer_preserves_mixed_blank_and_nonblank_docx_pages(self):
+        from app.services.document_rasterizer_service import _iter_docx_pages
+
+        raw = _make_docx_bytes(paragraphs=["Chú mèo nhỏ đọc sách."])
+        converted = _make_pdf_bytes(["", "Reading page", ""])
+        with patch(
+            "app.services.document_rasterizer_service._try_libreoffice_docx_to_pdf",
+            return_value=converted,
+        ):
+            pages = list(_iter_docx_pages(BytesIO(raw)))
+        self.assertEqual([page.source_page for page in pages], [1, 2, 3])
+        for index, page in enumerate(pages):
+            with Image.open(BytesIO(page.image_bytes)) as image:
+                self.assertEqual(image.getextrema() == ((255, 255),) * 3, index != 1)
+
+    def test_actual_full_renderer_rejects_empty_docx_bytes_and_stream(self):
+        import shutil
+        from app.services.document_rasterizer_service import _iter_docx_pages
+
+        if shutil.which("soffice") is None:
+            self.skipTest("LibreOffice unavailable")
+        raw = _make_docx_bytes(paragraphs=[])
+        for source in (raw, BytesIO(raw)):
+            with self.subTest(stream=isinstance(source, BytesIO)):
+                with self.assertRaises(HTTPException) as raised:
+                    next(_iter_docx_pages(source))
+                self.assertEqual(raised.exception.status_code, 422)
+
+    def test_actual_full_renderer_retains_vietnamese_diacritics_and_visible_page(self):
+        import shutil
+        from app.services.document_rasterizer_service import (
+            _iter_docx_pages, _try_libreoffice_docx_to_pdf,
+        )
+
+        if shutil.which("soffice") is None:
+            self.skipTest("LibreOffice unavailable")
+        text = "Chú mèo nhỏ đọc sách: á à ả ã ạ ă â đ ê ô ơ ư."
+        raw = _make_docx_bytes(paragraphs=[text])
+        for source in (raw, BytesIO(raw)):
+            with self.subTest(stream=isinstance(source, BytesIO)):
+                pdf = _try_libreoffice_docx_to_pdf(source)
+                self.assertIsNotNone(pdf)
+                with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+                    self.assertEqual(len(doc), 1)
+                    # This one-line fixture uses glyph positions, not PDF draw
+                    # order: LibreOffice may emit fallback-font accented glyphs
+                    # in separate spans, even though their x positions are correct.
+                    chars = [
+                        char for block in doc[0].get_text("rawdict")["blocks"]
+                        if block["type"] == 0 for line in block["lines"]
+                        for span in line["spans"] for char in span["chars"]
+                        if char["c"].strip()
+                    ]
+                    extracted = "".join(
+                        char["c"] for char in sorted(chars, key=lambda item: item["origin"][0])
+                    )
+                self.assertEqual(
+                    unicodedata.normalize("NFC", extracted),
+                    "".join(unicodedata.normalize("NFC", text).split()),
+                )
+                pages = list(_iter_docx_pages(source))
+                self.assertEqual([page.source_page for page in pages], [1])
+                with Image.open(BytesIO(pages[0].image_bytes)) as image:
+                    self.assertNotEqual(image.getextrema(), ((255, 255),) * 3)
+
     def test_docx_fallback_refuses_emoji_it_cannot_faithfully_render(self):
         # Symbols are visible in the original Word document but may be lost or
         # misread after single-font fallback rasterization. Never send such a

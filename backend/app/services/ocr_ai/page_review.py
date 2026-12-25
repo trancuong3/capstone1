@@ -25,7 +25,9 @@ from app.services.ocr_ai.child_safety import (
 )
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.page_vision import AmbiguousReview, PageVision
-from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, ClippedPrint, UnaccountedPrint
+from app.services.ocr_ai.printed_text import (
+    ARTWORK_READER, PRINT_READER, ClippedPrint, PrintReaderUnavailable, UnaccountedPrint,
+)
 from app.services.ocr_ai.review_response import ProviderSafetyHold
 from app.services.source_image import require_opaque
 
@@ -458,6 +460,8 @@ async def _independent_print(inspector: PageVision, image: bytes) -> str | PageD
         return PageDecision(REVIEW_REQUIRED, "CHECK_FRAMING")
     except UnaccountedPrint:
         return PageDecision(REVIEW_REQUIRED, "CHECK_DETAIL_TEXT")
+    except PrintReaderUnavailable as exc:
+        return PageDecision(UNAVAILABLE, exc.code)
     except Exception:
         return PageDecision(UNAVAILABLE, "PRINT_READER_UNAVAILABLE")
     if not isinstance(literal, str):

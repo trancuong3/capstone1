@@ -1,4 +1,10 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  createGoldenNetworkTrace,
+  labelGoldenRequest,
+  type GoldenRequestLabel,
+} from "./golden-path-diagnostics";
+import type { Request } from "@playwright/test";
 import { compareReadingPage } from "./reading-comparison-fixture";
 import {
   ids,
@@ -44,6 +50,38 @@ function wav(): Buffer {
   audio.write("data", 36);
   audio.writeUInt32LE(3200, 40);
   return audio;
+}
+
+function watchGoldenNetwork(page: Page) {
+  const trace = createGoldenNetworkTrace();
+  const labels = new WeakMap<Request, GoldenRequestLabel>();
+  page.on("request", (request) => {
+    let body: unknown;
+    // Inspect only this synthetic endpoint; never retain its payload.
+    if (
+      request.method() === "POST" &&
+      request.url().startsWith("http://127.0.0.1:8000/reading/events")
+    ) {
+      try {
+        body = request.postDataJSON();
+      } catch {
+        /* Network diagnostic is optional. */
+      }
+    }
+    const label = labelGoldenRequest(request.url(), request.method(), body);
+    if (!label) return;
+    labels.set(request, label);
+    trace.record(label, "request");
+  });
+  page.on("response", (response) => {
+    const label = labels.get(response.request());
+    if (label) trace.record(label, "response", response.status());
+  });
+  page.on("requestfailed", (request) => {
+    const label = labels.get(request);
+    if (label) trace.record(label, "failed");
+  });
+  return trace;
 }
 
 async function installFullGoldenPathFixture(page: Page) {
@@ -486,6 +524,15 @@ async function installFullGoldenPathFixture(page: Page) {
       }
     };
 
+    // Observational state only: do not alter mock callback delivery or timing.
+    const speechTrace: Array<{
+      event: "construct" | "start" | "stop" | "abort" | "say";
+      instance: number;
+      elapsedMs: number;
+      started: boolean;
+      callback: boolean;
+    }> = [];
+    const startTime = performance.now();
     const instances: Array<{
       onresult: ((event: unknown) => void) | null;
       onend: (() => void) | null;
@@ -506,17 +553,40 @@ async function installFullGoldenPathFixture(page: Page) {
         length: number;
         0: { transcript: string; confidence: number };
       }> = [];
+      private started = false;
+      private readonly instance = instances.length + 1;
+      private record(event: "construct" | "start" | "stop" | "abort" | "say") {
+        speechTrace.push({
+          event,
+          instance: this.instance,
+          elapsedMs: Math.round(performance.now() - startTime),
+          started: this.started,
+          callback: Boolean(this.onresult),
+        });
+        if (speechTrace.length > 96) speechTrace.shift();
+      }
       constructor() {
         instances.push(this);
+        this.record("construct");
       }
-      start() {}
+      start() {
+        this.started = true;
+        this.record("start");
+      }
       abort() {
+        this.started = false;
+        this.record("abort");
         this.onend?.();
       }
       stop() {
+        this.started = false;
+        this.record("stop");
         this.onend?.();
       }
       say(transcript: string, confidence = 0.95) {
+        // Record whether the selected instance has been started and a result callback exists.
+        // This is not evidence that the application accepted the synthetic result.
+        this.record("say");
         this.results.push({
           isFinal: true,
           length: 1,
@@ -609,6 +679,7 @@ async function installFullGoldenPathFixture(page: Page) {
     Object.assign(window, {
       __goldenSpeech: {
         count: () => instances.length,
+        diagnostics: () => speechTrace.map((entry) => ({ ...entry })),
         say: (transcript: string, confidence = 0.95) => {
           const active = instances[instances.length - 1];
           if (!active) throw new Error("No active GoldenSpeechRecognition");
@@ -632,7 +703,8 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
   ]) {
     test(`Golden Path (reading -> retry -> comprehension quiz -> SessionComplete CTA -> difficult-words 100%) on ${vp.name}`, async ({
       page,
-    }) => {
+    }, testInfo) => {
+      const diagnostic = watchGoldenNetwork(page);
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await installFullGoldenPathFixture(page);
 
@@ -751,9 +823,70 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
       });
 
       // Flow 3: 3 comprehension questions by voice
-      await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
-        timeout: 15_000,
-      });
+      try {
+        await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
+          timeout: 15_000,
+        });
+      } catch (error) {
+        // Capture only after the original assertion has failed. No new waits or
+        // assertions on the successful path, and always rethrow the original failure.
+        let browser: unknown = null;
+        try {
+          browser = await page.evaluate(() => {
+            const stage = document
+              .querySelector('[data-testid="reading-review-transition"]')
+              ?.getAttribute("data-stage");
+            const speech = (
+              window as unknown as {
+                __goldenSpeech?: { diagnostics: () => unknown };
+              }
+            ).__goldenSpeech;
+            return {
+              speech: speech?.diagnostics() ?? null,
+              reviewStage:
+                stage &&
+                [
+                  "finishing",
+                  "preparing-questions",
+                  "question-empty",
+                  "question-error",
+                  "opening",
+                ].includes(stage)
+                  ? stage
+                  : null,
+              questionLoadError: Boolean(
+                document.querySelector(
+                  '[data-testid="reading-question-load-error"]',
+                ),
+              ),
+              readingSurface: Boolean(
+                document.querySelector(
+                  '[data-reading-scroll-container="true"]',
+                ),
+              ),
+              visibility:
+                document.visibilityState === "visible" ? "visible" : "hidden",
+              online: navigator.onLine,
+            };
+          });
+        } catch {
+          /* Retain network trace if the browser is unavailable. */
+        }
+        const evidence = JSON.stringify({
+          network: diagnostic.snapshot(),
+          browser,
+        });
+        console.log("GOLDEN_QUIZ_DIAGNOSTIC", evidence);
+        try {
+          await testInfo.attach("golden-quiz-diagnostic", {
+            body: evidence,
+            contentType: "application/json",
+          });
+        } catch {
+          /* Never hide original assertion failure. */
+        }
+        throw error;
+      }
       await expect
         .poll(
           () =>
