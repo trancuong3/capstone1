@@ -14,6 +14,8 @@ os.environ.setdefault(
 )
 
 from io import BytesIO
+from itertools import count
+import time
 import random
 from types import SimpleNamespace
 import unittest
@@ -306,6 +308,8 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
         ]
         with (
             patch.dict(os.environ, {"VIREAD_STORYWEAVER_SIGNING_SECRET": "isolated-test-signing-secret"}),
+            patch("app.services.family_storyweaver_service.time", wraps=time) as fake_clock,
+            patch("app.services.family_storyweaver_service.logger.info") as timing,
             patch("app.services.family_storyweaver_service.generate_story",
                   new=AsyncMock(return_value=("Nụ hoa của Na", pages))) as generate,
             patch(
@@ -313,6 +317,7 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value=fake_detail),
             ),
         ):
+            fake_clock.perf_counter.side_effect = count(step=0.25)
             svc = FamilyStoryweaverService(fake_db, upload_fn=_fake_upload)
             req = ParentStoryweaverRequest(
                 child_id=child_id,
@@ -334,6 +339,16 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
             retry = await svc.create_storyweaver_book(actor_id, req, base_url="http://testserver")
             self.assertEqual(retry, res)
             generate.assert_awaited_once()
+            timing_logs = [call.args for call in timing.call_args_list
+                           if call.args and call.args[0].startswith("storyweaver_save_timing")]
+            self.assertEqual(len(timing_logs), 1)  # first save only; replay doesn't re-review
+            template, *durations = timing_logs[0]
+            self.assertEqual(len(durations), 7)
+            self.assertTrue(all(type(value) is int and value >= 0 for value in durations))
+            self.assertNotIn("id=", template)
+            self.assertNotIn("text", template)
+            self.assertEqual(durations[:-1], [250] * 6)  # deterministic fixture clock, not live latency
+            self.assertEqual(durations[-1], 3000)
             self.assertEqual([row.VerifiedText for row in added_rows if isinstance(row, PageRevision)], pages)
             self.assertEqual(next(row.Id for row in added_rows if isinstance(row, Book)), preview.draft.draft_id)
 
