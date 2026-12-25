@@ -391,12 +391,18 @@ def test_incomplete_and_inconsistent_checks_never_create_a_book_or_upload_an_ima
         patch("app.services.parent_private_book_service.review_page") as reviewer,
         TestClient(test_app) as client,
     ):
-        for decision in (
-            PageDecision("UNAVAILABLE", "AI_UNAVAILABLE"),
-            PageDecision("REVIEW_REQUIRED", "CHECK_SPELLING"),
-            PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE"),
-            PageDecision("REVIEW_REQUIRED", "CHECK_CONTENT"),
-            PageDecision("APPROVED", "COMPLETE", receipt_for("Nội dung khác", "f" * 64)),
+        for decision, expected_status, expected_code in (
+            (PageDecision("UNAVAILABLE", "AI_UNAVAILABLE"), 503, "SCAN_SAVE_REVIEW_UNAVAILABLE"),
+            (PageDecision("UNAVAILABLE", "PRINT_READER_UNAVAILABLE"), 503, "SCAN_SAVE_REVIEW_UNAVAILABLE"),
+            (PageDecision("REVIEW_REQUIRED", "CHECK_FRAMING"), 422, "SCAN_SAVE_CHECK_FRAMING"),
+            (PageDecision("REVIEW_REQUIRED", "CHECK_SPELLING"), 422, "SCAN_SAVE_REVIEW_REQUIRED"),
+            (PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE"), 422, "SCAN_SAVE_REVIEW_REQUIRED"),
+            (PageDecision("REVIEW_REQUIRED", "CHECK_CONTENT"), 422, "SCAN_SAVE_REVIEW_REQUIRED"),
+            (PageDecision("REVIEW_REQUIRED", "private raw model error"), 422, "SCAN_SAVE_REVIEW_REQUIRED"),
+            (
+                PageDecision("APPROVED", "COMPLETE", receipt_for("Nội dung khác", "f" * 64)),
+                422, "SCAN_SAVE_REVIEW_REQUIRED",
+            ),
         ):
             reviewer.return_value = decision
             response = client.post(
@@ -404,7 +410,8 @@ def test_incomplete_and_inconsistent_checks_never_create_a_book_or_upload_an_ima
                 files={"image": ("page.png", _make_png_bytes(), "image/png")},
                 data={"ocr_text": "Con mèo nhỏ.", "mode": "create_book", "title": "Sách mới"},
             )
-            assert response.status_code in (409, 422, 503), response.text
+            assert response.status_code == expected_status, response.text
+            assert response.json()["detail"] == {"code": expected_code}
             assert not storage and not repo.pages and not repo.books
         writer.assert_not_called()
 

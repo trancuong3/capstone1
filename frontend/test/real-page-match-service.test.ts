@@ -156,6 +156,27 @@ describe("real PageMatchService", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("does not reuse a cached page if the navigation result names another session", async () => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ ...progress, session_id: wordId }))
+      .mockResolvedValueOnce(Response.json(page));
+    const prefetched: ReadingPageDTO = {
+      ...page,
+      text: "Old session",
+      words: page.words.map((word) => ({
+        ...word,
+        bbox: [0.1, 0.2, 0.12, 0.04],
+      })),
+    };
+    const result = await createPageMatchService().selectPageWithProgress!(
+      sessionId,
+      pageId,
+      { page: prefetched },
+    );
+    expect(result.page).toEqual(page);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("requests the session's current page when the prefetched revision differs", async () => {
     const service = createPageMatchService();
     const controller = new AbortController();

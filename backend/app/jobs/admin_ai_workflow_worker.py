@@ -18,8 +18,10 @@ from app.models import AdminAiWorkflow, Book, BookPage
 from app.services.ocr_ai.page_review import PageDecision, book_context, complete_text_report, review_page
 from app.services.storage_service import download_object
 from app.repositories.admin_ai_workflow_repository import (
-    MAX_WORKFLOW_ATTEMPTS,
+    DEFAULT_ADMIN_WORKFLOW_MAX_ATTEMPTS as MAX_ATTEMPTS,
+    MAX_ADMIN_WORKFLOW_QUOTA_ATTEMPTS as MAX_QUOTA_CIRCUIT_ATTEMPTS,
     AdminAiWorkflowRepository,
+    effective_admin_workflow_max_attempts as _effective_max_attempts,
 )
 from app.repositories.book_content_quality_repository import BookContentQualityRepository
 from app.services.admin_ocr_service import AdminOcrService, PreparedLocalOcrCorrection
@@ -44,24 +46,9 @@ from app.services.worker_telemetry import (
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 2
 LEASE_SECONDS = 1200
-MAX_ATTEMPTS = 5
-MAX_QUOTA_CIRCUIT_ATTEMPTS = max(6, int(MAX_WORKFLOW_ATTEMPTS))
-_QUOTA_OR_CIRCUIT_ERROR_CODES = frozenset({
-    "ALL_PROVIDERS_SKIPPED",
-    "PROVIDER_QUOTA",
-    "QUOTA_EXHAUSTED",
-    "RATE_LIMIT",
-})
 DEFAULT_MAX_CONCURRENT_JOBS = 2
 PROOFREAD_PROMPT_VERSION = "viread-ocr-proofread-v1"
 CHILD_SAFETY_PROMPT_VERSION = "viread-child-safety-v2"
-
-
-def _effective_max_attempts(error_code: str) -> int:
-    normalized = (error_code or "").strip().upper()
-    if normalized in _QUOTA_OR_CIRCUIT_ERROR_CODES:
-        return max(MAX_ATTEMPTS, MAX_QUOTA_CIRCUIT_ATTEMPTS)
-    return MAX_ATTEMPTS
 
 
 def _compute_retry_delay_seconds(attempts: int) -> float:

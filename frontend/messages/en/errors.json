@@ -1,4 +1,6 @@
 {
+  "offlinePackReview": "The offline pack could not be verified against the reviewed content. Reopen the book when it is ready.",
+  "offlinePackStorage": "This device could not save the offline reading pack. Check available storage and browser storage permissions, then try again.",
   "generic": "An error occurred. Please try again later.",
   "network": "Unable to connect. Please check your internet connection and try again.",
   "authRequired": "Session expired. Please log in again.",
@@ -18,6 +20,9 @@
     "invalidTransition": "This action is no longer valid for the current state. Please reload the page and try again."
   },
   "backend": {
+    "scanSaveReviewRequired": "The page was not saved. Its spelling, content and images need to be checked before adding it to the child’s books.",
+    "scanSaveReviewUnavailable": "The page was not saved because the safety checks could not be completed. You can choose an approved book while waiting.",
+    "scanSaveCheckFraming": "The page was not saved. Check the photo edges; if any text may be cut off, retake the whole page with space around the text.",
     "copyrightScannerNotConfigured": "Automatic copyright check is unavailable. Please confirm usage rights before approving.",
     "bookApprovalRequiresCurrentChecks": "Every active page must finish text recognition, spelling review, and child safety checks before approving the book.",
     "highSeverityContentBlocked": "This book contains content flagged as unsuitable for children and is blocked.",
@@ -181,6 +186,9 @@
     "difficultWordStorageUnavailable": "Word practice history saving is temporarily unavailable. Please try again later.",
     "difficultWordAlreadyCompleted": "This practice session has already been recorded. Please start a new one.",
     "difficultWordAttemptNotFound": "This practice session was not found in the child's profile.",
+    "scanSaveOperationConflict": "This save operation was already used with different content or a different destination. Check My Books before starting a new save.",
+    "scanSaveReplayUnavailable": "The page or book from the earlier save is no longer ready to read. Check My Books; no duplicate has been created.",
+    "scanSaveOutcomeUnknown": "The save outcome could not be confirmed. Check My Books before trying again, and do not create a new copy.",
     "invalidPracticeWord": "The word to practice is invalid.",
     "emptyAudio": "No audio recorded. Please try speaking again.",
     "audioTooLarge": "Recording is too long. Please keep your recording to a single word.",

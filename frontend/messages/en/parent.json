@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "Continue reading",
     "familyBookshelfLabel": "Family library",
-    "defaultHeading": "What is your child reading today?",
+    "defaultHeading": "What shall we read today?",
     "resumePrompt": "Continue the session with {alias}.",
     "chooseForChild": "Open the library and pick a book for {alias}.",
     "loadingProfiles": "Loading family profiles to prepare the library…",
@@ -41,7 +41,15 @@
     "resumeButton": "Resume",
     "chooseBookButton": "Select book",
     "createFirstChildButton": "Create first profile",
-    "latestReadPrefix": "Last read · {title}"
+    "latestReadPrefix": "Last read · {title}",
+    "hearGuide": "Listen to Owl",
+    "showGuide": "Owl’s tips",
+    "stopGuide": "Stop listening",
+    "openGuide": "Tap “{action}” to open your library.",
+    "resumeGuide": "Tap “{action}” to start where you left off.",
+    "selectGuide": "Tap your name to get started.",
+    "createGuide": "Ask a grown-up to tap “{action}” to set up your reading corner.",
+    "greeting": "Hi, {alias}!"
   },
   "profile": {
     "pageTitle": "Parent Profile",
@@ -228,7 +236,7 @@
         "q1": "How do I start a reading session?",
         "a1": "Select a book from the catalog and follow the preparation steps before entering the reading screen. Please ensure the correct child profile is selected when prompted.",
         "q2": "Why does the browser need microphone access?",
-        "a2": "ViRead requires the microphone to recognize your child's speech during reading sessions. Please grant permission when prompted by the browser and check your device settings.",
+        "a2": "When your child chooses read-aloud practice, ViRead uses the microphone to recognize spoken words and provide reading feedback. You may deny microphone permission and choose “Read without a microphone” to read or listen to a sample; that mode does not record or score the reading.",
         "q3": "How can I view my child's reading results?",
         "a3": "Open the Progress section to view reports or the History section to see saved reading sessions."
       }

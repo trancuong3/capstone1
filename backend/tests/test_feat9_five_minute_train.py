@@ -334,7 +334,8 @@ class FiveMinuteReadingTrainTests(unittest.TestCase):
         done_body = res_complete.json()
         self.assertEqual(done_body["visibility"], "PARENT_PRIVATE")
         self.assertEqual(done_body["interaction_mode"], "NO_MIC_TOUCH")
-        self.assertEqual(done_body["recorded_evidence_count"], 3)
+        self.assertEqual(done_body["recorded_evidence_count"], 2)
+        self.assertNotIn("train_completion_only", {r["skill_key"] for r in done_body["evidence_items"]})
         self.assertEqual(done_body["today_completed_trains_count"], 1)
         self.assertIn("nghỉ", done_body["natural_break_cue_vi"].lower())
 
@@ -342,7 +343,7 @@ class FiveMinuteReadingTrainTests(unittest.TestCase):
         self.assertEqual(len(stored_rows), 3)
         self.assertEqual(
             {r.SkillKey for r in stored_rows},
-            {"difficult_word_mastery", "sentence_ordering", "reading_fluency"},
+            {"difficult_word_mastery", "sentence_ordering", "train_completion_only"},
         )
         self.assertTrue(
             all(r.EvidenceType == "ESTIMATED" and r.Confidence < 0.60 for r in stored_rows)
@@ -375,11 +376,97 @@ class FiveMinuteReadingTrainTests(unittest.TestCase):
             },
         )
         self.assertEqual(res_voice.status_code, 200)
-        self.assertEqual(res_voice.json()["recorded_evidence_count"], 3)
+        self.assertEqual(res_voice.json()["recorded_evidence_count"], 2)
         self.assertEqual(res_voice.json()["today_completed_trains_count"], 2)
         newest = [r for r in repo.evidence_by_child[child_id] if r.EvidenceType == "OBSERVED"]
-        self.assertEqual(len(newest), 3)
+        self.assertEqual(len(newest), 2)
         self.assertTrue(all(r.Confidence >= 0.75 for r in newest))
+
+    def test_historical_train_fluency_is_not_acoustic_assessment(self) -> None:
+        parent_id, child_id = uuid4(), uuid4()
+        child = SimpleNamespace(Id=child_id, ParentId=parent_id, Alias="Bé Demo", Grade=2, Settings={})
+        repo = _InMemoryAdaptiveRepo(children=[child])
+        now = datetime.now(timezone.utc)
+        legacy = SimpleNamespace(
+            Id=uuid4(), ChildId=child_id, SkillKey="reading_fluency",
+            SourceModule="READING", SourceRecordId="train5m:legacy:c3",
+            EvidenceType="ESTIMATED", ScoreNormalized=0.88, Confidence=0.58,
+            MetadataJson={"origin": "DAILY_FIVE_MINUTE_TRAIN", "car": "c3",
+                          "interaction_mode": "NO_MIC_TOUCH", "duration_seconds": 30},
+            CreatedAt=now, PracticeWords=[],
+        )
+        unknown = SimpleNamespace(
+            **{**vars(legacy), "Id": uuid4(), "SourceRecordId": str(uuid4()),
+               "MetadataJson": {}, "EvidenceType": "OBSERVED", "Confidence": 0.9},
+        )
+        repo.evidence_by_child[child_id] = [legacy]
+        client = self._build_test_client(repo, {"parent_id": parent_id})
+        url = f"/learning/children/{child_id}/parent-analytics"
+        response = client.get(url)
+        self.assertEqual(response.status_code, 200)
+        skill = next(s for s in response.json()["skills"] if s["skill_key"] == "reading_fluency")
+        self.assertEqual((skill["status"], skill["mastery_pct"], skill["evidence_count"]), ("UNKNOWN", None, 0))
+
+        repo.evidence_by_child[child_id].append(unknown)
+        unknown_skills = {s["skill_key"]: s for s in client.get(url).json()["skills"]}
+        self.assertIsNone(unknown_skills["reading_fluency"]["mastery_pct"])
+
+        genuine = SimpleNamespace(
+            **{**vars(legacy), "Id": uuid4(), "SourceRecordId": str(uuid4()),
+               "MetadataJson": {"hesitations": 1, "repeated_words": 0},
+               "EvidenceType": "OBSERVED", "ScoreNormalized": 0.62, "Confidence": 0.85},
+        )
+        unrelated = SimpleNamespace(
+            **{**vars(legacy), "Id": uuid4(), "SkillKey": "sentence_ordering",
+               "SourceModule": "SENTENCE_SHOOTER", "SourceRecordId": str(uuid4()),
+               "MetadataJson": {}, "ScoreNormalized": 0.7, "Confidence": 0.85},
+        )
+        repo.evidence_by_child[child_id].extend([genuine, unrelated])
+        skills = {s["skill_key"]: s for s in client.get(url).json()["skills"]}
+        self.assertEqual((skills["reading_fluency"]["mastery_pct"], skills["reading_fluency"]["evidence_count"]), (62, 1))
+        self.assertEqual(skills["sentence_ordering"]["mastery_pct"], 70)
+        self.assertEqual(len(repo.evidence_by_child[child_id]), 4)  # No stored row was altered.
+
+    def test_unscored_car3_completion_and_replay_remain_counted_not_scored(self) -> None:
+        parent_id, child_id = uuid4(), uuid4()
+        child = SimpleNamespace(Id=child_id, ParentId=parent_id, Alias="Bé Demo", Grade=2, Settings={})
+        repo = _InMemoryAdaptiveRepo(children=[child])
+        client = self._build_test_client(repo, {"parent_id": parent_id})
+        base = f"/learning/children/{child_id}"
+        for mode, finish_mode in (
+            ("NO_MIC_TOUCH", "SHORT_PASSAGE"),
+            ("MIXED", "SHORT_PASSAGE"),
+            ("VOICE", "SHORT_PASSAGE"),
+            ("VOICE", "SLOW_KARAOKE_085X"),
+        ):
+            payload = {
+                "train_id": f"train-{child_id}", "client_completion_id": f"c3-{mode}-{finish_mode}",
+                "interaction_mode": mode, "duration_seconds": 30,
+                "car_1_completed": False, "car_2_completed": False, "car_3_completed": True,
+                "car_3_finish_mode": finish_mode, "car_scores": {"car_3": 0.99},
+            }
+            for _ in range(2):
+                response = client.post(base + "/daily-five-minute-train/complete", json=payload)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["recorded_evidence_count"], 0)
+                self.assertEqual(response.json()["evidence_items"], [])
+        refreshed = client.get(base + "/daily-five-minute-train").json()
+        self.assertTrue(refreshed["completed_today"])
+        self.assertEqual(refreshed["today_completed_count"], 4)
+        rows = repo.evidence_by_child[child_id]
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(row.Confidence == 0 and row.MetadataJson["completion_only"] for row in rows))
+        for endpoint in ("/parent-analytics", "/profile"):
+            report = client.get(base + endpoint).json()
+            self.assertTrue(all(s["mastery_pct"] is None and s["evidence_count"] == 0 for s in report["skills"]))
+        # The public evidence endpoint cannot manufacture reading-comparison data.
+        submitted = client.post(base + "/evidence", json={
+            "skill_key": "reading_fluency", "source_module": "READING",
+            "source_record_id": str(uuid4()), "score_normalized": 0.99,
+            "metadata_json": {"hesitations": 0, "repeated_words": 0},
+        })
+        self.assertEqual(submitted.status_code, 422)
+        self.assertEqual(len(repo.evidence_by_child[child_id]), 4)
 
     def test_cross_parent_isolation_and_unauthenticated_access_blocked(self) -> None:
         owner_parent_id = uuid4()

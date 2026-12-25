@@ -704,7 +704,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
             </div>
             <div className="rounded-lg border border-emerald-200 bg-success-surface/60 px-3 py-1.5 text-center tabular-nums">
               <span className="block text-[11px] font-semibold text-success-ink">
-                {t("books.detail.statVerified", undefined, "Đã duyệt")}
+                {t("books.detail.statVerified", undefined, "Đã xác minh chữ")}
               </span>
               <span className="text-sm font-extrabold text-success-ink">
                 {items ? formatNumber(pageStats.verified) : "—"}

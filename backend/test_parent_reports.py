@@ -84,6 +84,30 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.next_cursor, "page-3")
         repo.sessions.assert_awaited_once_with(CHILD, ACTOR, 2, 2)
 
+    async def test_history_marks_only_books_absent_from_authorized_batch(self):
+        repo = history_repo()
+        repo.sessions.return_value = [
+            session_row(),
+            session_row(BookId=QUESTION),
+            session_row(BookId=CHILD),
+            session_row(BookId=ACTOR),  # next-page sentinel, not part of metadata batch
+        ]
+        repo.books_by_ids = AsyncMock(return_value={
+            BOOK: repo.session_book.return_value,
+            CHILD: SimpleNamespace(Id=CHILD, Title=None),  # invalid DTO, not authoritative absence
+        })
+        response = await HistoryService(repo).list(CHILD, ACTOR, None, 3)
+        self.assertEqual(response.unavailable_book_ids, [QUESTION])
+        self.assertEqual(response.sessions[0].book.id, BOOK)
+        self.assertIsNone(response.sessions[1].book)
+        self.assertIsNone(response.sessions[2].book)
+        repo.books_by_ids.assert_awaited_once_with([BOOK, QUESTION, CHILD], ACTOR)
+        repo.session_book.assert_not_awaited()
+
+    async def test_history_does_not_mark_missing_metadata_without_batch(self):
+        response = await HistoryService(history_repo()).list(CHILD, ACTOR, None, 2)
+        self.assertEqual(response.unavailable_book_ids, [])
+
     async def test_actual_empty_history_is_an_empty_list(self):
         repo = history_repo()
         repo.sessions.return_value = []

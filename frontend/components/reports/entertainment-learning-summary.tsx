@@ -306,11 +306,9 @@ export function EntertainmentLearningSummary({
                       {skill.label_vi}
                     </p>
                     <p className="text-xs text-muted">
-                      {skill.evidence_count > 0
-                        ? t("entertainmentSummary.evidenceCount", {
-                            count: skill.evidence_count,
-                          })
-                        : t("entertainmentSummary.noPracticeYet")}
+                      {t("entertainmentSummary.evidenceCount", {
+                        count: skill.evidence_count,
+                      })}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">

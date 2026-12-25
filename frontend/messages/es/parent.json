@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "Continuar leyendo",
     "familyBookshelfLabel": "Biblioteca familiar",
-    "defaultHeading": "¿Qué va a leer tu hijo hoy?",
+    "defaultHeading": "¿Qué leemos hoy?",
     "resumePrompt": "Continuar la sesión con {alias}.",
     "chooseForChild": "Abrir la biblioteca y elegir un libro para {alias}.",
     "loadingProfiles": "Cargando perfiles familiares para preparar la biblioteca del niño...",
@@ -41,7 +41,15 @@
     "resumeButton": "Reanudar",
     "chooseBookButton": "Seleccionar libro",
     "createFirstChildButton": "Crear primer perfil",
-    "latestReadPrefix": "Última lectura · {title}"
+    "latestReadPrefix": "Última lectura · {title}",
+    "hearGuide": "Escuchar al búho",
+    "showGuide": "Consejos del búho",
+    "stopGuide": "Dejar de escuchar",
+    "openGuide": "Toca «{action}» para abrir tu biblioteca.",
+    "resumeGuide": "Toca «{action}» para seguir leyendo donde lo dejaste.",
+    "selectGuide": "Toca tu nombre para empezar.",
+    "createGuide": "Pide a un adulto que toque «{action}» para crear tu rincón de lectura.",
+    "greeting": "¡Hola, {alias}!"
   },
   "profile": {
     "pageTitle": "Perfil del padre/madre",
@@ -228,7 +236,7 @@
         "q1": "¿Cómo iniciar una sesión de lectura?",
         "a1": "Selecciona un libro en el catálogo y sigue los pasos de preparación antes de ingresar a la pantalla de lectura. Asegúrate de seleccionar el perfil de bé correcto cuando la aplicación lo solicite.",
         "q2": "¿Por qué el navegador necesita acceso al micrófono?",
-        "a2": "ViRead necesita el micrófono para reconocer la voz de su hijo durante la sesión de lectura. Por favor, conceda el permiso cuando el navegador lo solicite y verifique la configuración de su dispositivo.",
+        "a2": "Cuando su hijo elige practicar la lectura en voz alta, ViRead usa el micrófono para reconocer las palabras que pronuncia y dar comentarios sobre la lectura. Puede denegar el permiso del micrófono y elegir «Leer sin micrófono» para leer o escuchar un ejemplo; este modo no graba ni puntúa la lectura.",
         "q3": "¿Cómo ver los resultados de lectura de bé?",
         "a3": "Abre la sección de Progreso para ver los informes o la sección de Historial para ver las sesiones de lectura guardadas."
       }
