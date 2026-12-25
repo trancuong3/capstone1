@@ -30,6 +30,7 @@ import {
 } from "@/lib/cache/user-query-cache";
 import type { ChildProfileDTO } from "@/types/child";
 import type {
+  ParentPrivateBookDetailDTO,
   ParentStoryweaverInput,
   ParentStoryweaverPreviewDTO,
   ParentStoryweaverResponseDTO,
@@ -43,7 +44,48 @@ interface FamilyStoryweaverModalProps {
 }
 
 // Nhập thông tin câu chuyện mới và chuyển kết quả tạo thành một cuốn sách trong danh sách riêng.
-export function FamilyStoryweaverModal({
+export function FamilyStoryweaverModal(props: FamilyStoryweaverModalProps) {
+  const runtime = useAuthRuntime();
+  const owner = runtime.session?.user?.id ?? runtime.initialUserId ?? "";
+  // A draft must never survive a switch of account or reopening the modal.
+  return (
+    <FamilyStoryweaverModalBody
+      key={owner + ":" + String(props.isOpen)}
+      {...props}
+    />
+  );
+}
+
+function isCompleteSavedDraft(
+  detail: ParentPrivateBookDetailDTO,
+  draft: ParentStoryweaverPreviewDTO["draft"],
+): boolean {
+  const { book, pages } = detail;
+  if (
+    book.id !== draft.draft_id ||
+    book.title !== draft.title ||
+    book.visibility_scope !== "PARENT_PRIVATE" ||
+    book.lifecycle_status !== "ACTIVE" ||
+    book.moderation_status !== "ACTIVE" ||
+    !book.readable_for_children ||
+    book.has_held_multipage_batch ||
+    book.committed_page_count !== draft.pages.length ||
+    pages.length !== draft.pages.length
+  )
+    return false;
+  // The owner-scoped detail's readable gate checks the current review receipts.
+  // Also require every exact preview page and committed revision, not a stub.
+  return draft.pages.every((text, index) => {
+    const page = pages.find((item) => item.page_number === index + 1);
+    return Boolean(
+      page?.current_verified_revision_id &&
+      page.image_url &&
+      page.verified_text === text,
+    );
+  });
+}
+
+function FamilyStoryweaverModalBody({
   isOpen,
   onClose,
   onCreated,
@@ -106,7 +148,22 @@ export function FamilyStoryweaverModal({
   const [pageCount, setPageCount] = useState<3 | 4>(3);
   const [targetGrade, setTargetGrade] = useState(1);
   const [customWordsRaw, setCustomWordsRaw] = useState("");
-  const [pending, setPending] = useState<"write" | "save" | null>(null);
+  const [pending, setPending] = useState<"write" | "save" | "check" | null>(
+    null,
+  );
+  const [saveUncertain, setSaveUncertain] = useState(false);
+  const [saveElapsed, setSaveElapsed] = useState(0);
+  const activeSaveRef = useRef<AbortController | null>(null);
+  const deliveredSaveRef = useRef(false);
+  useEffect(() => () => activeSaveRef.current?.abort(), []);
+  useEffect(() => {
+    if (pending !== "save") return;
+    const started = Date.now();
+    const timer = globalThis.setInterval(() => {
+      setSaveElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000)));
+    }, 1000);
+    return () => globalThis.clearInterval(timer);
+  }, [pending]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [preview, setPreview] = useState<{
     input: ParentStoryweaverInput;
@@ -209,32 +266,110 @@ export function FamilyStoryweaverModal({
     }
   }
 
-  async function savePreview() {
-    if (isGenerating || !preview || !service.createStoryweaverBook) return;
-    setPending("save");
-    setErrorMessage(null);
-    try {
-      const response = await service.createStoryweaverBook({
-        ...preview.input,
-        draft: preview.result.draft,
+  function finishCreated(response: ParentStoryweaverResponseDTO) {
+    if (deliveredSaveRef.current) return;
+    deliveredSaveRef.current = true;
+    setSaveUncertain(false);
+    setCreatedResult(response);
+    onCreated?.(response);
+    if (currentUserId) {
+      emitStudioTasksChanged({
+        portal: "parent",
+        actorId: currentUserId,
+        source: "family-storyweaver",
       });
-      setCreatedResult(response);
-      onCreated?.(response);
-      if (currentUserId) {
-        emitStudioTasksChanged({
-          portal: "parent",
-          actorId: currentUserId,
-          source: "family-storyweaver",
+    }
+  }
+
+  async function reconcileSavedDraft(
+    draft: ParentStoryweaverPreviewDTO["draft"],
+    controller: AbortController,
+  ) {
+    try {
+      // GET bypasses the API cache and is protected by the current owner.
+      // Never resend the POST after an ambiguous save.
+      const detail = await service.get(draft.draft_id, controller.signal);
+      if (!controller.signal.aborted && isCompleteSavedDraft(detail, draft)) {
+        finishCreated({
+          book_detail: detail,
+          target_words_used: draft.target_words_used,
+          generation_source: "AI",
         });
       }
-    } catch (error: unknown) {
-      setErrorMessage(
-        isServiceError(error)
-          ? error.message
-          : t("myBooks.storyweaver.genericError"),
-      );
+    } catch {
+      // Not found, forbidden, incomplete or unavailable does not prove the
+      // original request failed. Preserve the unknown state.
+    }
+  }
+
+  async function checkSavedBook() {
+    if (!saveUncertain || isGenerating || !preview || activeSaveRef.current)
+      return;
+    const controller = new AbortController();
+    activeSaveRef.current = controller;
+    setPending("check");
+    try {
+      await reconcileSavedDraft(preview.result.draft, controller);
     } finally {
-      setPending(null);
+      if (activeSaveRef.current === controller) {
+        activeSaveRef.current = null;
+        if (!controller.signal.aborted) setPending(null);
+      }
+    }
+  }
+
+  async function savePreview() {
+    if (
+      isGenerating ||
+      saveUncertain ||
+      activeSaveRef.current ||
+      !preview ||
+      !service.createStoryweaverBook
+    )
+      return;
+    const controller = new AbortController();
+    activeSaveRef.current = controller;
+    const draft = preview.result.draft;
+    setPending("save");
+    setSaveElapsed(0);
+    setErrorMessage(null);
+    try {
+      // An unmounted modal must ignore the result, but not cancel an already
+      // dispatched save (the server may be committing it). The controller
+      // cancels only follow-up GET reads and suppresses stale UI callbacks.
+      const response = await service.createStoryweaverBook({
+        ...preview.input,
+        draft,
+      });
+      if (controller.signal.aborted) return;
+      if (isCompleteSavedDraft(response.book_detail, draft)) {
+        finishCreated(response);
+      } else {
+        setSaveUncertain(true);
+        setPending("check");
+        await reconcileSavedDraft(draft, controller);
+      }
+    } catch (error: unknown) {
+      if (controller.signal.aborted || deliveredSaveRef.current) return;
+      // An explicit 4xx denial/rejection is actionable; network/timeout,
+      // gateway/server errors and a broken 2xx response may be post-commit.
+      const definitive =
+        isServiceError(error) &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408;
+      if (definitive) {
+        setErrorMessage(error.message);
+      } else {
+        setSaveUncertain(true);
+        setPending("check");
+        await reconcileSavedDraft(draft, controller);
+      }
+    } finally {
+      if (activeSaveRef.current === controller) {
+        activeSaveRef.current = null;
+        if (!controller.signal.aborted) setPending(null);
+      }
     }
   }
 
@@ -267,7 +402,18 @@ export function FamilyStoryweaverModal({
       }}
       showCloseButton={!isGenerating}
       footer={
-        createdResult ? undefined : preview ? (
+        createdResult ? undefined : saveUncertain ? (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              disabled={isGenerating}
+              isLoading={pending === "check"}
+              onClick={() => void checkSavedBook()}
+              size="touch"
+            >
+              {t("myBooks.storyweaver.checkSavedBook")}
+            </Button>
+          </div>
+        ) : preview ? (
           <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end">
             <Button
               disabled={isGenerating}
@@ -350,14 +496,30 @@ export function FamilyStoryweaverModal({
           {t(
             createdResult
               ? "myBooks.storyweaver.createdNotice"
-              : preview
-                ? "myBooks.storyweaver.previewHint"
-                : "myBooks.storyweaver.modalDescription",
+              : saveUncertain
+                ? "myBooks.storyweaver.saveUncertain"
+                : pending === "save"
+                  ? "myBooks.storyweaver.saveChecking"
+                  : preview
+                    ? "myBooks.storyweaver.previewHint"
+                    : "myBooks.storyweaver.modalDescription",
           )}
         </div>
 
         {errorMessage ? (
           <StatusMessage tone="error">{errorMessage}</StatusMessage>
+        ) : null}
+
+        {pending === "save" ? (
+          <div
+            className="rounded-card border border-primary/30 bg-sky/40 p-4 text-sm text-ink"
+            role="status"
+            data-testid="storyweaver-save-status"
+          >
+            <span className="block tabular-nums text-muted" aria-live="off">
+              {t("myBooks.storyweaver.saveElapsed", { seconds: saveElapsed })}
+            </span>
+          </div>
         ) : null}
 
         {pending === "write" ? (

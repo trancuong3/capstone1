@@ -253,6 +253,7 @@ class FamilyStoryweaverService:
         *,
         base_url: str | None = None,
     ) -> ParentStoryweaverResponse:
+        started = time.perf_counter()
         draft = payload.draft
         resolved_grade, words, config = await self._prepare_story(actor_id, payload, generating=draft is None)
         if draft is not None:
@@ -276,15 +277,20 @@ class FamilyStoryweaverService:
 
         # The signed text preview cannot authorize a book until its actual
         # generated images and every page of the final story have been checked.
+        render_started = time.perf_counter()
         images = await asyncio.gather(*(
             asyncio.to_thread(_render_storyweaver_page_webp, idx, len(story_pages))
             for idx in range(1, len(story_pages) + 1)
         ))
+        render_ms = int((time.perf_counter() - render_started) * 1000)
+        review_started = time.perf_counter()
         reviews = await review_story_pages(
             source="storyweaver", context=book_context(final_title, _AUTHOR),
             pages=list(zip(story_pages, images, strict=True)),
             config=storyweaver_config(writing=False), transport=self._transport,
         )
+
+        review_ms = int((time.perf_counter() - review_started) * 1000)
 
         async def _upload_page(
             idx: int, page_text: str, img_bytes: bytes,
@@ -303,6 +309,7 @@ class FamilyStoryweaverService:
             uploaded_paths.append(permanent_path)
             return (page_id, idx, page_text, permanent_path, img_sha)
 
+        upload_started = time.perf_counter()
         try:
             upload_results = await asyncio.gather(
                 *(
@@ -319,6 +326,8 @@ class FamilyStoryweaverService:
             # ------------------------------------------------------------------
             # Phase 3: Atomic PostgreSQL commit (Book + BookPage + PageRevision + Words)
             # ------------------------------------------------------------------
+            upload_ms = int((time.perf_counter() - upload_started) * 1000)
+            commit_started = time.perf_counter()
             repo = ParentPrivateBookRepository(self.db)
             if not await repo.story_images_clear([spec[-1] for spec in page_specs]):
                 raise HTTPException(status_code=HTTP_422, detail="STORYWEAVER_REVIEW_REQUIRED")
@@ -440,6 +449,8 @@ class FamilyStoryweaverService:
                     pass
             raise
 
+        commit_ms = int((time.perf_counter() - commit_started) * 1000)
+        metadata_started = time.perf_counter()
         # Best-effort Studio V2 enrichment (BookStyleBible + PageOcrExtraction for Duet/Tutor)
         await self._persist_optional_v2_metadata(
             actor_id=actor_id,
@@ -450,7 +461,19 @@ class FamilyStoryweaverService:
             committed_revisions=committed_revisions,
         )
 
-        return await self._book_response(actor_id, book_id, base_url, used_words)
+        metadata_ms = int((time.perf_counter() - metadata_started) * 1000)
+        response_started = time.perf_counter()
+        response = await self._book_response(actor_id, book_id, base_url, used_words)
+        finished = time.perf_counter()
+        total_ms = int((finished - started) * 1000)
+        if total_ms >= 1000:
+            logger.info(
+                "storyweaver_save_timing render_ms=%d review_ms=%d upload_ms=%d "
+                "commit_ms=%d metadata_ms=%d response_ms=%d total_ms=%d",
+                render_ms, review_ms, upload_ms, commit_ms, metadata_ms,
+                int((finished - response_started) * 1000), total_ms,
+            )
+        return response
 
     async def _book_response(
         self, actor_id: UUID, book_id: UUID, base_url: str | None,
