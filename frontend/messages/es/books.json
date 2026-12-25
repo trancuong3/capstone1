@@ -326,6 +326,7 @@
       "previewHint": "El cuento aún no se ha guardado. Tienes 30 minutos para leerlo y guardar la versión que prefieras.",
       "editIdea": "Editar idea",
       "rewrite": "Otra versión",
+      "defaultCover": "Cubierta predeterminada",
       "saveBook": "Guardar en mi biblioteca",
       "wordsError": "Elige hasta 6 palabras o expresiones de 1 a 5 sílabas y hasta 40 caracteres cada una. Usa solo letras, espacios y guiones.",
       "unavailableError": "El servicio de cuentos no está disponible. Inténtalo más tarde.",
