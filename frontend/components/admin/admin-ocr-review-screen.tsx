@@ -2678,6 +2678,20 @@ export function AdminOcrReviewScreen({
         revision.page_revision_id === detail?.page_revision_id &&
         revision.is_current_verified,
     ) === true;
+  // A legacy VERIFIED marker only confirms the text version. Missing positive
+  // review metadata is sufficient to show a hold, but even a stored receipt
+  // does not imply current catalog eligibility (the backend rechecks hashes,
+  // workflow decisions, all pages, and book status).
+  const pageReviewReceipt = detail?.ocr_metadata.page_review;
+  const hasStoredApprovedReview =
+    typeof pageReviewReceipt === "object" &&
+    pageReviewReceipt !== null &&
+    "status" in pageReviewReceipt &&
+    pageReviewReceipt.status === "APPROVED";
+  const currentVerifiedNeedsReview =
+    isCurrentVerifiedRevision &&
+    detail?.lifecycle_status === "ACTIVE" &&
+    !hasStoredApprovedReview;
   const workflowHasHighRisk = Boolean(
     aiWorkflow &&
     (aiWorkflow.suitability === "NOT_RECOMMENDED" ||
@@ -2716,6 +2730,8 @@ export function AdminOcrReviewScreen({
       case "IMAGE_CHANGED":
       case "INVALID_IMAGE":
         return t("ocrReview.draft.reviewImage");
+      case "CHECK_FRAMING":
+        return t("ocrReview.draft.reviewFraming");
       case "READERS_DISAGREE":
         return t("ocrReview.draft.reviewPhoto");
       case "PRINT_DIFFERS":
@@ -3658,9 +3674,14 @@ export function AdminOcrReviewScreen({
       {detail.verification_status === "VERIFIED" ? (
         <StatusMessage
           title={t("ocrReview.header.verifiedBannerTitle")}
-          tone="success"
+          tone={currentVerifiedNeedsReview ? "warning" : "info"}
         >
-          {t("ocrReview.header.verifiedBannerDesc", { status: "ACTIVE" })}
+          <p>{t("ocrReview.header.verifiedBannerDesc")}</p>
+          {currentVerifiedNeedsReview ? (
+            <p className="mt-1 font-semibold">
+              {t("ocrReview.draft.blockedUnassessedImage")}
+            </p>
+          ) : null}
         </StatusMessage>
       ) : detail.verification_status === "PROCESSING" ? (
         <StatusMessage
