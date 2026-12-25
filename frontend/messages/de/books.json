@@ -326,6 +326,7 @@
       "previewHint": "Noch nicht gespeichert. Du hast 30 Minuten, um die Geschichte zu lesen und deine Lieblingsversion zu speichern.",
       "editIdea": "Idee bearbeiten",
       "rewrite": "Neu schreiben",
+      "defaultCover": "Standardcover",
       "saveBook": "Ins Bücherregal",
       "wordsError": "Wähle bis zu 6 Wörter oder Ausdrücke mit je 1–5 Silben und höchstens 40 Zeichen. Nur Buchstaben, Leerzeichen und Bindestriche sind zulässig.",
       "unavailableError": "Der Schreibdienst ist gerade nicht erreichbar. Bitte später erneut versuchen.",

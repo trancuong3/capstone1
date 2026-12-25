@@ -33,6 +33,11 @@ import {
 
 import { SmartOcrBlockReviewLoader } from "@/components/admin/smart-ocr-block-review";
 import { BookCover } from "@/components/books/book-cover";
+import {
+  approvedStoryweaverCover,
+  isStoryweaverSourceDeclaration,
+} from "@/lib/books/storyweaver-cover";
+import { createBookAssetsService } from "@/lib/api/book-assets-service";
 import { BookCoverStudio } from "@/components/books/book-cover-studio";
 import { PageIllustrationStudio } from "@/components/books/page-illustration-studio";
 import { ParentOcrContributionCard } from "@/components/books/parent-ocr-contribution-card";
@@ -675,6 +680,40 @@ function ParentPrivateBookManagerContent({
   const [showCoverStudio, setShowCoverStudio] = useState(false);
   const [activeCoverAsset, setActiveCoverAsset] =
     useState<BookPresentationAssetDTO | null>(null);
+  const coverUpdateRef = useRef(0);
+  const hasStoryweaverSource = isStoryweaverSourceDeclaration(
+    detail?.book.source_declaration,
+  );
+  const lookupStoryCover = Boolean(
+    hasStoryweaverSource &&
+    detail?.book.id === bookId &&
+    detail.book.lifecycle_status === "ACTIVE" &&
+    detail.book.moderation_status === "ACTIVE",
+  );
+  useEffect(() => {
+    if (!lookupStoryCover || !currentUserId) return;
+    const controller = new AbortController();
+    const updateAtStart = coverUpdateRef.current;
+    void createBookAssetsService()
+      .getBookAssets(bookId, controller.signal)
+      .then((summary) => {
+        if (
+          !controller.signal.aborted &&
+          coverUpdateRef.current === updateAtStart
+        ) {
+          setActiveCoverAsset(approvedStoryweaverCover(bookId, summary));
+        }
+      })
+      .catch(() => {
+        if (
+          !controller.signal.aborted &&
+          coverUpdateRef.current === updateAtStart
+        ) {
+          setActiveCoverAsset(null);
+        }
+      });
+    return () => controller.abort();
+  }, [bookId, currentUserId, lookupStoryCover]);
   const [showEditBookForm, setShowEditBookForm] = useState(false);
   const [editBookTitle, setEditBookTitle] = useState("");
   const [editBookAuthor, setEditBookAuthor] = useState("");
@@ -1557,6 +1596,11 @@ function ParentPrivateBookManagerContent({
   }
 
   const { book, pages: committedPages, submissions } = detail;
+  const storyCoverFallbackLabel = hasStoryweaverSource
+    ? t("myBooks.storyweaver.defaultCover")
+    : undefined;
+  const coverAssetForDisplay =
+    !hasStoryweaverSource || lookupStoryCover ? activeCoverAsset : null;
   const isSuspended = book.moderation_status === "SUSPENDED";
   const activeSubmissions = submissions.filter(
     (item) => item.workflow_status !== "CANCELLED",
@@ -1910,8 +1954,9 @@ function ParentPrivateBookManagerContent({
                 lifecycle_status: book.lifecycle_status,
                 visibility_scope: book.visibility_scope,
               }}
-              coverSourceType={activeCoverAsset?.source_type ?? null}
-              coverUrl={activeCoverAsset?.media_url ?? null}
+              coverSourceType={coverAssetForDisplay?.source_type ?? null}
+              coverUrl={coverAssetForDisplay?.media_url ?? null}
+              neutralFallbackLabel={storyCoverFallbackLabel}
               showTitle={false}
               size="small"
             />
@@ -2028,11 +2073,15 @@ function ParentPrivateBookManagerContent({
                 autoLoad
                 bookId={book.id}
                 bookTitle={book.title}
-                initialCoverSourceType={activeCoverAsset?.source_type ?? null}
-                initialCoverUrl={activeCoverAsset?.media_url ?? null}
+                initialCoverSourceType={
+                  coverAssetForDisplay?.source_type ?? null
+                }
+                initialCoverUrl={coverAssetForDisplay?.media_url ?? null}
+                neutralFallbackLabel={storyCoverFallbackLabel}
                 maxGrade={book.max_grade}
                 minGrade={book.min_grade}
                 onCoverUpdated={(asset) => {
+                  coverUpdateRef.current += 1;
                   setActiveCoverAsset(asset);
                 }}
               />
@@ -2044,11 +2093,13 @@ function ParentPrivateBookManagerContent({
               autoLoad
               bookId={book.id}
               bookTitle={book.title}
-              initialCoverSourceType={activeCoverAsset?.source_type ?? null}
-              initialCoverUrl={activeCoverAsset?.media_url ?? null}
+              initialCoverSourceType={coverAssetForDisplay?.source_type ?? null}
+              initialCoverUrl={coverAssetForDisplay?.media_url ?? null}
+              neutralFallbackLabel={storyCoverFallbackLabel}
               maxGrade={book.max_grade}
               minGrade={book.min_grade}
               onCoverUpdated={(asset) => {
+                coverUpdateRef.current += 1;
                 setActiveCoverAsset(asset);
               }}
             />
