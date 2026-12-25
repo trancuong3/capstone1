@@ -271,13 +271,18 @@ export function FiveMinuteReadingTrain({
     const controller = new AbortController();
     const timeoutId =
       typeof window !== "undefined"
-        ? window.setTimeout(() => controller.abort(), 18_000)
+        ? window.setTimeout(() => {
+            controller.abort();
+            // A stalled child-list request may never settle. Keep the deadline
+            // visible and retryable even if a transport ignores cancellation.
+            if (active) setLoadStatus("error");
+          }, 18_000)
         : null;
 
     async function load() {
       setLoadStatus("loading");
       try {
-        const children = await childService.list();
+        const children = await childService.list(controller.signal);
         if (!active || controller.signal.aborted) return;
         setChildrenList(children);
         if (children.length === 0) {
