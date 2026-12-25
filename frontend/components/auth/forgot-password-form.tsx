@@ -12,6 +12,7 @@ import { TextField } from "@/components/common/text-field";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useHydrated } from "@/hooks/use-hydrated";
+import { AUTH_NATIVE_SUBMIT_PATH } from "@/lib/auth/native-form-safety";
 import { useI18n } from "@/hooks/use-i18n";
 import type { PasswordRecoveryRequest } from "@/types/auth";
 
@@ -74,6 +75,7 @@ export function ForgotPasswordForm({
 
   /** Gửi yêu cầu khôi phục và báo email về màn hình cha; thao tác này không tạo phiên đăng nhập. */
   const onSubmit = handleSubmit(async (values) => {
+    if (!isHydrated) return;
     setHasError(false);
 
     try {
@@ -88,6 +90,8 @@ export function ForgotPasswordForm({
 
   return (
     <form
+      action={AUTH_NATIVE_SUBMIT_PATH}
+      method="post"
       className="flex w-full flex-col gap-5 sm:gap-6"
       noValidate
       onSubmit={onSubmit}
@@ -100,6 +104,7 @@ export function ForgotPasswordForm({
         error={errors.email?.message}
         label={t("auth.fields.parentEmail")}
         type="email"
+        disabled={!isHydrated}
         {...register("email")}
       />
       <Button
