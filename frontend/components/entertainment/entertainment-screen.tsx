@@ -173,6 +173,9 @@ function PlayHub({
   );
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const dueFocusWords = uniqueWords(
+    recommendations?.focus_difficult_words ?? [],
+  ).slice(0, 5);
   // Browsing should not download a device voice model. Warm the voice only
   // for a deliberate audible round after this child's recommendation resolves;
   // an explicit Listen action still uses the normal on-demand speech path.
@@ -180,7 +183,7 @@ function PlayHub({
     autoWarmup: Boolean(
       practice &&
       !sampleAccepted &&
-      recommendations?.focus_difficult_words.length &&
+      dueFocusWords.length &&
       calmSound &&
       activeChildId &&
       recommendations?.child_id === activeChildId &&
@@ -271,9 +274,6 @@ function PlayHub({
   const activeStep = ONBOARDING_STEP_KEYS[onboardingStep];
   const profileBadgeAlias = recommendations?.child_alias ?? child?.alias;
   const profileBadgeGrade = recommendations?.child_grade ?? child?.grade;
-  const dueFocusWords = uniqueWords(
-    recommendations?.focus_difficult_words ?? [],
-  ).slice(0, 5);
   const activeChildNotebook =
     notebookData?.child_id === activeChildId ? notebookData : null;
   const savedWords = activeChildNotebook?.storytelling_words?.length
