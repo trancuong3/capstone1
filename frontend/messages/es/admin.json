@@ -1571,6 +1571,7 @@
       "blockedUnsafeImage": "La imagen de la página ha sido marcada como inapropiada por ADMIN y no se puede verificar.",
       "blockedUnassessedImage": "La página queda bloqueada hasta completar la revisión del texto y la imagen.",
       "reviewImage": "No se pudo validar la imagen completa. Revise la letra pequeña y las ilustraciones y cambie la imagen si hace falta.",
+      "reviewFraming": "Revisa los cuatro bordes de la imagen original. Si hay texto cortado o que toca un borde, vuelve a fotografiar la página completa dejando márgenes claros alrededor del texto antes de revisarla de nuevo.",
       "reviewPhoto": "Las dos lecturas no coinciden. Vuelva a fotografiar la página con nitidez, sin sombras y con las cuatro esquinas visibles.",
       "reviewPrint": "El texto reconocido difiere del impreso. Revise los acentos y la puntuación, corrija el borrador y repita la revisión.",
       "reviewSpelling": "Revise la ortografía de la página, del título y del nombre del autor. Si hay un error de imprenta, sustituya la página.",

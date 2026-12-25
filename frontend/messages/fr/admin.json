@@ -1571,6 +1571,7 @@
       "blockedUnsafeImage": "L'image de la page a été marquée comme inappropriée par l'administrateur et ne peut pas être vérifiée.",
       "blockedUnassessedImage": "La page reste bloquée tant que le texte et l’image ne sont pas entièrement vérifiés.",
       "reviewImage": "L’image entière n’a pas pu être validée. Vérifiez les petits caractères et les illustrations, puis remplacez l’image si nécessaire.",
+      "reviewFraming": "Vérifiez les quatre bords de l’image originale. Si du texte est coupé ou touche un bord, reprenez une photo de la page entière en laissant des marges nettes autour du texte avant de relancer la vérification.",
       "reviewPhoto": "Les deux lectures de l’image diffèrent. Reprenez une photo nette, sans ombre, avec les quatre coins visibles.",
       "reviewPrint": "Le texte reconnu diffère du texte imprimé. Vérifiez les accents et la ponctuation, corrigez le brouillon et relancez le contrôle.",
       "reviewSpelling": "Vérifiez l’orthographe de la page, du titre et du nom de l’auteur. Si le texte imprimé est erroné, remplacez la page.",

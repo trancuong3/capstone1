@@ -1571,6 +1571,7 @@
       "blockedUnsafeImage": "Das Seitenbild wurde vom Administrator als unangemessen markiert und kann nicht verifiziert werden.",
       "blockedUnassessedImage": "Die Seite bleibt gesperrt, bis Bild und Text vollständig geprüft sind.",
       "reviewImage": "Das Bild konnte nicht vollständig freigegeben werden. Prüfen Sie Kleingedrucktes und Illustrationen und ersetzen Sie bei Bedarf das Seitenbild.",
+      "reviewFraming": "Prüfe alle vier Ränder des Originalbilds. Wenn Text abgeschnitten ist oder einen Rand berührt, fotografiere die ganze Seite erneut mit einem klaren Abstand um den Text und prüfe sie erneut.",
       "reviewPhoto": "Die beiden Lesungen stimmen nicht überein. Fotografieren Sie die Seite erneut scharf, ohne Schatten und mit allen vier Ecken.",
       "reviewPrint": "Der erkannte Text weicht vom Druck ab. Prüfen Sie Akzente und Satzzeichen, korrigieren Sie den Entwurf und starten Sie die Prüfung erneut.",
       "reviewSpelling": "Prüfen Sie die Schreibweise auf der Seite, im Titel und im Namen des Autors. Ersetzen Sie die Seite bei einem Druckfehler.",

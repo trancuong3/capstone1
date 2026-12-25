@@ -1822,6 +1822,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
 
   it.each([
     ["CHECK_IMAGE", "Chưa xác nhận được toàn bộ hình ảnh"],
+    ["CHECK_FRAMING", "Kiểm tra bốn mép ảnh gốc"],
     ["READERS_DISAGREE", "Hai lần đọc ảnh không khớp"],
     ["PRINT_DIFFERS", "Chữ nhận dạng khác bản in"],
     ["CHECK_SPELLING", "Kiểm tra chính tả trên trang"],

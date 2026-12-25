@@ -2730,6 +2730,8 @@ export function AdminOcrReviewScreen({
       case "IMAGE_CHANGED":
       case "INVALID_IMAGE":
         return t("ocrReview.draft.reviewImage");
+      case "CHECK_FRAMING":
+        return t("ocrReview.draft.reviewFraming");
       case "READERS_DISAGREE":
         return t("ocrReview.draft.reviewPhoto");
       case "PRINT_DIFFERS":

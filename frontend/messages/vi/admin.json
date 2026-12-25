@@ -1571,6 +1571,7 @@
       "blockedUnsafeImage": "Hình ảnh trang đã bị Admin đánh dấu không phù hợp nên không thể xác minh.",
       "blockedUnassessedImage": "Chưa có kết quả đầy đủ cho ảnh và chữ trên trang này. Bé chưa thể đọc trang này.",
       "reviewImage": "Chưa xác nhận được toàn bộ hình ảnh. Kiểm tra cả chữ nhỏ và hình minh họa rồi thay ảnh trang nếu cần.",
+      "reviewFraming": "Kiểm tra bốn mép ảnh gốc. Nếu chữ bị cắt hoặc sát mép, hãy chụp lại toàn bộ trang, chừa lề quanh chữ rồi kiểm tra lại.",
       "reviewPhoto": "Hai lần đọc ảnh không khớp. Hãy chụp lại đủ bốn góc trang, rõ nét và không bị bóng.",
       "reviewPrint": "Chữ nhận dạng khác bản in. Đối chiếu từng dấu và dấu câu, sửa bản nháp rồi kiểm tra lại.",
       "reviewSpelling": "Kiểm tra chính tả trên trang, tên sách và tên tác giả. Nếu bản in sai, hãy thay trang.",

@@ -1571,6 +1571,7 @@
       "blockedUnsafeImage": "Page image has been flagged as inappropriate by Admin and cannot be verified.",
       "blockedUnassessedImage": "The image and text still need a complete review before a child can read this page.",
       "reviewImage": "The full image could not be cleared. Check small print and illustrations, then replace the page image if needed.",
+      "reviewFraming": "Check all four edges of the original image. If any text is cropped or touches an edge, retake the complete page with clear margins around the text before reviewing again.",
       "reviewPhoto": "The two readings of the image disagree. Retake a sharp, evenly lit photo with all four corners in view.",
       "reviewPrint": "The recognized text differs from the print. Check accents and punctuation, correct the draft and run the review again.",
       "reviewSpelling": "Check spelling on the page, in the title and in the author’s name. Replace the page if the print is wrong.",
