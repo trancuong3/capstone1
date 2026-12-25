@@ -340,6 +340,17 @@ class ParentPrivateBookRepository:
             query = query.with_for_update().execution_options(populate_existing=True)
         return await self.db.scalar(query)
 
+    async def get_owned_scan_save(
+        self, owner_parent_id: UUID, submission_id: UUID
+    ) -> ParentBookPageSubmission | None:
+        """Resolve an exact scan operation without exposing other owners' rows."""
+        return await self.db.scalar(
+            select(ParentBookPageSubmission).where(
+                ParentBookPageSubmission.OwnerParentId == owner_parent_id,
+                ParentBookPageSubmission.Id == submission_id,
+            ).execution_options(populate_existing=True)
+        )
+
     async def get_submission_book_id(self, submission_id: UUID) -> UUID | None:
         return await self.db.scalar(
             select(ParentBookPageSubmission.BookId).where(

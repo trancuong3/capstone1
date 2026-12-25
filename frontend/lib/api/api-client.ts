@@ -89,6 +89,9 @@ const safeBackendMessageKeys: Record<string, string> = {
   STORYWEAVER_REVIEW_REQUIRED: "books.myBooks.storyweaver.reviewError",
   STORYWEAVER_QUALITY_REJECTED: "books.myBooks.storyweaver.qualityError",
   STORYWEAVER_DRAFT_INVALID: "books.myBooks.storyweaver.draftError",
+  SCAN_SAVE_OPERATION_CONFLICT: "errors.backend.scanSaveOperationConflict",
+  SCAN_SAVE_REPLAY_UNAVAILABLE: "errors.backend.scanSaveReplayUnavailable",
+  SCAN_SAVE_OUTCOME_UNKNOWN: "errors.backend.scanSaveOutcomeUnknown",
   "Copyright scanner is not configured. Admin must confirm rights before approving this book.":
     "errors.backend.copyrightScannerNotConfigured",
   "Book approval requires current OCR, Proofreading and Child Safety results on every active page.":

@@ -47,6 +47,7 @@ import {
 
 export interface SaveScanToMyBooksInput {
   readonly image: File;
+  readonly operation_id?: string;
   readonly fileName?: string;
   readonly ocr_text: string;
   readonly mode: ScanSaveMode;
@@ -506,6 +507,7 @@ export function createParentPrivateBookService(): ParentPrivateBookService {
       );
       form.append("ocr_text", input.ocr_text);
       form.append("mode", input.mode);
+      if (input.operation_id) form.append("operation_id", input.operation_id);
       if (input.title?.trim()) {
         form.append("title", input.title.trim());
       }

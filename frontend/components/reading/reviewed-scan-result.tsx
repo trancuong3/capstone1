@@ -542,6 +542,7 @@ export function ReviewedScanResult({
                   fileName={fileName}
                   ocrText={result.ocr_text}
                   ocrWords={result.words}
+                  scanJobId={result.scan_job_id}
                   onClose={() => setMode("summary")}
                   open
                 />
