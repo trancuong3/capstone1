@@ -485,7 +485,7 @@
     "toolScopeNoCopyright": "尚未有自動版權掃描工具",
     "toolScopeChunks": "已檢查 {checked}/{total} 段落",
     "reasonAdded": "此頁面已加入閱讀書。",
-    "reasonBlocked": "內容違反兒童安全限制。請編輯內容或更換其他頁面圖片。",
+    "reasonBlocked": "由於安全性尚未得到充分驗證，頁面已暫時攔截。請查看審核原因、修改頁面或提交管理員審核。",
     "reasonChecking": "正在辨識文字、檢查拼寫並審核安全。",
     "reviewReasons": {
       "TEXT_CONTENT": "內容是否適合兒童需要進一步核查。請檢查文字並請管理員審核。",

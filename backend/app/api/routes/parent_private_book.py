@@ -155,6 +155,7 @@ async def save_my_private_book_from_scan(
     words_json: str | None = Form(default=None),
     source_type: str = Form(default="OWNED_PHYSICAL_BOOK"),
     source_note: str | None = Form(default=None, max_length=1000),
+    operation_id: UUID | None = Form(default=None),
     actor_id: UUID = Depends(get_current_parent_id),
     _rate_limited: None = Depends(
         rate_limit("private_book_upload", default_max=60, default_window=60.0)
@@ -185,6 +186,7 @@ async def save_my_private_book_from_scan(
             words_json=words_json,
             source_type=source_type,
             source_note=source_note,
+            operation_id=operation_id if isinstance(operation_id, UUID) else None,
         )
     except HTTPException as exc:
         merged_headers = {**_PRIVATE_NO_STORE_HEADERS, **(exc.headers or {})}

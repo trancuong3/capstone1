@@ -30,6 +30,8 @@ export const wordGlossaryEn = {
   drawerSubtitle:
     "Private to your family • Listen again or bring words into storytelling games",
   privateBadge: "Parent Private",
+  loadingNotebook: "Loading Favorite Words…",
+  notebookLoadError: "Could not load Favorite Words. Please try again!",
   wordCountBadge: "{count} saved words",
   emptyTitle: "No favorite words saved yet",
   emptyDescription:
