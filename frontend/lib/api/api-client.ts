@@ -79,6 +79,11 @@ function tApiError(key: string, params?: TranslationParams): string {
 // Only deliberately authored backend details are shown to users. Unknown server
 // messages may contain SQL, tokens, file paths, or other private diagnostic data.
 const safeBackendMessageKeys: Record<string, string> = {
+  SCAN_SAVE_REVIEW_REQUIRED: "errors.backend.scanSaveReviewRequired",
+  SCAN_SAVE_REVIEW_UNAVAILABLE: "errors.backend.scanSaveReviewUnavailable",
+  SCAN_SAVE_CHECK_FRAMING: "errors.backend.scanSaveCheckFraming",
+  "Chưa thể xác minh đầy đủ chính tả, nội dung và hình ảnh. Trang chưa được thêm vào sách của bé.":
+    "errors.backend.scanSaveReviewRequired",
   STORYWEAVER_UNAVAILABLE: "books.myBooks.storyweaver.unavailableError",
   STORYWEAVER_REVIEW_UNAVAILABLE: "books.myBooks.storyweaver.reviewError",
   STORYWEAVER_REVIEW_REQUIRED: "books.myBooks.storyweaver.reviewError",

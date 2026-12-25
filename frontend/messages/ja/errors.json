@@ -18,6 +18,9 @@
     "invalidTransition": "この操作は現在の状態では無効です。ページを再読み込みしてからやり直してください。"
   },
   "backend": {
+    "scanSaveReviewRequired": "ページは保存されませんでした。お子さまの本に追加する前に、表記・内容・画像の確認が必要です。",
+    "scanSaveReviewUnavailable": "安全性の確認を完了できなかったため、ページは保存されませんでした。お待ちの間は確認済みの本を選べます。",
+    "scanSaveCheckFraming": "ページは保存されませんでした。写真の端を確認し、文字が切れている可能性があれば、文字の周囲に余白を残してページ全体を撮り直してください。",
     "copyrightScannerNotConfigured": "自動著作権チェックは利用できません。承認前に利用権を確認してください。",
     "bookApprovalRequiresCurrentChecks": "本を承認するには、すべての有効ページで文字認識・つづり確認・安全チェックが完了している必要があります。",
     "highSeverityContentBlocked": "この本には子どもに不適切な内容が含まれているためブロックされています。",

@@ -18,6 +18,9 @@
     "invalidTransition": "Cette action n'est plus valide pour l'etat actuel. Veuillez recharger la page et reessayer."
   },
   "backend": {
+    "scanSaveReviewRequired": "La page n’a pas été enregistrée. Il faut vérifier l’orthographe, le contenu et les images avant de l’ajouter aux livres de l’enfant.",
+    "scanSaveReviewUnavailable": "La page n’a pas été enregistrée, car les vérifications de sécurité n’ont pas pu être terminées. Choisissez un livre approuvé en attendant.",
+    "scanSaveCheckFraming": "La page n’a pas été enregistrée. Vérifiez les bords de la photo ; si du texte risque d’être coupé, reprenez la page entière en laissant un espace autour du texte.",
     "copyrightScannerNotConfigured": "La vérification automatique des droits d'auteur est indisponible. Confirmez les droits avant d'approuver.",
     "bookApprovalRequiresCurrentChecks": "Chaque page active doit avoir passé la reconnaissance, l'orthographe et la sécurité enfant avant validation du livre.",
     "highSeverityContentBlocked": "Ce livre contient du contenu déconseillé aux enfants et est bloqué.",
