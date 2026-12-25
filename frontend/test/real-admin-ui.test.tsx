@@ -990,7 +990,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       screen.getByRole("img", { name: `Ảnh trang 2 của ${book.title}` }),
     ).toHaveAttribute("src", "https://example.test/image.png");
   });
-  it("renders stored audit UUIDs without showing the load error", async () => {
+  it("renders stored audit UUIDs without inventing an actor role or showing a load error", async () => {
     const actorId = "00000000-0000-0000-0000-000000000202";
     const resourceId = "00000000-0000-0000-0000-000000000203";
     fetchMock.mockResolvedValue(
@@ -1015,7 +1015,10 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     expect(screen.queryByText(actorId)).not.toBeInTheDocument();
     expect(screen.queryByText(resourceId)).not.toBeInTheDocument();
     expect(screen.getByText("Sách")).toBeInTheDocument();
-    expect(screen.getByText("Quản trị viên")).toBeInTheDocument();
+    // The audit response has an account ID, but no authoritative actor role.
+    // An admin viewing an event does not make the actor an administrator.
+    expect(screen.getByText("Tài khoản", { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText("Quản trị viên", { exact: true })).toBeNull();
     expect(screen.queryByText(/Không thể tải nhật ký/)).not.toBeInTheDocument();
     expect(screen.getByText("Không có thông tin bổ sung")).toBeInTheDocument();
   });
