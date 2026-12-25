@@ -130,6 +130,7 @@
     "quietUnavailable": "No se pudo abrir esta página. Inténtalo de nuevo o vuelve para elegir otra.",
     "quietListenPhrase": "Escuchar la frase",
     "quietNoVoice": "Este dispositivo aún no tiene una voz en vietnamita. Puedes seguir viendo cómo se pronuncian las palabras por partes.",
+    "quietDeviceVoice": "Voz del dispositivo · 0,8× (no la voz del profesor de IA)",
     "quietMicPending": "Si la solicitud del micrófono sigue abierta, puedes cerrarla y seguir leyendo.",
     "quietToEnd": "Escuchar hasta el final de la página",
     "quietRetell": "Llegaste al final. ¿Qué recuerdas mejor?",
