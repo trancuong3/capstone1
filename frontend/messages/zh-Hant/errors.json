@@ -20,6 +20,9 @@
     "invalidTransition": "此操作已不適用於當前狀態。請重新整理頁面後再試。"
   },
   "backend": {
+    "scanSaveReviewRequired": "頁面未儲存。加入孩子的圖書之前，需要檢查拼寫、內容和圖片。",
+    "scanSaveReviewUnavailable": "因未能完成安全檢查，頁面未儲存。等待期間可以選擇已通過審核的圖書。",
+    "scanSaveCheckFraming": "頁面未儲存。請檢查照片邊緣；如果文字可能被截斷，請重新拍攝整頁，並在文字周圍留出空白。",
     "copyrightScannerNotConfigured": "暫無自動版權檢查工具，請在核准前確認使用授權。",
     "bookApprovalRequiresCurrentChecks": "每頁有效內容均需先完成文字辨識、拼寫檢查與兒童安全審查，方可核准圖書。",
     "highSeverityContentBlocked": "本書包含高風險內容，不符合兒童閱讀標準，已被攔截。",

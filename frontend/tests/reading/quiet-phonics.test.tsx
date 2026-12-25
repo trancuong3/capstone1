@@ -3,11 +3,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { QuietReadingPage } from "@/components/reading/quiet-reading-page";
 import type { ReadingPageDTO } from "@/types/reading";
 import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
+import {
+  getSpeechPreferences,
+  setSpeechPreferences,
+} from "@/lib/reading/speech-preferences";
 
 const plan = buildPhonicsLesson("mốt");
 if (!plan.supported) throw Error("Missing test lesson");
 const lesson = plan;
-const local = { lang: "vi-VN", localService: true };
+const local: {
+  lang: string;
+  localService: boolean;
+  name?: string;
+} = { lang: "vi-VN", localService: true };
 
 function install(
   voices: (typeof local)[] = [
@@ -64,6 +72,12 @@ describe("quiet reader, optional pronunciation from a local device voice", () =>
     const synth = install();
     renderLesson();
     expect(synth.speak).not.toHaveBeenCalled();
+    expect(screen.getByTestId("quiet-device-voice")).toHaveTextContent(
+      /Giọng có sẵn trên thiết bị.*0,8×/,
+    );
+    expect(
+      screen.getByTestId("quiet-device-voice").querySelector("bdi"),
+    ).toBeNull();
     trigger();
     for (const [i, step] of lesson.steps.entries()) {
       expect(synth.speak).toHaveBeenCalledTimes(i + 1);
@@ -159,6 +173,73 @@ function samplePage(text = "Mây mở sách. Bé đọc tiếp.") {
   );
 }
 describe("quiet reader local phrase guidance", () => {
+  it("discloses the actual device voice and fixed rate, independently of the chosen AI teacher", () => {
+    const previous = getSpeechPreferences();
+    setSpeechPreferences({ voiceId: "local_north_truc_ly", speed: 0.9 });
+    try {
+      const device = { ...local, name: "Synthetic device VI" };
+      const synth = install([
+        { ...device, localService: false, name: "Remote VI" },
+        device,
+      ]);
+      samplePage("Bé tưới cây.");
+      expect(
+        screen.getByText(/Giọng có sẵn trên thiết bị.*0,8×/),
+      ).toBeVisible();
+      expect(screen.getByText("Synthetic device VI")).toBeVisible();
+      expect(screen.queryByText("Remote VI")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Nghe cả cụm" }));
+      expect(synth.speak.mock.calls[0][0]).toMatchObject({
+        voice: device,
+        rate: 0.8,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "tưới" }));
+      trigger();
+      expect(synth.speak.mock.calls[1][0]).toMatchObject({
+        voice: device,
+        rate: 0.8,
+      });
+      expect(getSpeechPreferences()).toMatchObject({
+        voiceId: "local_north_truc_ly",
+        speed: 0.9,
+      });
+    } finally {
+      setSpeechPreferences(previous);
+    }
+  });
+  it("updates the displayed device voice when voices become available and keeps the already playing voice name", () => {
+    const synth = install([
+      { ...local, localService: false, name: "Remote VI" },
+    ]);
+    samplePage();
+    expect(screen.queryByText(/Giọng có sẵn trên thiết bị/)).toBeNull();
+    const actual = { ...local, name: "First local VI" };
+    const next = { ...local, name: "Second local VI" };
+    synth.getVoices.mockReturnValue([actual]);
+    act(() => synth.dispatchEvent(new Event("voiceschanged")));
+    expect(screen.getByText("First local VI")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Nghe cả cụm" }));
+    expect(synth.speak.mock.calls[0][0].voice).toBe(actual);
+    synth.getVoices.mockReturnValue([next]);
+    act(() => synth.dispatchEvent(new Event("voiceschanged")));
+    expect(screen.getByText("First local VI")).toBeVisible();
+    expect(screen.queryByText("Second local VI")).toBeNull();
+    act(() =>
+      synth.speak.mock.calls[0][0].onend?.(
+        new Event("end") as SpeechSynthesisEvent,
+      ),
+    );
+    expect(screen.getByText("Second local VI")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Nghe cả cụm" }));
+    expect(synth.speak.mock.calls[1][0].voice).toBe(next);
+    synth.getVoices.mockReturnValue([]);
+    act(() => synth.dispatchEvent(new Event("voiceschanged")));
+    expect(screen.queryByText(/Giọng có sẵn trên thiết bị/)).toBeNull();
+    expect(screen.queryByText("Second local VI")).toBeNull();
+    expect(
+      screen.getByText(/Máy này chưa có giọng đọc tiếng Việt/),
+    ).toBeVisible();
+  });
   it("plays the rest of the open page in one tap, follows real phrase endings and offers an unscored restart", () => {
     vi.useFakeTimers();
     const synth = install();

@@ -79,6 +79,50 @@ describe("AdminParentsScreen", () => {
     });
   });
 
+  it("does not imply an empty directory until an outstanding request resolves", async () => {
+    let resolveList!: (value: {
+      items: Array<{
+        id: string;
+        display_name: string;
+        created_at: string;
+        children_count: number;
+      }>;
+      total: number;
+      limit: number;
+      offset: number;
+    }) => void;
+    list.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+    renderScreen();
+    expect(
+      screen.getByText("Đang tải danh sách phụ huynh…"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("0", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("Chưa có dữ liệu")).not.toBeInTheDocument();
+    await waitFor(() => expect(list).toHaveBeenCalledOnce());
+    await act(async () => {
+      resolveList({
+        items: [
+          {
+            id: "22222222-2222-4222-8222-222222222222",
+            display_name: "Nguyen Van A",
+            created_at: "2026-10-01T00:00:00Z",
+            children_count: 2,
+          },
+        ],
+        total: 13,
+        limit: 10,
+        offset: 0,
+      });
+    });
+    expect(await screen.findByText("13", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText("1–10 / 13")).toBeInTheDocument();
+  });
+
   it("shows a safe error and allows retry when loading fails", async () => {
     list.mockRejectedValueOnce(new Error("internal server detail"));
     list.mockResolvedValueOnce({
@@ -97,6 +141,8 @@ describe("AdminParentsScreen", () => {
       screen.queryByText("internal server detail"),
     ).not.toBeInTheDocument();
 
+    expect(screen.queryByText("0", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("Chưa có dữ liệu")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
 
     await waitFor(() => {
@@ -108,6 +154,8 @@ describe("AdminParentsScreen", () => {
     list.mockResolvedValueOnce({ items: [], total: 0, limit: 10, offset: 0 });
     renderScreen();
     expect(await screen.findByText("Chưa có hồ sơ phụ huynh")).toBeVisible();
+    expect(screen.getByText("0", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText("Chưa có dữ liệu")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /Thêm Parent|Tạo Parent/i }),
     ).toBeNull();

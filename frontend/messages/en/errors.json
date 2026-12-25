@@ -20,6 +20,9 @@
     "invalidTransition": "This action is no longer valid for the current state. Please reload the page and try again."
   },
   "backend": {
+    "scanSaveReviewRequired": "The page was not saved. Its spelling, content and images need to be checked before adding it to the child’s books.",
+    "scanSaveReviewUnavailable": "The page was not saved because the safety checks could not be completed. You can choose an approved book while waiting.",
+    "scanSaveCheckFraming": "The page was not saved. Check the photo edges; if any text may be cut off, retake the whole page with space around the text.",
     "copyrightScannerNotConfigured": "Automatic copyright check is unavailable. Please confirm usage rights before approving.",
     "bookApprovalRequiresCurrentChecks": "Every active page must finish text recognition, spelling review, and child safety checks before approving the book.",
     "highSeverityContentBlocked": "This book contains content flagged as unsuitable for children and is blocked.",

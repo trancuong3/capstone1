@@ -20,6 +20,9 @@
     "invalidTransition": "Thao tác này không còn phù hợp với trạng thái hiện tại. Hãy tải lại trang rồi thử lại."
   },
   "backend": {
+    "scanSaveReviewRequired": "Trang chưa được lưu. Cần kiểm tra lại chính tả, nội dung và hình ảnh của trang trước khi thêm vào sách của bé.",
+    "scanSaveReviewUnavailable": "Trang chưa được lưu vì hệ thống chưa hoàn tất kiểm tra an toàn. Bạn có thể chọn sách đã được duyệt trong lúc chờ.",
+    "scanSaveCheckFraming": "Trang chưa được lưu. Kiểm tra các mép ảnh; nếu chữ có thể bị cắt, hãy chụp lại toàn bộ trang và chừa khoảng trống quanh chữ.",
     "copyrightScannerNotConfigured": "Chưa có công cụ quét bản quyền tự động. Hãy xác nhận quyền sử dụng trước khi phê duyệt.",
     "bookApprovalRequiresCurrentChecks": "Mỗi trang đang hoạt động cần hoàn tất nhận diện chữ, rà chính tả và kiểm tra an toàn trẻ em trước khi duyệt sách.",
     "highSeverityContentBlocked": "Sách có nội dung cảnh báo mức cao không phù hợp cho trẻ em nên đang bị chặn.",
