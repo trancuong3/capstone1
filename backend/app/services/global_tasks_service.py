@@ -1551,14 +1551,16 @@ class GlobalTasksService:
         else:
             mapped_status = "RUNNING"
 
-        if ocr_status in ("PENDING", "RUNNING"):
+        # The authoritative workflow hold takes precedence over stale or
+        # reset step states; a held submission is not currently running AI.
+        if mapped_status == "WAITING_FOR_REVIEW":
+            stage = "WAITING_FOR_REVIEW"
+        elif ocr_status in ("PENDING", "RUNNING"):
             stage = "OCR"
         elif proof_status in ("PENDING", "RUNNING") and not bool(sub.IsImageOnly):
             stage = "PROOFREADING"
         elif tool_status in ("PENDING", "RUNNING"):
             stage = "TOOL_CHECK"
-        elif mapped_status == "WAITING_FOR_REVIEW":
-            stage = "WAITING_FOR_REVIEW"
         elif mapped_status == "SUCCEEDED":
             stage = "COMPLETED"
         else:
@@ -1584,8 +1586,19 @@ class GlobalTasksService:
             if mapped_status == "WAITING_FOR_WORKER"
             else (phase_label or _stage_label(stage))
         )
-        if mapped_status == "CANCELLED":
-            stage_label_vi = _status_label(mapped_status, "PARENT_PAGE_PIPELINE")
+        status_label_vi = _status_label(mapped_status, "PARENT_PAGE_PIPELINE")
+        if mapped_status == "WAITING_FOR_REVIEW":
+            if wf_status == "NEEDS_ADMIN_REVIEW":
+                status_label_vi = "Cần Admin duyệt"
+                stage_label_vi = "Mở trang để chỉnh sửa hoặc gửi Admin xem xét"
+            elif wf_status in ("PENDING_ADMIN_REVIEW", "PENDING_ADMIN"):
+                status_label_vi = "Đang chờ Admin duyệt"
+                stage_label_vi = "Yêu cầu đang chờ Admin duyệt"
+            elif wf_status == "NEEDS_RECHECK":
+                status_label_vi = "Cần kiểm tra lại"
+                stage_label_vi = "Mở trang để kiểm tra lại"
+        elif mapped_status == "CANCELLED":
+            stage_label_vi = status_label_vi
         created_at = sub.CreatedAt or datetime.now(timezone.utc)
         updated_at = sub.UpdatedAt or created_at
         if linked_ocr_job is not None and linked_ocr_job.UpdatedAt and linked_ocr_job.UpdatedAt > updated_at:
@@ -1610,7 +1623,7 @@ class GlobalTasksService:
             actor_role="parent",
             portal="parent",
             status=mapped_status,
-            status_label_vi=_status_label(mapped_status, "PARENT_PAGE_PIPELINE"),
+            status_label_vi=status_label_vi,
             stage=stage,
             stage_label_vi=stage_label_vi,
             priority=50,
