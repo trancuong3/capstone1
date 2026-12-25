@@ -223,6 +223,30 @@ class AdminSystemTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.items[0].metadata, {})
         self.assertNotIn("private", result.model_dump_json())
 
+    async def test_private_book_audit_projects_only_safe_captured_metadata(self):
+        create = SimpleNamespace(
+            Id=REVISION, ActorId=ACTOR, ResourceId=BOOK, RequestId=None,
+            Action="parent_private_book.created", ResourceType="book", CreatedAt=NOW,
+            Metadata={"source_type": "OWNED_PHYSICAL_BOOK", "visibility_scope": "PARENT_PRIVATE",
+                      "title": "private title", "token": "private token"}
+        )
+        delete = SimpleNamespace(
+            **{**vars(create), "Action": "parent_private_book.deleted",
+               "Metadata": {"retired_pages_count": 0, "cancelled_submissions_count": 3,
+                            "secret": "private secret"}}
+        )
+        repo = MagicMock(logs=AsyncMock(return_value=[create, delete]))
+        result = await AdminSystemService(repo).logs(None, "book", None, 10)
+        self.assertEqual(result.items[0].actor_id, ACTOR)
+        self.assertEqual(result.items[0].resource_id, BOOK)
+        self.assertEqual(result.items[0].metadata, {
+            "source_type": "OWNED_PHYSICAL_BOOK", "visibility_scope": "PARENT_PRIVATE"
+        })
+        self.assertEqual(result.items[1].metadata, {
+            "retired_pages_count": 0, "cancelled_submissions_count": 3
+        })
+        self.assertNotIn("private ", result.model_dump_json())
+
     async def test_empty_audit_is_genuinely_empty(self):
         result = await AdminSystemService(MagicMock(logs=AsyncMock(return_value=[]))).logs(None, None, None, 10)
         self.assertEqual(result.items, [])
