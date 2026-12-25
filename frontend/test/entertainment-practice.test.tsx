@@ -151,6 +151,7 @@ describe("Reading words in Play & Learn", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getRecommendations.mockReset();
     window.localStorage.clear();
     setEntertainmentPreferences({ autoPlayFlow: false, calmSound: true });
   });
@@ -276,7 +277,21 @@ describe("Reading words in Play & Learn", () => {
     expect(mocks.speechWarmup).toHaveBeenLastCalledWith({ autoWarmup: false });
   });
 
-  it("offers quick practice alongside other games even when the reading queue is empty", () => {
+  it("does not warm device voice for a direct link containing only unusable words", () => {
+    render(
+      <EntertainmentScreen
+        startPractice
+        initialRecommendations={recommendations("a", ["  ", "--"])}
+      />,
+    );
+    expect(screen.queryByTestId("word-practice")).toBeNull();
+    expect(mocks.speechWarmup).toHaveBeenLastCalledWith({ autoWarmup: false });
+    fireEvent.click(screen.getByTestId("hub-start-practice"));
+    expect(screen.getByTestId("word-practice")).toBeVisible();
+    expect(mocks.speechWarmup).toHaveBeenLastCalledWith({ autoWarmup: false });
+  });
+
+  it("offers explicit sample practice alongside other games when the reading queue is empty", () => {
     render(
       <EntertainmentScreen
         initialRecommendations={recommendations("a", ["  "])}
@@ -290,15 +305,17 @@ describe("Reading words in Play & Learn", () => {
     );
     expect(screen.getByRole("link", { name: "Về tủ sách" })).toBeVisible();
     expect(mocks.play).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Ôn từ nhanh" }));
-    expect(screen.getByText("Từ mẫu")).toBeVisible();
-    expect(screen.getByText("Từ 1/5")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Chơi 5 cụm mẫu" }));
+    expect(screen.getByText("Cụm mẫu")).toBeVisible();
+    expect(screen.getByText("Cụm 1/5")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Chọn trò khác" }));
-    expect(screen.getByRole("button", { name: "Ôn từ nhanh" })).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: "Chơi 5 cụm mẫu" }),
+    ).toHaveFocus();
     expect(screen.queryByTestId("hub-misread-word-chips")).toBeNull();
   });
 
-  it("opens five labelled, on-device examples from a direct link without generating pictures or recording answers", async () => {
+  it("offers five labelled, on-device examples from a direct link without generating pictures or recording answers", async () => {
     const examples = [
       ["thỏ ăn cà rốt", "🐇", "eat", 1],
       ["hai con voi", "🐘", "still", 2],
@@ -314,10 +331,13 @@ describe("Reading words in Play & Learn", () => {
     );
     mocks.getRecommendations.mockResolvedValueOnce(recommendations("a", []));
     render(liveHub("a"));
-    await screen.findByTestId("word-practice");
+    const offer = await screen.findByRole("button", { name: "Chơi 5 cụm mẫu" });
+    expect(screen.queryByTestId("word-practice")).toBeNull();
+    fireEvent.click(offer);
+    expect(screen.getByTestId("word-practice")).toBeVisible();
     for (const [index, [word, subject, effect, count]] of examples.entries()) {
-      expect(screen.getByText("Từ mẫu")).toBeVisible();
-      expect(screen.getByText(`Từ ${index + 1}/5`)).toBeVisible();
+      expect(screen.getByText("Cụm mẫu")).toBeVisible();
+      expect(screen.getByText(`Cụm ${index + 1}/5`)).toBeVisible();
       const cue = screen.getByTestId("practice-cue");
       expect(cue).not.toHaveTextContent(word);
       // Read attributes directly: jsdom's Unicode CSS selector engine does not
@@ -346,20 +366,20 @@ describe("Reading words in Play & Learn", () => {
       );
       chooseWord(word);
       if (index < examples.length - 1) {
-        fireEvent.click(screen.getByRole("button", { name: "Từ tiếp theo" }));
+        fireEvent.click(screen.getByRole("button", { name: "Cụm tiếp theo" }));
       }
     }
     expect(
-      screen.getByRole("heading", { name: "Con đã ghép đúng 5 từ!" }),
+      screen.getByRole("heading", { name: "Con đã ghép đúng 5 cụm!" }),
     ).toBeVisible();
-    expect(screen.getByText("Từ mẫu")).toBeVisible();
+    expect(screen.getByText("Cụm mẫu")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "chim hót" }));
     expect(mocks.play).toHaveBeenLastCalledWith(
       "chim hót",
       expect.objectContaining({ deviceOnly: true, ephemeral: true }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Chơi lại" }));
-    expect(screen.getByText("Từ 1/5")).toBeVisible();
+    expect(screen.getByText("Cụm 1/5")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Chọn trò khác" }));
     expect(window.location.search).toBe("?from=desk");
     expect({ ...window.localStorage }).toEqual(before);
@@ -370,9 +390,12 @@ describe("Reading words in Play & Learn", () => {
       .mockResolvedValueOnce(recommendations("a", []))
       .mockResolvedValueOnce(recommendations("b", ["cánh buồm"]));
     const { rerender } = render(liveHub("a"));
-    expect(await screen.findByText("Từ mẫu")).toBeVisible();
+    const offer = await screen.findByRole("button", { name: "Chơi 5 cụm mẫu" });
+    expect(screen.queryByTestId("word-practice")).toBeNull();
+    fireEvent.click(offer);
+    expect(screen.getByText("Cụm mẫu")).toBeVisible();
     rerender(liveHub("b"));
-    expect(screen.queryByText("Từ mẫu")).toBeNull();
+    expect(screen.queryByText("Cụm mẫu")).toBeNull();
     expect(await screen.findByText("Từ 1/1")).toBeVisible();
     expect(screen.getByTestId("practice-choices")).toHaveTextContent(
       "cánh buồm",
