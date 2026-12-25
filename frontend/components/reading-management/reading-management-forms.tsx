@@ -1,6 +1,11 @@
 "use client";
 
-import type { Dispatch, FormEvent, SetStateAction } from "react";
+import {
+  useId,
+  type Dispatch,
+  type FormEvent,
+  type SetStateAction,
+} from "react";
 import { Mail } from "lucide-react";
 
 import { Button } from "@/components/common/button";
@@ -118,6 +123,8 @@ export function ReadingManagementForms({
   onSubmitReminder,
 }: ReadingManagementFormsProps) {
   const t = useTranslations("reports");
+  const reminderDaysHintId = useId();
+  const noReminderDays = reminderDays.length === 0;
 
   // Cùng biểu mẫu dùng cho tạo và sửa. Mã đang sửa thuộc từng loại riêng để mở lịch nhắc không
   // lấy nhầm trạng thái của kế hoạch.
@@ -369,7 +376,15 @@ export function ReadingManagementForms({
       ) : (
         <form
           className="grid gap-3.5 sm:grid-cols-2"
-          onSubmit={onSubmitReminder}
+          onSubmit={(event) => {
+            // The disabled button is a UI signal; keep the submit guard as
+            // well for keyboard or programmatic form submissions.
+            if (noReminderDays) {
+              event.preventDefault();
+              return;
+            }
+            onSubmitReminder(event);
+          }}
         >
           <label className={labelClass}>
             {t("readingManagement.modal.localTimeLabel")}
@@ -391,7 +406,11 @@ export function ReadingManagementForms({
               onChange={(e) => setReminderTimezone(e.target.value)}
             />
           </label>
-          <fieldset className="min-w-0 sm:col-span-2">
+          <fieldset
+            className="min-w-0 sm:col-span-2"
+            aria-invalid={noReminderDays}
+            aria-describedby={noReminderDays ? reminderDaysHintId : undefined}
+          >
             <legend className="mb-1.5 text-label font-semibold text-ink">
               {t("readingManagement.modal.repeatDaysLabel")}
             </legend>
@@ -422,6 +441,15 @@ export function ReadingManagementForms({
                 </label>
               ))}
             </div>
+            {noReminderDays ? (
+              <p
+                id={reminderDaysHintId}
+                role="alert"
+                className="mt-2 text-xs font-semibold text-danger"
+              >
+                {t("readingManagement.validation.selectReminderDay")}
+              </p>
+            ) : null}
           </fieldset>
           <fieldset className="min-w-0 rounded-control border border-border bg-canvas p-3 sm:col-span-2">
             <legend className="px-1 text-label font-semibold text-ink">
@@ -452,7 +480,7 @@ export function ReadingManagementForms({
               fullWidth={false}
               size="compact"
               type="submit"
-              disabled={Boolean(busyKey)}
+              disabled={Boolean(busyKey) || noReminderDays}
             >
               {editingReminderId
                 ? t("readingManagement.modal.saveChanges")
