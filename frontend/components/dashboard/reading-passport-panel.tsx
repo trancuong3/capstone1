@@ -35,10 +35,14 @@ export function ReadingPassportPanel({
     collapsible ? defaultExpanded : true,
   );
 
-  const [loadedState, setLoadedState] = useState<{
+  const [passportResult, setPassportResult] = useState<{
     readonly childId: string;
-    readonly passport: ReadingPassportDTO | null;
-    readonly note: ParentEncouragementNoteDTO | null;
+    readonly value: ReadingPassportDTO | null;
+  } | null>(null);
+  const [noteResult, setNoteResult] = useState<{
+    readonly childId: string;
+    readonly value: ParentEncouragementNoteDTO | null;
+    readonly failed: boolean;
   } | null>(null);
   const [noteOverride, setNoteOverride] = useState<{
     readonly childId: string;
@@ -46,15 +50,16 @@ export function ReadingPassportPanel({
   } | null>(null);
   // Trong lúc đổi hồ sơ, ẩn hộ chiếu đọc và lời nhắn của bé trước cho tới khi có dữ liệu
   // khớp với bé mới.
-  const isLoading = loadedState?.childId !== childId;
+  const isLoading = passportResult?.childId !== childId;
   const passport =
-    loadedState?.childId === childId ? loadedState.passport : null;
-  const note =
-    noteOverride?.childId === childId
+    passportResult?.childId === childId ? passportResult.value : null;
+  const isNoteLoading = noteResult?.childId !== childId;
+  const noteReady = !isNoteLoading && noteResult?.failed === false;
+  const note = noteReady
+    ? noteOverride?.childId === childId
       ? noteOverride.value
-      : loadedState?.childId === childId
-        ? loadedState.note
-        : null;
+      : (noteResult?.value ?? null)
+    : null;
   const [isUploading, setIsUploading] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [isPlayingNote, setIsPlayingNote] = useState(false);
@@ -66,12 +71,6 @@ export function ReadingPassportPanel({
   const recordStopTimerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
-
-  const loadProgress = useAiProgress({
-    active: isLoading,
-    expectedDurationMs: 3_000,
-    resetKey: childId,
-  });
 
   const uploadProgress = useAiProgress({
     active: isUploading,
@@ -92,21 +91,32 @@ export function ReadingPassportPanel({
   }, []);
 
   useEffect(() => {
-    // Chỉ tải hộ chiếu và lời động viên khi mở bảng. Cùng kiểm tra lượt tải trước khi ghép
-    // hai kết quả vào hồ sơ.
-    if (!isExpanded || loadedState?.childId === childId) return;
+    // Hộ chiếu và lời động viên là hai kết quả độc lập. Không chờ lời nhắn
+    // riêng tư để hiển thị con dấu đã xác nhận; mỗi phản hồi phải đúng hồ sơ.
+    if (!isExpanded) return;
     let active = true;
-    Promise.all([
-      service.getReadingPassport(childId).catch(() => null),
-      service.getEncouragementNote(childId).catch(() => null),
-    ]).then(([passportRes, noteRes]) => {
-      if (!active) return;
-      setLoadedState({
-        childId,
-        passport: passportRes,
-        note: noteRes,
+    void service
+      .getReadingPassport(childId)
+      .then((value) => {
+        if (active)
+          setPassportResult({
+            childId,
+            value: value.child_id === childId ? value : null,
+          });
+      })
+      .catch(() => {
+        if (active) setPassportResult({ childId, value: null });
       });
-    });
+    void service
+      .getEncouragementNote(childId)
+      .then((value) => {
+        if (!active) return;
+        const failed = value !== null && value.child_id !== childId;
+        setNoteResult({ childId, value: failed ? null : value, failed });
+      })
+      .catch(() => {
+        if (active) setNoteResult({ childId, value: null, failed: true });
+      });
     return () => {
       active = false;
       cleanupAudio();
@@ -115,7 +125,7 @@ export function ReadingPassportPanel({
       }
       streamRef.current?.getTracks().forEach((tr) => tr.stop());
     };
-  }, [childId, cleanupAudio, isExpanded, loadedState?.childId, service]);
+  }, [childId, cleanupAudio, isExpanded, service]);
 
   const handlePlayNote = useCallback(async () => {
     if (!note) return;
@@ -265,14 +275,13 @@ export function ReadingPassportPanel({
   if (isLoading) {
     return (
       <div className="mt-3 rounded-control border border-border bg-white/90 p-4">
-        <AiProgressBar
-          active
-          elapsedSeconds={loadProgress.elapsedSeconds}
-          label={loadProgress.stageLabel ?? tCommon("aiProgress.analyzing")}
-          percent={loadProgress.percent}
-          size="sm"
-          testId="reading-passport-loading-progress"
-        />
+        <p
+          role="status"
+          className="text-sm font-semibold text-muted"
+          data-testid="reading-passport-loading-progress"
+        >
+          {tCommon("states.loading")}
+        </p>
       </div>
     );
   }
@@ -342,7 +351,11 @@ export function ReadingPassportPanel({
             ))}
           </div>
         </>
-      ) : null}
+      ) : (
+        <p role="status" className="text-sm text-muted">
+          {tCommon("states.unavailable")}
+        </p>
+      )}
 
       <div className="space-y-2 border-t border-border/70 pt-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -387,7 +400,7 @@ export function ReadingPassportPanel({
               </>
             ) : null}
 
-            {allowParentRecording ? (
+            {allowParentRecording && noteReady ? (
               <Button
                 data-testid="record-parent-encouragement-btn"
                 disabled={isUploading}
@@ -414,6 +427,15 @@ export function ReadingPassportPanel({
           </div>
         </div>
 
+        {!noteReady ? (
+          <p
+            role="status"
+            className="text-xs text-muted"
+            data-testid="encouragement-note-state"
+          >
+            {tCommon(isNoteLoading ? "states.loading" : "states.unavailable")}
+          </p>
+        ) : null}
         <p className="text-xs text-muted">
           {t("passport.encouragementPrivacyHint")}
         </p>
