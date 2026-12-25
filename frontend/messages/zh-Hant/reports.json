@@ -516,6 +516,8 @@
     "filterAll": "全部 ({count})",
     "filterFavorites": "最愛 ({count})",
     "filterReadingList": "想讀 ({count})",
+    "collectionsRefreshing": "正在更新已儲存圖書。顯示的清單和數量為最近一次確認的結果。",
+    "collectionsRefreshFailed": "無法更新已儲存圖書。顯示的清單和數量為最近一次確認的結果；請重試重新整理。",
     "collectionsEmpty": "尚未儲存任何書籍。",
     "collectionsEmptyFiltered": "此篩選條件中找不到書籍。",
     "favorite": "收藏",

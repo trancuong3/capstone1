@@ -516,6 +516,8 @@
     "filterAll": "Tout ({count})",
     "filterFavorites": "Favoris ({count})",
     "filterReadingList": "Liste de lecture ({count})",
+    "collectionsRefreshing": "Actualisation des livres enregistrés. La liste et le nombre affichés correspondent aux derniers résultats confirmés.",
+    "collectionsRefreshFailed": "Impossible d’actualiser les livres enregistrés. La liste et le nombre affichés correspondent aux derniers résultats confirmés ; réessayez.",
     "collectionsEmpty": "Aucun livre enregistré.",
     "collectionsEmptyFiltered": "Aucun livre trouvé dans ce filtre.",
     "favorite": "Favoris",

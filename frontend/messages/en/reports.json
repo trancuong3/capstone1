@@ -516,6 +516,8 @@
     "filterAll": "All ({count})",
     "filterFavorites": "Favorites ({count})",
     "filterReadingList": "Reading list ({count})",
+    "collectionsRefreshing": "Refreshing saved books. The displayed list and count are the last confirmed results.",
+    "collectionsRefreshFailed": "Couldn’t refresh saved books. The displayed list and count are the last confirmed results; try refreshing.",
     "collectionsEmpty": "No saved books.",
     "collectionsEmptyFiltered": "No books found in this filter.",
     "favorite": "Favorites",

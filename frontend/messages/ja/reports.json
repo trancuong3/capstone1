@@ -516,6 +516,8 @@
     "filterAll": "すべて ({count})",
     "filterFavorites": "お気に入り ({count})",
     "filterReadingList": "読みたい本 ({count})",
+    "collectionsRefreshing": "保存した本を更新中です。表示中の一覧と冊数は最後に確認された結果です。",
+    "collectionsRefreshFailed": "保存した本を更新できませんでした。表示中の一覧と冊数は最後に確認された結果です。再読み込みしてください。",
     "collectionsEmpty": "保存された書籍はありません。",
     "collectionsEmptyFiltered": "このフィルタに該当する書籍はありません。",
     "favorite": "お気に入り",

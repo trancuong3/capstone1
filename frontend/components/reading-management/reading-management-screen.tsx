@@ -506,18 +506,44 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
   }
 
   async function toggleCollection(bookId: string, type: BookCollectionType) {
-    const existing = collections.find(
-      (entry) => entry.book_id === bookId && entry.collection_type === type,
-    );
+    const matches = (entry: ChildBookCollectionDTO) =>
+      entry.book_id === bookId && entry.collection_type === type;
+    const existing = collections.find(matches);
+    const key = "collection-" + bookId + "-" + type;
+    if (existing) {
+      // removeCollection resolves only after the validated {deleted:true} ACK.
+      await runAction(
+        key,
+        () => service.removeCollection(childId, bookId, type),
+        t("readingManagement.notices.bookRemoved"),
+        () =>
+          setCollections((current) =>
+            current.filter((entry) => !matches(entry)),
+          ),
+      );
+      return;
+    }
     await runAction(
-      "collection-" + bookId + "-" + type,
+      key,
       async () => {
-        if (existing) await service.removeCollection(childId, bookId, type);
-        else await service.addCollection(childId, bookId, type);
+        const saved = await service.addCollection(childId, bookId, type);
+        // A validated DTO must also belong to this exact requested operation.
+        if (
+          saved.child_id !== childId ||
+          !matches(saved) ||
+          saved.book.id !== bookId
+        ) {
+          throw new Error("Collection response does not match requested entry");
+        }
+        return saved;
       },
-      existing
-        ? t("readingManagement.notices.bookRemoved")
-        : t("readingManagement.notices.bookSaved"),
+      t("readingManagement.notices.bookSaved"),
+      (saved) =>
+        setCollections((current) =>
+          current.some(matches)
+            ? current.map((entry) => (matches(entry) ? saved : entry))
+            : [saved, ...current],
+        ),
     );
   }
 
@@ -724,7 +750,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
       page={collectionsPage}
       onPageChange={setCollectionsPage}
       busyKey={busyKey}
-      isLoading={isReadingDataLoading}
+      dataState={managementDataState}
       onToggleCollection={(bookId, type) => void toggleCollection(bookId, type)}
       onReload={() => setReloadKey((value) => value + 1)}
     />

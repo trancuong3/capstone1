@@ -516,6 +516,8 @@
     "filterAll": "הכל ({count})",
     "filterFavorites": "מועדפים ({count})",
     "filterReadingList": "רשימת קריאה ({count})",
+    "collectionsRefreshing": "הספרים השמורים מתעדכנים. הרשימה והמספר המוצגים הם התוצאות האחרונות שאושרו.",
+    "collectionsRefreshFailed": "לא ניתן היה לרענן את הספרים השמורים. הרשימה והמספר המוצגים הם התוצאות האחרונות שאושרו; נסו לרענן שוב.",
     "collectionsEmpty": "אין ספרים שמורים.",
     "collectionsEmptyFiltered": "לא נמצאו ספרים במסנן זה.",
     "favorite": "מועדפים",

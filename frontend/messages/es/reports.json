@@ -516,6 +516,8 @@
     "filterAll": "Todos ({count})",
     "filterFavorites": "Favoritos ({count})",
     "filterReadingList": "Lista de lectura ({count})",
+    "collectionsRefreshing": "Actualizando los libros guardados. La lista y el número muestran los últimos resultados confirmados.",
+    "collectionsRefreshFailed": "No se pudieron actualizar los libros guardados. La lista y el número muestran los últimos resultados confirmados; intenta actualizar de nuevo.",
     "collectionsEmpty": "No hay libros guardados.",
     "collectionsEmptyFiltered": "No se encontraron libros con este filtro.",
     "favorite": "Favoritos",
