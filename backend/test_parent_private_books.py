@@ -65,6 +65,37 @@ class ParentSafeReviewReasonTests(unittest.TestCase):
         self.assertEqual(_parent_review_reasons(fixture), [])
 
 
+    def test_blocked_review_notice_distinguishes_rule_uncertainty_from_content_finding(self):
+        from app.services.parent_private_book_service import _parent_safe_notice
+
+        fixture = SimpleNamespace(
+            WorkflowStatus="NEEDS_ADMIN_REVIEW",
+            IsImageOnly=False,
+            ToolCheckPolicyBlocked=True,
+            ToolCheckFindingsJson=[],
+        )
+        for category, expected in (
+            ("CHECK_IMAGE", "kiểm tra hình ảnh"),
+            ("CHECK_DETAIL_TEXT", "đối chiếu chi tiết chữ"),
+            ("UNKNOWN", "chưa đủ căn cứ xác nhận an toàn"),
+        ):
+            with self.subTest(category=category):
+                fixture.ToolCheckFindingsJson = [
+                    {"source": "RULE", "category": category, "severity": "HIGH", "excerpt": "PRIVATE"}
+                ]
+                notice = _parent_safe_notice(fixture)
+                self.assertIn(expected, notice)
+                self.assertNotIn("vi phạm", notice)
+                self.assertNotIn("PRIVATE", notice)
+                self.assertTrue(fixture.ToolCheckPolicyBlocked)
+        fixture.ToolCheckFindingsJson = [
+            {"source": "CHILD_SAFETY", "category": "VIOLENCE", "severity": "HIGH", "excerpt": "PRIVATE"}
+        ]
+        self.assertIn("gắn cờ", _parent_safe_notice(fixture))
+        self.assertNotIn("PRIVATE", _parent_safe_notice(fixture))
+        self.assertTrue(fixture.ToolCheckPolicyBlocked)
+
+
 class _HttpStatusError(RuntimeError):
     def __init__(self, status_code: int, message: str = "upstream error") -> None:
         super().__init__(message)

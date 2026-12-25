@@ -699,6 +699,158 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     expect(uploadCalls).toBe(1);
   });
 
+  it("keeps a held DOCX while acknowledging a PDF and distinguishes both source-page-one chips", async () => {
+    const secondId = "bb000000-0000-4000-8000-000000000002";
+    const pdfBatch = "cc000000-0000-4000-8000-000000000002";
+    const docx = makeSubmission({
+      source_file_name: "test.docx",
+      source_format: "DOCX",
+      tool_check_review_reasons: ["TEXT_QUALITY"],
+    });
+    const queuedPdf = makeSubmission({
+      id: secondId,
+      batch_id: pdfBatch,
+      source_file_name: "C:\\synthetic-private\\test.pdf",
+      source_format: "PDF",
+      workflow_status: "CHECKING",
+      workflow_status_label: "Đang kiểm tra",
+      ocr_status: "PENDING",
+      proofread_status: "PENDING",
+      tool_check_status: "PENDING",
+      tool_check_findings_count: 0,
+      can_request_admin_review: false,
+      can_add_to_book: false,
+    });
+    const heldPdf = {
+      ...queuedPdf,
+      workflow_status: "NEEDS_ADMIN_REVIEW" as const,
+      workflow_status_label: "Cần Admin duyệt",
+      ocr_status: "COMPLETED" as const,
+      proofread_status: "COMPLETED" as const,
+      tool_check_status: "FLAGGED" as const,
+      tool_check_findings_count: 1,
+      tool_check_policy_blocked: true,
+      tool_check_review_reasons: ["IMAGE_REVIEW"] as const,
+      can_request_admin_review: true,
+    };
+    let resolveRefresh: (value: Response) => void = () => {};
+    const refresh = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    let detailCalls = 0;
+    let uploadCalls = 0;
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/image"))
+        return new Response(new Blob(["png"], { type: "image/png" }), {
+          status: 200,
+        });
+      if (
+        url.pathname === `/books/my-books/${BOOK_ID}/submissions` &&
+        init?.method === "POST"
+      ) {
+        uploadCalls += 1;
+        return Response.json(
+          {
+            book_id: BOOK_ID,
+            batch_id: pdfBatch,
+            source_format: "PDF",
+            total_pages: 1,
+            replayed_idempotency: false,
+            submissions: [queuedPdf],
+          },
+          { status: 202 },
+        );
+      }
+      if (url.pathname === `/books/my-books/${BOOK_ID}`) {
+        detailCalls += 1;
+        return detailCalls === 1
+          ? Response.json({
+              book: makeBookSummary({ flagged_submission_count: 1 }),
+              pages: [],
+              submissions: [docx],
+            })
+          : refresh;
+      }
+      return Response.json({}, { status: 404 });
+    });
+    const user = userEvent.setup();
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+        <AppServicesProvider>
+          <ParentPrivateBookManager bookId={BOOK_ID} />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>,
+    );
+    await screen.findByRole("heading", {
+      name: "Các trang đang kiểm tra & duyệt (1)",
+    });
+    await user.upload(
+      screen.getByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+      new File(["pdf"], "test.pdf", { type: "application/pdf" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /Tải lên & kiểm tra/ }),
+    );
+    try {
+      await screen.findByRole("heading", {
+        name: "Các trang đang kiểm tra & duyệt (2)",
+      });
+      expect(screen.queryByTestId("private-book-upload-progress")).toBeNull();
+      expect(
+        screen.getByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+      ).toBeDisabled();
+      expect(
+        document.querySelector(`[data-submission-id="${SUB_ID}"]`),
+      ).toHaveAttribute("data-workflow-status", "NEEDS_ADMIN_REVIEW");
+      expect(
+        document.querySelector(`[data-submission-id="${secondId}"]`),
+      ).toHaveAttribute("data-workflow-status", "CHECKING");
+    } finally {
+      await act(async () =>
+        resolveRefresh(
+          Response.json({
+            book: makeBookSummary({ flagged_submission_count: 2 }),
+            pages: [],
+            submissions: [docx, heldPdf],
+          }),
+        ),
+      );
+    }
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+      ).toBeEnabled(),
+    );
+    const overview = screen.getByLabelText(
+      "Tổng quan nhanh trạng thái các trang",
+    );
+    expect(
+      within(overview).getByRole("button", {
+        name: /test\.docx.*Tr\.1.*Cần Admin duyệt/,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(overview).getByRole("button", {
+        name: /test\.pdf.*Tr\.1.*Cần Admin duyệt/,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/synthetic-private/)).toBeNull();
+    expect(
+      screen.getByText(/Chưa xác minh đầy đủ hình ảnh trang/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Cần đối chiếu chất lượng chữ/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Nội dung vi phạm mức chặn/)).toBeNull();
+    expect(
+      screen
+        .getAllByRole("button", { name: /Thêm trang vào sách/ })
+        .every((button) => button.hasAttribute("disabled")),
+    ).toBe(true);
+    expect(uploadCalls).toBe(1);
+  });
+
   it("keeps a newer held submission when an idempotency replay returns an older checking row", async () => {
     const held = makeSubmission({
       submission_version: 2,
