@@ -17,6 +17,7 @@ import type { ReadingPageDTO } from "@/types/reading";
 
 const previewStoryweaverMock = vi.fn();
 const createStoryweaverMock = vi.fn();
+const getSavedStoryMock = vi.fn();
 const listChildrenMock = vi.fn().mockResolvedValue([]);
 
 function previewFor(result: {
@@ -37,6 +38,19 @@ function previewFor(result: {
       signature: "a".repeat(64),
     },
   };
+}
+
+function reviewedPagesFor(preview: ReturnType<typeof previewFor>) {
+  return preview.draft.pages.map((text, index) => ({
+    page_id: "70000000-0000-4000-8000-00000000000" + (index + 1),
+    page_number: index + 1,
+    current_verified_revision_id:
+      "80000000-0000-4000-8000-00000000000" + (index + 1),
+    verified_text: text,
+    verified_text_preview: text,
+    image_url: "https://example.org/p" + (index + 1) + ".webp",
+    created_at: "2026-11-28T00:00:00Z",
+  }));
 }
 
 function requestPreview() {
@@ -63,6 +77,7 @@ vi.mock("@/lib/api/parent-private-book-service", async (importOriginal) => {
       ...actual.createParentPrivateBookService(),
       previewStoryweaverBook: previewStoryweaverMock,
       createStoryweaverBook: createStoryweaverMock,
+      get: getSavedStoryMock,
     }),
   };
 });
@@ -78,6 +93,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading & Storyweaver", (
   beforeEach(() => {
     previewStoryweaverMock.mockReset();
     createStoryweaverMock.mockReset();
+    getSavedStoryMock.mockReset();
     listChildrenMock.mockReset();
     listChildrenMock.mockResolvedValue([]);
   });
@@ -218,88 +234,115 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading & Storyweaver", (
     );
   });
 
-  it("shows AI progress while writing, then saves the reviewed story", async () => {
-    let resolveStory!: (val: unknown) => void;
-    previewStoryweaverMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveStory = resolve;
-        }),
-    );
+  it.each(["complete", "partial"] as const)(
+    "shows AI progress while writing, then handles a %s reviewed-story save response",
+    async (outcome) => {
+      let resolveStory!: (val: unknown) => void;
+      previewStoryweaverMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStory = resolve;
+          }),
+      );
 
-    render(<FamilyStoryweaverModal isOpen onClose={vi.fn()} />);
+      const onCreated = vi.fn();
+      render(
+        <FamilyStoryweaverModal
+          isOpen
+          onClose={vi.fn()}
+          onCreated={onCreated}
+        />,
+      );
 
-    fireEvent.change(screen.getByRole("textbox", { name: /Từ luyện đọc/i }), {
-      target: { value: "nắng sớm" },
-    });
-    requestPreview();
+      fireEvent.change(screen.getByRole("textbox", { name: /Từ luyện đọc/i }), {
+        target: { value: "nắng sớm" },
+      });
+      requestPreview();
 
-    expect(screen.getByTestId("storyweaver-ai-progress")).toBeInTheDocument();
-    expect(screen.getByTestId("storyweaver-ai-progress-pct")).toHaveTextContent(
-      /%/,
-    );
+      expect(screen.getByTestId("storyweaver-ai-progress")).toBeInTheDocument();
+      expect(
+        screen.getByTestId("storyweaver-ai-progress-pct"),
+      ).toHaveTextContent(/%/);
 
-    const created = {
-      book_detail: {
-        book: {
-          id: "60000000-0000-4000-8000-000000000011",
-          title: "Chuyến khám phá khu vườn nắng sớm",
-          author: "Gia đình",
-          min_grade: 1,
-          max_grade: 1,
-          lifecycle_status: "ACTIVE",
-          visibility_scope: "PARENT_PRIVATE",
-          moderation_status: "ACTIVE",
-          suspended_reason: null,
-          source_declaration: "[SELF_AUTHORED]",
-          committed_page_count: 3,
-          pending_submission_count: 0,
-          flagged_submission_count: 0,
-          failed_submission_count: 0,
-          ready_to_add_count: 0,
-          readable_for_children: true,
-          has_held_multipage_batch: false,
-          privacy_notice: "Riêng tư",
-          created_at: "2026-11-28T00:00:00Z",
-        },
-        pages: [
-          {
-            page_id: "70000000-0000-4000-8000-000000000001",
-            page_number: 1,
-            current_verified_revision_id:
-              "80000000-0000-4000-8000-000000000001",
-            verified_text: "Trang 1",
-            verified_text_preview: "Trang 1",
-            image_url: "https://example.org/p1.webp",
+      const created = {
+        book_detail: {
+          book: {
+            id: "60000000-0000-4000-8000-000000000011",
+            title: "Chuyến khám phá khu vườn nắng sớm",
+            author: "Gia đình",
+            min_grade: 1,
+            max_grade: 1,
+            lifecycle_status: "ACTIVE",
+            visibility_scope: "PARENT_PRIVATE",
+            moderation_status: "ACTIVE",
+            suspended_reason: null,
+            source_declaration: "[SELF_AUTHORED]",
+            committed_page_count: 3,
+            pending_submission_count: 0,
+            flagged_submission_count: 0,
+            failed_submission_count: 0,
+            ready_to_add_count: 0,
+            readable_for_children: true,
+            has_held_multipage_batch: false,
+            privacy_notice: "Riêng tư",
             created_at: "2026-11-28T00:00:00Z",
           },
-        ],
-        submissions: [],
-      },
-      target_words_used: ["nắng sớm"],
-      generation_source: "AI",
-    };
-    const preview = previewFor(created);
-    createStoryweaverMock.mockResolvedValueOnce(created);
-    resolveStory(preview);
-    expect(await screen.findByTestId("storyweaver-preview")).toHaveTextContent(
-      preview.draft.pages[0]!,
-    );
-    expect(createStoryweaverMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: /Lưu vào tủ sách/i }));
-    expect(createStoryweaverMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        draft: preview.draft,
-        custom_words: ["nắng sớm"],
-      }),
-    );
-
-    await waitFor(() => {
-      expect(screen.getByTestId("storyweaver-created-card")).toHaveTextContent(
-        "Chuyến khám phá khu vườn nắng sớm",
+          pages: [],
+          submissions: [],
+        },
+        target_words_used: ["nắng sớm"],
+        generation_source: "AI",
+      };
+      const preview = previewFor(created);
+      // The successful response must represent the complete exact signed draft.
+      // Also exercise a contradictory partial 2xx response; it is not proof of save.
+      const pages = reviewedPagesFor(preview);
+      const detail = {
+        ...created.book_detail,
+        pages: outcome === "complete" ? pages : pages.slice(0, 1),
+      };
+      const response = { ...created, book_detail: detail };
+      createStoryweaverMock.mockResolvedValueOnce(response);
+      getSavedStoryMock.mockResolvedValue(detail);
+      resolveStory(preview);
+      expect(
+        await screen.findByTestId("storyweaver-preview"),
+      ).toHaveTextContent(preview.draft.pages[0]!);
+      expect(createStoryweaverMock).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: /Lưu vào tủ sách/i }));
+      expect(createStoryweaverMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          draft: preview.draft,
+          custom_words: ["nắng sớm"],
+        }),
       );
-    });
-  });
+
+      if (outcome === "complete") {
+        expect(
+          await screen.findByTestId("storyweaver-created-card"),
+        ).toHaveTextContent("Chuyến khám phá khu vườn nắng sớm");
+        expect(onCreated).toHaveBeenCalledExactlyOnceWith(response);
+        expect(getSavedStoryMock).not.toHaveBeenCalled();
+      } else {
+        const check = await screen.findByRole("button", {
+          name: /Kiểm tra sách đã lưu/i,
+        });
+        expect(screen.queryByTestId("storyweaver-created-card")).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: /Lưu vào tủ sách/i }),
+        ).toBeNull();
+        expect(getSavedStoryMock).toHaveBeenCalledExactlyOnceWith(
+          preview.draft.draft_id,
+          expect.any(AbortSignal),
+        );
+        fireEvent.click(check);
+        await waitFor(() => expect(getSavedStoryMock).toHaveBeenCalledTimes(2));
+        expect(onCreated).not.toHaveBeenCalled();
+        expect(screen.queryByTestId("storyweaver-created-card")).toBeNull();
+      }
+      expect(createStoryweaverMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("loads child profiles when user cache is cold inside FamilyStoryweaverModal", async () => {
     listChildrenMock.mockResolvedValueOnce([
@@ -343,7 +386,13 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading & Storyweaver", (
     };
     const preview = previewFor(created);
     previewStoryweaverMock.mockResolvedValueOnce(preview);
-    createStoryweaverMock.mockResolvedValueOnce(created);
+    createStoryweaverMock.mockResolvedValueOnce({
+      ...created,
+      book_detail: {
+        ...created.book_detail,
+        pages: reviewedPagesFor(preview),
+      },
+    });
 
     render(<FamilyStoryweaverModal isOpen onClose={vi.fn()} />);
 
@@ -368,6 +417,11 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading & Storyweaver", (
         expect.objectContaining({ ...reader, draft: preview.draft }),
       );
     });
+    expect(
+      await screen.findByTestId("storyweaver-created-card"),
+    ).toHaveTextContent(created.book_detail.book.title);
+    expect(createStoryweaverMock).toHaveBeenCalledTimes(1);
+    expect(getSavedStoryMock).not.toHaveBeenCalled();
   });
 
   it("triggers window.print for A4 print helper and handles headless canvas gracefully", async () => {
