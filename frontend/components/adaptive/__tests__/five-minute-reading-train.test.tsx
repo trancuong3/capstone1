@@ -1,5 +1,11 @@
 import * as jestDomMatchers from "@testing-library/jest-dom/matchers";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 expect.extend(jestDomMatchers);
@@ -118,7 +124,7 @@ function createMockAdaptiveService(
         child_id: MOCK_CHILD.id,
         child_alias: MOCK_CHILD.alias,
         interaction_mode: payload.interaction_mode ?? modeExpected,
-        recorded_evidence_count: 3,
+        recorded_evidence_count: 0,
         evidence_items: [],
         today_completed_trains_count: 1,
         celebration_title_vi: "Chuyến tàu 5 phút của Bé An đã cập bến êm ái!",
@@ -143,6 +149,101 @@ function createMockAdaptiveService(
 }
 
 describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
+  it("leaves an unanswered child-list request at the deadline and retries without stale results", async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, getDailyFiveMinuteTrain } = createMockAdaptiveService();
+      let finishOldList!: (children: ChildProfileDTO[]) => void;
+      const list = vi
+        .fn<(signal?: AbortSignal) => Promise<ChildProfileDTO[]>>()
+        .mockImplementationOnce(
+          () =>
+            new Promise<ChildProfileDTO[]>((resolve) => {
+              finishOldList = resolve;
+            }),
+        )
+        .mockResolvedValueOnce([MOCK_CHILD]);
+
+      const view = render(
+        <FiveMinuteReadingTrain
+          adaptiveServiceOverride={service}
+          childServiceOverride={{ list }}
+          initialChildId={MOCK_CHILD.id}
+          speechPlayerOverride={{
+            play: vi.fn().mockResolvedValue(undefined),
+            stop: vi.fn(),
+          }}
+          requestMicrophoneTurn={async () => false}
+        />,
+      );
+      expect(
+        screen.getByText("Đang chuẩn bị 3 toa tàu cá nhân hóa cho bé..."),
+      ).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(18_000);
+      });
+      expect(
+        screen.getByText("Chưa tải được chuyến tàu hôm nay"),
+      ).toBeInTheDocument();
+      const oldSignal = list.mock.calls[0]?.[0] as AbortSignal | undefined;
+      expect(oldSignal?.aborted).toBe(true);
+      expect(getDailyFiveMinuteTrain).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+      });
+      expect(screen.getByTestId("train-car-1")).toBeInTheDocument();
+      expect(getDailyFiveMinuteTrain).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        finishOldList([]);
+      });
+      expect(screen.getByTestId("train-car-1")).toBeInTheDocument();
+      expect(getDailyFiveMinuteTrain).toHaveBeenCalledTimes(1);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the child-list watchdog on leaving the train and ignores late responses", async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, getDailyFiveMinuteTrain } = createMockAdaptiveService();
+      let finishList!: (children: ChildProfileDTO[]) => void;
+      const list = vi.fn<(signal?: AbortSignal) => Promise<ChildProfileDTO[]>>(
+        () =>
+          new Promise<ChildProfileDTO[]>((resolve) => {
+            finishList = resolve;
+          }),
+      );
+      const view = render(
+        <FiveMinuteReadingTrain
+          adaptiveServiceOverride={service}
+          childServiceOverride={{ list }}
+          initialChildId={MOCK_CHILD.id}
+          speechPlayerOverride={{
+            play: vi.fn().mockResolvedValue(undefined),
+            stop: vi.fn(),
+          }}
+          requestMicrophoneTurn={async () => false}
+        />,
+      );
+      const signal = list.mock.calls[0]?.[0] as AbortSignal | undefined;
+      view.unmount();
+      expect(signal?.aborted).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(18_000);
+        finishList([MOCK_CHILD]);
+      });
+      expect(getDailyFiveMinuteTrain).not.toHaveBeenCalled();
+      expect(
+        screen.queryByText("Chưa tải được chuyến tàu hôm nay"),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders 1-tap CTA card with child personalization, focus words, and launch href", () => {
     render(
       <FiveMinuteTrainCtaCard
@@ -246,6 +347,11 @@ describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
     expect(
       screen.getByText(/nhìn cây xanh hoặc khoảng xa 20 giây/),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Đã lưu tiến độ luyện tập. Số minh chứng kỹ năng được đánh giá: 0/,
+      ),
+    ).toBeInTheDocument();
 
     expect(completeDailyFiveMinuteTrain).toHaveBeenCalledWith(
       MOCK_CHILD.id,
@@ -340,6 +446,9 @@ describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
 
     expect(
       await screen.findByTestId("train-completed-cue"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Nghe & Chạm hỗ trợ luyện tập, không chấm giọng/),
     ).toBeInTheDocument();
     expect(completeDailyFiveMinuteTrain).toHaveBeenCalledWith(
       MOCK_CHILD.id,

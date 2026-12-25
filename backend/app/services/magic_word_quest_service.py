@@ -5,6 +5,7 @@ Zero DB tables added; zero story text persisted to Postgres or Supabase Storage.
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 import hashlib
@@ -737,62 +738,76 @@ class MagicWordQuestService:
         schema = response_json_schema(len(round_targets))
         deadline = time.monotonic() + LLM_TOTAL_BUDGET_SECONDS
 
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(LLM_ATTEMPT_TIMEOUT_SECONDS, connect=2.5),
-            trust_env=False,
-            follow_redirects=False,
-            transport=self._transport,
-        ) as client:
-            if gemini_key:
-                primary = read_model_env(
-                    "MAGIC_QUEST_GEMINI_MODEL",
-                    "GEMINI_PRIMARY_MODEL",
-                    default=DEFAULT_GEMINI_PRIMARY_MODEL,
-                )
-                fallback = read_model_env(
-                    "MAGIC_QUEST_GEMINI_FALLBACK_MODEL",
-                    "GEMINI_FALLBACK_MODEL",
-                    default=DEFAULT_GEMINI_FALLBACK_MODEL,
-                )
-                for model in build_gemini_model_chain(primary, fallback):
-                    if self._transport is None and is_model_in_cooldown("gemini", model):
-                        continue
-                    rem = deadline - time.monotonic()
-                    if rem <= 0.4:
-                        break
-                    parsed = await self._call_gemini(
-                        client,
-                        model=model,
-                        api_key=gemini_key,
-                        user_prompt=user_prompt,
-                        schema=schema,
-                        timeout_s=min(LLM_ATTEMPT_TIMEOUT_SECONDS, rem),
+        # Per-request HTTP timeouts are I/O timeouts; even a compatibility retry
+        # must share the same wall-clock generation budget.
+        generation_budget = asyncio.timeout(max(0.0, deadline - time.monotonic()))
+        try:
+            async with (
+                generation_budget,
+                httpx.AsyncClient(
+                    timeout=httpx.Timeout(LLM_ATTEMPT_TIMEOUT_SECONDS, connect=2.5),
+                    trust_env=False,
+                    follow_redirects=False,
+                    transport=self._transport,
+                ) as client,
+            ):
+                if gemini_key:
+                    primary = read_model_env(
+                        "MAGIC_QUEST_GEMINI_MODEL",
+                        "GEMINI_PRIMARY_MODEL",
+                        default=DEFAULT_GEMINI_PRIMARY_MODEL,
                     )
-                    if parsed and self._validate_llm_rounds(parsed, round_targets, child_grade):
-                        return parsed["rounds"], "GEMINI"
+                    fallback = read_model_env(
+                        "MAGIC_QUEST_GEMINI_FALLBACK_MODEL",
+                        "GEMINI_FALLBACK_MODEL",
+                        default=DEFAULT_GEMINI_FALLBACK_MODEL,
+                    )
+                    for model in build_gemini_model_chain(primary, fallback):
+                        if self._transport is None and is_model_in_cooldown("gemini", model):
+                            continue
+                        rem = deadline - time.monotonic()
+                        if rem <= 0.4:
+                            break
+                        parsed = await self._call_gemini(
+                            client,
+                            model=model,
+                            api_key=gemini_key,
+                            user_prompt=user_prompt,
+                            schema=schema,
+                            timeout_s=min(LLM_ATTEMPT_TIMEOUT_SECONDS, rem),
+                        )
+                        if parsed and self._validate_llm_rounds(parsed, round_targets, child_grade):
+                            return parsed["rounds"], "GEMINI"
 
-            if groq_key and (deadline - time.monotonic()) > 0.4:
-                groq_primary = read_model_env(
-                    "MAGIC_QUEST_GROQ_MODEL",
-                    "GROQ_PRIMARY_MODEL",
-                    default=DEFAULT_GROQ_TEXT_MODEL,
-                )
-                for model in build_groq_model_chain(groq_primary, multimodal=False):
-                    if self._transport is None and is_model_in_cooldown("groq", model):
-                        continue
-                    rem = deadline - time.monotonic()
-                    if rem <= 0.4:
-                        break
-                    parsed = await self._call_groq(
-                        client,
-                        model=model,
-                        api_key=groq_key,
-                        user_prompt=user_prompt,
-                        schema=schema,
-                        timeout_s=min(LLM_ATTEMPT_TIMEOUT_SECONDS, rem),
+                if groq_key and (deadline - time.monotonic()) > 0.4:
+                    groq_primary = read_model_env(
+                        "MAGIC_QUEST_GROQ_MODEL",
+                        "GROQ_PRIMARY_MODEL",
+                        default=DEFAULT_GROQ_TEXT_MODEL,
                     )
-                    if parsed and self._validate_llm_rounds(parsed, round_targets, child_grade):
-                        return parsed["rounds"], "GROQ"
+                    for model in build_groq_model_chain(groq_primary, multimodal=False):
+                        if self._transport is None and is_model_in_cooldown("groq", model):
+                            continue
+                        rem = deadline - time.monotonic()
+                        if rem <= 0.4:
+                            break
+                        parsed = await self._call_groq(
+                            client,
+                            model=model,
+                            api_key=groq_key,
+                            user_prompt=user_prompt,
+                            schema=schema,
+                            timeout_s=min(LLM_ATTEMPT_TIMEOUT_SECONDS, rem),
+                        )
+                        if parsed and self._validate_llm_rounds(parsed, round_targets, child_grade):
+                            return parsed["rounds"], "GROQ"
+
+        except TimeoutError:
+            if not generation_budget.expired():
+                raise
+            # The same validated deterministic template remains available when
+            # the provider chain cannot finish within its generation budget.
+            pass
 
         return self._deterministic_specs(round_targets, child_grade, variant), "DETERMINISTIC_FALLBACK"
 

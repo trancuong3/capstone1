@@ -351,6 +351,8 @@ class EmailLocalizationTests(unittest.TestCase):
 
             server = MagicMock()
             server.__enter__.return_value = server
+            # SMTP.send_message returns an empty refusal dictionary on acceptance.
+            server.send_message.return_value = {}
             with patch("app.providers.support_email_provider.smtplib.SMTP", return_value=server):
                 asyncio.run(
                     SupportEmailProvider().send(

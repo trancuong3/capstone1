@@ -4,6 +4,7 @@ import asyncio
 import os
 import smtplib
 import unittest
+from uuid import uuid4
 from email.message import EmailMessage
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,7 +15,7 @@ os.environ.setdefault(
 os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api.deps import require_parent_id
@@ -84,6 +85,7 @@ class SupportFeedbackTests(unittest.TestCase):
 
             server = MagicMock()
             server.__enter__.return_value = server
+            server.send_message.return_value = {}
             with patch(
                 "app.providers.support_email_provider.smtplib.SMTP",
                 return_value=server,
@@ -163,6 +165,7 @@ class SupportFeedbackTests(unittest.TestCase):
 
             server = MagicMock()
             server.__enter__.return_value = server
+            server.send_message.return_value = {}
             with patch(
                 "app.providers.support_email_provider.smtplib.SMTP",
                 return_value=server,
@@ -264,6 +267,79 @@ class SupportFeedbackTests(unittest.TestCase):
         finally:
             for name, value in previous.items():
                 setattr(settings, name, value)
+
+    def test_feedback_route_to_fake_smtp_acceptance_and_failure_boundaries(self):
+        # Each case uses the real route, formatting service and provider with
+        # no network or real inbox. The only transport is a mocked SMTP session.
+        cases = (
+            ("accepted", 587, None, {}, None, None, 202, 1),
+            ("ssl_accepted", 465, None, {}, None, None, 202, 1),
+            ("recipient_rejected", 587, None, None, smtplib.SMTPRecipientsRefused({"support@example.test": (550, b"PRIVATE")}), None, 503, 1),
+            ("nonempty_rejection_dictionary", 587, None, {"support@example.test": (550, b"PRIVATE")}, None, None, 503, 1),
+            ("non_dictionary_ack", 587, None, None, None, None, 503, 1),
+            ("timeout_before_ack", 587, None, None, TimeoutError("PRIVATE"), None, 503, 1),
+            ("connection_denied", 587, OSError("PRIVATE"), None, None, None, 503, 0),
+            ("quit_rejected_after_ack", 587, None, {}, None, smtplib.SMTPResponseException(500, b"PRIVATE"), 202, 1),
+            ("ssl_quit_timeout_after_ack", 465, None, {}, None, TimeoutError("PRIVATE"), 202, 1),
+            ("quit_error_before_ack", 587, None, None, TimeoutError("PRIVATE"), smtplib.SMTPResponseException(500, b"PRIVATE"), 503, 1),
+        )
+        for case, port, connect_error, result, send_error, exit_error, status, sends in cases:
+            with self.subTest(case=case):
+                app = FastAPI()
+                app.include_router(support_route.router, prefix="/support")
+                app.dependency_overrides[require_parent_id] = lambda: uuid4()
+                server = MagicMock()
+                server.__enter__.return_value = server
+                server.__exit__.return_value = False
+                server.send_message.return_value = result
+                server.send_message.side_effect = send_error
+                server.__exit__.side_effect = exit_error
+                with (
+                    patch.multiple(
+                        settings, SMTP_HOST="smtp.example.test", SMTP_PORT=port,
+                        SMTP_USERNAME="sender@example.test", SMTP_APP_PASSWORD="synthetic-secret",
+                        SMTP_FROM_EMAIL="sender@example.test", SMTP_SEND_TIMEOUT_SECONDS=5,
+                        SUPPORT_EMAIL="support@example.test",
+                    ),
+                    patch("app.providers.support_email_provider.smtplib.SMTP", return_value=server, side_effect=connect_error) as smtp,
+                    patch("app.providers.support_email_provider.smtplib.SMTP_SSL", return_value=server, side_effect=connect_error) as smtp_ssl,
+                ):
+                    response = TestClient(app).post("/support/feedback", json=VALID_PAYLOAD)
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(server.send_message.call_count, sends)
+                self.assertEqual(smtp.call_count + smtp_ssl.call_count, 1)
+                self.assertNotIn("PRIVATE", response.text)
+                self.assertNotIn("synthetic-secret", response.text)
+                if status == 202:
+                    self.assertEqual(response.json()["delivery_status"], "accepted_by_smtp")
+                    message = server.send_message.call_args.args[0]
+                    self.assertEqual(message["To"], "support@example.test")
+                    self.assertEqual(message["Reply-To"], VALID_PAYLOAD["contact_email"])
+                else:
+                    self.assertNotIn("accepted", response.json())
+
+    def test_feedback_route_rejects_denial_missing_data_and_config_before_transport(self):
+        app = FastAPI()
+        app.include_router(support_route.router, prefix="/support")
+        client = TestClient(app)
+        with (
+            patch.multiple(settings, SMTP_HOST="smtp.example.test", SMTP_PORT=587,
+                           SMTP_USERNAME=None, SMTP_APP_PASSWORD=None, SMTP_FROM_EMAIL=None,
+                           SUPPORT_EMAIL="support@example.test", SMTP_SEND_TIMEOUT_SECONDS=5),
+            patch("app.providers.support_email_provider.smtplib.SMTP") as smtp,
+            patch("app.providers.support_email_provider.smtplib.SMTP_SSL") as smtp_ssl,
+        ):
+            self.assertEqual(client.post("/support/feedback", json=VALID_PAYLOAD).status_code, 401)
+            def deny():
+                raise HTTPException(status_code=403, detail="Forbidden")
+            app.dependency_overrides[require_parent_id] = deny
+            self.assertEqual(client.post("/support/feedback", json=VALID_PAYLOAD).status_code, 403)
+            app.dependency_overrides[require_parent_id] = lambda: uuid4()
+            missing = {key: val for key, val in VALID_PAYLOAD.items() if key != "message"}
+            self.assertEqual(client.post("/support/feedback", json=missing).status_code, 422)
+            self.assertEqual(client.post("/support/feedback", json=VALID_PAYLOAD).status_code, 503)
+            smtp.assert_not_called()
+            smtp_ssl.assert_not_called()
 
     def test_feedback_route_requires_authentication_and_rejects_recipient_override(self):
         app = FastAPI()

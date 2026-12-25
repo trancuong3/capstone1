@@ -282,6 +282,17 @@ function resolveEffectiveOperationalState(
     return "Healthy";
   }
   if (service.status === "UNAVAILABLE") {
+    // A scheduled dispatch timed out, but its recorded failure is not evidence
+    // that an always-on process went offline. Keep the API severity and error.
+    if (
+      service.id === "parent_email_dispatcher" &&
+      service.execution_mode === "cron_scheduled" &&
+      service.detail_status === "failed" &&
+      (service.last_error === "TimeoutError" ||
+        service.last_error === "TimeoutException")
+    ) {
+      return "Degraded";
+    }
     return "Offline";
   }
   return "Degraded";

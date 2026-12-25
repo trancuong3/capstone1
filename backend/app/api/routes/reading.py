@@ -549,10 +549,17 @@ class HistoryService:
         rows = await self.repository.sessions(child_id, actor_id, (page - 1) * limit, limit)
         page_rows = rows[:limit]
         books_map: dict[UUID, CatalogBookResponse] = {}
+        unavailable_book_ids: list[UUID] = []
         batch_loader = getattr(self.repository, "books_by_ids", None)
         if inspect.iscoroutinefunction(batch_loader) and page_rows:
-            raw_books = await batch_loader([row.BookId for row in page_rows], actor_id)
+            page_book_ids = [row.BookId for row in page_rows]
+            raw_books = await batch_loader(page_book_ids, actor_id)
             if isinstance(raw_books, dict):
+                # Distinguish authoritative absence from an incomplete/invalid DTO or
+                # a repository without batch lookup. Do not disclose IDs outside this page.
+                unavailable_book_ids = [
+                    bid for bid in dict.fromkeys(page_book_ids) if bid not in raw_books
+                ]
                 for bid, book_row in raw_books.items():
                     try:
                         books_map[bid] = CatalogBookResponse.model_validate(book_row)
@@ -561,6 +568,7 @@ class HistoryService:
         return SessionHistoryRead(
             sessions=[self.summary(row, book=books_map.get(row.BookId)) for row in page_rows],
             next_cursor=f"page-{page + 1}" if len(rows) > limit and page < 100000 else None,
+            unavailable_book_ids=unavailable_book_ids,
         )
 
     # Tổng hợp sự kiện, độ lưu loát và câu hỏi của đúng phiên. Báo riêng phần dữ liệu thiếu hoặc

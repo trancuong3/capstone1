@@ -468,6 +468,34 @@ class OfflineOcrQueueBackendTests(unittest.TestCase):
             WAITING_FOR_OCR_WORKER_SUBSTATUS_VI,
         )
 
+    def test_parent_review_feed_keeps_moderation_actions_distinct(self) -> None:
+        svc = GlobalTasksService(FakeAsyncSession(self.state))
+        cases = (
+            ("NEEDS_ADMIN_REVIEW", "FLAGGED", "Cần Admin duyệt", "Mở trang để chỉnh sửa hoặc gửi Admin xem xét"),
+            ("PENDING_ADMIN", "FLAGGED", "Đang chờ Admin duyệt", "Yêu cầu đang chờ Admin duyệt"),
+            ("PENDING_ADMIN_REVIEW", "PENDING", "Đang chờ Admin duyệt", "Yêu cầu đang chờ Admin duyệt"),
+            ("NEEDS_RECHECK", "PENDING", "Cần kiểm tra lại", "Mở trang để kiểm tra lại"),
+        )
+        for workflow, tool_status, expected_status, expected_stage in cases:
+            with self.subTest(workflow=workflow):
+                sub = ParentBookPageSubmission(
+                    Id=uuid4(), BookId=self.book_id, OwnerParentId=self.parent_a,
+                    WorkflowStatus=workflow, OcrStatus="COMPLETED",
+                    ProofreadStatus="COMPLETED", ToolCheckStatus=tool_status,
+                    SourcePageNumber=1, TargetPageNumber=1,
+                    CreatedAt=self.now, UpdatedAt=self.now,
+                )
+                task = svc._map_parent_submission(
+                    sub, worker_online=False, book_titles={self.book_id: "Sách thử"},
+                )
+                self.assertEqual(task.status, "WAITING_FOR_REVIEW")
+                self.assertEqual(task.stage, "WAITING_FOR_REVIEW")
+                self.assertEqual(task.status_label_vi, expected_status)
+                self.assertEqual(task.stage_label_vi, expected_stage)
+                self.assertFalse(task.can_retry)
+                self.assertFalse(task.can_cancel)
+                self.assertEqual(sub.WorkflowStatus, workflow)
+
     def test_durable_queue_hygiene_preserves_queued_jobs_and_images_over_72_hours(self) -> None:
         """Flow 5: Cron cleanup and lease reaper NEVER delete or expire QUEUED jobs/images even after 72h offline."""
         db = FakeAsyncSession(self.state)

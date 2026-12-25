@@ -36,6 +36,7 @@ from app.services.reading_progress_snapshot import (
 from app.repositories.tts_audio_cache_repository import TtsAudioCacheRepository
 from app.services import remote_ocr_wakeup
 from app.services.admin_ocr_local import LocalCorrectionError, LocalOcrConfig, LocalOcrCorrector
+from app.services.audit_log_metadata import safe_admin_audit_metadata
 from app.services.cloud_ai_defaults import get_cloud_ai_health_snapshot
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.exceptions import OcrConfigurationError
@@ -1149,7 +1150,9 @@ class AdminSystemService:
                         resource_id=row.ResourceId,
                         request_id=row.RequestId,
                         created_at=row.CreatedAt,
-                        metadata={},
+                        metadata=safe_admin_audit_metadata(
+                            row.Action, row.ResourceType, getattr(row, "Metadata", None)
+                        ),
                     )
                     for row in rows[:limit]
                 ],
