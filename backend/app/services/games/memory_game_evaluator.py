@@ -281,6 +281,12 @@ def _is_imaginative_clause(clause: str) -> bool:
 def _object_matches_in_text(obj: SceneObjectSpec, exact_padded: str, folded_padded: str) -> str | None:
     """Return the matched phrase if the object (or any of its aliases) appears in text."""
     candidates = [obj.name_vi, *obj.aliases_vi]
+    # A child may name the pictured Ferris wheel with the everyday shorthand
+    # "vòng quay". Scope that recall alias to this exact illustration (also
+    # for stored scene snapshots); it is not a globally drawable noun or a
+    # successful use of the original, longer focus word.
+    if obj.sprite_key == "art_1f3a1" and _normalize_exact_vi(obj.name_vi) == "vòng đu quay":
+        candidates.append("vòng quay")
     # Sort longest first so multi-word phrases win over short single words
     seen: set[str] = set()
     ordered: list[str] = []

@@ -123,6 +123,38 @@ class WordPictureTest(unittest.TestCase):
         self.assertEqual(result.factual_score, 100)
         self.assertNotIn("color", next(f for f in result.matched_facts if f.object_id == elephant.id).matched_attributes)
 
+    def test_qa_011_ferris_wheel_shorthand_matches_the_known_picture(self):
+        spec = scene(
+            "đèn ông sao", "mặt trăng", "thỏ ngọc", "chuông", "vòng đu quay",
+            theme="mid_autumn_yard", seed=5, grade=2,
+        )
+        wheel = next(o for o in spec.objects if o.sprite_key == "art_1f3a1")
+        answer = (
+            "Có hai đèn sao màu tím bên trái, mặt trăng bên phải, "
+            "hai con thỏ ở giữa, một cái chuông và một vòng quay."
+        )
+        ev = evaluate_memory_attempt_deterministic(scene_spec=spec, stage="RECALL", response_text=answer)
+        exact = evaluate_memory_attempt_deterministic(
+            scene_spec=spec, stage="RECALL", response_text=answer.replace("vòng quay", "vòng đu quay"),
+        )
+        self.assertIn(wheel.id, {f.object_id for f in ev.matched_facts})
+        self.assertEqual(ev.missed_facts, [])
+        self.assertEqual(ev.factual_score, exact.factual_score)
+        self.assertIn(wheel.id, detect_mentioned_object_ids(spec, "mot vong quay"))
+        self.assertIn(wheel.id, detect_mentioned_object_ids(spec, "vòng quay"))
+        self.assertNotIn(wheel.name_vi, ev.used_focus_words)
+
+    def test_qa_011_shorthand_does_not_match_other_round_or_rotating_objects(self):
+        spec = scene("ngựa đu quay", "vòng đu quay", theme="mid_autumn_yard", seed=5, grade=2)
+        wheel = next(o for o in spec.objects if o.sprite_key == "art_1f3a1")
+        carousel = next(o for o in spec.objects if o.sprite_key == "art_1f3a0")
+        self.assertEqual(detect_mentioned_object_ids(spec, "một vòng quay"), {wheel.id})
+        self.assertNotIn(wheel.id, detect_mentioned_object_ids(spec, "vòng tròn"))
+        self.assertNotIn(wheel.id, detect_mentioned_object_ids(spec, "quay"))
+        self.assertEqual(detect_mentioned_object_ids(spec, "ngựa đu quay"), {carousel.id})
+        without_wheel = spec.model_copy(update={"objects": [obj for obj in spec.objects if obj.id != wheel.id]})
+        self.assertEqual(detect_mentioned_object_ids(without_wheel, "vòng quay"), set())
+
     def test_earlier_snapshots_and_verified_names_keep_working(self):
         spec = scene("diều giấy", "mèo mướp", "bướm xinh")
         data = spec.model_dump()
