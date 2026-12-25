@@ -10,6 +10,10 @@
  *    Cache Storage entries for a signed-out or deactivated parent account.
  */
 
+import {
+  OfflinePackReviewError,
+  OfflinePackStorageError,
+} from "@/lib/offline/offline-pack-errors";
 import { z, type ZodType } from "zod";
 
 import { fetchReviewedPageBlob, requestApi } from "@/lib/api/api-client";
@@ -188,6 +192,7 @@ export interface LoadedOfflineBookPack {
 }
 
 export interface SaveOfflineBookPackInput {
+  readonly requireDurableStorage?: boolean;
   readonly parentAccountId: string;
   readonly childProfileId: string;
   readonly manifest: OfflineReadingPackManifestDTO;
@@ -200,6 +205,7 @@ export interface SaveOfflineBookPackInput {
 }
 
 export interface DownloadOfflineBookPackOptions {
+  readonly requireDurableStorage?: boolean;
   readonly parentAccountId: string;
   readonly childProfileId: string;
   readonly bookId: string;
@@ -217,6 +223,7 @@ export interface DownloadOfflineBookPackOptions {
 }
 
 export interface DownloadWeeklyPlanPacksOptions {
+  readonly requireDurableStorage?: boolean;
   readonly parentAccountId: string;
   readonly childProfileId: string;
   readonly bookIds: readonly string[];
@@ -575,7 +582,7 @@ async function writeOfflineBookPack(
   }
 
   if (!(await reviewedManifest(manifest, parentId, childId, bookId))) {
-    throw new Error("This offline book must be checked again.");
+    throw new OfflinePackReviewError();
   }
   const blobRecords: StoredBlobRecord[] = [];
   let totalBytes = 0;
@@ -716,6 +723,50 @@ async function writeOfflineBookPack(
   };
 
   requireAccess();
+  const db = await openOfflinePackDb();
+  if (
+    bookWrites.get(partitionBookKey) !== ticket ||
+    !hasCurrentEdition(parentId, bookId, edition)
+  ) {
+    safeCloseDb(db);
+    requireAccess();
+  }
+  if (!db && input.requireDurableStorage) throw new OfflinePackStorageError();
+  if (db) {
+    const persisted = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (success: boolean) => {
+        if (settled) return;
+        settled = true;
+        safeCloseDb(db);
+        resolve(success);
+      };
+      let tx: IDBTransaction | undefined;
+      try {
+        tx = db.transaction([PACKS_STORE, BLOBS_STORE], "readwrite");
+        tx.oncomplete = () => finish(true);
+        tx.onerror = tx.onabort = () => finish(false);
+        tx.objectStore(PACKS_STORE).put(packRecord);
+        const blobStore = tx.objectStore(BLOBS_STORE);
+        // Replace atomically; a failed update preserves the prior valid edition.
+        const prefix = partitionBookKey + "|";
+        blobStore.delete(IDBKeyRange.bound(prefix, prefix + "\uffff"));
+        for (const blobRec of blobRecords) blobStore.put(blobRec);
+      } catch {
+        try {
+          tx?.abort();
+        } catch {
+          /* Already closed. */
+        }
+        finish(false);
+      }
+    });
+    if (!persisted && input.requireDurableStorage)
+      throw new OfflinePackStorageError();
+  }
+
+  // Commit the IndexedDB pack and blobs before publishing memory/cache mirrors.
+  requireAccess();
   unavailableBooks.delete(partitionBookKey);
   for (const key of Array.from(memoryBlobs.keys())) {
     if (key.startsWith(`${partitionBookKey}|`)) {
@@ -757,44 +808,6 @@ async function writeOfflineBookPack(
     } catch {
       // Ignore Cache Storage errors in restricted contexts
     }
-  }
-
-  const db = await openOfflinePackDb();
-  if (
-    bookWrites.get(partitionBookKey) !== ticket ||
-    !hasCurrentEdition(parentId, bookId, edition)
-  ) {
-    safeCloseDb(db);
-    requireAccess();
-  }
-  if (db) {
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction([PACKS_STORE, BLOBS_STORE], "readwrite");
-        tx.oncomplete = () => {
-          safeCloseDb(db);
-          resolve();
-        };
-        tx.onerror = () => {
-          safeCloseDb(db);
-          resolve();
-        };
-        tx.onabort = () => {
-          safeCloseDb(db);
-          resolve();
-        };
-        tx.objectStore(PACKS_STORE).put(packRecord);
-        const blobStore = tx.objectStore(BLOBS_STORE);
-        // Replace the book's blobs atomically, even for a text-only refresh of
-        // the same revision. A sibling's data and the progress outbox stay put.
-        const prefix = partitionBookKey + "|";
-        blobStore.delete(IDBKeyRange.bound(prefix, prefix + "\uffff"));
-        for (const blobRec of blobRecords) blobStore.put(blobRec);
-      } catch {
-        safeCloseDb(db);
-        resolve();
-      }
-    });
   }
 
   requireAccess();
@@ -1097,6 +1110,7 @@ export async function getOfflineBookPack(
 export async function listOfflineBookPacks(
   parentAccountId: string,
   childProfileId: string,
+  options?: { readonly requireDurableStorage?: boolean },
 ): Promise<StoredOfflineBookPackSummary[]> {
   let parentId: string;
   let childId: string;
@@ -1109,7 +1123,10 @@ export async function listOfflineBookPacks(
   const partitionKey = buildOfflinePartitionKey(parentId, childId);
   const byBookKey = new Map<string, StoredPackRecord>();
 
-  for (const [k, rec] of memoryPacks.entries()) {
+  const readVersions = new Map(bookWrites);
+  for (const [k, rec] of options?.requireDurableStorage
+    ? []
+    : memoryPacks.entries()) {
     if (
       rec.partitionKey === partitionKey &&
       rec.parentAccountId === parentId &&
@@ -1134,11 +1151,15 @@ export async function listOfflineBookPacks(
               rec.partitionKey === partitionKey &&
               !unavailableBooks.has(rec.partitionBookKey) &&
               !byBookKey.has(rec.partitionBookKey) &&
+              (!options?.requireDurableStorage ||
+                readVersions.get(rec.partitionBookKey) ===
+                  bookWrites.get(rec.partitionBookKey)) &&
               rec.parentAccountId === parentId &&
               rec.childProfileId === childId &&
               hasCurrentEdition(parentId, rec.bookId, rec.edition)
             ) {
-              memoryPacks.set(rec.partitionBookKey, rec);
+              if (!options?.requireDurableStorage)
+                memoryPacks.set(rec.partitionBookKey, rec);
               byBookKey.set(rec.partitionBookKey, rec);
             }
           }
@@ -1167,7 +1188,10 @@ export async function listOfflineBookPacks(
       )) &&
       hasCurrentEdition(parentId, r.bookId, r.edition) &&
       !unavailableBooks.has(r.partitionBookKey) &&
-      memoryPacks.get(r.partitionBookKey) === r
+      (options?.requireDurableStorage
+        ? readVersions.get(r.partitionBookKey) ===
+          bookWrites.get(r.partitionBookKey)
+        : memoryPacks.get(r.partitionBookKey) === r)
         ? toSummary(r)
         : null,
     ),
@@ -1509,7 +1533,7 @@ export async function downloadAndSaveOfflineBookPack(
     requireCurrentWrite(key, ticket);
     if (!(await reviewedManifest(fresh, parentId, childId, bookId))) {
       await removeCurrentCopy(true);
-      throw new Error("This offline book must be checked again.");
+      throw new OfflinePackReviewError();
     }
     return fresh;
   };
@@ -1626,7 +1650,7 @@ export async function downloadAndSaveOfflineBookPack(
     await removeCurrentCopy();
     if (!sameReviewedEdition(manifest, await getReviewedManifest())) {
       await removeCurrentCopy(true);
-      throw new Error("This offline book must be checked again.");
+      throw new OfflinePackReviewError();
     }
   }
   options.signal?.throwIfAborted();
@@ -1634,6 +1658,7 @@ export async function downloadAndSaveOfflineBookPack(
     {
       parentAccountId: parentId,
       childProfileId: childId,
+      requireDurableStorage: options.requireDurableStorage,
       manifest: {
         ...manifest,
         pages: manifest.pages.map((page) => {
@@ -1678,6 +1703,7 @@ export async function downloadWeeklyReadingPlanPacks(
       signal: options.signal,
       fetchManifest: options.fetchManifest,
       fetchBinary: options.fetchBinary,
+      requireDurableStorage: options.requireDurableStorage,
     });
     summaries.push(summary);
     options.onProgress?.(idx + 1, uniqueBookIds.length, bookId);

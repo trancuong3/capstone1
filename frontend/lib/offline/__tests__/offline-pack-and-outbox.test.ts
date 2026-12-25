@@ -1,3 +1,7 @@
+import {
+  durableStorageDouble,
+  unavailableIdbOpen,
+} from "@/test/fixtures/durable-offline-idb-fixture";
 import fs from "node:fs";
 import { createHash, webcrypto } from "node:crypto";
 import path from "node:path";
@@ -1774,6 +1778,19 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
       pageRevisionId: manifest.pages[0].page_revision_id,
     });
 
+    // Interactive UI now requires durable storage; use a fixture transaction,
+    // not the intentional memory-only fallback exercised by the other tests.
+    const durable = durableStorageDouble();
+    vi.stubGlobal("indexedDB", {
+      open: (name: string) =>
+        name === "viread-offline-reading-packs-v1"
+          ? durable.open()
+          : unavailableIdbOpen(),
+    });
+    vi.stubGlobal("IDBKeyRange", {
+      bound: (lower: string, upper: string) => ({ lower, upper }),
+    });
+
     const i18nProps: React.ComponentProps<typeof I18nProvider> = {
       initialLocale: "vi",
       initialMessages: viMessages,
@@ -1801,7 +1818,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     render(React.createElement(I18nProvider, i18nProps));
 
     expect(
-      screen.getByRole("button", { name: /Tải đọc ngoại tuyến/i }),
+      screen.getByRole("button", { name: /Tải gói luyện đọc ngoại tuyến/i }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /Tải gói đọc tuần này/i }),
@@ -1814,7 +1831,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     ).toHaveTextContent(/Chờ mạng để đồng bộ/i);
 
     await user.click(
-      screen.getByRole("button", { name: /Tải đọc ngoại tuyến/i }),
+      screen.getByRole("button", { name: /Tải gói luyện đọc ngoại tuyến/i }),
     );
 
     await waitFor(() => {

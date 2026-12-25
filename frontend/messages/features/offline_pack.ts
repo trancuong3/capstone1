@@ -3,6 +3,15 @@ export { offlinePackVi } from "./offline_pack.vi";
 
 export const offlinePackEn = {
   controls: {
+    fullReaderHeading: "Offline reading practice for this child",
+    fullReaderDescription:
+      "Save reviewed reading material for this child, with pictures and sample audio when available. The speech model downloads separately.",
+    fullReaderDownload: "Download offline reading practice",
+    quietHeading: "Offline text reading",
+    quietDescription:
+      "Save the reviewed text of this book for the parent account, without pictures or audio. The child records reading progress manually.",
+    quietDownload: "Download offline text",
+    quietDownloadingText: "Downloading reviewed text…",
     downloadSingle: "Download for offline reading",
     downloadingSingle: "Downloading offline pack...",
     downloadedBadge: "Available offline",

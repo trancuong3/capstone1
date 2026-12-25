@@ -1,4 +1,6 @@
 {
+  "offlinePackReview": "No se pudo verificar el paquete sin conexión con el contenido revisado. Vuelve a abrir el libro cuando esté listo.",
+  "offlinePackStorage": "Este dispositivo no pudo guardar el paquete de lectura sin conexión. Comprueba el espacio disponible y los permisos de almacenamiento del navegador e inténtalo de nuevo.",
   "generic": "Se ha producido un error. Inténtalo de nuevo más tarde.",
   "network": "No se pudo conectar. Revisa tu conexión a internet e inténtalo de nuevo.",
   "authRequired": "La sesión ha caducado. Inicia sesión de nuevo.",

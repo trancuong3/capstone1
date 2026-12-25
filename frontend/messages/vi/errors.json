@@ -1,4 +1,6 @@
 {
+  "offlinePackReview": "Chưa xác minh được gói đọc theo nội dung đã duyệt. Ba mẹ hãy mở lại sách khi sách sẵn sàng.",
+  "offlinePackStorage": "Thiết bị chưa lưu được gói đọc ngoại tuyến. Ba mẹ kiểm tra dung lượng và quyền lưu trữ của trình duyệt rồi thử lại nhé.",
   "generic": "Có lỗi xảy ra. Vui lòng thử lại sau.",
   "network": "Không thể kết nối mạng. Ba mẹ vui lòng kiểm tra Internet và thử lại nhé.",
   "authRequired": "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.",

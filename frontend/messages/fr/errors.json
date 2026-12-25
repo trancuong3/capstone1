@@ -1,4 +1,6 @@
 {
+  "offlinePackReview": "Impossible de vérifier le livre hors connexion par rapport au contenu contrôlé. Rouvrez le livre lorsqu’il sera prêt.",
+  "offlinePackStorage": "Cet appareil n’a pas pu enregistrer le livre hors connexion. Vérifiez l’espace disponible et les autorisations de stockage du navigateur, puis réessayez.",
   "generic": "Une erreur est survenue. Veuillez réessayer plus tard.",
   "network": "Connexion impossible. Vérifiez votre connexion Internet et réessayez.",
   "authRequired": "La session a expiré. Veuillez vous reconnecter.",
