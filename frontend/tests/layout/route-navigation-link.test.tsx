@@ -118,6 +118,26 @@ describe("Bounded route navigation warmup", () => {
     expect(link).toHaveAttribute("data-prefetch", "false");
     expect(link).toHaveAttribute("href", "/books");
   });
+  it("keeps links usable with a read-only connection snapshot without event methods", () => {
+    Object.defineProperty(navigator, "connection", {
+      configurable: true,
+      value: { effectiveType: "4g", saveData: true },
+    });
+    const view = render(
+      <RouteNavigationLink warmCore href="/books">
+        Books
+      </RouteNavigationLink>,
+    );
+    expect(screen.getByRole("link", { name: "Books" })).toHaveAttribute(
+      "data-prefetch",
+      "false",
+    );
+    expect(screen.getByRole("link", { name: "Books" })).toHaveAttribute(
+      "href",
+      "/books",
+    );
+    view.unmount();
+  });
   it("shows feedback on actual Next pending state and clears when interrupted or completed", () => {
     const view = render(
       <RouteNavigationLink href="/books">Books</RouteNavigationLink>,

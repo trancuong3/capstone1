@@ -10,7 +10,9 @@ import { useTranslations } from "@/hooks/use-i18n";
 // individual reading sessions, parent-only reports, OCR, admin or model pages.
 const CORE_DESTINATIONS = new Set(["/dashboard", "/books", "/entertainment"]);
 
-type NetworkInformation = EventTarget & {
+type NetworkInformation = Partial<
+  Pick<EventTarget, "addEventListener" | "removeEventListener">
+> & {
   readonly saveData?: boolean;
   readonly effectiveType?: string;
 };
@@ -37,12 +39,15 @@ function subscribeNetwork(listener: () => void) {
   window.addEventListener("online", listener);
   window.addEventListener("offline", listener);
   document.addEventListener("visibilitychange", listener);
-  network?.addEventListener("change", listener);
+  const supportsEvents =
+    typeof network?.addEventListener === "function" &&
+    typeof network?.removeEventListener === "function";
+  if (supportsEvents) network.addEventListener?.("change", listener);
   return () => {
     window.removeEventListener("online", listener);
     window.removeEventListener("offline", listener);
     document.removeEventListener("visibilitychange", listener);
-    network?.removeEventListener("change", listener);
+    if (supportsEvents) network.removeEventListener?.("change", listener);
   };
 }
 
