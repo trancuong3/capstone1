@@ -360,9 +360,27 @@ def _parent_safe_notice(sub: ParentBookPageSubmission) -> str | None:
         return "Trang đã đạt toàn bộ kiểm tra nhận diện chữ, chính tả và an toàn nội dung. Bạn có thể thêm vào sách."
     if status_val == "NEEDS_ADMIN_REVIEW":
         if sub.IsImageOnly:
-            return "Trang không phát hiện chữ hoặc chỉ có hình ảnh. Hệ thống kiểm tra an toàn nội dung chỉ kiểm tra văn bản nên trang này cần Admin xem xét trực tiếp."
+            return "Trang không phát hiện chữ hoặc chỉ có hình ảnh. Trang cần Admin xác minh trực tiếp trước khi có thể thêm vào sách."
         if sub.ToolCheckPolicyBlocked:
-            return "Trang này có nội dung bị chính sách an toàn cho trẻ gắn cờ mức nghiêm trọng. Bạn cần chỉnh sửa nội dung hoặc gửi Admin xem xét."
+            # A rule may block because evidence is incomplete, not because
+            # the page has been established as harmful. Keep the strict hold.
+            confirmed_category = any(
+                isinstance(finding, dict)
+                and finding.get("source") == "CHILD_SAFETY"
+                and isinstance(finding.get("category"), str)
+                and finding["category"] in CHILD_SAFETY_CATEGORIES
+                for finding in sub.ToolCheckFindingsJson or []
+            )
+            if confirmed_category:
+                return "Nội dung trang này được gắn cờ theo chính sách an toàn trẻ em. Hãy chỉnh sửa hoặc gửi Admin xem xét."
+            reasons = _parent_review_reasons(sub)
+            if "IMAGE_REVIEW" in reasons and "TEXT_QUALITY" in reasons:
+                return "Trang tạm chặn để Admin kiểm tra hình ảnh và đối chiếu chi tiết chữ trước khi thêm vào sách."
+            if "IMAGE_REVIEW" in reasons:
+                return "Trang tạm chặn để Admin kiểm tra hình ảnh trước khi thêm vào sách."
+            if "TEXT_QUALITY" in reasons:
+                return "Trang tạm chặn để Admin đối chiếu chi tiết chữ trước khi thêm vào sách."
+            return "Trang tạm chặn vì chưa đủ căn cứ xác nhận an toàn. Hãy chỉnh sửa hoặc gửi Admin xem xét."
         return "Trang này cần Admin xem xét trước khi có thể thêm vào sách riêng."
     if status_val == "CHECK_FAILED":
         return "Quá trình kiểm tra gặp sự cố kỹ thuật. Kết quả các bước đã hoàn tất vẫn được giữ; bạn có thể bấm thử lại."
