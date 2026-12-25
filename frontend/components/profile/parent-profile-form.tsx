@@ -65,9 +65,10 @@ export function ParentProfileForm({
     null,
   );
   const [isAvatarRemoved, setIsAvatarRemoved] = useState(false);
-  const [errors, setErrors] = useState<Partial<Record<EditableField, string>>>(
-    {},
-  );
+  const [hasValidated, setHasValidated] = useState(false);
+  const [serverErrors, setServerErrors] = useState<
+    Partial<Record<EditableField, string>>
+  >({});
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -77,7 +78,10 @@ export function ParentProfileForm({
       : t("parent.profile.roleParent");
   }
 
-  function validate(): boolean {
+  // One client-side validation contract for submission and subsequent edits.
+  // Server rejection/partial-save notices are separate and are not treated as
+  // invalid input that a locally valid string can automatically dismiss.
+  function getValidationErrors(): Partial<Record<EditableField, string>> {
     const nextErrors: Partial<Record<EditableField, string>> = {};
     const nextName = name.trim();
     const nextEmail = email.trim().toLowerCase();
@@ -110,13 +114,24 @@ export function ParentProfileForm({
       nextErrors.contact_phone = t("validation.phoneInvalidExample");
     }
 
-    setErrors(nextErrors);
-    return Object.keys(nextErrors).length === 0;
+    return nextErrors;
   }
+
+  // Do not show errors before the first submitted validation. Afterwards,
+  // derive them from the current draft so correction immediately clears the
+  // stale message and aria-invalid, with no requests or optimistic saving.
+  const errors = {
+    ...serverErrors,
+    ...(hasValidated ? getValidationErrors() : {}),
+  };
 
   async function saveChanges(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isSaving || !validate()) return;
+    if (isSaving) return;
+    const validationErrors = getValidationErrors();
+    setHasValidated(true);
+    setServerErrors({});
+    if (Object.keys(validationErrors).length > 0) return;
 
     setFormError(null);
     setIsSaving(true);
@@ -197,7 +212,7 @@ export function ParentProfileForm({
       if (savedChanges.length) onPartialSaved(currentProfile);
 
       const message = safeErrorMessage(error, t("parent.profile.saveError"));
-      setErrors((current) => ({ ...current, [activeField]: message }));
+      setServerErrors((current) => ({ ...current, [activeField]: message }));
       const failedFieldLabel =
         activeField === "avatar"
           ? t("parent.profile.fields.avatar")
@@ -246,7 +261,7 @@ export function ParentProfileForm({
         onSelectFile={(file) => {
           setSelectedAvatarFile(file);
           setIsAvatarRemoved(false);
-          setErrors((current) => ({ ...current, avatar: undefined }));
+          setServerErrors((current) => ({ ...current, avatar: undefined }));
         }}
         selectedFile={selectedAvatarFile}
       />
