@@ -61,6 +61,7 @@ from app.schemas.parent_private_book import (
     ParentDeletePrivateBookResponse,
     ParentDeletePrivatePageResponse,
     ParentPageSubmissionRead,
+    ParentToolReviewReason,
     ParentPrivateBookCreate,
     ParentPrivateBookDetailRead,
     ParentPrivateBookPageRead,
@@ -86,7 +87,7 @@ from app.services.document_rasterizer_service import (
     rasterizer_concurrency_gate,
     spool_upload_file,
 )
-from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
+from app.services.ocr_ai.child_safety import CATEGORIES as CHILD_SAFETY_CATEGORIES, content_hash as safety_content_hash
 from app.services.ocr_ai.page_review import (
     UNAVAILABLE, book_context, current_private_review, current_review, review_page, reviewed_scope,
 )
@@ -306,6 +307,44 @@ def _reset_submission_for_full_recheck(
     sub.WorkflowStatus = "CHECKING" if auto_recheck else "NEEDS_RECHECK"
     sub.TempExpiresAt = now + timedelta(days=STAGING_TTL_DAYS)
     sub.UpdatedAt = now
+
+
+def _parent_review_reasons(sub: ParentBookPageSubmission) -> list[ParentToolReviewReason]:
+    """Expose only fixed, broad review categories to the owning Parent.
+
+    Do not return raw model findings, explanations, excerpts, or unknown codes.
+    These labels explain the hold, not a verdict or a way to bypass it.
+    """
+    if sub.WorkflowStatus not in ("NEEDS_ADMIN_REVIEW", "PENDING_ADMIN"):
+        return []
+    reasons: set[ParentToolReviewReason] = set()
+    for finding in sub.ToolCheckFindingsJson or []:
+        if not isinstance(finding, dict):
+            continue
+        source = finding.get("source")
+        category = finding.get("category")
+        if not isinstance(category, str):
+            continue
+        if source == "CHILD_SAFETY" and category in CHILD_SAFETY_CATEGORIES:
+            reasons.add("TEXT_CONTENT")
+        elif source == "RIGHTS_DECLARATION" and category == "RIGHTS_BASIS_UNSPECIFIED":
+            reasons.add("RIGHTS_DECLARATION")
+        elif source == "RULE":
+            if category == "CHECK_CONTENT":
+                reasons.add("TEXT_CONTENT")
+            elif category in {
+                "CHECK_IMAGE", "CHECK_FRAMING", "IMAGE_CHANGED",
+                "INVALID_IMAGE", "IMAGE_ONLY_OR_BLANK_PAGE",
+            }:
+                reasons.add("IMAGE_REVIEW")
+            elif category in {
+                "CHECK_TEXT", "CHECK_DETAIL_TEXT", "READERS_DISAGREE", "PRINT_DIFFERS",
+                "CHECK_SPELLING", "UNCERTAIN_SPELLING", "EMPTY_VERIFIED_TEXT",
+                "PAGE_TOO_LONG", "REPLACEMENT_CHARACTER", "INVALID_CONTROL_CHARACTER",
+                "REPEATED_WORD", "REPEATED_PARAGRAPH", "POSSIBLE_DUPLICATE_PAGE",
+            }:
+                reasons.add("TEXT_QUALITY")
+    return sorted(reasons)
 
 
 def _parent_safe_notice(sub: ParentBookPageSubmission) -> str | None:
@@ -541,6 +580,7 @@ class ParentPrivateBookService:
             tool_check_scope=_build_scope(sub.ToolCheckScopeJson),
             tool_check_findings_count=len(sub.ToolCheckFindingsJson or []),
             tool_check_parent_notice=_parent_safe_notice(sub),
+            tool_check_review_reasons=_parent_review_reasons(sub),
             tool_check_policy_blocked=bool(sub.ToolCheckPolicyBlocked),
             tool_check_workflow_id=sub.ToolCheckWorkflowId,
             tool_check_error_code=sub.ToolCheckErrorCode,

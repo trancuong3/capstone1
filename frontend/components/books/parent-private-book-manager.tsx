@@ -213,11 +213,19 @@ type BooksTranslateFn = ReturnType<typeof useTranslations>;
 
 function stageStatusLabel(
   status: string,
-  stage: "ocr" | "post_ocr",
+  stage: "ocr" | "proofread" | "safety",
+  previousDone: boolean,
   t: BooksTranslateFn,
+  tCommon: BooksTranslateFn,
 ): string {
-  if (stage === "post_ocr" && status === "PENDING") {
-    return t("privateManager.statusLabels.PENDING_POST_OCR");
+  if (stage !== "ocr" && status === "PENDING") {
+    return previousDone
+      ? tCommon("states.pending")
+      : t("privateManager.statusLabels.PENDING_POST_OCR");
+  }
+  if (status === "RUNNING") {
+    if (stage === "proofread") return tCommon("aiProgress.proofreading");
+    if (stage === "safety") return tCommon("aiProgress.safetyChecking");
   }
   return STAGE_LABEL_KEYS[status] ? t(STAGE_LABEL_KEYS[status]) : status;
 }
@@ -442,6 +450,7 @@ function SubmissionCheckingProgressBar({
   isQueuedOffline: boolean;
 }) {
   const tCommon = useTranslations("common");
+  const t = useTranslations("books");
   const isChecking = submission.workflow_status === "CHECKING";
 
   const derivedPercent = useMemo(() => {
@@ -472,18 +481,41 @@ function SubmissionCheckingProgressBar({
     submission.tool_check_status,
   ]);
 
+  const currentStage = !isStageDone(submission.ocr_status)
+    ? {
+        status: submission.ocr_status,
+        kind: "ocr" as const,
+        title: t("privateManager.stepOcrTitle"),
+        activeLabel: tCommon("aiProgress.ocrExtracting"),
+      }
+    : !isStageDone(submission.proofread_status)
+      ? {
+          status: submission.proofread_status,
+          kind: "proofread" as const,
+          title: t("privateManager.stepProofreadTitle"),
+          activeLabel: tCommon("aiProgress.proofreading"),
+        }
+      : !isStageDone(submission.tool_check_status)
+        ? {
+            status: submission.tool_check_status,
+            kind: "safety" as const,
+            title: t("privateManager.stepSafetyTitle"),
+            activeLabel: tCommon("aiProgress.safetyChecking"),
+          }
+        : null;
+  const stageRunning = currentStage?.status === "RUNNING";
   const stageLabel = isQueuedOffline
     ? tCommon("aiProgress.waitingWorker")
-    : !isStageDone(submission.ocr_status)
-      ? tCommon("aiProgress.ocrExtracting")
-      : !isStageDone(submission.proofread_status)
-        ? tCommon("aiProgress.proofreading")
-        : tCommon("aiProgress.safetyChecking");
+    : currentStage
+      ? stageRunning
+        ? currentStage.activeLabel
+        : `${stageStatusLabel(currentStage.status, currentStage.kind, true, t, tCommon)} · ${currentStage.title}`
+      : tCommon("aiProgress.finalizing");
 
   const progress = useAiProgress({
     active: isChecking,
     realPercent: derivedPercent,
-    progressMode: isQueuedOffline ? "measured" : "staged",
+    progressMode: isQueuedOffline || !stageRunning ? "measured" : "staged",
     expectedDurationMs: 16_000,
   });
 
@@ -491,7 +523,8 @@ function SubmissionCheckingProgressBar({
 
   return (
     <AiProgressBar
-      active={!isQueuedOffline}
+      active={!isQueuedOffline && stageRunning}
+      estimated
       elapsedSeconds={isQueuedOffline ? undefined : progress.elapsedSeconds}
       label={stageLabel}
       percent={progress.percent}
@@ -641,6 +674,9 @@ function ParentPrivateBookManagerContent({
     sourceNoteOverride ??
     (uploadSourceType === bookSource.sourceType ? bookSource.sourceNote : "");
   const [uploading, setUploading] = useState(false);
+  const [uploadRefreshPending, setUploadRefreshPending] = useState(false);
+  const uploadLockRef = useRef(false);
+  const uploadLocked = uploading || uploadRefreshPending;
   const uploadProgressStages = useMemo(
     () => [
       { atPct: 0, label: tCommon("aiProgress.preparing") },
@@ -743,7 +779,9 @@ function ParentPrivateBookManagerContent({
           setLoadError(errorText(error, t("privateManager.loadErrorFallback")));
         }
       } finally {
-        if (!silent && requestId === detailRequestIdRef.current) {
+        // A silent refresh can supersede a visible refresh. Only the newest
+        // request owns loading state, regardless of how it was started.
+        if (requestId === detailRequestIdRef.current) {
           setLoading(false);
         }
       }
@@ -906,6 +944,7 @@ function ParentPrivateBookManagerContent({
   // Gửi tệp vào hàng đợi kiểm tra và gắn khóa yêu cầu để lần thử lại có thể được nhận diện.
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (uploadLockRef.current) return;
     setActionError(null);
     setActionNotice(null);
     if (!selectedFile) {
@@ -913,6 +952,7 @@ function ParentPrivateBookManagerContent({
       return;
     }
 
+    uploadLockRef.current = true;
     setUploading(true);
     try {
       const prepared = await prepareScanForUpload(selectedFile);
@@ -938,6 +978,36 @@ function ParentPrivateBookManagerContent({
               format: response.source_format,
             }),
       );
+      // The acknowledgement already contains committed staging rows. Display
+      // genuinely new rows at once; an idempotency replay must not overwrite
+      // any newer version already in view. The normal GET reconciles all fields.
+      if (response.book_id === bookId) {
+        setDetail((current) => {
+          if (!current || current.book.id !== bookId) return current;
+          const seen = new Set(current.submissions.map((item) => item.id));
+          const received = response.submissions.filter((item) => {
+            if (
+              item.book_id !== bookId ||
+              item.batch_id !== response.batch_id ||
+              seen.has(item.id)
+            ) {
+              return false;
+            }
+            seen.add(item.id);
+            return true;
+          });
+          if (received.length === 0) return current;
+          return {
+            ...current,
+            submissions: [...current.submissions, ...received],
+          };
+        });
+      }
+      // The upload is acknowledged, not necessarily verified. Keep the form
+      // locked until revalidation ends, but don't present upload progress.
+      setUploadRefreshPending(true);
+      setUploading(false);
+      setLoading(false);
       emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
@@ -951,6 +1021,8 @@ function ParentPrivateBookManagerContent({
             ),
       );
     } finally {
+      uploadLockRef.current = false;
+      setUploadRefreshPending(false);
       setUploading(false);
     }
   }
@@ -1873,7 +1945,9 @@ function ParentPrivateBookManagerContent({
             <RefreshCw aria-hidden="true" className="size-4" />
             {t("privateManager.refreshStatus")}
           </Button>
-          {book.readable_for_children && !isSuspended ? (
+          {book.readable_for_children &&
+          !isSuspended &&
+          !uploadRefreshPending ? (
             <ButtonLink
               href={`/books/${encodeURIComponent(book.id)}`}
               className="min-h-11 w-auto px-3.5 py-2 text-xs sm:min-h-12 sm:px-4 sm:py-2 sm:text-button"
@@ -1890,7 +1964,9 @@ function ParentPrivateBookManagerContent({
               type="button"
             >
               <BookOpen aria-hidden="true" className="size-4" />
-              {t("myBooks.notOpenReadYet")}
+              {uploadRefreshPending
+                ? tCommon("states.loading")
+                : t("myBooks.notOpenReadYet")}
             </Button>
           )}
         </div>
@@ -2239,7 +2315,7 @@ function ParentPrivateBookManagerContent({
               accept={ACCEPTED_UPLOAD_EXTENSIONS}
               aria-label={t("privateManager.chooseFileAria")}
               className="block w-full min-w-0 max-w-full cursor-pointer rounded-control border border-dashed border-primary/50 bg-canvas p-3 text-sm text-ink file:me-3 file:rounded-control file:border-0 file:bg-primary file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-white hover:file:bg-primary-hover"
-              disabled={uploading || isSuspended}
+              disabled={uploadLocked || isSuspended}
               onChange={(event) => {
                 const file = event.target.files?.[0] ?? null;
                 setSelectedFile(file);
@@ -2262,7 +2338,7 @@ function ParentPrivateBookManagerContent({
             <select
               aria-label={t("privateManager.uploadSourceAria")}
               className="min-h-12 w-full min-w-0 max-w-full truncate rounded-control border border-border bg-white px-3 text-sm text-ink focus-visible:outline-3 focus-visible:outline-primary"
-              disabled={uploading || isSuspended}
+              disabled={uploadLocked || isSuspended}
               onChange={(event) =>
                 setUploadSourceType(event.target.value as SourceUsageType)
               }
@@ -2282,7 +2358,7 @@ function ParentPrivateBookManagerContent({
           <input
             aria-label={t("privateManager.uploadSourceNoteAria")}
             className="min-h-11 rounded-control border border-border bg-white px-3 text-sm text-ink focus-visible:outline-3 focus-visible:outline-primary"
-            disabled={uploading || isSuspended}
+            disabled={uploadLocked || isSuspended}
             onChange={(event) => setUploadSourceNote(event.target.value)}
             placeholder={t("privateManager.uploadSourceNotePlaceholder")}
             type="text"
@@ -2293,7 +2369,7 @@ function ParentPrivateBookManagerContent({
         <div className="flex flex-wrap items-center gap-3">
           <Button
             className="w-full sm:w-auto"
-            disabled={!selectedFile || isSuspended}
+            disabled={!selectedFile || isSuspended || uploadLocked}
             isLoading={uploading}
             type="submit"
           >
@@ -2759,7 +2835,13 @@ function ParentPrivateBookManagerContent({
                                 {sub.ocr_status === "PENDING" &&
                                 ocrWorkerOffline
                                   ? t("privateManager.waitingWindowsOcrShort")
-                                  : stageStatusLabel(sub.ocr_status, "ocr", t)}
+                                  : stageStatusLabel(
+                                      sub.ocr_status,
+                                      "ocr",
+                                      true,
+                                      t,
+                                      tCommon,
+                                    )}
                               </p>
                               {ocrHint ? (
                                 <p className="mt-1 text-xs font-medium text-rose-800">
@@ -2774,8 +2856,10 @@ function ParentPrivateBookManagerContent({
                               <p className="mt-0.5 text-muted">
                                 {stageStatusLabel(
                                   sub.proofread_status,
-                                  "post_ocr",
+                                  "proofread",
+                                  isStageDone(sub.ocr_status),
                                   t,
+                                  tCommon,
                                 )}
                                 {sub.proofread_suggestions.length > 0
                                   ? t(
@@ -2799,8 +2883,11 @@ function ParentPrivateBookManagerContent({
                               <p className="mt-0.5 text-muted">
                                 {stageStatusLabel(
                                   sub.tool_check_status,
-                                  "post_ocr",
+                                  "safety",
+                                  isStageDone(sub.ocr_status) &&
+                                    isStageDone(sub.proofread_status),
                                   t,
+                                  tCommon,
                                 )}
                                 {sub.tool_check_findings_count > 0
                                   ? t("privateManager.safetyFindingsSuffix", {
@@ -2846,6 +2933,19 @@ function ParentPrivateBookManagerContent({
                               )}
                               {parentNotice.title}
                             </p>
+                            {(sub.workflow_status === "NEEDS_ADMIN_REVIEW" ||
+                              sub.workflow_status === "PENDING_ADMIN") &&
+                            sub.tool_check_review_reasons?.length ? (
+                              <ul className="mt-2 list-disc space-y-1 pl-4">
+                                {sub.tool_check_review_reasons.map((reason) => (
+                                  <li key={reason}>
+                                    {t(
+                                      `privateManager.reviewReasons.${reason}`,
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : null}
                             {sub.workflow_status === "CHECK_FAILED" &&
                             sub.can_retry ? (
                               <div className="mt-2.5">
