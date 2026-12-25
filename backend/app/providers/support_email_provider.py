@@ -57,23 +57,37 @@ class SupportEmailProvider:
         username = str(smtp_settings["username"])
         password = str(smtp_settings["password"])
 
-        if port == 465:
-            with smtplib.SMTP_SSL(
-                host,
-                port,
-                timeout=timeout,
-                context=ssl.create_default_context(),
-            ) as server:
-                server.login(username, password)
-                server.send_message(message)
-            return
-
-        with smtplib.SMTP(host, port, timeout=timeout) as server:
-            server.ehlo()
-            server.starttls(context=ssl.create_default_context())
-            server.ehlo()
-            server.login(username, password)
-            server.send_message(message)
+        accepted = False
+        try:
+            if port == 465:
+                with smtplib.SMTP_SSL(
+                    host,
+                    port,
+                    timeout=timeout,
+                    context=ssl.create_default_context(),
+                ) as server:
+                    server.login(username, password)
+                    refused = server.send_message(message)
+                    if not isinstance(refused, dict) or refused:
+                        raise smtplib.SMTPException("Support recipient was not confirmed")
+                    accepted = True
+            else:
+                with smtplib.SMTP(host, port, timeout=timeout) as server:
+                    server.ehlo()
+                    server.starttls(context=ssl.create_default_context())
+                    server.ehlo()
+                    server.login(username, password)
+                    refused = server.send_message(message)
+                    if not isinstance(refused, dict) or refused:
+                        raise smtplib.SMTPException("Support recipient was not confirmed")
+                    accepted = True
+        except (smtplib.SMTPException, OSError, TimeoutError):
+            if not accepted:
+                raise
+            # smtplib sends QUIT on context exit; failure there cannot undo
+            # a successful DATA acknowledgement with no refused recipient.
+            # Reporting failure would encourage another send of the same mail.
+            logger.warning("Support SMTP cleanup failed after confirmed acceptance")
 
     async def send(
         self,
