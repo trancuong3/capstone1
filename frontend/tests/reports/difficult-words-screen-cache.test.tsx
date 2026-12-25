@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DifficultWordsScreen } from "@/components/reports/difficult-words-screen";
+import { ServiceError } from "@/lib/api/service-error";
 import {
   clearUserCache,
   readUserCache,
@@ -89,7 +90,10 @@ const view = (
 );
 const cachedWords = () =>
   readUserCache<{ words: DifficultWordDTO[] }>(owner, key)?.words;
-const pending = { ...difficultWordFixture, practice_status: "NOT_PRACTICED" };
+const pending: DifficultWordDTO = {
+  ...difficultWordFixture,
+  practice_status: "NOT_PRACTICED",
+};
 
 describe("Difficult words session progress", () => {
   beforeEach(() => {
@@ -100,8 +104,145 @@ describe("Difficult words session progress", () => {
   });
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     clearUserCache(owner);
     clearUserCache("other-parent");
+  });
+
+  it.each([false, true])(
+    "keeps the selected period filter mounted while masking stale results and ignoring older responses (mobile: %s)",
+    async (mobile) => {
+      vi.stubGlobal(
+        "matchMedia",
+        vi.fn((query: string) => ({
+          matches: mobile && query === "(max-width: 767px)",
+          media: query,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      );
+      let finish30!: (words: DifficultWordDTO[]) => void;
+      let finish180!: (words: DifficultWordDTO[]) => void;
+      const waiting30 = new Promise<DifficultWordDTO[]>((resolve) => {
+        finish30 = resolve;
+      });
+      const waiting180 = new Promise<DifficultWordDTO[]>((resolve) => {
+        finish180 = resolve;
+      });
+      list.mockImplementation((_childId, window) =>
+        window.days === 90
+          ? Promise.resolve([pending])
+          : window.days === 30
+            ? waiting30
+            : waiting180,
+      );
+      render(<DifficultWordsScreen requestedChildId={TEST_CHILD_ID} />);
+      const period = await screen.findByRole("combobox", {
+        name: "Chọn khoảng thời gian",
+      });
+      await waitFor(() =>
+        expect(document.querySelector("[data-book-group]")).toBeInTheDocument(),
+      );
+      expect(period).toHaveValue("90");
+
+      fireEvent.change(period, { target: { value: "30" } });
+      expect(
+        screen.getByRole("combobox", { name: "Chọn khoảng thời gian" }),
+      ).toBe(period);
+      expect(period).toHaveValue("30");
+      expect(
+        screen.getByTestId("difficult-word-period-loading"),
+      ).toHaveTextContent("30");
+      expect(document.querySelector("[data-book-group]")).toBeNull();
+      expect(screen.queryByText("Chưa có từ cần luyện")).toBeNull();
+      await waitFor(() =>
+        expect(list).toHaveBeenCalledWith(
+          TEST_CHILD_ID,
+          expect.objectContaining({ days: 30 }),
+        ),
+      );
+
+      fireEvent.change(period, { target: { value: "180" } });
+      expect(
+        screen.getByRole("combobox", { name: "Chọn khoảng thời gian" }),
+      ).toBe(period);
+      expect(period).toHaveValue("180");
+      expect(
+        screen.getByTestId("difficult-word-period-loading"),
+      ).toHaveTextContent("180");
+      await waitFor(() =>
+        expect(list).toHaveBeenCalledWith(
+          TEST_CHILD_ID,
+          expect.objectContaining({ days: 180 }),
+        ),
+      );
+      await act(async () => finish180([]));
+      expect(await screen.findByText("Chưa có từ cần luyện")).toBeVisible();
+      await act(async () => finish30([pending]));
+      expect(period).toHaveValue("180");
+      expect(screen.getByText("Chưa có từ cần luyện")).toBeVisible();
+      expect(document.querySelector("[data-book-group]")).toBeNull();
+      expect(screen.queryByTestId("difficult-word-period-loading")).toBeNull();
+    },
+  );
+
+  it("keeps the selected period and retry control when a same-child period request fails", async () => {
+    let fail!: (error: Error) => void;
+    const failed = new Promise<DifficultWordDTO[]>((_resolve, reject) => {
+      fail = reject;
+    });
+    list.mockImplementation((_childId, window) =>
+      window.days === 90 ? Promise.resolve([pending]) : failed,
+    );
+    render(<DifficultWordsScreen requestedChildId={TEST_CHILD_ID} />);
+    const period = await screen.findByRole("combobox", {
+      name: "Chọn khoảng thời gian",
+    });
+    fireEvent.change(period, { target: { value: "30" } });
+    await waitFor(() =>
+      expect(list).toHaveBeenCalledWith(
+        TEST_CHILD_ID,
+        expect.objectContaining({ days: 30 }),
+      ),
+    );
+    await act(async () => fail(new Error("synthetic network failure")));
+    expect(
+      screen.getByRole("combobox", { name: "Chọn khoảng thời gian" }),
+    ).toBe(period);
+    expect(period).toHaveValue("30");
+    expect(screen.getByText("Chưa tải được từ cần luyện")).toBeVisible();
+    expect(screen.queryByText("Chưa có từ cần luyện")).toBeNull();
+    list.mockResolvedValueOnce([]);
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(await screen.findByText("Chưa có từ cần luyện")).toBeVisible();
+    expect(period).toHaveValue("30");
+  });
+
+  it("discards the previous child shell after a new period access denial", async () => {
+    list.mockImplementation((_childId, window) =>
+      window.days === 90
+        ? Promise.resolve([pending])
+        : Promise.reject(
+            new ServiceError({
+              code: "FORBIDDEN",
+              status: 403,
+              retryable: false,
+              message: "synthetic forbidden",
+              request_id: "fixture",
+            }),
+          ),
+    );
+    render(<DifficultWordsScreen requestedChildId={TEST_CHILD_ID} />);
+    const period = await screen.findByRole("combobox", {
+      name: "Chọn khoảng thời gian",
+    });
+    fireEvent.change(period, { target: { value: "30" } });
+    expect(await screen.findByText("Chưa tải được từ cần luyện")).toBeVisible();
+    expect(
+      screen.queryByRole("combobox", { name: "Chọn khoảng thời gian" }),
+    ).toBeNull();
+    expect(document.querySelector("[data-book-group]")).toBeNull();
+    expect(screen.queryByText(childFixture.alias)).toBeNull();
   });
 
   it("hydrates the saved result immediately while the next list is still loading", async () => {

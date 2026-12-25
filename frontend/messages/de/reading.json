@@ -130,6 +130,7 @@
     "quietUnavailable": "Diese Seite lässt sich gerade nicht öffnen. Versuche es erneut oder wähle eine andere Seite.",
     "quietListenPhrase": "Abschnitt anhören",
     "quietNoVoice": "Auf diesem Gerät ist noch keine vietnamesische Stimme verfügbar. Du kannst dir die Laute trotzdem ansehen.",
+    "quietDeviceVoice": "Verfügbare Gerätestimme · 0,8× (nicht die KI-Lehrkraftstimme)",
     "quietMicPending": "Falls die Mikrofonabfrage noch offen ist, kannst du sie schließen und weiterlesen.",
     "quietToEnd": "Bis zum Seitenende hören",
     "quietRetell": "Du bist am Ende. Woran erinnerst du dich am besten?",

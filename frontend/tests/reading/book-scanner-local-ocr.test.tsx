@@ -753,6 +753,74 @@ describe("BookScannerScreen local OCR photo upload", () => {
     expect(requestedChild).toBe(TEST_CHILD_ID);
   });
 
+  it("keeps an online queued scan out of OCR progress until the job is claimed", async () => {
+    const jobId = ocrSuccessPayload.scan_job_id;
+    const queued = {
+      job_id: jobId,
+      child_id: TEST_CHILD_ID,
+      status: "QUEUED",
+      worker_online: true,
+      queue_position: 1,
+      progress_pct: 8,
+      created_at: "2026-11-25T10:00:00Z",
+      updated_at: "2026-11-25T10:00:00Z",
+      file_name: "synthetic-page.png",
+      result: null,
+    };
+    let response = queued;
+    let posts = 0;
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (init?.method === "POST") posts += 1;
+      if (path === `/profiles/children/${TEST_CHILD_ID}`)
+        return Response.json(childFixture);
+      if (path === "/reading/scan-page-ocr/jobs")
+        return Response.json({ worker_online: true, jobs: [response] });
+      if (path === `/reading/scan-page-ocr/jobs/${jobId}`)
+        return Response.json(response);
+      return Response.json({}, { status: 404 });
+    });
+
+    renderScanner();
+    const card = await screen.findByTestId("async-ocr-job-card");
+    expect(card).toHaveAttribute("data-ocr-job-status", "QUEUED");
+    expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
+    expect(screen.getByTestId("ocr-worker-online-badge")).toHaveTextContent(
+      "Hệ thống nhận diện trang: Trực tuyến",
+    );
+    expect(screen.getByTestId("ocr-queue-position")).toHaveTextContent(
+      "Vị trí hàng chờ ước tính: #1",
+    );
+    expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
+    // The same queue snapshot after a manual refresh remains waiting.
+    fireEvent.click(screen.getByTestId("check-queued-ocr-now"));
+    await waitFor(() =>
+      expect(screen.getByTestId("check-queued-ocr-now")).not.toBeDisabled(),
+    );
+    expect(card).toHaveAttribute("data-ocr-job-status", "QUEUED");
+    expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
+
+    // The authoritative claim, not elapsed time or worker availability,
+    // exposes a labeled, static stage estimate.
+    response = { ...queued, status: "CLAIMED", progress_pct: 18 };
+    fireEvent.click(screen.getByTestId("check-queued-ocr-now"));
+    await waitFor(() =>
+      expect(card).toHaveAttribute("data-ocr-job-status", "CLAIMED"),
+    );
+    const progress = screen.getByTestId("scanner-queued-progress");
+    expect(progress).toHaveTextContent("Ước tính");
+    expect(progress).toHaveTextContent("18%");
+    expect(screen.queryByTestId("ocr-queue-position")).toBeNull();
+
+    response = { ...queued, status: "FAILED_RETRYABLE", progress_pct: 12 };
+    fireEvent.click(screen.getByTestId("check-queued-ocr-now"));
+    await waitFor(() =>
+      expect(card).toHaveAttribute("data-ocr-job-status", "FAILED_RETRYABLE"),
+    );
+    expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
+    expect(posts).toBe(0);
+  });
+
   it("paginates queued scan jobs at 5 per page when many pages are queued", async () => {
     const user = userEvent.setup();
     const queuedList = Array.from({ length: 8 }, (_, index) => ({

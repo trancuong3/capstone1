@@ -442,6 +442,678 @@ describe("F11 mobile screens (< 768px) & /studio/tasks refresh stability", () =>
     expect(container.querySelector(".figma-form-page")).not.toBeNull();
   });
 
+  it("keeps the confirmed goal visible throughout a slow or failed reload after saving", async () => {
+    const savedGoal = {
+      id: "ef000000-0000-4000-8000-000000000001",
+      child_id: TEST_CHILD_ID,
+      metric: "MINUTES",
+      target_value: 10,
+      period: "DAILY",
+      starts_on: "2026-11-28",
+      ends_on: null,
+      timezone: "Asia/Ho_Chi_Minh",
+      status: "ACTIVE",
+      phase: "RUNNING",
+      current_value: 3,
+      progress_percent: 30,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+    let resolveInitial!: (response: Response) => void;
+    let resolveSaved!: (response: Response) => void;
+    let resolveReload!: (response: Response) => void;
+    let resolveAfterFailure!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => {
+      resolveInitial = resolve;
+    });
+    const saveResponse = new Promise<Response>((resolve) => {
+      resolveSaved = resolve;
+    });
+    const slowReload = new Promise<Response>((resolve) => {
+      resolveReload = resolve;
+    });
+    const afterFailure = new Promise<Response>((resolve) => {
+      resolveAfterFailure = resolve;
+    });
+    let goalReads = 0;
+    let goalWrites = 0;
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/profiles/children") return Response.json([childFixture]);
+      if (path === "/books/catalog") return Response.json([bookFixture]);
+      if (path === "/reading-management/goals") {
+        if (init?.method === "POST") {
+          goalWrites += 1;
+          expect(JSON.parse(String(init.body)).target_value).toBe(10);
+          return saveResponse;
+        }
+        goalReads += 1;
+        return goalReads === 1
+          ? first
+          : goalReads === 2
+            ? slowReload
+            : afterFailure;
+      }
+      if (path.startsWith("/reading-management/")) return Response.json([]);
+      throw new Error(`Unexpected route: ${path}`);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    await waitFor(() => expect(goalReads).toBe(1));
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Đang tải dữ liệu của bé…")).toBeVisible();
+    await act(async () => resolveInitial(Response.json([])));
+    expect(
+      await screen.findByText("Bé chưa có mục tiêu đọc nào."),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Thêm mục tiêu" }));
+    const target = screen.getByRole("spinbutton");
+    await user.clear(target);
+    await user.type(target, "10");
+    await user.click(screen.getByRole("button", { name: "Tạo mục tiêu" }));
+    await waitFor(() => expect(goalWrites).toBe(1));
+    expect(screen.queryByText("Đã lưu mục tiêu đọc.")).not.toBeInTheDocument();
+    expect(screen.queryByText("3/10")).not.toBeInTheDocument();
+    await act(async () => resolveSaved(Response.json(savedGoal)));
+    await screen.findByText("Đã lưu mục tiêu đọc.");
+    await waitFor(() => expect(goalReads).toBe(2));
+
+    const region = within(screen.getByRole("region", { name: "Mục tiêu đọc" }));
+    expect(region.getByText("3/10")).toBeVisible();
+    expect(region.getByText(/Đang cập nhật mục tiêu đọc/)).toBeVisible();
+    expect(
+      region.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    await act(async () =>
+      resolveReload(
+        Response.json({ detail: "fixture failure" }, { status: 400 }),
+      ),
+    );
+    expect(
+      await region.findByText(/Chưa tải lại được mục tiêu đọc/),
+    ).toBeVisible();
+    expect(region.getByText("3/10")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Tải lại" }));
+    await waitFor(() => expect(goalReads).toBe(3));
+    expect(region.getByText("3/10")).toBeVisible();
+    await act(async () =>
+      resolveAfterFailure(
+        Response.json([
+          { ...savedGoal, current_value: 4, progress_percent: 40 },
+        ]),
+      ),
+    );
+    expect(await region.findByText("4/10")).toBeVisible();
+    expect(
+      region.queryByText(
+        /Đang cập nhật mục tiêu đọc|Chưa tải lại được mục tiêu đọc/,
+      ),
+    ).not.toBeInTheDocument();
+    expect(goalWrites).toBe(1);
+  });
+
+  it("never labels a failed or pending goal read as an empty goal list", async () => {
+    let reads = 0;
+    let resolveEmpty!: (response: Response) => void;
+    let resolveFailed!: (response: Response) => void;
+    const empty = new Promise<Response>((resolve) => {
+      resolveEmpty = resolve;
+    });
+    const refreshFailure = new Promise<Response>((resolve) => {
+      resolveFailed = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/profiles/children") return Response.json([childFixture]);
+      if (path === "/books/catalog") return Response.json([bookFixture]);
+      if (path === "/reading-management/goals") {
+        reads += 1;
+        if (reads === 1)
+          return Response.json({ detail: "fixture failure" }, { status: 400 });
+        return reads === 2 ? empty : refreshFailure;
+      }
+      if (path.startsWith("/reading-management/")) return Response.json([]);
+      throw new Error(`Unexpected route: ${path}`);
+    });
+    const user = userEvent.setup();
+    render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    await screen.findByText(/Chưa tải được dữ liệu quản lý đọc/);
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Mục tiêu đọc" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Tải lại" }));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(screen.getByText("Đang tải dữ liệu của bé…")).toBeVisible();
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    await act(async () => resolveEmpty(Response.json([])));
+    await screen.findByText("Bé chưa có mục tiêu đọc nào.");
+
+    await user.click(screen.getByRole("button", { name: "Tải lại" }));
+    await waitFor(() => expect(reads).toBe(3));
+    const region = within(screen.getByRole("region", { name: "Mục tiêu đọc" }));
+    expect(region.getByText(/Đang cập nhật mục tiêu đọc/)).toBeVisible();
+    expect(
+      region.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    expect(region.getByText("—")).toBeVisible();
+    await act(async () =>
+      resolveFailed(
+        Response.json({ detail: "fixture failure" }, { status: 400 }),
+      ),
+    );
+    expect(
+      await region.findByText(/Chưa tải lại được mục tiêu đọc/),
+    ).toBeVisible();
+    expect(
+      region.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not reuse a cleared goal snapshot when switching away and back before reads settle", async () => {
+    const secondChild = {
+      ...childFixture,
+      id: "ef000000-0000-4000-8000-000000000002",
+      alias: "Bé B",
+    };
+    let firstReads = 0;
+    let secondReads = 0;
+    let resolveFirst!: (response: Response) => void;
+    let resolveSecond!: (response: Response) => void;
+    const firstReload = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondLoad = new Promise<Response>((resolve) => {
+      resolveSecond = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/profiles/children")
+        return Response.json([childFixture, secondChild]);
+      if (url.pathname === "/books/catalog")
+        return Response.json([bookFixture]);
+      if (url.pathname === "/reading-management/goals") {
+        if (url.searchParams.get("child_id") === secondChild.id) {
+          secondReads += 1;
+          return secondLoad;
+        }
+        firstReads += 1;
+        return firstReads === 1 ? Response.json([]) : firstReload;
+      }
+      if (url.pathname.startsWith("/reading-management/"))
+        return Response.json([]);
+      throw new Error(`Unexpected route: ${url.pathname}`);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    await screen.findByText("Bé chưa có mục tiêu đọc nào.");
+    const chooser = screen.getByRole("combobox", { name: "Hồ sơ bé" });
+    await user.selectOptions(chooser, secondChild.id);
+    await waitFor(() => expect(secondReads).toBe(1));
+    await user.selectOptions(chooser, TEST_CHILD_ID);
+    await waitFor(() => expect(firstReads).toBe(2));
+    expect(screen.getByText("Đang tải dữ liệu của bé…")).toBeVisible();
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    await act(async () => resolveSecond(Response.json([])));
+    expect(
+      screen.queryByText("Bé chưa có mục tiêu đọc nào."),
+    ).not.toBeInTheDocument();
+    await act(async () => resolveFirst(Response.json([])));
+    expect(
+      await screen.findByText("Bé chưa có mục tiêu đọc nào."),
+    ).toBeVisible();
+  });
+
+  it("preserves confirmed plan creation, pause and resume through delayed and out-of-order refreshes", async () => {
+    const plan = {
+      id: "ef000000-0000-4000-8000-000000000003",
+      child_id: TEST_CHILD_ID,
+      book_id: null,
+      book_title: null,
+      title: "Kế hoạch kiểm thử",
+      target_minutes: 20,
+      weekdays: [0, 2, 4],
+      starts_on: "2026-11-28",
+      ends_on: null,
+      timezone: "Asia/Ho_Chi_Minh",
+      status: "ACTIVE",
+      phase: "RUNNING",
+      scheduled_days_this_week: 3,
+      completed_days_this_week: 1,
+      progress_percent: 33,
+      completed_at: null,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+    const paused = {
+      ...plan,
+      status: "PAUSED",
+      updated_at: "2026-11-28T03:00:01Z",
+    };
+    const resumed = { ...plan, updated_at: "2026-11-28T03:00:02Z" };
+    const deferred = () => {
+      let resolve!: (response: Response) => void;
+      const promise = new Promise<Response>((done) => {
+        resolve = done;
+      });
+      return { promise, resolve };
+    };
+    const createWrite = deferred(),
+      pauseWrite = deferred(),
+      resumeWrite = deferred();
+    const createRead = deferred(),
+      pauseRead = deferred(),
+      resumeRead = deferred();
+    let reads = 0;
+    const writes: string[] = [];
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/profiles/children") return Response.json([childFixture]);
+      if (path === "/books/catalog") return Response.json([bookFixture]);
+      if (path === "/reading-management/plans") {
+        if (init?.method === "POST") {
+          writes.push("CREATE");
+          const body = JSON.parse(String(init.body));
+          expect(body.target_minutes).toBe(20);
+          expect(body.weekdays).toEqual([0, 2, 4]);
+          expect(body.book_id).toBeNull();
+          return createWrite.promise;
+        }
+        reads += 1;
+        if (reads === 1) return Response.json([]);
+        if (reads === 2) return createRead.promise;
+        if (reads === 3) return pauseRead.promise;
+        return resumeRead.promise;
+      }
+      if (path === `/reading-management/plans/${plan.id}/transition`) {
+        const status = JSON.parse(String(init?.body)).status;
+        writes.push(status);
+        if (writes.length > 3) {
+          return Response.json(
+            { detail: "fixture mutation failure" },
+            { status: 400 },
+          );
+        }
+        return status === "PAUSED" ? pauseWrite.promise : resumeWrite.promise;
+      }
+      if (path.startsWith("/reading-management/")) return Response.json([]);
+      throw new Error(`Unexpected route: ${path}`);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    await screen.findByText("Chưa có kế hoạch đọc tuần");
+    await user.click(screen.getByRole("button", { name: "Thêm kế hoạch" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Tên kế hoạch" }),
+      plan.title,
+    );
+    await user.click(screen.getByRole("button", { name: "Tạo kế hoạch tuần" }));
+    await waitFor(() => expect(writes).toEqual(["CREATE"]));
+    expect(
+      screen.queryByText("Đã tạo kế hoạch đọc tuần."),
+    ).not.toBeInTheDocument();
+    await act(async () => createWrite.resolve(Response.json(plan)));
+    await screen.findByText("Đã tạo kế hoạch đọc tuần.");
+    await waitFor(() => expect(reads).toBe(2));
+
+    const region = within(
+      screen.getByRole("region", { name: "Kế hoạch đọc trong tuần" }),
+    );
+    expect(region.getByRole("heading", { name: plan.title })).toBeVisible();
+    expect(region.getByText(/Đang cập nhật kế hoạch đọc/)).toBeVisible();
+    expect(
+      region.queryByText("Chưa có kế hoạch đọc tuần"),
+    ).not.toBeInTheDocument();
+
+    await user.click(region.getByRole("button", { name: "Tạm dừng" }));
+    await waitFor(() => expect(writes).toEqual(["CREATE", "PAUSED"]));
+    expect(screen.queryByText("Đã tạm dừng kế hoạch.")).not.toBeInTheDocument();
+    expect(region.getByRole("button", { name: "Tạm dừng" })).toBeDisabled();
+    await act(async () => pauseWrite.resolve(Response.json(paused)));
+    await screen.findByText("Đã tạm dừng kế hoạch.");
+    await waitFor(() => expect(reads).toBe(3));
+    expect(region.getByRole("button", { name: "Tiếp tục" })).toBeVisible();
+    // The pre-pause GET returns late. It must not restore the old ACTIVE card.
+    await act(async () => createRead.resolve(Response.json([plan])));
+    expect(region.getByRole("button", { name: "Tiếp tục" })).toBeVisible();
+
+    await user.click(region.getByRole("button", { name: "Tiếp tục" }));
+    await waitFor(() => expect(writes).toEqual(["CREATE", "PAUSED", "ACTIVE"]));
+    expect(screen.queryByText("Đã tiếp tục kế hoạch.")).not.toBeInTheDocument();
+    await act(async () => resumeWrite.resolve(Response.json(resumed)));
+    await screen.findByText("Đã tiếp tục kế hoạch.");
+    await waitFor(() => expect(reads).toBe(4));
+    expect(region.getByRole("button", { name: "Tạm dừng" })).toBeVisible();
+    // Older PAUSED reply cannot overwrite the confirmed resume.
+    await act(async () => pauseRead.resolve(Response.json([paused])));
+    expect(region.getByRole("button", { name: "Tạm dừng" })).toBeVisible();
+    await act(async () =>
+      resumeRead.resolve(
+        Response.json({ detail: "fixture failure" }, { status: 400 }),
+      ),
+    );
+    expect(
+      await region.findByText(/Chưa tải lại được kế hoạch đọc/),
+    ).toBeVisible();
+    expect(region.getByRole("button", { name: "Tạm dừng" })).toBeVisible();
+    expect(writes).toHaveLength(3);
+
+    await user.click(region.getByRole("button", { name: "Tạm dừng" }));
+    await waitFor(() => expect(writes).toHaveLength(4));
+    await waitFor(() =>
+      expect(region.getByRole("button", { name: "Tạm dừng" })).toBeEnabled(),
+    );
+    expect(screen.queryByText("Đã tạm dừng kế hoạch.")).not.toBeInTheDocument();
+    expect(
+      region.queryByRole("button", { name: "Tiếp tục" }),
+    ).not.toBeInTheDocument();
+    expect(reads).toBe(4);
+  });
+
+  it("uses confirmed favorite and removal replies while delayed collection reads reconcile", async () => {
+    const saved = {
+      id: "fa000000-0000-4000-8000-000000000001",
+      child_id: TEST_CHILD_ID,
+      book_id: bookFixture.id,
+      collection_type: "FAVORITE",
+      created_at: NOW,
+      book: { ...bookFixture, available_to_read: true },
+    };
+    const deferred = () => {
+      let resolve!: (response: Response) => void;
+      const promise = new Promise<Response>((done) => {
+        resolve = done;
+      });
+      return { promise, resolve };
+    };
+    const addWrite = deferred(),
+      deleteWrite = deferred();
+    const addRead = deferred(),
+      deleteRead = deferred(),
+      retryRead = deferred();
+    let reads = 0;
+    const writes: string[] = [];
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const path = url.pathname;
+      if (path === "/profiles/children") return Response.json([childFixture]);
+      if (path === "/books/catalog") return Response.json([bookFixture]);
+      if (path === "/reading-management/collections") {
+        reads += 1;
+        return reads === 1
+          ? Response.json([])
+          : reads === 2
+            ? addRead.promise
+            : reads === 3
+              ? deleteRead.promise
+              : retryRead.promise;
+      }
+      if (path === "/reading-management/collections/" + bookFixture.id) {
+        writes.push(String(init?.method));
+        if (init?.method === "PUT") {
+          expect(JSON.parse(String(init.body))).toEqual({
+            child_id: TEST_CHILD_ID,
+            collection_type: "FAVORITE",
+          });
+          return writes.length === 1
+            ? addWrite.promise
+            : Response.json({ detail: "fixture failure" }, { status: 400 });
+        }
+        expect(url.searchParams.get("child_id")).toBe(TEST_CHILD_ID);
+        expect(url.searchParams.get("collection_type")).toBe("FAVORITE");
+        return deleteWrite.promise;
+      }
+      if (path.startsWith("/reading-management/")) return Response.json([]);
+      throw new Error(`Unexpected route: ${path}`);
+    });
+    const user = userEvent.setup();
+    const { container } = render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    await screen.findByText("Chưa lưu cuốn sách nào.");
+    const region = within(
+      screen.getByRole("region", {
+        name: "Sách yêu thích và danh sách muốn đọc",
+      }),
+    );
+    const savedRow = () =>
+      container.querySelector(`[data-collection-id="${saved.id}"]`);
+    const kpi = () =>
+      screen.getByRole("button", { name: /^Sách đã lưu\s*[01]$/ });
+    expect(kpi()).toHaveTextContent("0");
+    await user.click(region.getByText("Thêm từ thư viện sách đã xác minh"));
+    await user.click(
+      region.getByRole("button", { name: `Yêu thích ${bookFixture.title}` }),
+    );
+    await waitFor(() => expect(writes).toEqual(["PUT"]));
+    expect(savedRow()).toBeNull();
+    expect(kpi()).toHaveTextContent("0");
+    expect(
+      screen.queryByText("Đã lưu sách vào danh sách."),
+    ).not.toBeInTheDocument();
+
+    await act(async () => addWrite.resolve(Response.json(saved)));
+    await screen.findByText("Đã lưu sách vào danh sách.");
+    await waitFor(() => expect(reads).toBe(2));
+    expect(savedRow()).not.toBeNull();
+    expect(kpi()).toHaveTextContent("1");
+    expect(
+      region.getByRole("button", { name: `Đã yêu thích ${bookFixture.title}` }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(region.getByText(/Đang cập nhật sách đã lưu/)).toBeVisible();
+
+    await user.click(region.getByRole("button", { name: "Bỏ lưu" }));
+    await waitFor(() => expect(writes).toEqual(["PUT", "DELETE"]));
+    expect(savedRow()).not.toBeNull();
+    expect(
+      screen.queryByText("Đã gỡ sách khỏi danh sách."),
+    ).not.toBeInTheDocument();
+    await act(async () =>
+      deleteWrite.resolve(Response.json({ deleted: true })),
+    );
+    await screen.findByText("Đã gỡ sách khỏi danh sách.");
+    await waitFor(() => expect(reads).toBe(3));
+    expect(savedRow()).toBeNull();
+    expect(kpi()).toHaveTextContent("0");
+    expect(
+      region.getByRole("button", { name: `Yêu thích ${bookFixture.title}` }),
+    ).toHaveAttribute("aria-pressed", "false");
+    // An older post-add GET cannot resurrect the favorite after confirmed DELETE.
+    await act(async () => addRead.resolve(Response.json([saved])));
+    expect(savedRow()).toBeNull();
+    await act(async () =>
+      deleteRead.resolve(
+        Response.json({ detail: "fixture failure" }, { status: 400 }),
+      ),
+    );
+    expect(
+      await region.findByText(/Chưa tải lại được sách đã lưu/),
+    ).toBeVisible();
+    expect(savedRow()).toBeNull();
+    expect(kpi()).toHaveTextContent("0");
+
+    // A rejected re-add does not fabricate success or a saved row.
+    await user.click(
+      region.getByRole("button", { name: `Yêu thích ${bookFixture.title}` }),
+    );
+    await waitFor(() => expect(writes).toEqual(["PUT", "DELETE", "PUT"]));
+    await waitFor(() =>
+      expect(
+        region.getByRole("button", { name: `Yêu thích ${bookFixture.title}` }),
+      ).toBeEnabled(),
+    );
+    expect(
+      screen.queryByText("Đã lưu sách vào danh sách."),
+    ).not.toBeInTheDocument();
+    expect(savedRow()).toBeNull();
+    expect(reads).toBe(3);
+
+    // A later successful authoritative refresh takes precedence over the snapshot.
+    await user.click(screen.getByRole("button", { name: "Tải lại" }));
+    await waitFor(() => expect(reads).toBe(4));
+    await act(async () => retryRead.resolve(Response.json([saved])));
+    await waitFor(() => expect(savedRow()).not.toBeNull());
+    expect(kpi()).toHaveTextContent("1");
+    expect(
+      region.queryByText(
+        /Đang cập nhật sách đã lưu|Chưa tải lại được sách đã lưu/,
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps saved collection updates scoped to the selected child and collection type", async () => {
+    const secondChild = {
+      ...childFixture,
+      id: "ef000000-0000-4000-8000-000000000012",
+      alias: "Bé B",
+    };
+    const favorite = {
+      id: "fa000000-0000-4000-8000-000000000011",
+      child_id: TEST_CHILD_ID,
+      book_id: bookFixture.id,
+      collection_type: "FAVORITE",
+      created_at: NOW,
+      book: { ...bookFixture, available_to_read: true },
+    };
+    const wantToRead = {
+      ...favorite,
+      id: "fa000000-0000-4000-8000-000000000012",
+      collection_type: "WANT_TO_READ",
+    };
+    let resolveWrite!: (response: Response) => void;
+    let resolveList!: (response: Response) => void;
+    const delayedWrite = new Promise<Response>((resolve) => {
+      resolveWrite = resolve;
+    });
+    const delayedList = new Promise<Response>((resolve) => {
+      resolveList = resolve;
+    });
+    let firstReads = 0,
+      secondReads = 0;
+    const writes: string[] = [];
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const path = url.pathname;
+      if (path === "/profiles/children")
+        return Response.json([childFixture, secondChild]);
+      if (path === "/books/catalog") return Response.json([bookFixture]);
+      if (path === "/reading-management/collections") {
+        if (url.searchParams.get("child_id") === secondChild.id) {
+          secondReads += 1;
+          return Response.json([]);
+        }
+        firstReads += 1;
+        return firstReads === 1
+          ? Response.json([wantToRead])
+          : firstReads === 2
+            ? Response.json([favorite, wantToRead])
+            : delayedList;
+      }
+      if (path === "/reading-management/collections/" + bookFixture.id) {
+        writes.push(String(init?.method));
+        if (init?.method === "DELETE") return Response.json({ deleted: true });
+        return writes.length === 1
+          ? delayedWrite
+          : Response.json({ ...favorite, child_id: secondChild.id });
+      }
+      if (path.startsWith("/reading-management/")) return Response.json([]);
+      throw new Error(`Unexpected route: ${path}`);
+    });
+    const user = userEvent.setup();
+    const { container } = render(
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
+    );
+    const row = (id: string) =>
+      container.querySelector<HTMLElement>(`[data-collection-id="${id}"]`);
+    await waitFor(() => expect(row(wantToRead.id)).not.toBeNull());
+    const region = () =>
+      within(
+        screen.getByRole("region", {
+          name: "Sách yêu thích và danh sách muốn đọc",
+        }),
+      );
+    await user.click(region().getByText("Thêm từ thư viện sách đã xác minh"));
+    await user.click(
+      region().getByRole("button", { name: `Yêu thích ${bookFixture.title}` }),
+    );
+    await waitFor(() => expect(writes).toEqual(["PUT"]));
+    const chooser = screen.getByRole("combobox", { name: "Hồ sơ bé" });
+    await user.selectOptions(chooser, secondChild.id);
+    await screen.findByText("Chưa lưu cuốn sách nào.");
+    expect(secondReads).toBe(1);
+    await act(async () => resolveWrite(Response.json(favorite)));
+    expect(
+      screen.queryByText("Đã lưu sách vào danh sách."),
+    ).not.toBeInTheDocument();
+    expect(row(favorite.id)).toBeNull();
+    expect(row(wantToRead.id)).toBeNull();
+    expect(secondReads).toBe(1);
+
+    await user.selectOptions(chooser, TEST_CHILD_ID);
+    await waitFor(() => expect(row(favorite.id)).not.toBeNull());
+    expect(row(wantToRead.id)).not.toBeNull();
+    await user.click(
+      within(row(favorite.id)!).getByRole("button", { name: "Bỏ lưu" }),
+    );
+    await screen.findByText("Đã gỡ sách khỏi danh sách.");
+    await waitFor(() => expect(firstReads).toBe(3));
+    expect(row(favorite.id)).toBeNull();
+    expect(row(wantToRead.id)).not.toBeNull();
+    await act(async () => resolveList(Response.json([wantToRead])));
+    await waitFor(() =>
+      expect(
+        region().queryByText(/Đang cập nhật sách đã lưu/),
+      ).not.toBeInTheDocument(),
+    );
+
+    // A valid-shaped but incorrectly scoped response is not a confirmation.
+    await user.click(region().getByText("Thêm từ thư viện sách đã xác minh"));
+    await user.click(
+      region().getByRole("button", { name: `Yêu thích ${bookFixture.title}` }),
+    );
+    await screen.findByText(/Dữ liệu chưa được xác nhận đã lưu/);
+    expect(writes).toEqual(["PUT", "DELETE", "PUT"]);
+    expect(row(favorite.id)).toBeNull();
+    expect(row(wantToRead.id)).not.toBeNull();
+    expect(firstReads).toBe(3);
+    expect(
+      screen.queryByText("Đã lưu sách vào danh sách."),
+    ).not.toBeInTheDocument();
+  });
+
   it("renders BookScannerScreen idle actions with full-width >= 44px mobile buttons", async () => {
     apiFetchFixture.mockImplementation(async (input) => {
       const path = new URL(String(input)).pathname;
