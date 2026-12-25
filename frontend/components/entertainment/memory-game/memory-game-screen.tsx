@@ -1650,7 +1650,10 @@ function MemoryRound({
   };
 
   const contentBasedFeedback = useCallback(
-    (evaluation: MemoryEvaluationDTO, prompt: string): MemoryEvaluationDTO => {
+    (
+      evaluation: MemoryEvaluationDTO,
+      assessedSession: MemorySessionDTO,
+    ): MemoryEvaluationDTO => {
       const facts = evaluation.matched_facts;
       const recallPraise = facts.length
         ? `${t("memoryGame.matchedFactsHeading", { count: facts.length })}: ${facts.map((fact) => fact.name_vi).join(", ")}.`
@@ -1658,6 +1661,21 @@ function MemoryRound({
       const creativePraise = evaluation.creative_highlights.length
         ? t("memoryGame.creativeDefaultPraise")
         : t("memoryGame.summaryPraiseTitle", { alias: child?.alias ?? "" });
+      // Support is factual session metadata, not an additional AI assessment.
+      // Rebuild this legacy freeform field too: a transcript cannot establish
+      // how clearly a child spoke, and the actual counters must stay visible.
+      const support = [
+        assessedSession.hints_used > 0
+          ? t("memoryGame.hintButton", { count: assessedSession.hints_used })
+          : null,
+        assessedSession.peek_count > 0
+          ? t("memoryGame.peekCountLabel", {
+              count: assessedSession.peek_count,
+            })
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
       return {
         ...evaluation,
         // The assessment contains text, not acoustic evidence. Never display
@@ -1666,7 +1684,8 @@ function MemoryRound({
           evaluation.stage === "RECALL" ? recallPraise : creativePraise,
         story_praise_vi: creativePraise,
         next_tip_vi: t("memoryGame.playAgainButton"),
-        creative_followup_vi: prompt,
+        creative_followup_vi: assessedSession.scene_spec.creative_prompt_vi,
+        support_summary_vi: support || null,
       };
     },
     [child?.alias, t],
@@ -1717,7 +1736,7 @@ function MemoryRound({
         setSession(result.session);
         const evaluation = contentBasedFeedback(
           result.attempt.evaluation,
-          result.session.scene_spec.creative_prompt_vi,
+          result.session,
         );
         setRecallEvaluation(evaluation);
         const firstMissed = evaluation.missed_facts[0];
@@ -1825,7 +1844,7 @@ function MemoryRound({
       setSession(result.session);
       const evaluation = contentBasedFeedback(
         result.attempt.evaluation,
-        result.session.scene_spec.creative_prompt_vi,
+        result.session,
       );
       setCreativeEvaluation(evaluation);
       setEphemeralCreativeCleared(true);

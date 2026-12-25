@@ -675,7 +675,7 @@ describe("MemoryGameScreen", () => {
       const base =
         stage === "RECALL" ? recallSubmitPayload : creativeSubmitPayload;
       const payload: MemoryAttemptSubmitDTO = {
-        session: { ...base.session, best_factual_score: 69 },
+        session: { ...base.session, best_factual_score: 69, peek_count: 1 },
         attempt: {
           ...base.attempt,
           factual_score: 69,
@@ -688,6 +688,7 @@ describe("MemoryGameScreen", () => {
             story_praise_vi: unsupported,
             next_tip_vi: unsupported,
             creative_followup_vi: unsupported,
+            support_summary_vi: unsupported,
           },
         },
       };
@@ -708,6 +709,9 @@ describe("MemoryGameScreen", () => {
     );
     expect(screen.queryAllByText(unsupported)).toHaveLength(0);
     expect(
+      screen.getByText("Gợi ý (1) · Số lần mở xem lại: 1", { exact: true }),
+    ).toBeInTheDocument();
+    expect(
       screen.getByTestId("missed-fact-obj_3_sunflower"),
     ).toBeInTheDocument();
     expect(
@@ -724,6 +728,9 @@ describe("MemoryGameScreen", () => {
       "92/100",
     );
     expect(screen.queryAllByText(unsupported)).toHaveLength(0);
+    expect(
+      screen.getByText("Gợi ý (1) · Số lần mở xem lại: 1", { exact: true }),
+    ).toBeInTheDocument();
   });
 
   it("offers the recommended round before optional manual controls", async () => {
