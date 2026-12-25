@@ -14,6 +14,7 @@ import { GOALS_PAGE_SIZE } from "./reading-management-utils";
 
 export interface ReadingGoalsSectionProps {
   readonly goals: readonly ReadingGoalDTO[];
+  readonly dataState: "ready" | "loading" | "unavailable";
   readonly page: number;
   readonly onPageChange: (next: number) => void;
   readonly busyKey: string;
@@ -34,6 +35,7 @@ export interface ReadingGoalsSectionProps {
 // không làm thay đổi số buổi đã ghi nhận.
 export function ReadingGoalsSection({
   goals,
+  dataState,
   page,
   onPageChange,
   busyKey,
@@ -57,6 +59,7 @@ export function ReadingGoalsSection({
   return (
     <section
       aria-label={t("readingManagement.goalsSectionAria")}
+      aria-busy={dataState === "loading"}
       className="min-w-0 rounded-card border border-border bg-white p-3.5"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
@@ -71,7 +74,7 @@ export function ReadingGoalsSection({
             {t("readingManagement.goalsTitle")}
           </h2>
           <span className="shrink-0 rounded-full bg-canvas px-2 py-0.5 text-xs font-bold tabular-nums text-muted">
-            {goals.length}
+            {dataState !== "ready" && goals.length === 0 ? "—" : goals.length}
           </span>
         </div>
         <Button
@@ -85,10 +88,25 @@ export function ReadingGoalsSection({
         </Button>
       </div>
 
-      {goals.length === 0 ? (
-        <p className="mt-2 rounded-control border border-dashed border-border/80 bg-canvas/50 px-3 py-3 text-center text-sm text-muted">
-          {t("readingManagement.goalsEmpty")}
+      {dataState !== "ready" ? (
+        <p
+          role="status"
+          className="mb-2 rounded-control bg-canvas/70 px-3 py-2 text-sm text-muted"
+        >
+          {t(
+            dataState === "loading"
+              ? "readingManagement.goalsRefreshing"
+              : "readingManagement.goalsRefreshFailed",
+          )}
         </p>
+      ) : null}
+
+      {goals.length === 0 ? (
+        dataState === "ready" ? (
+          <p className="mt-2 rounded-control border border-dashed border-border/80 bg-canvas/50 px-3 py-3 text-center text-sm text-muted">
+            {t("readingManagement.goalsEmpty")}
+          </p>
+        ) : null
       ) : (
         <>
           <div className="divide-y divide-border/70">

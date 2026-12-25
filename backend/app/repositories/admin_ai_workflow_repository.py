@@ -12,6 +12,22 @@ from app.policies.book_access import unsafe_image_flag
 
 
 MAX_WORKFLOW_ATTEMPTS = 6
+DEFAULT_ADMIN_WORKFLOW_MAX_ATTEMPTS = 5
+MAX_ADMIN_WORKFLOW_QUOTA_ATTEMPTS = max(6, MAX_WORKFLOW_ATTEMPTS)
+_QUOTA_OR_CIRCUIT_ERROR_CODES = frozenset({
+    "ALL_PROVIDERS_SKIPPED",
+    "PROVIDER_QUOTA",
+    "QUOTA_EXHAUSTED",
+    "RATE_LIMIT",
+})
+
+
+def effective_admin_workflow_max_attempts(error_code: str | None) -> int:
+    """The same retry budget used by the worker and displayed to Admin."""
+    normalized = (error_code or "").strip().upper()
+    if normalized in _QUOTA_OR_CIRCUIT_ERROR_CODES:
+        return max(DEFAULT_ADMIN_WORKFLOW_MAX_ATTEMPTS, MAX_ADMIN_WORKFLOW_QUOTA_ATTEMPTS)
+    return DEFAULT_ADMIN_WORKFLOW_MAX_ATTEMPTS
 
 
 class AdminAiWorkflowRepository:

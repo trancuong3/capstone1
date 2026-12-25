@@ -296,6 +296,70 @@ describe("Admin screens bounded pagination", () => {
     expect(screen.queryByText("book.action_11")).not.toBeInTheDocument();
   });
 
+  it("shows safe private-book audit references and captured metadata in the detail drawer", async () => {
+    const services = createAdminServiceFixture();
+    const actorId = "11111111-1111-4111-8111-111111111111";
+    const bookId = "22222222-2222-4222-8222-222222222222";
+    services.audit.list.mockResolvedValue({
+      items: [
+        {
+          id: makeUuid("7000", 1),
+          actor_id: actorId,
+          resource_id: bookId,
+          action: "parent_private_book.created",
+          resource_type: "book",
+          request_id: null,
+          created_at: NOW,
+          metadata: {
+            source_type: "OWNED_PHYSICAL_BOOK",
+            visibility_scope: "PARENT_PRIVATE",
+            token: "synthetic-secret",
+          },
+        },
+        {
+          id: makeUuid("7000", 2),
+          actor_id: null,
+          resource_id: null,
+          action: "parent_private_book.deleted",
+          resource_type: "book",
+          request_id: null,
+          created_at: NOW,
+          metadata: { retired_pages_count: 0, cancelled_submissions_count: 2 },
+        },
+      ],
+      next_cursor: null,
+    });
+
+    const user = userEvent.setup();
+    render(withAdminFixture(<AdminAuditScreen />, services));
+    expect(
+      await screen.findByText("parent_private_book.created"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Tài khoản · 11111111…11111111"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Quản trị viên")).not.toBeInTheDocument();
+    expect(screen.getByText(/Mã sách: 22222222…22222222/)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: /parent_private_book.created/ }),
+    );
+    const drawer = screen.getByRole("dialog");
+    expect(within(drawer).getByText(new RegExp(bookId))).toBeInTheDocument();
+    expect(within(drawer).getByText("OWNED_PHYSICAL_BOOK")).toBeInTheDocument();
+    expect(within(drawer).getByText("PARENT_PRIVATE")).toBeInTheDocument();
+    expect(drawer).not.toHaveTextContent(actorId);
+    expect(drawer).not.toHaveTextContent("synthetic-secret");
+    await user.keyboard("{Escape}");
+    await user.click(
+      screen.getByRole("button", { name: /parent_private_book.deleted/ }),
+    );
+    const deleted = screen.getByRole("dialog");
+    expect(within(deleted).getByText("Không rõ tài khoản")).toBeInTheDocument();
+    expect(within(deleted).getByText("0")).toBeInTheDocument();
+    expect(within(deleted).getByText("2")).toBeInTheDocument();
+    expect(deleted).not.toHaveTextContent(bookId);
+  });
+
   it("paginates AdminUserBooksQualitySection queue at 10 and drawer findings/history at 5", async () => {
     const services = createAdminServiceFixture();
     const subId = makeUuid("8000", 1);

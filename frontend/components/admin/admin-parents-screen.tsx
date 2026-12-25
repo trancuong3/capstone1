@@ -200,6 +200,11 @@ export function AdminParentsScreen() {
   }
 
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
+  // A missing or failed response is not evidence that the directory is empty.
+  const metricsAvailable = items !== null && error === null;
+  const metricStatus = error
+    ? t("common.notAvailable")
+    : t("common.loadingLabel");
 
   return (
     <>
@@ -253,19 +258,22 @@ export function AdminParentsScreen() {
           icon={<UsersRound aria-hidden className="size-4 text-primary" />}
           label={t("parents.totalParents")}
           tone="info"
-          value={formatNumber(total)}
+          detail={!metricsAvailable ? metricStatus : undefined}
+          value={metricsAvailable ? formatNumber(total) : t("common.emptyDash")}
         />
         <AdminKpiCard
-          detail={t("parents.sortedNewest")}
+          detail={metricsAvailable ? t("parents.sortedNewest") : metricStatus}
           label={t("parents.listRange")}
           value={
-            total === 0
-              ? t("parents.noDataRange")
-              : t("parents.rangeDisplay", {
-                  start: formatNumber(offset + 1),
-                  end: formatNumber(Math.min(offset + PAGE_SIZE, total)),
-                  total: formatNumber(total),
-                })
+            !metricsAvailable
+              ? t("common.emptyDash")
+              : total === 0
+                ? t("parents.noDataRange")
+                : t("parents.rangeDisplay", {
+                    start: formatNumber(offset + 1),
+                    end: formatNumber(Math.min(offset + PAGE_SIZE, total)),
+                    total: formatNumber(total),
+                  })
           }
         />
       </AdminKpiGrid>

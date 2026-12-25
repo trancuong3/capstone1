@@ -9,6 +9,7 @@ import {
   Play,
 } from "lucide-react";
 import Link from "next/link";
+import { LinkPendingFeedback } from "@/components/common/route-navigation-link";
 import { useEffect, useMemo, useState } from "react";
 
 import { ActivityArt } from "@/components/common/activity-art";
@@ -281,6 +282,7 @@ export function FamilyReadingDesk({
                       />
                       {tParent("desk.resumeButton")}
                       {nextArrow}
+                      <LinkPendingFeedback />
                     </Link>
                     <button
                       type="button"
@@ -329,6 +331,7 @@ export function FamilyReadingDesk({
                       })}
                     </span>
                     {nextArrow}
+                    <LinkPendingFeedback />
                   </Link>
                 ) : null}
               </div>
@@ -361,6 +364,7 @@ export function FamilyReadingDesk({
               </span>
               <span>{tNavigation("parent.quickPractice")}</span>
               {nextArrow}
+              <LinkPendingFeedback />
             </Link>
           ) : null}
           {onScan ? (

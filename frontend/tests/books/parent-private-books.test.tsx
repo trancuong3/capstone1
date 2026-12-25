@@ -425,6 +425,412 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     );
   });
 
+  it("shows queued safety rather than running AI when prior stages are done and holds the server milestone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const detail: ParentPrivateBookDetailDTO = {
+      book: makeBookSummary({ pending_submission_count: 1 }),
+      pages: [],
+      submissions: [
+        makeSubmission({
+          workflow_status: "CHECKING",
+          workflow_status_label: "Đang kiểm tra",
+          ocr_status: "COMPLETED",
+          proofread_status: "COMPLETED",
+          tool_check_status: "PENDING",
+          tool_check_findings_count: 0,
+          can_add_to_book: false,
+          can_request_admin_review: false,
+          progress_pct: 67,
+        }),
+      ],
+    };
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/health") {
+        return Response.json({
+          status: "ok",
+          ocr: {
+            mode: "remote_worker",
+            ready: true,
+            workers: [{ worker_id: "mock", online: true }],
+          },
+        });
+      }
+      if (url.pathname.endsWith("/image")) {
+        return new Response(new Blob(["png"], { type: "image/png" }), {
+          status: 200,
+        });
+      }
+      if (url.pathname === `/books/my-books/${BOOK_ID}`)
+        return Response.json(detail);
+      throw new Error(`Unexpected ${url.pathname}`);
+    });
+    try {
+      render(
+        <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+          <AppServicesProvider>
+            <ParentPrivateBookManager bookId={BOOK_ID} />
+          </AppServicesProvider>
+        </AuthRuntimeContext.Provider>,
+      );
+      const bar = await screen.findByTestId(`submission-progress-${SUB_ID}`);
+      expect(within(bar).getByRole("progressbar")).toHaveAccessibleName(
+        /Đang chờ.*Kiểm tra an toàn/,
+      );
+      expect(within(bar).getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "67",
+      );
+      expect(within(bar).getByText("Ước tính")).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(within(bar).getByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "67",
+      );
+      expect(
+        screen.queryByText("Chờ bước trước hoàn tất"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Thêm trang vào sách/ }),
+      ).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("displays committed staging rows immediately on upload ACK while full refresh is delayed", async () => {
+    const empty: ParentPrivateBookDetailDTO = {
+      book: makeBookSummary(),
+      pages: [],
+      submissions: [],
+    };
+    const checking = makeSubmission({
+      source_file_name: "test.docx",
+      source_format: "DOCX",
+      workflow_status: "CHECKING",
+      workflow_status_label: "Đang kiểm tra",
+      ocr_status: "COMPLETED",
+      proofread_status: "PENDING",
+      spelling_accepted: false,
+      tool_check_status: "PENDING",
+      tool_check_findings_count: 0,
+      can_add_to_book: false,
+      can_request_admin_review: false,
+      can_retry: false,
+    });
+    const staged: ParentPrivateBookDetailDTO = {
+      ...empty,
+      book: makeBookSummary({ flagged_submission_count: 1 }),
+      submissions: [
+        {
+          ...checking,
+          workflow_status: "NEEDS_ADMIN_REVIEW",
+          workflow_status_label: "Cần Admin duyệt",
+          proofread_status: "COMPLETED",
+          tool_check_status: "FLAGGED",
+          tool_check_findings_count: 1,
+          tool_check_review_reasons: ["IMAGE_REVIEW"],
+          tool_check_parent_notice: "raw-notice-should-not-be-rendered",
+        },
+      ],
+    };
+    let resolvePost: (value: Response) => void = () => {};
+    let resolveRefresh: (value: Response) => void = () => {};
+    let resolveOlderRefresh: (value: Response) => void = () => {};
+    const olderRefresh = new Promise<Response>((resolve) => {
+      resolveOlderRefresh = resolve;
+    });
+    const post = new Promise<Response>((resolve) => {
+      resolvePost = resolve;
+    });
+    const refresh = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    let detailCalls = 0;
+    let uploadCalls = 0;
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/health") {
+        return Response.json({
+          status: "ok",
+          ocr: {
+            mode: "remote_worker",
+            ready: true,
+            workers: [{ worker_id: "w1", online: true }],
+          },
+        });
+      }
+      if (url.pathname.endsWith("/image")) {
+        return new Response(new Blob(["png"], { type: "image/png" }), {
+          status: 200,
+        });
+      }
+      if (
+        url.pathname === `/books/my-books/${BOOK_ID}/submissions` &&
+        init?.method === "POST"
+      ) {
+        uploadCalls += 1;
+        return post;
+      }
+      if (url.pathname === `/books/my-books/${BOOK_ID}`) {
+        detailCalls += 1;
+        return detailCalls === 1
+          ? Response.json(empty)
+          : detailCalls === 2
+            ? olderRefresh
+            : refresh;
+      }
+      throw new Error(`Unexpected ${url.pathname}`);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+        <AppServicesProvider>
+          <ParentPrivateBookManager bookId={BOOK_ID} />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>,
+    );
+    await screen.findByRole("heading", {
+      name: "Các trang đang kiểm tra & duyệt (0)",
+    });
+    const fileInput = screen.getByLabelText(
+      /Chọn tệp trang sách hoặc tài liệu/,
+    );
+    await user.upload(
+      fileInput,
+      new File(["mock"], "test.docx", {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /Tải lên & kiểm tra/ }),
+    );
+    await waitFor(() => expect(uploadCalls).toBe(1));
+    expect(
+      screen.getByTestId("private-book-upload-progress"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", {
+        name: "Các trang đang kiểm tra & duyệt (1)",
+      }),
+    ).not.toBeInTheDocument();
+
+    // A detail request that started before the POST ACK can resolve late.
+    await user.click(
+      screen.getByRole("button", { name: "Làm mới trạng thái" }),
+    );
+    await waitFor(() => expect(detailCalls).toBe(2));
+    try {
+      await act(async () => {
+        resolvePost(
+          Response.json(
+            {
+              book_id: BOOK_ID,
+              batch_id: BATCH_ID,
+              source_format: "DOCX",
+              total_pages: 1,
+              replayed_idempotency: false,
+              submissions: [checking],
+            },
+            { status: 202 },
+          ),
+        );
+      });
+      await waitFor(() => expect(detailCalls).toBeGreaterThanOrEqual(3));
+      expect(screen.getByText(/Đã nhận 1 trang/)).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", {
+          name: "Các trang đang kiểm tra & duyệt (1)",
+        }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("private-book-upload-progress"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+      ).toBeDisabled();
+      await act(async () => {
+        resolveOlderRefresh(Response.json(empty));
+      });
+      expect(
+        screen.getByRole("heading", {
+          name: "Các trang đang kiểm tra & duyệt (1)",
+        }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Thêm trang vào sách/ }),
+      ).toBeDisabled();
+      expect(uploadCalls).toBe(1);
+    } finally {
+      await act(async () => {
+        resolveOlderRefresh(Response.json(empty));
+        resolveRefresh(Response.json(staged));
+      });
+    }
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+      ).toBeEnabled(),
+    );
+    expect(
+      screen.getByRole("heading", {
+        name: "Các trang đang kiểm tra & duyệt (1)",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Cần Admin duyệt")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Chưa xác minh đầy đủ hình ảnh trang/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("raw-notice-should-not-be-rendered"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Đã nhận 1 trang/)).not.toHaveTextContent(
+      "Đang kiểm tra nội dung",
+    );
+    expect(
+      screen.queryByTestId(`submission-progress-${SUB_ID}`),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Thêm trang vào sách/ }),
+    ).toBeDisabled();
+    expect(uploadCalls).toBe(1);
+  });
+
+  it("keeps a newer held submission when an idempotency replay returns an older checking row", async () => {
+    const held = makeSubmission({
+      submission_version: 2,
+      optimistic_lock_version: 2,
+    });
+    const detail = {
+      book: makeBookSummary({ flagged_submission_count: 1 }),
+      pages: [],
+      submissions: [held],
+    };
+    let detailCalls = 0;
+    let uploadCalls = 0;
+    let resolveRefresh: (value: Response) => void = () => {};
+    const refresh = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/image"))
+        return new Response(new Blob(["png"], { type: "image/png" }), {
+          status: 200,
+        });
+      if (
+        url.pathname === `/books/my-books/${BOOK_ID}/submissions` &&
+        init?.method === "POST"
+      ) {
+        uploadCalls += 1;
+        return Response.json(
+          {
+            book_id: BOOK_ID,
+            batch_id: BATCH_ID,
+            source_format: "DOCX",
+            total_pages: 1,
+            replayed_idempotency: true,
+            submissions: [
+              makeSubmission({
+                workflow_status: "CHECKING",
+                workflow_status_label: "Đang kiểm tra",
+                proofread_status: "PENDING",
+                tool_check_status: "PENDING",
+                can_add_to_book: false,
+              }),
+            ],
+          },
+          { status: 202 },
+        );
+      }
+      if (url.pathname === `/books/my-books/${BOOK_ID}`) {
+        detailCalls += 1;
+        return detailCalls === 1 ? Response.json(detail) : refresh;
+      }
+      throw new Error(`Unexpected ${url.pathname}`);
+    });
+    const user = userEvent.setup();
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+        <AppServicesProvider>
+          <ParentPrivateBookManager bookId={BOOK_ID} />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>,
+    );
+    await screen.findByText("Cần Admin duyệt");
+    await user.upload(
+      screen.getByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+      new File(["mock"], "test.docx", {
+        type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /Tải lên & kiểm tra/ }),
+    );
+    try {
+      await waitFor(() => expect(detailCalls).toBeGreaterThanOrEqual(2));
+      expect(screen.getByText("Cần Admin duyệt")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId(`submission-progress-${SUB_ID}`),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", {
+          name: "Các trang đang kiểm tra & duyệt (1)",
+        }),
+      ).toBeInTheDocument();
+      expect(uploadCalls).toBe(1);
+    } finally {
+      await act(async () => {
+        resolveRefresh(Response.json(detail));
+      });
+    }
+    expect(
+      screen.getByRole("button", { name: /Thêm trang vào sách/ }),
+    ).toBeDisabled();
+  });
+
+  it("ignores unknown parent review reasons and keeps the generic hold without raw model content", async () => {
+    const detail = {
+      book: makeBookSummary({ flagged_submission_count: 1 }),
+      pages: [],
+      submissions: [
+        {
+          ...makeSubmission(),
+          tool_check_review_reasons: ["UNRECOGNIZED_RAW_MODEL_REASON"],
+          tool_check_parent_notice: "RAW_MODEL_NOTICE",
+        },
+      ],
+    };
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === `/books/my-books/${BOOK_ID}`)
+        return Response.json(detail);
+      if (url.pathname.endsWith("/image"))
+        return new Response(new Blob(["png"], { type: "image/png" }), {
+          status: 200,
+        });
+      throw new Error(`Unexpected ${url.pathname}`);
+    });
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+        <AppServicesProvider>
+          <ParentPrivateBookManager bookId={BOOK_ID} />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>,
+    );
+    expect(await screen.findByText("Cần Admin duyệt")).toBeInTheDocument();
+    expect(
+      screen.queryByText("UNRECOGNIZED_RAW_MODEL_REASON"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("RAW_MODEL_NOTICE")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Thêm trang vào sách/ }),
+    ).toBeDisabled();
+  });
+
   it("locks Thêm trang when flagged, sends exact snapshot to Admin, handles retry on error, and allows add after Admin approval", async () => {
     let currentDetail: ParentPrivateBookDetailDTO = {
       book: makeBookSummary({ flagged_submission_count: 1 }),
