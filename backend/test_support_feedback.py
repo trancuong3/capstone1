@@ -276,6 +276,7 @@ class SupportFeedbackTests(unittest.TestCase):
             ("ssl_accepted", 465, None, {}, None, None, 202, 1),
             ("recipient_rejected", 587, None, None, smtplib.SMTPRecipientsRefused({"support@example.test": (550, b"PRIVATE")}), None, 503, 1),
             ("nonempty_rejection_dictionary", 587, None, {"support@example.test": (550, b"PRIVATE")}, None, None, 503, 1),
+            ("non_dictionary_ack", 587, None, None, None, None, 503, 1),
             ("timeout_before_ack", 587, None, None, TimeoutError("PRIVATE"), None, 503, 1),
             ("connection_denied", 587, OSError("PRIVATE"), None, None, None, 503, 0),
             ("quit_rejected_after_ack", 587, None, {}, None, smtplib.SMTPResponseException(500, b"PRIVATE"), 202, 1),
