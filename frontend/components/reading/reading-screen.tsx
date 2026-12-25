@@ -1451,11 +1451,16 @@ function ReadingSessionScreen({
       return;
 
     // Warm only the code for the next scene while the child finishes reading
-    // or the server prepares the quiz. Do not mount it, fetch a question or
-    // open the microphone before the verified review transition.
+    // or the server prepares the quiz. Its deferred tutor service must also
+    // load before the first request can start; import both chunks concurrently.
+    // Do not instantiate the service, mount the quiz, fetch a question or open
+    // the microphone before the verified review transition.
     quizModuleWarmRef.current = true;
-    void import("@/components/reading/comprehension-question").catch(() => {
-      // The normal dynamic loader remains the authoritative retry/error path.
+    void Promise.all([
+      import("@/components/reading/comprehension-question"),
+      import("@/lib/api/tutor-question-service"),
+    ]).catch(() => {
+      // The normal deferred loaders remain the authoritative retry/error path.
       quizModuleWarmRef.current = false;
     });
   }, [

@@ -460,9 +460,15 @@ describe("M4-B ReadingScreen code-splitting", () => {
     expect(speechRecorderMock.start).not.toHaveBeenCalled();
   });
 
-  it("begins importing the quiz while its questions are still being prepared", async () => {
+  it("warms the quiz view and deferred tutor code without asking for a question", async () => {
     vi.resetModules();
     const imported = vi.fn();
+    const serviceImported = vi.fn();
+    const createService = vi.fn();
+    vi.doMock("@/lib/api/tutor-question-service", () => {
+      serviceImported();
+      return { createComprehensionService: createService };
+    });
     vi.doMock("@/components/reading/comprehension-question", () => {
       imported();
       return {
@@ -490,6 +496,8 @@ describe("M4-B ReadingScreen code-splitting", () => {
         await screen.findByTestId("reading-review-transition"),
       ).toBeVisible();
       await waitFor(() => expect(imported).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(serviceImported).toHaveBeenCalledTimes(1));
+      expect(createService).not.toHaveBeenCalled();
       expect(
         screen.queryByText("Prepared quiz module"),
       ).not.toBeInTheDocument();
@@ -500,6 +508,7 @@ describe("M4-B ReadingScreen code-splitting", () => {
       expect(imported).toHaveBeenCalledTimes(1);
     } finally {
       vi.doUnmock("@/components/reading/comprehension-question");
+      vi.doUnmock("@/lib/api/tutor-question-service");
       vi.resetModules();
     }
   });
@@ -517,6 +526,11 @@ describe("M4-B ReadingScreen code-splitting", () => {
       });
       vi.resetModules();
       const imported = vi.fn();
+      const serviceImported = vi.fn();
+      vi.doMock("@/lib/api/tutor-question-service", () => {
+        serviceImported();
+        return { createComprehensionService: vi.fn() };
+      });
       vi.doMock("@/components/reading/comprehension-question", () => {
         imported();
         return { ComprehensionQuestion: () => <div>On-demand quiz</div> };
@@ -546,6 +560,7 @@ describe("M4-B ReadingScreen code-splitting", () => {
           ).toHaveBeenCalled(),
         );
         expect(imported).not.toHaveBeenCalled();
+        expect(serviceImported).not.toHaveBeenCalled();
         expect(
           services.comprehensionService.getQuestion,
         ).not.toHaveBeenCalled();
@@ -556,6 +571,7 @@ describe("M4-B ReadingScreen code-splitting", () => {
         if (original) Object.defineProperty(navigator, "connection", original);
         else Reflect.deleteProperty(navigator, "connection");
         vi.doUnmock("@/components/reading/comprehension-question");
+        vi.doUnmock("@/lib/api/tutor-question-service");
         vi.resetModules();
       }
     },
