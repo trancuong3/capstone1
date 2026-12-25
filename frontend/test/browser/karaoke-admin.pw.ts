@@ -1044,9 +1044,12 @@ test("reviewed vocal and backing move from admin upload to the matching child mo
 
   await setRole(page, "parent");
   await page.goto("/dashboard");
-  await page
-    .getByRole("button", { name: child.alias + ", lớp " + child.grade })
-    .click();
+  // This fixture has exactly one owned child. Let the fresh dashboard summary
+  // select that child, and assert the actual selected identity before navigating.
+  await expect(page.getByTestId("header-child-switcher")).toHaveAccessibleName(
+    `Bé đang chọn: ${child.alias}, bấm để đổi`,
+  );
+  await expect(page.getByRole("region", { name: "Chọn bé" })).toHaveCount(0);
   await page.goto("/karaoke");
   await page
     .getByRole("link", {
