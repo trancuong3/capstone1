@@ -186,6 +186,11 @@ export function createSessionService(): SessionService {
             .string()
             .refine((cursor) => historyPageFromCursor(cursor) !== null)
             .nullable(),
+          unavailable_book_ids: z
+            .array(z.guid())
+            .max(100)
+            .optional()
+            .catch(undefined),
         }),
       ),
     // Đối chiếu mã phiên, thứ tự thời gian sự kiện và quan hệ giữa câu hỏi với câu trả lời
