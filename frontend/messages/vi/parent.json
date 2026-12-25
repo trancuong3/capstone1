@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "Tiếp tục đọc",
     "familyBookshelfLabel": "Tủ sách gia đình",
-    "defaultHeading": "Hôm nay bé đọc gì?",
+    "defaultHeading": "Hôm nay mình đọc gì?",
     "resumePrompt": "Đọc tiếp cùng {alias}.",
     "chooseForChild": "Chọn sách cho {alias}.",
     "loadingProfiles": "Đang tải hồ sơ bé…",
@@ -41,7 +41,15 @@
     "resumeButton": "Đọc tiếp",
     "chooseBookButton": "Chọn sách",
     "createFirstChildButton": "Tạo hồ sơ đầu tiên",
-    "latestReadPrefix": "Lần đọc gần nhất · {title}"
+    "latestReadPrefix": "Lần đọc gần nhất · {title}",
+    "hearGuide": "Nghe Cú chỉ đường",
+    "showGuide": "Cú chỉ đường",
+    "stopGuide": "Dừng nghe",
+    "openGuide": "Chạm vào “{action}” để mở tủ sách của mình.",
+    "resumeGuide": "Chạm vào “{action}” để đọc tiếp từ chỗ mình đã dừng.",
+    "selectGuide": "Chạm vào tên của mình để bắt đầu nhé!",
+    "createGuide": "Nhờ ba mẹ chạm vào “{action}” để tạo góc đọc của con nhé.",
+    "greeting": "Chào {alias}!"
   },
   "profile": {
     "pageTitle": "Hồ sơ ba mẹ",
