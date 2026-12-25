@@ -372,6 +372,69 @@ describe("BookDetailScreen with real API adapters", () => {
     expect(pushMock).not.toHaveBeenCalled();
   });
 
+  it.each(["metadata", "preview"] as const)(
+    "a valid printed URL cannot bypass household authorization when %s is denied",
+    async (deniedEndpoint) => {
+      searchParamsMock.mockReturnValue(
+        new URLSearchParams({ qr: "1", pageId: secondPage.page_id }),
+      );
+      const owner = "fc000000-0000-4000-8000-000000000003";
+      vi.spyOn(runtime, "useAuthRuntime").mockReturnValue({
+        status: "ready",
+        mode: "supabase",
+        initializationFailure: null,
+        isPasswordRecovery: false,
+        lastEvent: null,
+        session: {
+          user: { id: owner, email: null, display_name: null },
+          expires_at: null,
+        },
+      });
+      apiFetchFixture.mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (
+          path ===
+          "/books/catalog/" +
+            TEST_BOOK_ID +
+            (deniedEndpoint === "preview" ? "/preview" : "")
+        ) {
+          return Response.json(
+            { detail: "Synthetic denied book" },
+            { status: 403 },
+          );
+        }
+        return readyResponse(input);
+      });
+      const preload = vi
+        .spyOn(voice, "preloadReadingVoiceEngines")
+        .mockResolvedValue(undefined);
+      const load = vi
+        .spyOn(api, "fetchAuthenticatedBlobUrl")
+        .mockResolvedValue("blob:test");
+      renderDetail();
+      const alert = await screen.findByRole("alert");
+      expect(alert).not.toHaveTextContent("Synthetic denied book");
+      expect(
+        screen.queryByRole("heading", { name: bookFixture.title }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Chọn trang 2" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Đọc thử không cần micro" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Chuẩn bị đọc" })).toBeNull();
+      expect(load).not.toHaveBeenCalled();
+      expect(preload).not.toHaveBeenCalled();
+      expect(pushMock).not.toHaveBeenCalled();
+      expect(
+        apiFetchFixture.mock.calls.every(
+          ([input, init]) =>
+            (!init?.method || init.method === "GET") &&
+            !/offline-pack|\/reading\/sessions/.test(String(input)),
+        ),
+      ).toBe(true);
+    },
+  );
+
   it("keeps detail failures generic and retryable", async () => {
     apiFetchFixture.mockImplementation(async (input) =>
       new URL(String(input)).pathname === `/profiles/children/${TEST_CHILD_ID}`
