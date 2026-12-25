@@ -371,8 +371,6 @@ class MemoryGameService:
         parent_id: UUID,
         session_id: UUID,
         payload: MemoryAttemptCreate,
-        *,
-        enable_ai_enrichment: bool = True,
     ) -> MemoryAttemptSubmitRead:
         session = await self.repo.get_session_for_parent(session_id, parent_id)
         if session is None:
@@ -414,7 +412,10 @@ class MemoryGameService:
             peek_count=session.PeekCount,
             prior_best_factual_score=session.BestFactualScore,
             prior_best_creative_score=session.BestCreativeScore,
-            enable_ai_enrichment=enable_ai_enrichment,
+            # Both typed responses and speech recognition contain only text.
+            # Keep factual and creative feedback grounded in the deterministic
+            # evaluator; an enrichment model cannot assess the child's voice.
+            enable_ai_enrichment=False,
             teacher_gender=resolved_teacher_gender,
         )
 
