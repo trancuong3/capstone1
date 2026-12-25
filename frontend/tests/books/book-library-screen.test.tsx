@@ -252,6 +252,49 @@ describe("BookLibraryScreen with real API adapters", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([false, true])(
+    "offers exactly one explicit search clear control (mobile=%s)",
+    async (mobile) => {
+      vi.stubGlobal(
+        "matchMedia",
+        vi.fn((query: string) => ({
+          matches: mobile && query === "(max-width: 767px)",
+          media: query,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })),
+      );
+      apiFetchFixture.mockImplementation(async (input) =>
+        catalogResponse(input),
+      );
+      const user = userEvent.setup();
+      renderLibrary();
+      await screen.findByRole("heading", { level: 2, name: bookFixture.title });
+      const field = screen.getByRole("searchbox", {
+        name: "Tìm theo tên sách hoặc tác giả",
+      });
+      await user.type(field, "mam");
+      expect(field).toHaveValue("mam");
+      const clears = screen.getAllByRole("button", {
+        name: "Xóa từ khóa tìm kiếm",
+      });
+      expect(clears).toHaveLength(1);
+      // Native search cancel pseudo-element is hidden locally, preserving type=search.
+      expect(
+        field.className + field.parentElement?.parentElement?.className,
+      ).toContain("::-webkit-search-cancel-button");
+      await user.click(clears[0]);
+      expect(field).toHaveValue("");
+      expect(field).toHaveFocus();
+      expect(
+        screen.queryByRole("button", { name: "Xóa từ khóa tìm kiếm" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
   it("distinguishes a real empty catalog from an empty filtered result", async () => {
     apiFetchFixture.mockImplementation(async (input) =>
       catalogResponse(input, true),

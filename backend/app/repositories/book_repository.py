@@ -5,6 +5,7 @@ objects to services and never format HTTP responses.
 """
 from __future__ import annotations
 
+from unicodedata import normalize
 from uuid import UUID
 
 from sqlalchemy import and_, case, cast, exists, func, not_, or_, select, String
@@ -26,6 +27,19 @@ from app.policies.book_access import (
     is_private_page_readable,
 )
 from app.database.role_cache import get_cached_profile_role
+
+
+# Vietnamese vowels (all tone/shape combinations) and đ. Keep both cases
+# explicit so translate() does not depend on locale-specific case conversion.
+_VIETNAMESE_SEARCH_ACCENTS = (
+    "àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩị"
+    "òóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ"
+)
+_VIETNAMESE_SEARCH_FROM = _VIETNAMESE_SEARCH_ACCENTS + _VIETNAMESE_SEARCH_ACCENTS.upper()
+_VIETNAMESE_SEARCH_TO = "".join(
+    "d" if char == "đ" else "D" if char == "Đ" else normalize("NFD", char)[0]
+    for char in _VIETNAMESE_SEARCH_FROM
+)
 
 
 class BookRepository:
@@ -265,6 +279,23 @@ class CatalogRepository:
         escaped = value.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return f"%{escaped}%"
 
+    @classmethod
+    def parent_search_condition(cls, search: str):
+        """ASCII input also matches folded Vietnamese; explicit accents stay precise.
+
+        PostgreSQL normalize(text) defaults to NFC and translate() is built in.
+        The map and escaped LIKE pattern are bound values, not SQL fragments.
+        """
+        normalized = normalize("NFC", search.strip())
+        pattern = cls.search_pattern(normalized)
+        columns = [func.normalize(column) for column in (Book.Name, Book.Title, Book.Author)]
+        if normalized.isascii():
+            columns = [
+                func.translate(column, _VIETNAMESE_SEARCH_FROM, _VIETNAMESE_SEARCH_TO)
+                for column in columns
+            ]
+        return or_(*(column.ilike(pattern, escape="\\") for column in columns))
+
     # Áp dụng phạm vi sách trước bộ lọc tên, tác giả và khoảng lớp. Dùng mã sách làm thứ tự phụ khi
     # trùng tiêu đề.
     async def list(
@@ -283,8 +314,7 @@ class CatalogRepository:
         )
         query = select(Book).where(condition)
         if search and search.strip():
-            pattern = self.search_pattern(search)
-            query = query.where(or_(Book.Name.ilike(pattern, escape="\\"), Book.Title.ilike(pattern, escape="\\"), Book.Author.ilike(pattern, escape="\\")))
+            query = query.where(self.parent_search_condition(search))
         if author is not None:
             query = query.where(Book.Author == author)
         if grade is not None:
