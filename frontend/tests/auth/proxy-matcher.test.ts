@@ -20,6 +20,7 @@ describe("auth proxy matcher", () => {
     "/api/cron/parent-emails",
     "/api/parent-email-relay",
     "/api/parent-email-relay/extra",
+    "/api/auth/unhydrated",
     "/wasm/sherpa/sherpa-onnx-wasm-main-vad-asr.wasm",
     "/workers/sherpa-stt-worker.js",
     "/audio/word-samples/thuc-nang.wav",

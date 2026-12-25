@@ -13,8 +13,10 @@ import { StatusMessage } from "@/components/common/status-message";
 import { SiteFooter } from "@/components/layout/site-footer";
 import { SiteHeader } from "@/components/layout/site-header";
 import { useAdminServices } from "@/hooks/use-admin-services";
+import { useHydrated } from "@/hooks/use-hydrated";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { isAdminAuthError } from "@/lib/api/admin-auth-service";
+import { AUTH_NATIVE_SUBMIT_PATH } from "@/lib/auth/native-form-safety";
 import { sanitizeNextPath } from "@/lib/auth/route-policy";
 import { cn } from "@/lib/utils/cn";
 import type { AdminLoginRequest, AdminMockScenario } from "@/types/admin";
@@ -28,6 +30,7 @@ export function AdminLoginScreen({
   scenario: AdminMockScenario;
 }) {
   const { auth } = useAdminServices();
+  const isHydrated = useHydrated();
   const { locale } = useI18n();
   const t = useTranslations("admin");
   const tAuth = useTranslations("auth");
@@ -86,6 +89,7 @@ export function AdminLoginScreen({
 
   /** Đăng nhập quản trị rồi chuyển tới trang đích hợp lệ trong khu vực admin. */
   const submit = handleSubmit(async (values) => {
+    if (!isHydrated) return;
     setNoticeErrorKey(null);
     try {
       // Dịch vụ quản trị đã kiểm tra cả vai trò và trạng thái hồ sơ. Chỉ khi bước đó thành
@@ -134,7 +138,13 @@ export function AdminLoginScreen({
             </div>
           </div>
 
-          <form className="flex flex-col gap-4" noValidate onSubmit={submit}>
+          <form
+            action={AUTH_NATIVE_SUBMIT_PATH}
+            className="flex flex-col gap-4"
+            method="post"
+            noValidate
+            onSubmit={submit}
+          >
             {noticeErrorKey ? (
               <StatusMessage tone="error">{t(noticeErrorKey)}</StatusMessage>
             ) : null}
@@ -156,6 +166,7 @@ export function AdminLoginScreen({
                 id={emailId}
                 placeholder="admin@viread.vn"
                 type="email"
+                disabled={!isHydrated}
                 {...register("email")}
               />
               {errors.email?.message ? (
@@ -188,6 +199,7 @@ export function AdminLoginScreen({
                 )}
                 id={passwordId}
                 type={showPassword ? "text" : "password"}
+                disabled={!isHydrated}
                 {...register("password")}
               />
               <button
@@ -218,7 +230,7 @@ export function AdminLoginScreen({
             </div>
 
             <Button
-              disabled={isSubmitting}
+              disabled={!isHydrated || isSubmitting}
               fullWidth
               isLoading={isSubmitting}
               size="compact"

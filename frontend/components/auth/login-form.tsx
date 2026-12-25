@@ -22,6 +22,7 @@ import { TextField } from "@/components/common/text-field";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useHydrated } from "@/hooks/use-hydrated";
+import { AUTH_NATIVE_SUBMIT_PATH } from "@/lib/auth/native-form-safety";
 import { useI18n } from "@/hooks/use-i18n";
 import { AuthServiceError, type OAuthProvider } from "@/lib/api/auth-service";
 import {
@@ -272,6 +273,8 @@ export function LoginForm({
 
   return (
     <form
+      action={AUTH_NATIVE_SUBMIT_PATH}
+      method="post"
       className="flex w-full flex-col gap-5 sm:gap-4"
       noValidate
       onSubmit={onSubmit}
@@ -284,6 +287,7 @@ export function LoginForm({
         error={errors.email?.message}
         label={t("auth.fields.parentEmail")}
         type="email"
+        disabled={!isHydrated}
         {...register("email")}
       />
       <TextField
@@ -310,6 +314,7 @@ export function LoginForm({
         error={errors.password?.message}
         label={t("auth.fields.password")}
         type={showPassword ? "text" : "password"}
+        disabled={!isHydrated}
         {...register("password")}
       />
       <div className="flex justify-end pt-1.5 sm:pt-0">

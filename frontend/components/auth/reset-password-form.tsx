@@ -12,6 +12,7 @@ import { TextField } from "@/components/common/text-field";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useHydrated } from "@/hooks/use-hydrated";
+import { AUTH_NATIVE_SUBMIT_PATH } from "@/lib/auth/native-form-safety";
 import { useI18n } from "@/hooks/use-i18n";
 import { AuthServiceError } from "@/lib/api/auth-service";
 import type { AuthMockScenario } from "@/types/auth";
@@ -69,6 +70,7 @@ export function ResetPasswordForm({
 
   /** Gửi mật khẩu mới qua AuthService trong ngữ cảnh recovery; lỗi token được trả riêng để hướng dẫn xin liên kết khác. */
   const onSubmit = handleSubmit(async (values) => {
+    if (!isHydrated) return;
     setHasError(false);
 
     try {
@@ -95,6 +97,8 @@ export function ResetPasswordForm({
 
   return (
     <form
+      action={AUTH_NATIVE_SUBMIT_PATH}
+      method="post"
       className="flex w-full flex-col gap-5 sm:gap-6"
       noValidate
       onSubmit={onSubmit}
@@ -108,6 +112,7 @@ export function ResetPasswordForm({
         label={t("auth.fields.newPassword")}
         placeholder="••••••••••••"
         type="password"
+        disabled={!isHydrated}
         {...register("newPassword")}
       />
       <TextField
@@ -116,6 +121,7 @@ export function ResetPasswordForm({
         label={t("auth.fields.reenterNewPassword")}
         placeholder="••••••••••••"
         type="password"
+        disabled={!isHydrated}
         {...register("confirmPassword")}
       />
       <Button
