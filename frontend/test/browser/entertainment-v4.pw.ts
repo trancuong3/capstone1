@@ -3534,10 +3534,23 @@ test("Flow 10: Memory Game V4.1 Autopilot (Hub shortcut, ?autoplay=1 auto-theme,
     /2 giây|1 giây/,
   );
 
-  // Auto-transitions to RECALL and arms mic hands-free
+  // Auto-transitions to RECALL without arming the microphone.
   await expect(page.getByTestId("recall-stage")).toBeVisible({
     timeout: 15_000,
   });
+  await expect(page.getByTestId("recall-voice-btn")).toContainText(
+    "Kể bằng giọng nói",
+  );
+  expect(
+    await page.evaluate(() => {
+      const win = window as unknown as {
+        __v4SpeechControl?: { emitTranscript: (text: string) => boolean };
+      };
+      return win.__v4SpeechControl?.emitTranscript("Không được thu âm tự động");
+    }),
+  ).toBe(false);
+  await expect(page.getByTestId("recall-textarea")).toHaveValue("");
+  await page.getByTestId("recall-voice-btn").click();
   await expect(page.getByTestId("recall-voice-btn")).toContainText("Dừng nói", {
     timeout: 15_000,
   });
