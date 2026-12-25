@@ -8,7 +8,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -247,6 +247,15 @@ function ProgressReportContent({
   const isMobile = useIsMobileViewport();
   const tCommon = useTranslations("common");
   const tNav = useTranslations("navigation");
+  const appStore = useContext(AppStoreContext);
+  const readValidatedChildId = useEffectEvent(() => {
+    const child = appStore?.validatedSelectedChild;
+    return userId &&
+      child?.parent_id === userId &&
+      child.id === preferredChildId
+      ? child.id
+      : undefined;
+  });
   const { childService, reportService } = useReportServices();
   const [state, setState] = useState<State>({ status: "loading" });
   const loadedChild = state.status === "loaded" ? state.child : null;
@@ -303,9 +312,11 @@ function ProgressReportContent({
         }
 
         const childrenRequest = childService.list();
-        const prefetched = requestedChildId
-          ? loadProgress(requestedChildId)
-          : null;
+        // The ordinary navigation link has no childId query. Reuse only a
+        // selection already validated for this account to overlap the read
+        // requests; the fresh child list still gates presentation and sync.
+        const knownChildId = requestedChildId ?? readValidatedChildId();
+        const prefetched = knownChildId ? loadProgress(knownChildId) : null;
         const children = await childrenRequest;
         if (!active) return;
         if (userId && children.some((entry) => entry.parent_id !== userId)) {
@@ -331,7 +342,10 @@ function ProgressReportContent({
           return;
         }
 
-        const requests = prefetched ?? loadProgress(child.id);
+        const requests =
+          child.id === knownChildId && prefetched
+            ? prefetched
+            : loadProgress(child.id);
         const periods = await requests.periods;
         if (!active) return;
         if (isServiceError(periods)) {
