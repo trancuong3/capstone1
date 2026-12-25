@@ -345,7 +345,10 @@ describe("QA Live Regression Suite: Render Loops, Notebook, Karaoke Covers & Sil
       </I18nProvider>,
     );
     expect(screen.queryByTestId("word-practice")).toBeNull();
-    expect(await screen.findByText("Từ mẫu")).toBeVisible();
+    const offer = await screen.findByRole("button", { name: "Chơi 5 cụm mẫu" });
+    expect(screen.queryByTestId("word-practice")).toBeNull();
+    fireEvent.click(offer);
+    expect(screen.getByText("Cụm mẫu")).toBeVisible();
     expect(screen.getByTestId("practice-choices")).toHaveTextContent(
       "thỏ ăn cà rốt",
     );
