@@ -9,18 +9,17 @@ import {
   ChevronDown,
   Coffee,
   HelpCircle,
+  Loader2,
   Play,
   Volume2,
 } from "lucide-react";
 import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
-import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
-import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
@@ -153,7 +152,6 @@ function PlayHub({
   const tNavigation = useTranslations("navigation");
   const tDifficultWords = useTranslations("difficultWords");
   const tGlossary = useWordGlossaryTranslations();
-  const tCommon = useTranslations("common");
   const teacherPersona = useTeacherPersona();
   const resolvedVocabService = useMemo(
     () => vocabularyService ?? createVocabularyNotebookService(),
@@ -162,6 +160,7 @@ function PlayHub({
   const prefs = useEntertainmentPreferences();
   const { reducedMotion, calmSound, autoPlayFlow, autopilotEnabled } = prefs;
   const [practice, setPractice] = useState(startPractice);
+  const [sampleAccepted, setSampleAccepted] = useState(false);
   const focusOnExit = useRef(false);
   const playButton = useRef<HTMLButtonElement>(null);
   const [notebookData, setNotebookData] =
@@ -180,6 +179,8 @@ function PlayHub({
   const speechPlayer = useSpeechPlayer({
     autoWarmup: Boolean(
       practice &&
+      !sampleAccepted &&
+      recommendations?.focus_difficult_words.length &&
       calmSound &&
       activeChildId &&
       recommendations?.child_id === activeChildId &&
@@ -266,10 +267,6 @@ function PlayHub({
 
   const loading =
     !!checking || Boolean(activeChildId && !recommendations && !failed);
-  const recommendationsProgress = useAiProgress({
-    active: loading,
-    expectedDurationMs: 5_000,
-  });
   const guideId = useId();
   const activeStep = ONBOARDING_STEP_KEYS[onboardingStep];
   const profileBadgeAlias = recommendations?.child_alias ?? child?.alias;
@@ -403,18 +400,28 @@ function PlayHub({
     }
     focusOnExit.current = true;
     onExitDirect();
+    setSampleAccepted(false);
     setPractice(false);
   }
 
-  const sampleMode = Boolean(
+  const canStartSample = Boolean(
     activeChildId &&
     recommendations?.child_id === activeChildId &&
     !loading &&
     !failed &&
     !dueFocusWords.length,
   );
+  // A direct review link opens the child's due words immediately, but an empty
+  // queue is not consent to switch to a different sample activity.
+  const sampleMode = sampleAccepted;
   const roundWords = sampleMode ? SAMPLE_PRACTICE_WORDS : dueFocusWords;
-  if (practice && activeChildId && roundWords.length) {
+  if (
+    practice &&
+    activeChildId &&
+    roundWords.length &&
+    (sampleMode ||
+      (!loading && !failed && recommendations?.child_id === activeChildId))
+  ) {
     return (
       <WordPractice
         key={JSON.stringify([activeChildId, sampleMode, roundWords])}
@@ -433,7 +440,7 @@ function PlayHub({
   const suggestedPlay = suggestedHref ? (
     <Link
       className={
-        dueFocusWords.length || sampleMode ? styles.quiet : styles.primary
+        dueFocusWords.length || canStartSample ? styles.quiet : styles.primary
       }
       href={suggestedHref}
       data-testid="hub-owl-quick-play"
@@ -465,13 +472,20 @@ function PlayHub({
       </header>
       <section className={styles.panel} aria-label={t("hub.mascotBadge")}>
         {loading ? (
-          <AiProgressBar
-            active={!reducedMotion}
-            estimated
-            label={tCommon("aiProgress.loadingRecommendations")}
-            percent={recommendationsProgress.percent}
-            testId="entertainment-recommendations-progress"
-          />
+          <p
+            className="flex items-center gap-2 text-base font-bold text-muted"
+            role="status"
+            data-testid="entertainment-recommendations-progress"
+          >
+            <Loader2
+              aria-hidden="true"
+              className={cn(
+                "size-5 shrink-0",
+                !reducedMotion && "motion-safe:animate-spin",
+              )}
+            />
+            {t("hub.loadingPractice")}
+          </p>
         ) : retryProfile || failed ? (
           <>
             <p role="status" className="text-base font-bold">
@@ -528,7 +542,7 @@ function PlayHub({
         ) : (
           <>
             <h2 className={styles.sectionTitle}>{t("hub.emptyPractice")}</h2>
-            {sampleMode ? (
+            {canStartSample ? (
               <button
                 ref={playButton}
                 type="button"
@@ -536,6 +550,7 @@ function PlayHub({
                 data-testid="hub-start-practice"
                 onClick={() => {
                   stop();
+                  setSampleAccepted(true);
                   setPractice(true);
                 }}
               >
@@ -543,7 +558,9 @@ function PlayHub({
                   aria-hidden="true"
                   className="size-6 shrink-0 fill-current"
                 />
-                {tNavigation("parent.quickPractice")}
+                {t("hub.samplePracticeStart", {
+                  count: SAMPLE_PRACTICE_WORDS.length,
+                })}
               </button>
             ) : null}
             {suggestedPlay}
