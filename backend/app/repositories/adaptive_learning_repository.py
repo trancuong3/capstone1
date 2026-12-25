@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, exists, or_, select
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from app.models import (
     LearningSkillEvidence,
     MemoryGameSession,
     PictureDescriptionSession,
+    ReadingSession,
 )
 from app.repositories.optional_reads import RowReader, read_optional_sources
 from app.services.child_difficult_word_feed import (
@@ -95,6 +96,44 @@ class AdaptiveLearningRepository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def get_owned_child_with_word_sources(
+        self, child_id: UUID, parent_id: UUID,
+    ) -> tuple[ChildProfile | None, bool]:
+        """Read ownership and whether the child may have difficult-word history.
+
+        A reading error requires a ReadingSession (including older sessions whose
+        reports/events may have been created recently). Explicit practice uses
+        DifficultWordPracticeAttempt. Reinforcement evidence can only rerank
+        these existing targets; it does not create a target by itself. Only a
+        successful false EXISTS result proves the later weak-word reads redundant.
+        """
+        if not isinstance(self.db, AsyncSession):
+            # Legacy repository adapters cannot establish a reliable snapshot.
+            return await self.get_owned_child(child_id, parent_id), True
+        has_word_sources = or_(
+            exists().where(ReadingSession.ChildId == ChildProfile.Id),
+            exists().where(DifficultWordPracticeAttempt.ChildId == ChildProfile.Id),
+        )
+        try:
+            # The practice table is optional in older deployments. Protect the
+            # surrounding read transaction and fall back to the full old path.
+            async with self.db.begin_nested():
+                result = await self.db.execute(
+                    select(ChildProfile, has_word_sources).where(
+                        ChildProfile.Id == child_id,
+                        ChildProfile.ParentId == parent_id,
+                    )
+                )
+                row = result.one_or_none()
+                if row is None:
+                    return None, True
+                child, presence = row
+                return child, presence is not False
+        except ProgrammingError as exc:
+            if not _is_missing_table_error(exc):
+                raise
+        return await self.get_owned_child(child_id, parent_id), True
 
     async def list_skill_evidence(
         self,
