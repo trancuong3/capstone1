@@ -306,6 +306,26 @@ function describeToolCheckScope(
   return `${parts.join("; ")}.`;
 }
 
+// The source page number belongs to the uploaded file, not to the book.
+// Never expose an absolute path or control characters in a source label.
+function safeSubmissionSourceName(sub: ParentPageSubmissionDTO): string {
+  const basename =
+    sub.source_file_name.split(/[\\/]/u).filter(Boolean).pop() ?? "";
+  const visible = Array.from(basename)
+    .filter((character) => {
+      const point = character.codePointAt(0) ?? 0;
+      return (
+        point >= 32 &&
+        !(point >= 127 && point <= 159) &&
+        !(point >= 0x202a && point <= 0x202e) &&
+        !(point >= 0x2066 && point <= 0x2069)
+      );
+    })
+    .join("")
+    .trim();
+  return visible || sub.source_format;
+}
+
 function lockReasonForSubmission(
   sub: ParentPageSubmissionDTO,
   t: BooksTranslateFn,
@@ -2536,13 +2556,20 @@ function ParentPrivateBookManagerContent({
                               });
                             });
                           }}
-                          title={t("privateManager.overviewChipTitle", {
-                            page: sub.source_page_number,
-                            status: chipLabel,
-                          })}
+                          title={`#${formatNumber(index + 1)} · ${safeSubmissionSourceName(sub)} · ${t(
+                            "privateManager.overviewChipTitle",
+                            {
+                              page: sub.source_page_number,
+                              status: chipLabel,
+                            },
+                          )}`}
                           type="button"
                         >
-                          <span>Tr.{sub.source_page_number}</span>
+                          <span>#{formatNumber(index + 1)}</span>
+                          <span className="max-w-[112px] truncate sm:max-w-32">
+                            {safeSubmissionSourceName(sub)}
+                          </span>
+                          <span>· Tr.{sub.source_page_number}</span>
                           <span className="font-normal">· {chipLabel}</span>
                         </button>
                       );
@@ -2587,13 +2614,20 @@ function ParentPrivateBookManagerContent({
                               });
                             });
                           }}
-                          title={t("privateManager.overviewChipTitle", {
-                            page: sub.source_page_number,
-                            status: chipLabel,
-                          })}
+                          title={`#${formatNumber(index + 1)} · ${safeSubmissionSourceName(sub)} · ${t(
+                            "privateManager.overviewChipTitle",
+                            {
+                              page: sub.source_page_number,
+                              status: chipLabel,
+                            },
+                          )}`}
                           type="button"
                         >
-                          <span>Tr.{sub.source_page_number}</span>
+                          <span>#{formatNumber(index + 1)}</span>
+                          <span className="max-w-[112px] truncate sm:max-w-32">
+                            {safeSubmissionSourceName(sub)}
+                          </span>
+                          <span>· Tr.{sub.source_page_number}</span>
                           <span className="font-normal">· {chipLabel}</span>
                         </button>
                       );
@@ -2754,7 +2788,7 @@ function ParentPrivateBookManagerContent({
                           <AuthenticatedImage
                             alt={t("privateManager.sourceImageAlt", {
                               page: sub.source_page_number,
-                              file: sub.source_file_name,
+                              file: safeSubmissionSourceName(sub),
                             })}
                             className="h-full w-full object-contain p-2"
                             src={sub.image_url}
@@ -2762,7 +2796,7 @@ function ParentPrivateBookManagerContent({
                         </div>
                         <p className="mt-1.5 truncate text-xs text-muted">
                           {t("privateManager.sourcePageMeta", {
-                            file: sub.source_file_name,
+                            file: safeSubmissionSourceName(sub),
                             page: `${sub.source_page_number}/${sub.batch_total_pages}`,
                           })}
                         </p>

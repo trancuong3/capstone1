@@ -484,7 +484,7 @@
     "toolScopeNoCopyright": "no automatic copyright scanning tool yet",
     "toolScopeChunks": "checked {checked}/{total} segments",
     "reasonAdded": "This page has been added to the reading book.",
-    "reasonBlocked": "Content violates child safety standards. Please edit the content or replace the page image.",
+    "reasonBlocked": "This page is on hold because safety could not be fully verified. Check the review reason, correct the page or send it to an administrator for review.",
     "reasonChecking": "Recognizing text, reviewing spelling, and checking safety.",
     "reviewReasons": {
       "TEXT_CONTENT": "The content needs further review for suitability for children. Check the text and ask an admin to review.",

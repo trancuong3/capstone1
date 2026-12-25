@@ -484,7 +484,7 @@
     "toolScopeNoCopyright": "aún no hay herramienta de escaneo de derechos de autor",
     "toolScopeChunks": "segmentos comprobados {checked}/{total}",
     "reasonAdded": "Esta página ha sido añadida al libro de lectura.",
-    "reasonBlocked": "El contenido infringe las normas de seguridad infantil. Por favor, edite el contenido o reemplace la imagen de la página.",
+    "reasonBlocked": "La página está bloqueada temporalmente porque no se ha verificado completamente su seguridad. Consulta el motivo, corrige la página o envíala al administrador para revisión.",
     "reasonChecking": "Reconociendo texto, revisando ortografía y comprobando seguridad.",
     "reviewReasons": {
       "TEXT_CONTENT": "El contenido necesita una revisión adicional de su adecuación para niños. Comprueba el texto y solicita una revisión al administrador.",

@@ -484,7 +484,7 @@
     "toolScopeNoCopyright": "chưa có công cụ quét bản quyền tự động",
     "toolScopeChunks": "đã kiểm tra {checked}/{total} đoạn",
     "reasonAdded": "Trang này đã được thêm vào sách đọc.",
-    "reasonBlocked": "Nội dung vi phạm mức chặn an toàn trẻ em. Hãy sửa nội dung hoặc thay ảnh trang khác.",
+    "reasonBlocked": "Trang tạm chặn vì chưa đủ căn cứ xác nhận an toàn. Hãy xem lý do kiểm tra, chỉnh sửa hoặc gửi Admin xem xét.",
     "reasonChecking": "Đang nhận diện chữ, rà chính tả và kiểm tra an toàn.",
     "reviewReasons": {
       "TEXT_CONTENT": "Nội dung cần xem xét thêm về mức phù hợp với trẻ. Ba mẹ hãy đối chiếu văn bản và gửi Admin xem xét.",

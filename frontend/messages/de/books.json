@@ -484,7 +484,7 @@
     "toolScopeNoCopyright": "noch kein automatisches Urheberrecht-Scan-Tool",
     "toolScopeChunks": "{checked}/{total} Segmente geprüft",
     "reasonAdded": "Diese Seite wurde dem Lesebuch hinzugefügt.",
-    "reasonBlocked": "Der Inhalt verstößt gegen Kindersicherheitsstandards. Bitte bearbeiten Sie den Inhalt oder ersetzen Sie das Seitenbild.",
+    "reasonBlocked": "Die Seite ist vorläufig gesperrt, da die Sicherheitsprüfung noch nicht ausreichend bestätigt ist. Prüfen Sie den Hinweis, bearbeiten Sie die Seite oder senden Sie sie zur Admin-Prüfung.",
     "reasonChecking": "Texterkennung, Rechtschreib- und Sicherheitsprüfung laufen.",
     "reviewReasons": {
       "TEXT_CONTENT": "Der Inhalt muss weiter auf seine Eignung für Kinder geprüft werden. Prüfen Sie den Text und bitten Sie die Administration um Prüfung.",
