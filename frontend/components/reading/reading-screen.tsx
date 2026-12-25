@@ -204,6 +204,7 @@ import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { watchReadingReturn } from "@/lib/reading/recheck-open-book";
 import { withCurrentAccess } from "@/lib/reading/with-current-access";
+import { getConfirmedPrefetchedPage } from "@/lib/reading/prefetched-session-page";
 import {
   hasCurrentEdition,
   watchOpenedEdition,
@@ -7353,10 +7354,22 @@ function ReadingSessionScreen({
           target.page_id,
         );
         if (loadState.status !== "ready") return;
+        // Manual page turns share the same verified next-page warmup as automatic
+        // turns. The navigation write above still confirms the exact edition.
+        // If its revision differs, keep the authoritative current-page request.
+        const prepared = nextPagePrefetchRef.current;
+        const prefetched = getConfirmedPrefetchedPage(
+          sessionId,
+          target.page_id,
+          nextProgress,
+          prepared?.sessionId === sessionId ? prepared.page : null,
+        );
         nextPage = await withCurrentAccess(
           activeParentAccountId,
           loadState.data.book.id,
-          services.readingService.getCurrentPage(sessionId),
+          prefetched
+            ? Promise.resolve(prefetched)
+            : services.readingService.getCurrentPage(sessionId),
         );
       }
       if (!mountedRef.current) return;

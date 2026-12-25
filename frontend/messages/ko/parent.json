@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "계속 읽기",
     "familyBookshelfLabel": "가족 서재",
-    "defaultHeading": "오늘 아이가 읽을 책은 무엇인가요?",
+    "defaultHeading": "오늘은 뭘 읽을까요?",
     "resumePrompt": "{alias}와(과) 함께 읽던 책을 계속 읽어보세요.",
     "chooseForChild": "서재를 열고 {alias}를 위한 책을 골라보세요.",
     "loadingProfiles": "아이의 서재를 준비하기 위해 가족 프로필을 불러오는 중입니다…",
@@ -41,7 +41,15 @@
     "resumeButton": "이어 읽기",
     "chooseBookButton": "책 선택",
     "createFirstChildButton": "첫 프로필 생성",
-    "latestReadPrefix": "마지막 읽은 책 · {title}"
+    "latestReadPrefix": "마지막 읽은 책 · {title}",
+    "hearGuide": "부엉이 안내 듣기",
+    "showGuide": "부엉이의 도움말",
+    "stopGuide": "듣기 멈추기",
+    "openGuide": "‘{action}’ 버튼을 누르면 내 책장이 열려요.",
+    "resumeGuide": "‘{action}’ 버튼을 누르면 읽던 곳부터 이어서 읽을 수 있어요.",
+    "selectGuide": "내 이름을 눌러 시작해요.",
+    "createGuide": "보호자에게 ‘{action}’ 버튼을 눌러 내 독서 공간을 만들어 달라고 해요.",
+    "greeting": "안녕, {alias}!"
   },
   "profile": {
     "pageTitle": "부모님 프로필",
@@ -228,7 +236,7 @@
         "q1": "독서 세션을 어떻게 시작하나요?",
         "a1": "카탈로그에서 도서를 선택하고 독서 화면으로 들어가기 전 준비 단계를 따르세요. 앱에서 요청할 때 올바른 아이 프로필을 선택해 주세요.",
         "q2": "브라우저에 마이크 권한이 필요한 이유는 무엇인가요?",
-        "a2": "ViRead에서 독서 세션 중 아이의 읽기 소리를 인식하려면 마이크가 필요합니다. 브라우저에서 요청할 때 권한을 허용하고 사용 중인 기기 설정을 확인해 주세요.",
+        "a2": "아이가 소리 내어 읽기 연습을 선택하면 ViRead는 마이크로 읽은 단어를 인식하고 읽기에 대한 피드백을 제공합니다. 마이크 권한을 거부하고 ‘마이크 없이 읽기’를 선택해 직접 읽거나 예시 음성을 들을 수 있습니다. 이 모드에서는 녹음하거나 점수를 매기지 않습니다.",
         "q3": "아이의 독서 결과를 어떻게 볼 수 있나요?",
         "a3": "진행도 섹션에서 리포트를 보거나 기록 섹션에서 저장된 독서 세션을 확인할 수 있습니다."
       }

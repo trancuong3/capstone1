@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "Tiếp tục đọc",
     "familyBookshelfLabel": "Tủ sách gia đình",
-    "defaultHeading": "Hôm nay bé đọc gì?",
+    "defaultHeading": "Hôm nay mình đọc gì?",
     "resumePrompt": "Đọc tiếp cùng {alias}.",
     "chooseForChild": "Chọn sách cho {alias}.",
     "loadingProfiles": "Đang tải hồ sơ bé…",
@@ -41,7 +41,15 @@
     "resumeButton": "Đọc tiếp",
     "chooseBookButton": "Chọn sách",
     "createFirstChildButton": "Tạo hồ sơ đầu tiên",
-    "latestReadPrefix": "Lần đọc gần nhất · {title}"
+    "latestReadPrefix": "Lần đọc gần nhất · {title}",
+    "hearGuide": "Nghe Cú chỉ đường",
+    "showGuide": "Cú chỉ đường",
+    "stopGuide": "Dừng nghe",
+    "openGuide": "Chạm vào “{action}” để mở tủ sách của mình.",
+    "resumeGuide": "Chạm vào “{action}” để đọc tiếp từ chỗ mình đã dừng.",
+    "selectGuide": "Chạm vào tên của mình để bắt đầu nhé!",
+    "createGuide": "Nhờ ba mẹ chạm vào “{action}” để tạo góc đọc của con nhé.",
+    "greeting": "Chào {alias}!"
   },
   "profile": {
     "pageTitle": "Hồ sơ ba mẹ",
@@ -228,7 +236,7 @@
         "q1": "Làm thế nào để bắt đầu một buổi đọc?",
         "a1": "Chọn sách trong danh mục và làm theo các bước chuẩn bị trước khi vào màn hình đọc. Hãy chọn đúng hồ sơ bé khi ứng dụng yêu cầu.",
         "q2": "Tại sao trình duyệt cần quyền microphone?",
-        "a2": "Bấm Cho phép khi được hỏi quyền micro, rồi để bé đọc rõ tiếng.",
+        "a2": "Khi bé chọn luyện đọc thành tiếng, ViRead cần micro để nhận diện lời đọc và phản hồi kết quả. Ba mẹ có thể từ chối quyền micro và chọn “Đọc thử không cần micro” để bé tự đọc hoặc nghe mẫu; chế độ này không ghi âm, không chấm điểm.",
         "q3": "Làm thế nào để xem kết quả đọc của bé?",
         "a3": "Mở mục Tiến bộ để xem báo cáo hoặc mục Lịch sử để xem các buổi đọc đã được lưu."
       }

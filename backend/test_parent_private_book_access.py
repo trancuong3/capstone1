@@ -550,6 +550,23 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
             self.assertEqual(with_private.status_code, 200)
             self.assertIn(book_id, [b["id"] for b in with_private.json()])
             self.assertIn("no-store", with_private.headers.get("cache-control", "").lower())
+            # Accentless title/author searches use the same authenticated scope
+            # and preserve grade/offset plus literal wildcard semantics.
+            for keyword in ("rieng nha an", "RIENG NHA AN", "Riêng Nhà An", "Rie\u0302ng Nha\u0300 An", "me cua an"):
+                found = await client_a.get("/books/catalog", params={
+                    "include_private": "true", "search": keyword, "grade": 2, "limit": 1, "offset": 0,
+                })
+                self.assertEqual(found.status_code, 200, found.text)
+                self.assertIn(book_id, [item["id"] for item in found.json()])
+            for params in (
+                {"search": "Riệng Nhà An", "grade": 2},
+                {"search": "rieng%", "grade": 2},
+                {"search": "rieng nha an", "grade": 5},
+                {"search": "rieng nha an", "grade": 2, "limit": 1, "offset": 1},
+            ):
+                result = await client_a.get("/books/catalog", params={"include_private": "true", **params})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertNotIn(book_id, [item["id"] for item in result.json()])
 
             # Detail & preview work for A and return authenticated proxy URL (NOT signed URL)
             detail_a = await client_a.get(f"/books/catalog/{book_id}")
@@ -611,6 +628,9 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
             self.assertNotIn(book_id, [b["id"] for b in (await client_b.get("/books/catalog")).json()])
             self.assertNotIn(book_id, [b["id"] for b in (await client_b.get("/books/catalog", params={"include_private": "true"})).json()])
             self.assertNotIn(book_id, [b["id"] for b in (await client_b.get("/books/catalog", params={"search": "Riêng Nhà An"})).json()])
+            folded_private = await client_b.get("/books/catalog", params={"include_private": "true", "search": "rieng nha an"})
+            self.assertEqual(folded_private.status_code, 200)
+            self.assertNotIn(book_id, [b["id"] for b in folded_private.json()])
             self.assertEqual((await client_b.get("/books/my-books")).json(), [])
             self.assertEqual((await client_b.get(f"/books/my-books/{book_id}")).status_code, 404)
             self.assertEqual((await client_b.get(f"/books/my-books/{draft_id}")).status_code, 404)

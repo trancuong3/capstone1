@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "Continuer la lecture",
     "familyBookshelfLabel": "Bibliothèque familiale",
-    "defaultHeading": "Que lit votre enfant aujourd'hui ?",
+    "defaultHeading": "On lit quoi aujourd’hui ?",
     "resumePrompt": "Continuez la session avec {alias}.",
     "chooseForChild": "Ouvrez la bibliothèque et choisissez un livre pour {alias}.",
     "loadingProfiles": "Chargement des profils familiaux pour préparer la bibliothèque de l'enfant…",
@@ -41,7 +41,15 @@
     "resumeButton": "Reprendre",
     "chooseBookButton": "Choisir un livre",
     "createFirstChildButton": "Créer le premier profil",
-    "latestReadPrefix": "Dernière lecture · {title}"
+    "latestReadPrefix": "Dernière lecture · {title}",
+    "hearGuide": "Écouter Hibou",
+    "showGuide": "Les conseils de Hibou",
+    "stopGuide": "Arrêter l’écoute",
+    "openGuide": "Touche « {action} » pour ouvrir ta bibliothèque.",
+    "resumeGuide": "Touche « {action} » pour reprendre ta lecture là où tu t’es arrêté.",
+    "selectGuide": "Touche ton prénom pour commencer.",
+    "createGuide": "Demande à un adulte de toucher « {action} » pour créer ton coin lecture.",
+    "greeting": "Bonjour {alias} !"
   },
   "profile": {
     "pageTitle": "Profil parent",
@@ -228,7 +236,7 @@
         "q1": "Comment démarrer une séance de lecture ?",
         "a1": "Sélectionnez un livre dans le catalogue et suivez les étapes de préparation avant d'accéder à l'écran de lecture. Veuillez vous assurer que le bon profil d'enfant est sélectionné lorsque l'application le demande.",
         "q2": "Pourquoi le navigateur a-t-il besoin d'accéder au microphone ?",
-        "a2": "ViRead a besoin du microphone pour reconnaître la voix de votre enfant pendant la séance de lecture. Veuillez accorder l'autorisation lorsque le navigateur le demande et vérifiez les paramètres de votre appareil.",
+        "a2": "Lorsque votre enfant choisit de s’entraîner à lire à voix haute, ViRead utilise le micro pour reconnaître les mots prononcés et fournir un retour sur la lecture. Vous pouvez refuser l’autorisation du micro et choisir « Lire sans micro » pour lire ou écouter un exemple : ce mode n’enregistre pas et ne note pas la lecture.",
         "q3": "Comment consulter les résultats de lecture de mon enfant ?",
         "a3": "Ouvrez la section Progrès pour voir les rapports ou la section Historique pour voir les séances de lecture enregistrées."
       }

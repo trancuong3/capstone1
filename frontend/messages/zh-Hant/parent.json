@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "繼續閱讀",
     "familyBookshelfLabel": "家庭書櫃",
-    "defaultHeading": "孩子今天讀什麼？",
+    "defaultHeading": "今天我們讀什麼？",
     "resumePrompt": "與 {alias} 繼續未完成的閱讀。",
     "chooseForChild": "開啟書櫃並為 {alias} 挑選一本書。",
     "loadingProfiles": "正在載入家庭檔案以準備孩子的書櫃…",
@@ -41,7 +41,15 @@
     "resumeButton": "繼續閱讀",
     "chooseBookButton": "選擇書籍",
     "createFirstChildButton": "建立第一個檔案",
-    "latestReadPrefix": "上次閱讀 · {title}"
+    "latestReadPrefix": "上次閱讀 · {title}",
+    "hearGuide": "聽貓頭鷹說明",
+    "showGuide": "貓頭鷹小提示",
+    "stopGuide": "停止播放",
+    "openGuide": "點一下「{action}」，打開你的書櫃。",
+    "resumeGuide": "點一下「{action}」，從上次停下的地方繼續讀。",
+    "selectGuide": "點一下自己的名字，我們就開始吧！",
+    "createGuide": "請家長點一下「{action}」，為你建立閱讀角。",
+    "greeting": "你好，{alias}！"
   },
   "profile": {
     "pageTitle": "家長檔案",
@@ -228,7 +236,7 @@
         "q1": "如何開始閱讀課程？",
         "a1": "在目錄中選擇書籍，並在進入閱讀畫面之前完成準備步驟。當應用程式提示時，請選擇正確的孩童資料。",
         "q2": "為什麼瀏覽器需要麥克風權限？",
-        "a2": "ViRead 需要麥克風來辨識孩子在閱讀課程中的朗讀聲音。當瀏覽器詢問時，請家長授權麥克風權限並檢查正在使用的裝置。",
+        "a2": "當孩子選擇朗讀練習時，ViRead 使用麥克風辨識讀出的詞語並提供閱讀回饋。家長可以拒絕麥克風權限，選擇「不用麥克風試讀」自行閱讀或聽示範；該模式不錄音、不評分。",
         "q3": "如何查看孩子的閱讀結果？",
         "a3": "開啟「進度」區段查看報告，或開啟「歷史記錄」區段查看已儲存的閱讀課程。"
       }

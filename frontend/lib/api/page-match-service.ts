@@ -9,6 +9,7 @@ import {
   sessionPageProgressSchema,
 } from "@/lib/api/reading-service";
 import { getApiBaseUrl } from "@/lib/supabase/config";
+import { getConfirmedPrefetchedPage } from "@/lib/reading/prefetched-session-page";
 import type {
   ReadingPageDTO,
   ReadingSessionPageProgressDTO,
@@ -500,16 +501,13 @@ export function createPageMatchService(): PageMatchService {
         body: { target_page_id: selectedPageId },
       },
     );
-    const selected = progress.pages[progress.current_index];
-    const prefetchedPage = prefetch?.page;
     const page =
-      prefetchedPage &&
-      selected?.page_id === selectedPageId &&
-      progress.current_page_id === selectedPageId &&
-      prefetchedPage.page_id === selectedPageId &&
-      prefetchedPage.page_revision_id === selected.page_revision_id
-        ? prefetchedPage
-        : await getCurrentPage(sessionId);
+      getConfirmedPrefetchedPage(
+        sessionId,
+        selectedPageId,
+        progress,
+        prefetch?.page,
+      ) ?? (await getCurrentPage(sessionId));
     return { page, progress };
   }
 

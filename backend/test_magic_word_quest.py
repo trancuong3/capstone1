@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import asyncio
 import json
 import os
 from types import SimpleNamespace
@@ -418,6 +419,71 @@ class MagicWordQuestTests(unittest.IsolatedAsyncioTestCase):
                     ),
                 )
             self.assertEqual(getattr(comp_exc.exception, "status_code", None), 404)
+
+    async def test_provider_retry_cannot_exceed_total_quest_budget(self) -> None:
+        attempts = 0
+        retry_cancelled = asyncio.Event()
+
+        async def slow_thinking_retry(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                self.assertIn("thinkingConfig", json.loads(request.content)["generationConfig"])
+                return httpx.Response(400)
+            self.assertNotIn("thinkingConfig", json.loads(request.content)["generationConfig"])
+            try:
+                # Simulates a provider that never finishes its retry within the wall-clock budget.
+                await asyncio.Event().wait()
+            finally:
+                retry_cancelled.set()
+
+        targets = ["thức", "mây", "hoa"]
+        repo = _build_fake_repo(child=SimpleNamespace(Id=uuid4(), Grade=2))
+        service = MagicWordQuestService(repo, transport=httpx.MockTransport(slow_thinking_retry))
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "fake", "GROQ_API_KEY": ""}), patch(
+            "app.services.magic_word_quest_service.gemini_thinking_config",
+            return_value={"thinkingBudget": 0},
+        ), patch("app.services.magic_word_quest_service.LLM_TOTAL_BUDGET_SECONDS", 0.6):
+            specs, provider = await asyncio.wait_for(
+                service._generate_or_fallback_specs(
+                    child_grade=2, round_targets=targets, teacher_gender="female"
+                ),
+                timeout=1.5,
+            )
+
+        self.assertEqual(attempts, 2)
+        self.assertTrue(retry_cancelled.is_set())
+        self.assertEqual(provider, "DETERMINISTIC_FALLBACK")
+        self.assertEqual(specs, service._deterministic_specs(targets, 2, 0))
+
+    async def test_cancelled_quest_generation_does_not_return_fallback(self) -> None:
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def pending_provider(request: httpx.Request) -> httpx.Response:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        repo = _build_fake_repo(child=SimpleNamespace(Id=uuid4(), Grade=2))
+        service = MagicWordQuestService(repo, transport=httpx.MockTransport(pending_provider))
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "fake", "GROQ_API_KEY": ""}):
+            task = asyncio.create_task(service._generate_or_fallback_specs(
+                child_grade=2, round_targets=["thức", "mây", "hoa"], teacher_gender="female"
+            ))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=1.5)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertTrue(cancelled.is_set())
+            finally:
+                if not task.done():
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
 
     async def test_llm_fallback_chain_gemini_to_groq_to_deterministic_template(self) -> None:
         child_id = uuid4()

@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "继续阅读",
     "familyBookshelfLabel": "家庭书架",
-    "defaultHeading": "孩子今天读什么？",
+    "defaultHeading": "今天我们读什么？",
     "resumePrompt": "与 {alias} 继续未完成的阅读。",
     "chooseForChild": "打开书架并为 {alias} 选择一本书。",
     "loadingProfiles": "正在加载家庭资料以准备书架……",
@@ -41,7 +41,15 @@
     "resumeButton": "继续阅读",
     "chooseBookButton": "选择书籍",
     "createFirstChildButton": "创建第一个资料",
-    "latestReadPrefix": "最近阅读 · {title}"
+    "latestReadPrefix": "最近阅读 · {title}",
+    "hearGuide": "听猫头鹰讲解",
+    "showGuide": "猫头鹰小提示",
+    "stopGuide": "停止播放",
+    "openGuide": "点一下“{action}”，打开你的书架。",
+    "resumeGuide": "点一下“{action}”，从上次停下的地方接着读。",
+    "selectGuide": "点一下自己的名字，我们就开始吧！",
+    "createGuide": "请家长点一下“{action}”，为你创建阅读角。",
+    "greeting": "你好，{alias}！"
   },
   "profile": {
     "pageTitle": "家长档案",
@@ -228,7 +236,7 @@
         "q1": "如何开始阅读活动？",
         "a1": "在书库中选择一本书，并按照进入阅读界面前的准备步骤操作。请确保在提示时选择了正确的儿童资料。",
         "q2": "为什么浏览器需要麦克风权限？",
-        "a2": "ViRead 需要麦克风来识别孩子在阅读活动中的语音。请在浏览器提示时授予权限，并检查您的设备设置。",
+        "a2": "当孩子选择朗读练习时，ViRead 使用麦克风识别读出的词语并提供阅读反馈。家长可以拒绝麦克风权限，选择“不用麦克风试读”自行阅读或听示范；该模式不录音、不评分。",
         "q3": "如何查看孩子的阅读结果？",
         "a3": "打开“进度”查看报告，或打开“历史记录”查看已保存的阅读活动。"
       }

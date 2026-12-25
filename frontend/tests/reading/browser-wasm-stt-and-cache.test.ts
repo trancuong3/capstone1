@@ -600,6 +600,56 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     );
   });
 
+  it("treats a synchronous IndexedDB storage denial as a cache miss and can recover", async () => {
+    const open = vi.spyOn(indexedDB, "open");
+    const deny = () => {
+      throw new DOMException("Storage access denied", "SecurityError");
+    };
+    open.mockImplementationOnce(deny).mockImplementationOnce(deny);
+    await expect(getCachedTtsAudio("denied-entry")).resolves.toBeNull();
+    await expect(getBrowserTtsCacheStats()).resolves.toMatchObject({
+      supported: false,
+      error: "INDEXEDDB_OPEN_ERROR",
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+
+    const key = "recoverable-entry";
+    const audio = new Blob(["cache-fixture"], { type: "audio/wav" });
+    expect(await putCachedTtsAudio({ key, audio, scope: "CATALOG" })).toBe(
+      true,
+    );
+    expect(await (await getCachedTtsAudio(key))?.text()).toBe("cache-fixture");
+  });
+
+  it("continues catalog synthesis when the browser denies IndexedDB access", async () => {
+    const factory = indexedDB;
+    vi.stubGlobal("indexedDB", {
+      open: vi.fn(() => {
+        throw new DOMException("Storage access denied", "SecurityError");
+      }),
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response("catalog-fixture", {
+        headers: {
+          "content-type": "audio/wav",
+          "x-tts-scope": "CATALOG",
+        },
+      }),
+    );
+    try {
+      const service = createSpeechService();
+      const audio = await service.synthesize("Con meo", {
+        bookId: "book-1",
+        pageId: "page-1",
+        cacheScope: "CATALOG",
+      });
+      expect(await audio.text()).toBe("catalog-fixture");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubGlobal("indexedDB", factory);
+    }
+  });
+
   it("persists and restores X-TTS-Cached-Speed across IndexedDB cache hits", async () => {
     fetchMock.mockResolvedValueOnce(
       new Response("cached-1p00-word", {

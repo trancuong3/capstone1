@@ -18,6 +18,7 @@ import {
 
 export interface ReadingPlansSectionProps {
   readonly plans: readonly ReadingPlanDTO[];
+  readonly dataState: "ready" | "loading" | "unavailable";
   readonly page: number;
   readonly onPageChange: (next: number) => void;
   readonly busyKey: string;
@@ -33,6 +34,7 @@ export interface ReadingPlansSectionProps {
 // vẫn chỉ có thể hoàn thành một ngày.
 export function ReadingPlansSection({
   plans,
+  dataState,
   page,
   onPageChange,
   busyKey,
@@ -51,6 +53,7 @@ export function ReadingPlansSection({
   return (
     <section
       aria-label={t("readingManagement.plansSectionAria")}
+      aria-busy={dataState === "loading"}
       className="min-w-0 rounded-card border border-border bg-white p-3.5"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
@@ -65,7 +68,7 @@ export function ReadingPlansSection({
             {t("readingManagement.plansTitle")}
           </h2>
           <span className="shrink-0 rounded-full bg-canvas px-2 py-0.5 text-xs font-bold tabular-nums text-muted">
-            {plans.length}
+            {dataState !== "ready" && plans.length === 0 ? "—" : plans.length}
           </span>
         </div>
         <Button
@@ -79,21 +82,37 @@ export function ReadingPlansSection({
         </Button>
       </div>
 
-      <OfflinePackControls
-        mode="weekly-plan"
-        plans={plans}
-        childProfileId={plans[0]?.child_id ?? null}
-      />
+      {dataState !== "ready" ? (
+        <p
+          role="status"
+          className="mb-2 rounded-control bg-canvas/70 px-3 py-2 text-sm text-muted"
+        >
+          {t(
+            dataState === "loading"
+              ? "readingManagement.plansRefreshing"
+              : "readingManagement.plansRefreshFailed",
+          )}
+        </p>
+      ) : null}
+      {dataState === "ready" || plans.length > 0 ? (
+        <OfflinePackControls
+          mode="weekly-plan"
+          plans={plans}
+          childProfileId={plans[0]?.child_id ?? null}
+        />
+      ) : null}
 
       {plans.length === 0 ? (
-        <div className="mt-2 rounded-control border border-dashed border-border/80 bg-canvas/50 px-3 py-3 text-center">
-          <p className="text-sm font-semibold text-ink">
-            {t("readingManagement.plansEmptyTitle")}
-          </p>
-          <p className="mt-0.5 text-xs text-muted">
-            {t("readingManagement.plansEmptyDesc")}
-          </p>
-        </div>
+        dataState === "ready" ? (
+          <div className="mt-2 rounded-control border border-dashed border-border/80 bg-canvas/50 px-3 py-3 text-center">
+            <p className="text-sm font-semibold text-ink">
+              {t("readingManagement.plansEmptyTitle")}
+            </p>
+            <p className="mt-0.5 text-xs text-muted">
+              {t("readingManagement.plansEmptyDesc")}
+            </p>
+          </div>
+        ) : null
       ) : (
         <>
           <div className="divide-y divide-border/70">

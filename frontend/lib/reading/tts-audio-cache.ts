@@ -201,9 +201,6 @@ function openTtsDbWithReason(): Promise<TtsDbOpenResult> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (!result.db && cachedDbPromise === openPromise) {
-        cachedDbPromise = null;
-      }
       resolve(result);
     };
     const timer = setTimeout(
@@ -273,8 +270,6 @@ function openTtsDbWithReason(): Promise<TtsDbOpenResult> {
           } catch {
             // Ignore non-writable mock IDBDatabase properties in tests
           }
-        } else if (cachedDbPromise === openPromise) {
-          cachedDbPromise = null;
         }
         finish({ db, error: null });
       };
@@ -285,6 +280,17 @@ function openTtsDbWithReason(): Promise<TtsDbOpenResult> {
     }
   });
   cachedDbPromise = openPromise;
+  // An IndexedDB open can throw synchronously when storage is restricted.
+  // Clear failed/non-reusable opens after the promise has been initialized so
+  // callers receive a cache miss rather than a rejected, permanently cached open.
+  void openPromise.then((result) => {
+    if (
+      cachedDbPromise === openPromise &&
+      (!result.db || !isReusableDbHandle(result.db))
+    ) {
+      cachedDbPromise = null;
+    }
+  });
   return openPromise;
 }
 

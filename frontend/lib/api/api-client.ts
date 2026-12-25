@@ -79,11 +79,19 @@ function tApiError(key: string, params?: TranslationParams): string {
 // Only deliberately authored backend details are shown to users. Unknown server
 // messages may contain SQL, tokens, file paths, or other private diagnostic data.
 const safeBackendMessageKeys: Record<string, string> = {
+  SCAN_SAVE_REVIEW_REQUIRED: "errors.backend.scanSaveReviewRequired",
+  SCAN_SAVE_REVIEW_UNAVAILABLE: "errors.backend.scanSaveReviewUnavailable",
+  SCAN_SAVE_CHECK_FRAMING: "errors.backend.scanSaveCheckFraming",
+  "Chưa thể xác minh đầy đủ chính tả, nội dung và hình ảnh. Trang chưa được thêm vào sách của bé.":
+    "errors.backend.scanSaveReviewRequired",
   STORYWEAVER_UNAVAILABLE: "books.myBooks.storyweaver.unavailableError",
   STORYWEAVER_REVIEW_UNAVAILABLE: "books.myBooks.storyweaver.reviewError",
   STORYWEAVER_REVIEW_REQUIRED: "books.myBooks.storyweaver.reviewError",
   STORYWEAVER_QUALITY_REJECTED: "books.myBooks.storyweaver.qualityError",
   STORYWEAVER_DRAFT_INVALID: "books.myBooks.storyweaver.draftError",
+  SCAN_SAVE_OPERATION_CONFLICT: "errors.backend.scanSaveOperationConflict",
+  SCAN_SAVE_REPLAY_UNAVAILABLE: "errors.backend.scanSaveReplayUnavailable",
+  SCAN_SAVE_OUTCOME_UNKNOWN: "errors.backend.scanSaveOutcomeUnknown",
   "Copyright scanner is not configured. Admin must confirm rights before approving this book.":
     "errors.backend.copyrightScannerNotConfigured",
   "Book approval requires current OCR, Proofreading and Child Safety results on every active page.":
