@@ -130,6 +130,7 @@
     "quietUnavailable": "暫時無法開啟這一頁。請重試或返回選擇書頁。",
     "quietListenPhrase": "聽完整片語",
     "quietNoVoice": "這台裝置暫時沒有越南語語音。你仍可查看拼讀方法。",
+    "quietDeviceVoice": "裝置內建語音 · 0.8 倍速（非 AI 教師語音）",
     "quietMicPending": "如果麥克風授權提示還在，可以關掉它繼續試讀。",
     "quietToEnd": "聽到本頁結束",
     "quietRetell": "讀到最後了。你印象最深的是什麼？",
