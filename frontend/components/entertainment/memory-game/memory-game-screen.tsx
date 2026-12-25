@@ -134,6 +134,16 @@ import type {
 type GameStage =
   "SETUP" | "OBSERVE" | "RECALL" | "REVEAL" | "CREATIVE" | "SUMMARY";
 
+function voiceTurnInputMode(
+  baseDraft: string,
+  baseMode: MemoryInputMode,
+  spoken: string,
+): MemoryInputMode {
+  if (!spoken.trim()) return baseMode;
+  // The API has only TEXT and VOICE. Mixed drafts are not voice-only evidence.
+  return baseDraft.trim() && baseMode === "TEXT" ? "TEXT" : "VOICE";
+}
+
 interface BrowserSpeechRecognition {
   lang: string;
   continuous: boolean;
@@ -471,8 +481,6 @@ function MemoryRound({
 
   // Stage C — Recall, Progressive Hints & Supported Peek
   const [recallText, setRecallText] = useState("");
-  const [recallInputMode, setRecallInputMode] =
-    useState<MemoryInputMode>("TEXT");
   const [activeHint, setActiveHint] = useState<MemoryHintDTO | null>(null);
   const [isLoadingHint, setIsLoadingHint] = useState(false);
   const [isPeeking, setIsPeeking] = useState(false);
@@ -482,8 +490,6 @@ function MemoryRound({
   // Stage D — Creative Story Extension
   const [creativeText, setCreativeText] = useState("");
   const creativeInputRef = useRef<HTMLTextAreaElement>(null);
-  const [creativeInputMode, setCreativeInputMode] =
-    useState<MemoryInputMode>("TEXT");
 
   // Stage E & F — Evaluations & Interactive Spotlight
   const [recallEvaluation, setRecallEvaluation] =
@@ -541,6 +547,7 @@ function MemoryRound({
   const parallelRecognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const browserCollectorRef = useRef(new BrowserTranscriptCollector());
   const voiceTurnBaseDraftRef = useRef("");
+  const voiceTurnBaseInputModeRef = useRef<MemoryInputMode>("TEXT");
   const liveTurnRef = useRef("");
   const openingRecorderRef = useRef(false);
   const recallInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -554,18 +561,15 @@ function MemoryRound({
   const micGenerationRef = useRef(0);
   const mountedRef = useRef(true);
   const ttsCooldownUntilRef = useRef<number>(0);
-  const ttsRunTokenRef = useRef(0);
   const micArmTimeoutRef = useRef<number | null>(null);
   const recallSilenceTimerRef = useRef<number | null>(null);
-  const autopilotPhaseTimerRef = useRef<number | null>(null);
   const peekIntervalRef = useRef<number | null>(null);
-  const autopilotPhaseRef = useRef(0);
   const autoStartedFromQueryRef = useRef(false);
   const observeCueSessionRef = useRef<string | null>(null);
   const recallAutopilotKeyRef = useRef<string | null>(null);
   const revealAutopilotSessionRef = useRef<string | null>(null);
   const recallTextRef = useRef(recallText);
-  const recallInputModeRef = useRef(recallInputMode);
+  const recallInputModeRef = useRef<MemoryInputMode>("TEXT");
   const calmSoundRef = useRef(calmSound);
   const autoPlayFlowRef = useRef(autoPlayFlow);
   const autopilotSessionActiveRef = useRef(autopilotSessionActive);
@@ -575,12 +579,7 @@ function MemoryRound({
   const autoSubmitTimerRef = useRef<number | null>(null);
   const revealAutopilotTimerRef = useRef<number | null>(null);
   const creativeTextRef = useRef(creativeText);
-  const startVoiceCaptureRef = useRef<
-    (
-      target: "RECALL" | "CREATIVE",
-      options?: { fromAutopilot?: boolean },
-    ) => void
-  >(() => undefined);
+  const creativeInputModeRef = useRef<MemoryInputMode>("TEXT");
   const handleSubmitRecallRef = useRef<
     (overrideText?: string, overrideMode?: MemoryInputMode) => Promise<void>
   >(async () => undefined);
@@ -591,10 +590,6 @@ function MemoryRound({
   useEffect(() => {
     recallTextRef.current = recallText;
   }, [recallText]);
-
-  useEffect(() => {
-    recallInputModeRef.current = recallInputMode;
-  }, [recallInputMode]);
 
   useEffect(() => {
     calmSoundRef.current = calmSound;
@@ -627,13 +622,6 @@ function MemoryRound({
     if (recallSilenceTimerRef.current !== null) {
       window.clearInterval(recallSilenceTimerRef.current);
       recallSilenceTimerRef.current = null;
-    }
-  }, []);
-
-  const clearAutopilotPhaseTimer = useCallback(() => {
-    if (autopilotPhaseTimerRef.current !== null) {
-      window.clearTimeout(autopilotPhaseTimerRef.current);
-      autopilotPhaseTimerRef.current = null;
     }
   }, []);
 
@@ -730,7 +718,6 @@ function MemoryRound({
   }, [cancelAutoSubmit, stopMicCapture, t]);
 
   const stopAllTts = useCallback(() => {
-    ttsRunTokenRef.current += 1;
     ttsGenerationRef.current += 1;
     const currentPlayer = speechPlayerRef.current;
     const wasSpeaking = isSpeakingPromptRef.current || currentPlayer.isPlaying;
@@ -758,9 +745,7 @@ function MemoryRound({
   }, [stopAllTts]);
 
   function cancelVoiceForTextEntry() {
-    // A prompt's completion callback must not re-arm the mic over typed text.
-    autopilotPhaseRef.current += 1;
-    clearAutopilotPhaseTimer();
+    // Typed input revokes the current voice take and pending submission.
     cancelAutoSubmit();
     stopMicCapture();
     if (isSpeakingPromptRef.current) stopAllTts();
@@ -772,7 +757,6 @@ function MemoryRound({
       options?: {
         wordSample?: boolean;
         ephemeral?: boolean;
-        onFinished?: () => void;
       },
     ) => {
       if (!calmSoundRef.current) return false;
@@ -785,7 +769,6 @@ function MemoryRound({
       stopMicCapture();
       setVoiceNotice(null);
       stopAllTts();
-      const runToken = ttsRunTokenRef.current;
       const generation = ++ttsGenerationRef.current;
       const playbackId = `memory-tts-${generation}`;
       isSpeakingPromptRef.current = true;
@@ -803,9 +786,6 @@ function MemoryRound({
           setIsSpeakingPrompt(false);
         }
         ttsCooldownUntilRef.current = Date.now() + TTS_MIC_COOLDOWN_MS;
-        if (mountedRef.current && ttsRunTokenRef.current === runToken) {
-          options?.onFinished?.();
-        }
       };
 
       void speechPlayerRef.current
@@ -866,6 +846,7 @@ function MemoryRound({
       const recognizer = external ?? parallelRecognitionRef.current;
       parallelRecognitionRef.current = null;
       const priorDraft = voiceTurnBaseDraftRef.current;
+      const priorMode = voiceTurnBaseInputModeRef.current;
       sttAbortRef.current?.abort();
       const controller = new AbortController();
       sttAbortRef.current = controller;
@@ -944,15 +925,19 @@ function MemoryRound({
         const combinedText = priorDraft
           ? `${priorDraft} ${transcript}`
           : transcript;
+        const combinedMode = voiceTurnInputMode(
+          priorDraft,
+          priorMode,
+          transcript,
+        );
         if (target === "RECALL") {
           recallTextRef.current = combinedText;
-          recallInputModeRef.current = "VOICE";
+          recallInputModeRef.current = combinedMode;
           setRecallText(combinedText);
-          setRecallInputMode("VOICE");
         } else {
           creativeTextRef.current = combinedText;
+          creativeInputModeRef.current = combinedMode;
           setCreativeText(combinedText);
-          setCreativeInputMode("VOICE");
         }
         if (needsReview) {
           cancelAutoSubmit();
@@ -968,7 +953,7 @@ function MemoryRound({
             target === "RECALL"
               ? handleSubmitRecallRef
               : handleSubmitCreativeRef;
-          void submit.current(combinedText, "VOICE");
+          void submit.current(combinedText, combinedMode);
           return;
         }
         if (
@@ -985,10 +970,13 @@ function MemoryRound({
               if (target === "RECALL") {
                 void handleSubmitRecallRef.current(
                   recallTextRef.current || transcript,
-                  "VOICE",
+                  recallInputModeRef.current,
                 );
               } else {
-                void handleSubmitCreativeRef.current(undefined, "VOICE");
+                void handleSubmitCreativeRef.current(
+                  undefined,
+                  creativeInputModeRef.current,
+                );
               }
             }, 1500);
           }
@@ -1018,11 +1006,11 @@ function MemoryRound({
   );
 
   const startVoiceCapture = useCallback(
-    (target: "RECALL" | "CREATIVE", options?: { fromAutopilot?: boolean }) => {
+    (target: "RECALL" | "CREATIVE") => {
+      if (stageRef.current !== target || document.hidden) return;
       cancelAutoSubmit();
       clearSilenceStopTimer();
       if (isListeningVoiceRef.current) {
-        if (options?.fromAutopilot) return;
         void stopRecorderAndTranscribe({ fromAutopilot: false });
         return;
       }
@@ -1032,11 +1020,7 @@ function MemoryRound({
       sttAbortRef.current = null;
       liveTurnRef.current = "";
 
-      if (!options?.fromAutopilot) {
-        autopilotPhaseRef.current += 1;
-        clearAutopilotPhaseTimer();
-        setAutoRecallPaused(false);
-      }
+      setAutoRecallPaused(false);
 
       // Anti-self-capture invariant: ALWAYS cancel TTS BEFORE arming microphone!
       stopAllTts();
@@ -1052,6 +1036,10 @@ function MemoryRound({
         target === "RECALL"
           ? recallTextRef.current.trim()
           : creativeTextRef.current.trim();
+      voiceTurnBaseInputModeRef.current =
+        target === "RECALL"
+          ? recallInputModeRef.current
+          : creativeInputModeRef.current;
       browserCollectorRef.current.reset();
 
       const rawCtor = getSpeechRecognitionCtor();
@@ -1059,7 +1047,6 @@ function MemoryRound({
         ? rawCtor
         : null;
 
-      const armPhase = autopilotPhaseRef.current;
       const captureGen = ++micGenerationRef.current;
 
       const startRecognizerNow = () => {
@@ -1069,7 +1056,7 @@ function MemoryRound({
         micArmTimeoutRef.current = null;
         if (
           !mountedRef.current ||
-          (options?.fromAutopilot && autopilotPhaseRef.current !== armPhase) ||
+          stageRef.current !== target ||
           (typeof document !== "undefined" && document.hidden)
         ) {
           return;
@@ -1102,15 +1089,19 @@ function MemoryRound({
           const combined = [voiceTurnBaseDraftRef.current, spoken]
             .filter(Boolean)
             .join(" ");
+          const mode = voiceTurnInputMode(
+            voiceTurnBaseDraftRef.current,
+            voiceTurnBaseInputModeRef.current,
+            spoken,
+          );
           if (target === "RECALL") {
             recallTextRef.current = combined;
-            recallInputModeRef.current = "VOICE";
+            recallInputModeRef.current = mode;
             setRecallText(combined);
-            setRecallInputMode("VOICE");
           } else {
             creativeTextRef.current = combined;
+            creativeInputModeRef.current = mode;
             setCreativeText(combined);
-            setCreativeInputMode("VOICE");
           }
         };
 
@@ -1226,11 +1217,7 @@ function MemoryRound({
           typeof navigator !== "undefined" &&
           typeof navigator.mediaDevices?.getUserMedia === "function";
         if (!hasMediaMic && typeof MediaRecorder === "undefined") {
-          setVoiceNotice(
-            options?.fromAutopilot
-              ? t("memoryGame.autoRecallFallbackNotice")
-              : t("memoryGame.voiceUnsupported"),
-          );
+          setVoiceNotice(t("memoryGame.voiceUnsupported"));
           return;
         }
 
@@ -1242,7 +1229,12 @@ function MemoryRound({
           .then(() => {
             if (micGenerationRef.current !== captureGen) return;
             openingRecorderRef.current = false;
-            if (!mountedRef.current || isSpeakingPromptRef.current) {
+            if (
+              !mountedRef.current ||
+              stageRef.current !== target ||
+              isSpeakingPromptRef.current ||
+              document.hidden
+            ) {
               recorderCancelRef.current();
               return;
             }
@@ -1296,11 +1288,7 @@ function MemoryRound({
             isListeningVoiceRef.current = false;
             setIsListeningVoice(false);
             setVoiceTarget(null);
-            setVoiceNotice(
-              options?.fromAutopilot
-                ? t("memoryGame.autoRecallFallbackNotice")
-                : t("memoryGame.voiceUnavailable"),
-            );
+            setVoiceNotice(t("memoryGame.voiceUnavailable"));
           });
       };
 
@@ -1338,7 +1326,6 @@ function MemoryRound({
     [
       cancelAutoSubmit,
       child?.grade,
-      clearAutopilotPhaseTimer,
       clearRecallSilenceTimer,
       clearSilenceStopTimer,
       combinedFocusWords,
@@ -1396,8 +1383,6 @@ function MemoryRound({
   useEffect(() => {
     mountedRef.current = true;
     const handleBackground = () => {
-      autopilotPhaseRef.current += 1;
-      clearAutopilotPhaseTimer();
       cancelRevealAutopilot();
       cancelAutoSubmit();
       stopMicCapture();
@@ -1416,8 +1401,6 @@ function MemoryRound({
     window.addEventListener("pagehide", handleBackground);
     return () => {
       mountedRef.current = false;
-      autopilotPhaseRef.current += 1;
-      clearAutopilotPhaseTimer();
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("pagehide", handleBackground);
       document.removeEventListener(
@@ -1430,13 +1413,7 @@ function MemoryRound({
       stopAllTts();
       if (peekIntervalRef.current) clearInterval(peekIntervalRef.current);
     };
-  }, [
-    cancelAutoSubmit,
-    cancelRevealAutopilot,
-    clearAutopilotPhaseTimer,
-    stopAllTts,
-    stopMicCapture,
-  ]);
+  }, [cancelAutoSubmit, cancelRevealAutopilot, stopAllTts, stopMicCapture]);
 
   // Load theme catalog & child history
   useEffect(() => {
@@ -1512,12 +1489,6 @@ function MemoryRound({
         if (prev === null) return null;
         if (prev <= 1) {
           setStage("RECALL");
-          if (
-            !autopilotSessionActiveRef.current &&
-            getEntertainmentPreferences().autopilotEnabled
-          ) {
-            startVoiceCaptureRef.current("RECALL", { fromAutopilot: true });
-          }
           return 0;
         }
         return prev - 1;
@@ -1530,8 +1501,6 @@ function MemoryRound({
   const startNewSession = useCallback(
     async (options?: { autoSelect?: boolean; enableAutopilot?: boolean }) => {
       if (!childId || isStarting) return;
-      autopilotPhaseRef.current += 1;
-      clearAutopilotPhaseTimer();
       cancelRevealAutopilot();
       cancelAutoSubmit();
       stopMicCapture();
@@ -1553,8 +1522,8 @@ function MemoryRound({
       recallInputModeRef.current = "TEXT";
       setRecallText("");
       setCreativeText("");
-      setRecallInputMode("TEXT");
-      setCreativeInputMode("TEXT");
+      creativeTextRef.current = "";
+      creativeInputModeRef.current = "TEXT";
       setRecallEvaluation(null);
       setCreativeEvaluation(null);
       setFocusedObjectId(null);
@@ -1606,7 +1575,6 @@ function MemoryRound({
       catalog,
       child?.grade,
       childId,
-      clearAutopilotPhaseTimer,
       combinedFocusWords,
       defaultErrorMessage,
       isStarting,
@@ -1624,12 +1592,6 @@ function MemoryRound({
   const finishObservingEarly = () => {
     stopAllTts();
     setStage("RECALL");
-    if (
-      !autopilotSessionActiveRef.current &&
-      getEntertainmentPreferences().autopilotEnabled
-    ) {
-      startVoiceCapture("RECALL", { fromAutopilot: true });
-    }
   };
 
   const handleRequestHint = async () => {
@@ -1687,6 +1649,29 @@ function MemoryRound({
     }
   };
 
+  const contentBasedFeedback = useCallback(
+    (evaluation: MemoryEvaluationDTO, prompt: string): MemoryEvaluationDTO => {
+      const facts = evaluation.matched_facts;
+      const recallPraise = facts.length
+        ? `${t("memoryGame.matchedFactsHeading", { count: facts.length })}: ${facts.map((fact) => fact.name_vi).join(", ")}.`
+        : t("memoryGame.noMatchedFactsHint");
+      const creativePraise = evaluation.creative_highlights.length
+        ? t("memoryGame.creativeDefaultPraise")
+        : t("memoryGame.summaryPraiseTitle", { alias: child?.alias ?? "" });
+      return {
+        ...evaluation,
+        // The assessment contains text, not acoustic evidence. Never display
+        // or speak arbitrary freeform provider praise (including older APIs).
+        praise_message_vi:
+          evaluation.stage === "RECALL" ? recallPraise : creativePraise,
+        story_praise_vi: creativePraise,
+        next_tip_vi: t("memoryGame.playAgainButton"),
+        creative_followup_vi: prompt,
+      };
+    },
+    [child?.alias, t],
+  );
+
   const handleSubmitRecall = useCallback(
     async (textOverride?: string, modeOverride?: MemoryInputMode) => {
       cancelAutoSubmit();
@@ -1705,8 +1690,6 @@ function MemoryRound({
         setActionError(t("memoryGame.recallEmptyError"));
         return;
       }
-      autopilotPhaseRef.current += 1;
-      clearAutopilotPhaseTimer();
       stopMicCapture();
       stopAllTts();
       setRecallSilenceCountdown(null);
@@ -1732,8 +1715,12 @@ function MemoryRound({
           return;
         }
         setSession(result.session);
-        setRecallEvaluation(result.attempt.evaluation);
-        const firstMissed = result.attempt.evaluation.missed_facts[0];
+        const evaluation = contentBasedFeedback(
+          result.attempt.evaluation,
+          result.session.scene_spec.creative_prompt_vi,
+        );
+        setRecallEvaluation(evaluation);
+        const firstMissed = evaluation.missed_facts[0];
         setFocusedObjectId(firstMissed ? firstMissed.object_id : null);
         setStage("REVEAL");
         if (
@@ -1743,9 +1730,9 @@ function MemoryRound({
         ) {
           if (
             getEntertainmentPreferences().calmSound &&
-            result.attempt.evaluation.praise_message_vi
+            evaluation.praise_message_vi
           ) {
-            speakVietnamesePrompt(result.attempt.evaluation.praise_message_vi);
+            speakVietnamesePrompt(evaluation.praise_message_vi);
           }
           cancelRevealAutopilot();
           const stepRevealToCreative = (remaining: number) => {
@@ -1761,7 +1748,6 @@ function MemoryRound({
               setRevealAutopilotCountdown(null);
               setFocusedObjectId(null);
               setStage("CREATIVE");
-              startVoiceCaptureRef.current("CREATIVE", { fromAutopilot: true });
               return;
             }
             setRevealAutopilotCountdown(remaining);
@@ -1784,7 +1770,7 @@ function MemoryRound({
       cancelAutoSubmit,
       cancelRevealAutopilot,
       childId,
-      clearAutopilotPhaseTimer,
+      contentBasedFeedback,
       defaultErrorMessage,
       memoryService,
       session,
@@ -1807,8 +1793,8 @@ function MemoryRound({
       await stopRecorderAndTranscribe({ submitWhenReady: true });
       return;
     }
-    const trimmed = (overrideText ?? creativeText).trim();
-    const effectiveMode = overrideMode ?? creativeInputMode;
+    const trimmed = (overrideText ?? creativeTextRef.current).trim();
+    const effectiveMode = overrideMode ?? creativeInputModeRef.current;
     if (!trimmed || endsInStoryStarter(trimmed)) {
       setActionError(t("memoryGame.creativeEmptyError"));
       return;
@@ -1837,19 +1823,21 @@ function MemoryRound({
         return;
       }
       setSession(result.session);
-      setCreativeEvaluation(result.attempt.evaluation);
+      const evaluation = contentBasedFeedback(
+        result.attempt.evaluation,
+        result.session.scene_spec.creative_prompt_vi,
+      );
+      setCreativeEvaluation(evaluation);
       setEphemeralCreativeCleared(true);
       setStage("SUMMARY");
       if (
         effectiveMode === "VOICE" &&
         getEntertainmentPreferences().autopilotEnabled &&
         getEntertainmentPreferences().calmSound &&
-        (result.attempt.evaluation.story_praise_vi ||
-          result.attempt.evaluation.praise_message_vi)
+        (evaluation.story_praise_vi || evaluation.praise_message_vi)
       ) {
         speakVietnamesePrompt(
-          result.attempt.evaluation.story_praise_vi ||
-            result.attempt.evaluation.praise_message_vi,
+          evaluation.story_praise_vi || evaluation.praise_message_vi,
         );
       }
       if (childId) {
@@ -1866,14 +1854,11 @@ function MemoryRound({
     }
   };
   useEffect(() => {
-    startVoiceCaptureRef.current = startVoiceCapture;
     handleSubmitRecallRef.current = handleSubmitRecall;
     handleSubmitCreativeRef.current = handleSubmitCreative;
   });
 
   const resetToSetup = () => {
-    autopilotPhaseRef.current += 1;
-    clearAutopilotPhaseTimer();
     cancelRevealAutopilot();
     cancelAutoSubmit();
     stopMicCapture();
@@ -1969,7 +1954,8 @@ function MemoryRound({
     t,
   ]);
 
-  // Stage C Autopilot: speak recall prompt, wait 280ms cooldown, auto-arm voice recall
+  // Autopilot may guide the next step, but a microphone requires a fresh
+  // explicit voice-button press in this phase.
   useEffect(() => {
     if (
       !autopilotSessionActive ||
@@ -1984,38 +1970,15 @@ function MemoryRound({
     }
     if (recallAutopilotKeyRef.current === session.id) return;
     recallAutopilotKeyRef.current = session.id;
-    const phase = ++autopilotPhaseRef.current;
-
-    const armRecallVoice = () => {
-      if (
-        !mountedRef.current ||
-        autopilotPhaseRef.current !== phase ||
-        stageRef.current !== "RECALL" ||
-        !autoPlayFlowRef.current ||
-        !autopilotSessionActiveRef.current ||
-        (typeof document !== "undefined" && document.hidden)
-      ) {
-        return;
-      }
-      startVoiceCaptureRef.current("RECALL", { fromAutopilot: true });
-    };
-
-    const spoke = calmSoundRef.current
-      ? speakVietnamesePromptRef.current(
-          t("memoryGame.recallTtsPrompt", { theme: session.theme_name_vi }),
-          { onFinished: armRecallVoice },
-        )
-      : false;
-
-    if (!spoke) {
-      clearAutopilotPhaseTimer();
-      armRecallVoice();
+    if (calmSoundRef.current && !isListeningVoiceRef.current) {
+      speakVietnamesePromptRef.current(
+        t("memoryGame.recallTtsPrompt", { theme: session.theme_name_vi }),
+      );
     }
   }, [
     autoPlayFlow,
     autoRecallPaused,
     autopilotSessionActive,
-    clearAutopilotPhaseTimer,
     isSubmitting,
     session,
     stage,
@@ -3297,7 +3260,6 @@ function MemoryRound({
                 recallInputModeRef.current = "TEXT";
                 cancelVoiceForTextEntry();
                 setRecallText(e.target.value);
-                setRecallInputMode("TEXT");
               }}
               placeholder={t("memoryGame.recallPlaceholder")}
               ref={recallInputRef}
@@ -3400,11 +3362,9 @@ function MemoryRound({
                   fullWidth={false}
                   onClick={() => {
                     cancelRevealAutopilot();
+                    stopMicCapture();
                     setFocusedObjectId(null);
                     setStage("CREATIVE");
-                    if (getEntertainmentPreferences().autopilotEnabled) {
-                      startVoiceCapture("CREATIVE", { fromAutopilot: true });
-                    }
                   }}
                 >
                   <Sparkles aria-hidden="true" className="size-5" />
@@ -3886,7 +3846,7 @@ function MemoryRound({
                 cancelVoiceForTextEntry();
                 creativeTextRef.current = next;
                 setCreativeText(next);
-                setCreativeInputMode("TEXT");
+                creativeInputModeRef.current = "TEXT";
                 creativeInputRef.current?.focus();
               }}
             />
@@ -3902,7 +3862,7 @@ function MemoryRound({
                 cancelVoiceForTextEntry();
                 creativeTextRef.current = e.target.value;
                 setCreativeText(e.target.value);
-                setCreativeInputMode("TEXT");
+                creativeInputModeRef.current = "TEXT";
               }}
               placeholder={t("memoryGame.creativePlaceholder")}
               value={creativeText}
