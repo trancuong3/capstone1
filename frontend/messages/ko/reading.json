@@ -421,6 +421,8 @@
     "choiceStateWrong": "아직 아니에요",
     "heardTranscript": "방금 말한 내용: “{transcript}”",
     "voiceHintChip": "답을 누르거나 A, B, C 또는 보기 내용을 말해 보세요",
+    "askClue": "힌트",
+    "findClue": "이야기에서 질문에 나온 낱말을 찾고 답을 골라 보세요.",
     "skipQuestion": "이 문제 건너뛰기",
     "correctAnswerFeedback": "정답은 {answer}입니다."
   },

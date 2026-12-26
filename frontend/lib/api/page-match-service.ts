@@ -8,6 +8,7 @@ import {
   readingPageDtoSchema,
   sessionPageProgressSchema,
 } from "@/lib/api/reading-service";
+import { isServiceError } from "@/lib/api/service-error";
 import { getApiBaseUrl } from "@/lib/supabase/config";
 import { getConfirmedPrefetchedPage } from "@/lib/reading/prefetched-session-page";
 import type {
@@ -53,6 +54,8 @@ export type CameraSpotlightLineDTO = z.infer<typeof cameraSpotlightLineSchema>;
 export const cameraPageMatchSchema = z.object({
   framing_valid: z.boolean(),
   matched: z.boolean(),
+  exact_image: z.boolean().optional(),
+  scan_job: z.lazy(() => localOcrPageScanJobSchema).nullish(),
   review_status: z.literal("VERIFIED_LIBRARY_PAGE").nullish(),
   book_id: z.string().optional().nullable(), // Hỗ trợ book_id trả về khi quét tổng quát
   status_code: z.enum([
@@ -63,6 +66,7 @@ export const cameraPageMatchSchema = z.object({
     "FRAME_OK",
     "MATCHED",
     "LOW_CONFIDENCE",
+    "SCAN_SUBMITTED",
   ]),
   message: z.string(),
   confidence: z.number().min(0).max(1),
@@ -440,6 +444,27 @@ export async function scanPageImageWithLocalOcr(
   );
 }
 
+export function getCameraScanSubmission(
+  submissionId: string,
+  childId: string,
+  bookId?: string,
+  signal?: AbortSignal,
+): Promise<LocalOcrPageScanJobDTO> {
+  const query = new URLSearchParams({ child_id: childId });
+  if (bookId) query.set("book_id", bookId);
+  return requestApi(
+    `/reading/scan-page-ocr/submissions/${encodeURIComponent(submissionId)}?${query}`,
+    localOcrPageScanJobSchema,
+    signal,
+    { method: "GET", bypassCache: true, maxRetries: 0, timeoutMs: 8_000 },
+  );
+}
+
+interface CameraReviewRequest {
+  readonly childId: string;
+  readonly submissionId: string;
+}
+
 /**
  * Gửi frame ảnh chụp từ camera lên ViRead Vision Backend để kiểm tra khung
  * và nhận diện trang sách thuộc cuốn `bookId`.
@@ -448,32 +473,79 @@ export async function scanCameraFrameForBook(
   bookId: string,
   imageBlob: Blob,
   signal?: AbortSignal,
+  review?: CameraReviewRequest,
 ): Promise<CameraPageMatchDTO> {
-  const formData = new FormData();
-  formData.append("file", imageBlob, "camera-frame.jpg");
-
-  return requestApi(
+  return submitCameraFrame(
     `/reading/books/${encodeURIComponent(bookId)}/match-page`,
-    cameraPageMatchSchema,
+    imageBlob,
     signal,
-    {
-      method: "POST",
-      body: formData,
-    },
+    review,
+    bookId,
   );
 }
 
 export async function scanCameraFrameGlobal(
   imageBlob: Blob,
   signal?: AbortSignal,
+  review?: CameraReviewRequest,
+): Promise<CameraPageMatchDTO> {
+  return submitCameraFrame("/reading/match-page", imageBlob, signal, review);
+}
+
+async function submitCameraFrame(
+  path: string,
+  imageBlob: Blob,
+  signal?: AbortSignal,
+  review?: CameraReviewRequest,
+  bookId?: string,
 ): Promise<CameraPageMatchDTO> {
   const formData = new FormData();
   formData.append("file", imageBlob, "camera-frame.jpg");
+  const reviewChildId = review?.childId;
+  const submissionId = review?.submissionId;
+  if (reviewChildId && submissionId) {
+    formData.append("child_id", reviewChildId);
+    formData.append("idempotency_key", submissionId);
+  }
 
-  return requestApi("/reading/match-page", cameraPageMatchSchema, signal, {
-    method: "POST",
-    body: formData,
-  });
+  try {
+    return await requestApi(path, cameraPageMatchSchema, signal, {
+      method: "POST",
+      body: formData,
+      ...(reviewChildId ? { timeoutMs: SCAN_ENQUEUE_MS } : {}),
+    });
+  } catch (error) {
+    // A dropped response leaves the upload outcome unknown. Look up this
+    // submission once. Never resubmit pixels or guess from the latest job.
+    if (
+      !submissionId ||
+      !reviewChildId ||
+      signal?.aborted ||
+      !isServiceError(error) ||
+      ![0, 408, 502, 504].includes(error.status)
+    )
+      throw error;
+    const job = await getCameraScanSubmission(
+      submissionId,
+      reviewChildId,
+      bookId,
+      signal,
+    );
+    if (
+      job.child_id !== reviewChildId ||
+      (job.book_id ?? null) !== (bookId ?? null)
+    )
+      throw new Error("Camera receipt does not match this reader");
+    return {
+      status_code: "SCAN_SUBMITTED",
+      scan_job: job,
+      framing_valid: true,
+      matched: false,
+      matched_page: null,
+      confidence: 0,
+      message: "",
+    };
+  }
 }
 
 export function createPageMatchService(): PageMatchService {

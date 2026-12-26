@@ -13,15 +13,12 @@ import {
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 
-import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
-import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReadingSwipe } from "@/hooks/use-reading-swipe";
 import { watchMatchedPage } from "@/lib/reading/recheck-open-book";
@@ -30,8 +27,11 @@ import {
   scanCameraFrameGlobal,
   type CameraPageMatchDTO,
   type CameraSpotlightLineDTO,
+  type LocalOcrPageScanJobDTO,
 } from "@/lib/api/page-match-service";
 import { isServiceError } from "@/lib/api/service-error";
+import { rememberCameraSubmission } from "@/lib/cache/scan-job-storage";
+import { generateUuidV4 } from "@/lib/offline/offline-session-outbox";
 import { deniesBookAccess } from "@/lib/offline/review-proof";
 import {
   schedulePageScan,
@@ -222,6 +222,7 @@ interface CameraPreviewProps {
   childId?: string;
   bookId?: string;
   enableScanner?: boolean;
+  manualCaptureOnly?: boolean;
   onPageDetected?: (page: ReadingPageDTO) => void;
   onBookPageDetected?: (
     bookId: string,
@@ -229,6 +230,10 @@ interface CameraPreviewProps {
     confidence: number,
   ) => void;
   onCameraUnavailable?: () => void;
+  onScanSubmitted?: (job: LocalOcrPageScanJobDTO) => void;
+  onScanPending?: (pending: boolean) => void;
+  pauseForReading?: boolean;
+  onScanUnavailable?: (error: unknown) => void;
   onPickDeviceImage?: () => void;
 }
 
@@ -238,21 +243,27 @@ export function CameraPreview({
   childId,
   bookId,
   enableScanner = false,
+  manualCaptureOnly = false,
   onPageDetected,
   onBookPageDetected,
   onCameraUnavailable,
+  onScanSubmitted,
+  onScanPending,
+  pauseForReading = false,
+  onScanUnavailable,
   onPickDeviceImage,
 }: CameraPreviewProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("ocr");
-  const tCommon = useTranslations("common");
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mountedRef = useRef(false);
   const scanAbortRef = useRef<AbortController | null>(null);
   const scanInFlightRef = useRef(false);
+  const dispatchedReview = useRef<AbortController | null>(null);
+  const readingDuringUpload = useRef(false);
   const hasCapturedRef = useRef(false);
-  const autoScanPreferenceRef = useRef(true);
+  const autoScanPreferenceRef = useRef(!manualCaptureOnly);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const cameraRequestRef = useRef<Promise<MediaStream> | null>(null);
   const cameraEffectCountRef = useRef(0);
@@ -265,7 +276,7 @@ export function CameraPreview({
   const [pageUnavailable, setPageUnavailable] = useState(false);
   const [cameraSessionNonce, setCameraSessionNonce] = useState(0);
   const [isScanning, setIsScanning] = useState(false);
-  const [autoScan, setAutoScan] = useState(true);
+  const [autoScan, setAutoScan] = useState(!manualCaptureOnly);
   const [captureHint, setCaptureHint] = useState<PageCaptureHint>(null);
   const [spotlightHoldMode, setSpotlightHoldMode] = useState(false);
   const [spotlightLineIndex, setSpotlightLineIndex] = useState(0);
@@ -308,6 +319,26 @@ export function CameraPreview({
     }
   }, []);
 
+  useEffect(() => {
+    if (!pauseForReading) return;
+    // A captured image can still be checked without a live camera. Do not
+    // restart it or take focus away if the response arrives during reading.
+    readingDuringUpload.current = true;
+    stopCamera();
+  }, [pauseForReading, stopCamera]);
+
+  // The server may already have accepted this photo. Losing a camera track
+  // must not drop the receipt or arm another automatic capture. Account and
+  // child changes still unmount this preview, aborting the request.
+  const detachReview = useCallback(() => {
+    const review = dispatchedReview.current;
+    if (!review || review !== scanAbortRef.current || review.signal.aborted)
+      return false;
+    readingDuringUpload.current = true;
+    stopCamera();
+    return true;
+  }, [stopCamera]);
+
   const suspendCamera = useCallback(() => {
     if (cameraSuspendedRef.current) return;
     // This must happen synchronously, including before a native file picker
@@ -316,13 +347,14 @@ export function CameraPreview({
     scanAbortRef.current?.abort();
     scanAbortRef.current = null;
     scanInFlightRef.current = false;
+    onScanPending?.(false);
     setIsScanning(false);
     setAutoScan(false);
     setCameraSuspended(true);
     setPendingMatchRedirect(null);
     setScanResult(null);
     stopCamera();
-  }, [stopCamera]);
+  }, [onScanPending, stopCamera]);
 
   useEffect(() => {
     if (!actorId || !pendingMatchRedirect) return;
@@ -340,6 +372,7 @@ export function CameraPreview({
 
   const resumeCamera = useCallback(() => {
     if (document.visibilityState === "hidden") return;
+    readingDuringUpload.current = false;
     cameraSuspendedRef.current = false;
     setCameraSuspended(false);
     setPageUnavailable(false);
@@ -431,7 +464,8 @@ export function CameraPreview({
         videoTrack.addEventListener(
           "ended",
           () => {
-            if (!active || ignoreCameraEndedRef.current) return;
+            if (!active || ignoreCameraEndedRef.current || detachReview())
+              return;
             scanAbortRef.current?.abort();
             scanAbortRef.current = null;
             scanInFlightRef.current = false;
@@ -478,6 +512,7 @@ export function CameraPreview({
     };
   }, [
     cameraSessionNonce,
+    detachReview,
     enableScanner,
     onCameraUnavailable,
     stopCamera,
@@ -488,18 +523,21 @@ export function CameraPreview({
   // while allowing an instant single-tap "Bật lại camera" recovery on return.
   useEffect(() => {
     if (!enableScanner) return;
+    const onBackground = () => {
+      if (!detachReview()) suspendCamera();
+    };
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") suspendCamera();
+      if (document.visibilityState === "hidden") onBackground();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
-    document.addEventListener("viread:android-background", suspendCamera);
-    window.addEventListener("pagehide", suspendCamera);
+    document.addEventListener("viread:android-background", onBackground);
+    window.addEventListener("pagehide", onBackground);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      document.removeEventListener("viread:android-background", suspendCamera);
-      window.removeEventListener("pagehide", suspendCamera);
+      document.removeEventListener("viread:android-background", onBackground);
+      window.removeEventListener("pagehide", onBackground);
     };
-  }, [enableScanner, suspendCamera]);
+  }, [detachReview, enableScanner, suspendCamera]);
 
   const captureAndScan = useCallback(async () => {
     if (
@@ -550,6 +588,7 @@ export function CameraPreview({
     scanAbortRef.current?.abort();
     const controller = new AbortController();
     scanAbortRef.current = controller;
+    let clearSubmission: (() => void) | undefined;
 
     try {
       const blob = await new Promise<Blob | null>((resolve) => {
@@ -561,22 +600,71 @@ export function CameraPreview({
       // reading surface, even if most of the picture resembles a known page.
       canvas.width = canvas.height = 0;
       if (!blob) return;
-      const response = bookId
-        ? await scanCameraFrameForBook(bookId, blob, controller.signal)
-        : await scanCameraFrameGlobal(blob, controller.signal);
-
-      if (!mountedRef.current || controller.signal.aborted) {
-        return;
+      const review =
+        onScanSubmitted && actorId && childId
+          ? { childId, submissionId: generateUuidV4() }
+          : undefined;
+      const reviewChildId = review?.childId;
+      if (review && actorId) {
+        dispatchedReview.current = controller;
+        clearSubmission = rememberCameraSubmission(
+          actorId,
+          review.childId,
+          bookId,
+          review.submissionId,
+        );
+        onScanPending?.(true);
       }
+      const response = bookId
+        ? await scanCameraFrameForBook(bookId, blob, controller.signal, review)
+        : await scanCameraFrameGlobal(blob, controller.signal, review);
+      if (!mountedRef.current || controller.signal.aborted) return;
+      clearSubmission?.();
 
       consecutiveErrorCountRef.current = 0;
       setOcrUnavailableBanner(null);
 
+      if (response.status_code === "SCAN_SUBMITTED" || response.scan_job) {
+        // Stop before handing off to the existing poller. A delayed response
+        // or a new preview must never schedule a second upload of this page.
+        suspendCamera();
+        const job = response.scan_job;
+        if (
+          response.status_code === "SCAN_SUBMITTED" &&
+          reviewChildId &&
+          onScanSubmitted &&
+          job?.job_id.trim() &&
+          job.child_id === reviewChildId &&
+          (job.book_id ?? null) === (bookId ?? null) &&
+          response.framing_valid &&
+          !response.matched &&
+          !response.matched_page &&
+          !response.review_status &&
+          !response.exact_image &&
+          !response.book_id &&
+          !response.spotlight_lines?.length &&
+          !response.page_quad &&
+          !response.homography_matrix &&
+          response.confidence === 0
+        ) {
+          onScanSubmitted(job);
+        } else {
+          setPageUnavailable(true);
+          onScanUnavailable?.(null);
+        }
+        return;
+      }
+      // A hidden page may accept an owned job ID, never a reading surface.
+      if (document.hidden) {
+        suspendCamera();
+        return;
+      }
       if (response.matched) {
         const match = reviewedCameraMatch(response, bookId);
         if (!match || !actorId) {
           suspendCamera();
           setPageUnavailable(true);
+          onScanUnavailable?.(null);
           return;
         }
         setScanResult({
@@ -592,7 +680,7 @@ export function CameraPreview({
         setSpotlightLineIndex(0);
         setAutoScan(false);
         stopCamera();
-        if (spotlightHoldMode) {
+        if (spotlightHoldMode || readingDuringUpload.current) {
           setPendingMatchRedirect(match);
         } else {
           onPageDetected?.(match.page);
@@ -600,13 +688,21 @@ export function CameraPreview({
         }
       } else if (
         response.status_code === "MATCHED" ||
+        response.exact_image ||
+        (reviewChildId && response.framing_valid) ||
         response.matched_page ||
         response.review_status ||
         response.spotlight_lines?.length
       ) {
         suspendCamera();
         setPageUnavailable(true);
+        onScanUnavailable?.(null);
       } else {
+        if (readingDuringUpload.current) {
+          suspendCamera();
+          onScanUnavailable?.(null);
+          return;
+        }
         const code = response.status_code;
         setScanResult({
           matched: false,
@@ -624,6 +720,19 @@ export function CameraPreview({
       }
     } catch (error) {
       if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
+      // A lookup can return 404 while the server is still committing the
+      // upload. A later authorized restore can resolve the same receipt.
+      if (
+        !isServiceError(error) ||
+        ![0, 404, 408, 502, 503, 504].includes(error.status)
+      )
+        clearSubmission?.();
+      if (onScanSubmitted && onScanUnavailable) {
+        // A timeout may already have created a durable job on the server.
+        suspendCamera();
+        onScanUnavailable(error);
         return;
       }
       if (
@@ -661,7 +770,10 @@ export function CameraPreview({
         });
       }
     } finally {
+      if (dispatchedReview.current === controller)
+        dispatchedReview.current = null;
       if (mountedRef.current && scanAbortRef.current === controller) {
+        onScanPending?.(false);
         scanAbortRef.current = null;
         scanInFlightRef.current = false;
         setIsScanning(false);
@@ -671,11 +783,15 @@ export function CameraPreview({
     actorId,
     bookId,
     cameraReady,
+    childId,
     enableScanner,
     formatNumber,
     isScanning,
     onBookPageDetected,
     onPageDetected,
+    onScanSubmitted,
+    onScanPending,
+    onScanUnavailable,
     spotlightHoldMode,
     stopCamera,
     suspendCamera,
@@ -719,20 +835,6 @@ export function CameraPreview({
     isScanning,
     scanResult?.matched,
   ]);
-
-  const cameraScanStages = useMemo(
-    () => [
-      { atPct: 0, label: tCommon("aiProgress.uploading") },
-      { atPct: 35, label: tCommon("aiProgress.analyzing") },
-      { atPct: 70, label: tCommon("aiProgress.ocrExtracting") },
-    ],
-    [tCommon],
-  );
-  const cameraScanProgress = useAiProgress({
-    active: isScanning,
-    stages: cameraScanStages,
-    expectedDurationMs: 4_500,
-  });
 
   if (!enableScanner) {
     return (
@@ -799,15 +901,11 @@ export function CameraPreview({
         ) : null}
       </div>
 
-      {isScanning && !cameraSuspended ? (
+      {isScanning && !cameraSuspended && !onScanPending ? (
         <div className="rounded-control border border-primary/20 bg-white px-3.5 py-2">
-          <AiProgressBar
-            active
-            label={cameraScanProgress.stageLabel ?? t("camera.scanningBadge")}
-            percent={cameraScanProgress.percent}
-            size="compact"
-            testId="camera-scan-progress"
-          />
+          <p role="status" data-testid="camera-scan-progress">
+            {t("camera.scanningBadge")}
+          </p>
         </div>
       ) : null}
 
@@ -1033,6 +1131,7 @@ export function CameraPreview({
         {onPickDeviceImage ? (
           <Button
             className="min-h-12 w-full sm:col-span-2"
+            disabled={isScanning && !!onScanSubmitted}
             onClick={() => {
               suspendCamera();
               onPickDeviceImage();

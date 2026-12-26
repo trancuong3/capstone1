@@ -183,13 +183,9 @@ describe("Luyện từ khó – đánh vần và tra nghĩa theo từ đang ch�
     },
   );
 
-  it.each([
-    ["CATALOG", "robot biết đi"],
-    ["PARENT_PRIVATE", null],
-    ["UNKNOWN", null],
-  ])(
-    "áp dụng giới hạn ngữ cảnh riêng cho đánh vần và tra nghĩa – %s",
-    async (scope, expectedContext) => {
+  it.each(["CATALOG", "PARENT_PRIVATE", "UNKNOWN"])(
+    "không tự gửi từ chưa có quy tắc đánh vần khi bé mở thẻ – %s",
+    async (scope) => {
       const sentence = "Bé đi học. ".repeat(16) + "Bé thấy robot biết đi.";
       explain.mockResolvedValueOnce({
         ...explanation,
@@ -197,12 +193,8 @@ describe("Luyện từ khó – đánh vần và tra nghĩa theo từ đang ch�
         normalized_word: "robot",
       });
       openPractice("robot", sentence, scope);
-      await waitFor(() =>
-        expect(analyze).toHaveBeenCalledWith("robot", {
-          contextPhrase: expectedContext,
-          signal: expect.any(AbortSignal),
-        }),
-      );
+      await screen.findByTestId("phonics-lesson-unsupported");
+      expect(analyze).not.toHaveBeenCalled();
       fireEvent.click(screen.getByTestId("phonics-tab-meaning"));
       await screen.findByTestId("glossary-definition-text");
       expect(explain).toHaveBeenCalledWith(
@@ -224,7 +216,7 @@ describe("Luyện từ khó – đánh vần và tra nghĩa theo từ đang ch�
       await screen.findByTestId("phonics-lesson-unsupported");
       expect(screen.queryByTestId("phonics-tab-meaning")).toBeNull();
       expect(explain).not.toHaveBeenCalled();
-      if (word.length > 80) expect(analyze).not.toHaveBeenCalled();
+      expect(analyze).not.toHaveBeenCalled();
     },
   );
 

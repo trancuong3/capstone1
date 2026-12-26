@@ -57,6 +57,7 @@ class DifficultWordProgressSummaryRead(BaseModel):
     practice_status: PracticeStatusLiteral
     practice_attempts_count: int = Field(ge=0)
     practice_correct_count: int = Field(ge=0)
+    practice_assisted_count: int = Field(default=0, ge=0)
     practice_incorrect_count: int = Field(ge=0)
     practice_uncertain_count: int = Field(ge=0)
     consecutive_correct_count: int = Field(ge=0)

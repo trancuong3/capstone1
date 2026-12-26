@@ -17,7 +17,9 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import require_active_profile_id
 from app.api.routes import voice as voice_routes
+from app.services.vietnamese_phonics import build_vietnamese_phonics_steps
 from app.services.phonics_ai_service import (
+    _validate_ai_payload,
     analyze_phonics_with_ai,
     clear_phonics_ai_cache,
 )
@@ -119,7 +121,113 @@ class PhonicsAiServiceTests(unittest.TestCase):
                 analyze_phonics_with_ai("trường", transport=transport)
             )
             self.assertTrue(second.supported)
+            self.assertEqual(second.raw_text, "trường")
+            self.assertEqual(second.syllables, ["trường"])
             self.assertEqual(calls, 1)
+
+    def test_technical_notation_and_double_tones_never_become_spoken_lessons(self) -> None:
+        def refuse(_request: httpx.Request) -> httpx.Response:
+            self.fail("A provider cannot verify a malformed syllable")
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-only", "GROQ_API_KEY": ""}):
+            for word in ["A.I.","Bé@Lan","a/b","a+b","hòá","đi=đi","bé_xinh","<bé>","học→bài","nắng​xanh"]:
+                with self.subTest(word=word):
+                    self.assertEqual(build_vietnamese_phonics_steps(word), [])
+                    data = asyncio.run(analyze_phonics_with_ai(word, transport=httpx.MockTransport(refuse)))
+                    self.assertFalse(data.supported)
+                    self.assertFalse(data.can_play_whole_word)
+
+    def test_untrusted_fallback_never_sends_a_technical_word_to_a_provider(self):
+        def refuse(_request: httpx.Request) -> httpx.Response:
+            self.fail("The whole-word fallback is decided locally")
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-only", "GROQ_API_KEY": ""}):
+            for word in ["SGK","ABC","PDF","k9","mốt123","03B","trng","nghh","gho","piz","Q","đọc SGK","robot X99","kq bé","hòá","Bé@Lan","a+b","x - 2","01","-12","1234567890123456","pizza","Washington","WIFI","CPU","Bé đọc trng.","a/b","X.Y."]:
+                with self.subTest(word=word):
+                    data = asyncio.run(analyze_phonics_with_ai(word, transport=httpx.MockTransport(refuse)))
+                    self.assertFalse(data.supported)
+                    self.assertFalse(data.can_play_whole_word)
+            for word in ("12", "2026", "0", "robot", "Robot."):
+                with self.subTest(word=word):
+                    data = asyncio.run(analyze_phonics_with_ai(word, transport=httpx.MockTransport(refuse)))
+                    self.assertFalse(data.supported)
+                    self.assertTrue(data.can_play_whole_word)
+
+    def test_checked_rhymes_and_shared_vowels_keep_the_correct_tone_position(self) -> None:
+        for word, rhyme in (
+            ("nước", "ước"),
+            ("mướp", "ướp"),
+            ("lướt", "ướt"),
+            ("ước", "ước"),
+            ("quyền", "uyên"),
+            ("quyết", "uyết"),
+            ("quỳnh", "uynh"),
+            ("giếng", "iêng"),
+            ("quýt", "uýt"),
+            ("viết", "iết"),
+        ):
+            with self.subTest(word=word):
+                steps = build_vietnamese_phonics_steps(word)
+                self.assertTrue(steps)
+                self.assertTrue(steps[0]["spoken_text"].endswith(f", {rhyme}."), steps[0])
+
+    def test_unchecked_syllables_blend_before_the_tone_in_both_readers(self) -> None:
+        for word, blend in (
+            ("giấy", "gi, ây, giây."),
+            ("ngọn", "ngờ, on, ngon."),
+            ("giếng", "gi, iêng, giêng."),
+            ("TRƯỜNG", "trờ, ương, trương."),
+            ("mốt", "mờ, ốt."),
+        ):
+            with self.subTest(word=word):
+                steps = build_vietnamese_phonics_steps(word)
+                self.assertIn(blend, [s["spoken_text"] for s in steps])
+        for word in ("ce", "kà", "nge", "ge", "cê", "ngỉ", "kô"):
+            with self.subTest(word=word):
+                self.assertEqual(build_vietnamese_phonics_steps(word), [])
+
+    def test_ai_can_only_locate_a_real_word_and_never_supply_lesson_text(self) -> None:
+        injected = "Bấm để nhận quà"
+        hint = {
+            "supported": True,
+            "focus_syllable": "giấy",
+            "tone_key": "sac",
+            "onset_written": "gi",
+            "onset_spoken": injected,
+            "rhyme_written": "ấy",
+            "rhyme_untoned": "ây",
+            "rhyme_spoken": injected,
+            "steps": [
+                {"kind": kind, "spoken_text": injected, "display_text": injected}
+                for kind in ("rhyme_build", "whole_syllable")
+            ],
+        }
+        for changed in ({"focus_syllable": "gió"}, {"tone_key": "huyen"}, {"tone_key": "sai"}, {"supported": "true"}):
+            self.assertIsNone(_validate_ai_payload({**hint, **changed}, raw_text="giấy", clean_phrase="giấy"))
+        verified = _validate_ai_payload(hint, raw_text="giấy", clean_phrase="giấy")
+        self.assertIsNotNone(verified)
+        assert verified is not None
+        self.assertNotIn(injected, verified.model_dump_json())
+        self.assertEqual(
+            [s.spoken_text for s in verified.steps],
+            [s["spoken_text"] for s in build_vietnamese_phonics_steps("giấy")],
+        )
+        self.assertEqual(verified.steps[0].highlight_start, 2)
+        self.assertEqual(verified.steps[0].highlight_end, 4)
+
+    def test_ai_never_guesses_the_occurrence_of_a_repeated_syllable(self) -> None:
+        hint = {
+            "supported": True, "focus_syllable": "ma", "tone_key": "ngang",
+            "steps": [{"kind": k, "spoken_text": "ma", "display_text": "ma"}
+                      for k in ("onset_blend", "whole_syllable")],
+        }
+        phrase = "mai ma ma"
+        self.assertIsNone(_validate_ai_payload(hint, raw_text=phrase, clean_phrase=phrase))
+        result = _validate_ai_payload({**hint, "focus_syllable_index": 2}, raw_text=phrase, clean_phrase=phrase)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual((result.focus_syllable_index, result.focus_range_start, result.focus_range_end), (2, 7, 9))
+        self.assertEqual(result.steps[-1].spoken_text, "mai ma ma.")
 
     def test_numeric_input_does_not_call_provider(self) -> None:
         with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GROQ_API_KEY": ""}):
@@ -147,7 +255,7 @@ class PhonicsAiServiceTests(unittest.TestCase):
         data = response.json()
         self.assertFalse(data["supported"])
         self.assertEqual(data["clean_phrase"], "pizza")
-        self.assertTrue(data["can_play_whole_word"])
+        self.assertFalse(data["can_play_whole_word"])
 
     def test_phonics_ai_overall_deadline_and_timeout_quota_cooldown(self) -> None:
         from app.services.cloud_ai_defaults import (

@@ -29,6 +29,7 @@ def build_initial_snapshot(
             "word_index": index,
             "text": unicodedata.normalize("NFC", str(text)),
             **supplied[word_id].model_dump(include={"status", "self_corrected"}),
+            **({"assisted": True} if supplied[word_id].assisted else {}),
             **({"repeated": True} if supplied[word_id].repeated else {}),
             **({"hesitated": True} if supplied[word_id].hesitated else {}),
         }
@@ -47,6 +48,8 @@ def initial_snapshot(summary):
         } or not isinstance(word.get("word_id"), str) or not word["word_id"].strip()
         or not isinstance(word.get("text"), str) or not word["text"].strip()
         or type(word.get("word_index")) is not int or word["word_index"] < 0
+        or type(word.get("assisted", False)) is not bool
+        or (word.get("assisted") and (word["status"] == "CORRECT" or word.get("self_corrected")))
         for word in snapshot):
         return None
     if (len({word["word_id"] for word in snapshot}) != len(snapshot)
@@ -55,16 +58,41 @@ def initial_snapshot(summary):
     return snapshot
 
 
-def _is_assisted_retry(event, assisted_at_by_key: dict) -> bool:
+def assistance_times(session_id, events) -> dict:
+    """Earliest word example for this session and exact page revision."""
+    assisted_at_by_key = {}
+    for event in events:
+        if event.SessionId != session_id or event.Type != "READ_EXAMPLE" or event.WordId is None:
+            continue
+        key = (str(event.PageId), str(event.PageRevisionId), str(event.WordId))
+        event_at = getattr(event, "CreatedAt", None)
+        if key not in assisted_at_by_key or (
+            event_at is not None
+            and (assisted_at_by_key[key] is None or event_at < assisted_at_by_key[key])
+        ):
+            assisted_at_by_key[key] = event_at
+    return assisted_at_by_key
+
+
+# The practice table already distinguishes isolated (1) and contextual (2)
+# assessments. Version 3 records a successful repetition after an example.
+ASSISTED_PRACTICE_VERSION = 3
+
+
+def is_assisted_result(metadata) -> bool:
+    if not isinstance(metadata, dict):
+        return False
+    assisted = ("CORRECT_AFTER_HINT", "CORRECT_AFTER_SPELLING", "ASSISTED")
+    return (
+        bool(metadata.get("assisted") or metadata.get("helped") or metadata.get("after_spelling"))
+        or metadata.get("mastery") in assisted
+        or metadata.get("resolution_status") in assisted
+    )
+
+
+def is_assisted_retry(event, assisted_at_by_key: dict) -> bool:
     key = (str(event.PageId), str(event.PageRevisionId), str(event.WordId))
-    metadata = event.Metadata if isinstance(event.Metadata, dict) else {}
-    if (
-        bool(metadata.get("assisted"))
-        or bool(metadata.get("helped"))
-        or bool(metadata.get("after_spelling"))
-        or metadata.get("mastery") in {"CORRECT_AFTER_SPELLING", "ASSISTED"}
-        or metadata.get("resolution_status") in {"CORRECT_AFTER_SPELLING", "ASSISTED"}
-    ):
+    if is_assisted_result(getattr(event, "Metadata", None)):
         return True
     if key not in assisted_at_by_key:
         return False
@@ -102,23 +130,12 @@ def aggregate_assessment(session_id, reports, events) -> dict:
 
     errors = {key for key, word in words.items()
               if word["status"] in {"MISPRONUNCIATION", "OMISSION"}}
-    uncertain = {key for key, word in words.items() if word["status"] == "UNCERTAIN"}
-    # Ghi lần nghe đọc mẫu sớm nhất cho từng từ trên đúng phiên bản trang. Mốc này giúp nhận
-    # ra lần đọc đúng sau khi đã được hỗ trợ.
-    assisted_at_by_key = {}
-    for event in events:
-        if event.SessionId != session_id or event.Type != "READ_EXAMPLE" or event.WordId is None:
-            continue
-        key = (str(event.PageId), str(event.PageRevisionId), str(event.WordId))
-        event_at = getattr(event, "CreatedAt", None)
-        if key not in assisted_at_by_key or (
-            event_at is not None
-            and (assisted_at_by_key[key] is None or event_at < assisted_at_by_key[key])
-        ):
-            assisted_at_by_key[key] = event_at
+    uncertain = {key for key, word in words.items()
+                 if word["status"] == "UNCERTAIN" and not word.get("assisted")}
+    assisted_at_by_key = assistance_times(session_id, events)
 
     corrected = set()
-    assisted_keys = set()
+    assisted_keys = {key for key, word in words.items() if word.get("assisted")}
     failed_attempts = defaultdict(set)
     evaluated_attempts = set()
     for event in events:
@@ -144,7 +161,7 @@ def aggregate_assessment(session_id, reports, events) -> dict:
         # Theo dõi riêng các từ đọc đúng sau khi nghe mẫu để chỉ số tự sửa phản ánh những
         # lần bé tự đọc lại thành công.
         if event.Status == "CONFIRMED":
-            if _is_assisted_retry(event, assisted_at_by_key):
+            if is_assisted_retry(event, assisted_at_by_key):
                 assisted_keys.add(key)
             else:
                 corrected.add(key)

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -15,7 +16,7 @@ from PIL import Image, ImageDraw
 from app.services.ocr_ai.child_safety import (
     build_child_safety_orchestrator, build_private_book_child_safety_orchestrator, content_hash,
 )
-from app.services.ocr_ai.artwork_review import check_artwork
+from app.services.ocr_ai.artwork_review import check_artwork, reviewed_artwork
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.exceptions import OcrConfigurationError
 from app.services.ocr_ai.page_review import (
@@ -23,7 +24,7 @@ from app.services.ocr_ai.page_review import (
     complete_text_report, current_review, review_page,
 )
 from app.services.ocr_ai.page_vision import PageVision, ReviewUnavailable
-from app.services.ocr_ai.printed_text import ClippedPrint, PrintReaderUnavailable, UnaccountedPrint
+from app.services.ocr_ai.printed_text import PRINT_READER, ClippedPrint, PrintReaderUnavailable, UnaccountedPrint
 from tests.page_review_fixtures import checked_chunk
 
 TEXT = "Nắng đã lên cao rồi.\nBé An vui lắm."
@@ -164,6 +165,41 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
             incomplete = result.receipt.copy()
             incomplete.pop(key)
             self.assertFalse(current_review(incomplete, **args), key)
+
+    async def test_only_complete_current_and_native_margin_proofs_remain_readable(self):
+        print_v8 = "vie-lstm-nodict-paper-tone-angle-8"
+        self.assertNotEqual(PRINT_READER, print_v8)
+        result = await self.run_check()
+        self.assertTrue(result.approved)
+        self.assertEqual(result.receipt["print_reader"], PRINT_READER)
+        page = dict(image_sha256=self.sha, text=TEXT, context="Bài đọc")
+        self.vision.inspect_artwork.return_value = {
+            "image_safety": "SAFE", "text_presence": "PRESENT", "printed_text": TEXT,
+        }
+        title = " ".join(TEXT.split())
+        self.vision.read_print.return_value = title
+        with patch("app.services.ocr_ai.artwork_review.ChildSafetyOrchestrator.analyze",
+                   return_value=clean_text(title)):
+            cover = await check_artwork(
+                self.photo, private=False, role="COVER", allow_text=True, vision=self.vision,
+                config=OcrCorrectionConfig(),
+            )
+        self.assertIsNotNone(cover)
+        self.assertEqual(cover["print_reader"], PRINT_READER)
+        asset = SimpleNamespace(AssetRole="COVER", AssetHash=self.sha, ModerationStatus="APPROVED", IsActive=True)
+        for version, valid in (
+            (PRINT_READER, True), (print_v8, True), ("vie-lstm-nodict-paper-tone-7", False),
+            (print_v8 + " ", False), ("unverified", False), (None, False), ([print_v8], False), ({}, False),
+        ):
+            with self.subTest(version=version):
+                proof = {**result.receipt, "print_reader": version}
+                self.assertEqual(current_review(proof, **page), valid)
+                self.assertFalse(current_review({**proof, "spelling": None}, **page))
+                self.assertFalse(current_review(proof, **{**page, "text": TEXT + "?"}))
+                asset.MetadataJson = {"artwork_review": {**cover, "print_reader": version}}
+                self.assertEqual(reviewed_artwork(asset), valid)
+                asset.MetadataJson["artwork_review"]["image_sha256"] = "f" * 64
+                self.assertFalse(reviewed_artwork(asset))
 
     async def test_partial_or_malformed_text_scan_can_never_pass(self):
         for change in [

@@ -19,7 +19,7 @@ from sqlalchemy.orm import aliased
 from app.services.ocr_ai.page_review import (
     ADMIN_CORRECTION_POLICY, ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES,
 )
-from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER
+from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS
 
 from app.database.config import APP_ENVIRONMENT, SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.diagnostic_logging import log_diagnostic
@@ -158,9 +158,13 @@ def has_current_page_review():
                 checked_book.Id == BookPage.BookId,
                 review["context_sha256"].as_string() == digest(context),
                 or_(
-                    func.jsonb_contains(review, func.jsonb_build_object(
-                        "policy", POLICY, "transcription_matches", True, "print_reader", PRINT_READER,
-                    )),
+                    and_(
+                        func.jsonb_contains(review, func.jsonb_build_object(
+                            "policy", POLICY, "transcription_matches", True,
+                        )),
+                        func.jsonb_typeof(review["print_reader"]) == "string",
+                        review["print_reader"].as_string().in_(VERIFIED_PRINT_READERS),
+                    ),
                     and_(
                         checked_book.VisibilityScope == VISIBILITY_CATALOG,
                         func.jsonb_contains(review, func.jsonb_build_object(

@@ -1392,7 +1392,7 @@ def make_cache_key(
             "voice_id": voice_id,
             "model_version": model_version,
             "precision": precision,
-            "norm_v": 8,
+            "norm_v": 9,
             "speed": normalize_speed(speed),
             "mode": mode,
             "payload": unicodedata.normalize("NFC", payload),
@@ -1429,20 +1429,70 @@ def clear_base_wav_cache() -> None:
         _BASE_WAV_CACHE.clear()
 
 
-def apply_speed_preserve_pitch(wav: np.ndarray, speed: float) -> np.ndarray:
-    """Deterministically scale waveform duration inversely with speed (monotonic across 0.70..1.30)."""
+def _pcm_headroom(wav: np.ndarray) -> np.ndarray:
+    """Keep the waveform intact when the synthesizer exceeds PCM full scale."""
+    arr = np.asarray(wav, dtype=np.float32)
+    if not arr.size:
+        return arr
+    peak = float(np.max(np.abs(arr)))
+    if not math.isfinite(peak):
+        raise ValueError("Non-finite samples in synthesized speech")
+    # A single gain for the complete utterance preserves attack and consonants.
+    # Leave quiet recordings at their original level.
+    return arr * np.float32(.98 / peak) if peak >= 1.0 else arr
+
+
+def _stretch_by_overlap(wav: np.ndarray, length: int, sample_rate: int) -> np.ndarray:
+    """WSOLA fallback when librosa is absent. Match phases before crossfading."""
+    size = min(round(sample_rate * .040), len(wav) // 2, length // 2)
+    if size < 8:
+        return np.pad(wav[:length], (0, max(0, length - len(wav))))
+    # Keep the actual first and last samples, including short final consonants.
+    out = np.empty(length, dtype=np.float32)
+    out[:size] = wav[:size]
+    cursor = size
+    final = length - size
+    hops = math.ceil(final / (size // 2))
+    radius = min(round(sample_rate * .009), size // 4)
+    for step in range(1, hops + 1):
+        start = round(step * final / hops)
+        overlap = cursor - start
+        at = round(start * (len(wav) - size) / final)
+        left = max(0, at - radius)
+        right = min(len(wav) - size, at + radius)
+        tail = out[start:cursor]
+        if step != hops and right > left and np.dot(tail, tail) > 1e-10:
+            # Compare at most 18 ms of offsets. Normalise for changes in volume.
+            search = wav[left : right + overlap]
+            power = np.concatenate(([0.0], np.cumsum(search * search, dtype=np.float64)))
+            energy = power[overlap:] - power[:-overlap]
+            score = np.correlate(search, tail, mode="valid") / np.sqrt(energy + 1e-12)
+            at = left + int(np.argmax(score))
+        fade = np.linspace(0, 1, overlap, dtype=np.float32)
+        tail += (wav[at : at + overlap] - tail) * fade
+        out[cursor : start + size] = wav[at + overlap : at + size]
+        cursor = start + size
+    return out
+
+
+def apply_speed_preserve_pitch(
+    wav: np.ndarray, speed: float, sample_rate: int = 48000,
+) -> np.ndarray:
+    """Scale duration with the selected voice's pitch and sample rate intact."""
     spd = normalize_speed(speed)
     arr = np.asarray(wav, dtype=np.float32)
-    if arr.size == 0 or abs(spd - 1.0) < 0.01:
-        return arr.astype(np.float32, copy=False)
+    if not arr.size or abs(spd - 1.0) < 0.01:
+        return _pcm_headroom(arr)
+    if not np.isfinite(arr).all():
+        raise ValueError("Non-finite samples in synthesized speech")
     target_len = max(1, int(round(arr.size / spd)))
     if librosa is not None:
         stretched = librosa.effects.time_stretch(arr, rate=spd)
         if stretched.size != target_len:
-            stretched = scipy_signal.resample(stretched, target_len).astype(np.float32)
+            stretched = librosa.util.fix_length(stretched, size=target_len)
     else:
-        stretched = scipy_signal.resample(arr, target_len).astype(np.float32)
-    return np.clip(stretched, -1.0, 1.0).astype(np.float32)
+        stretched = _stretch_by_overlap(arr, target_len, sample_rate)
+    return _pcm_headroom(stretched)
 
 
 def pad_edges(
@@ -1457,11 +1507,12 @@ def pad_edges(
 
 
 def encode_wav_bytes(wav: np.ndarray, sr: int) -> bytes:
+    wav = _pcm_headroom(wav)
     buf = io.BytesIO()
     if sf is not None:
         sf.write(buf, wav, sr, format="WAV", subtype="PCM_16")
         return buf.getvalue()
-    pcm16 = (np.clip(np.asarray(wav, dtype=np.float32), -1.0, 1.0) * 32767.0).astype("<i2")
+    pcm16 = (wav * 32767.0).astype("<i2")
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
@@ -2273,7 +2324,7 @@ def synthesize_single_utterance_sync(
             )
         _base_wav_cache_put(base_key, base_wav, sr)
 
-    stretched = apply_speed_preserve_pitch(base_wav, norm_speed)
+    stretched = apply_speed_preserve_pitch(base_wav, norm_speed, sr)
     padded = pad_edges(
         stretched,
         sr,
@@ -2378,7 +2429,7 @@ def synthesize_timed_passage_sync(
         if cancel_event is not None and cancel_event.is_set():
             raise TtsSynthesisCancelledError("tts_timed_cancelled")
 
-        stretched = apply_speed_preserve_pitch(raw_chunk, norm_speed)
+        stretched = apply_speed_preserve_pitch(raw_chunk, norm_speed, sr)
         rel_start_s, rel_end_s = _detect_chunk_speech_bounds(stretched, sr)
         chunk_offset_s = cursor_samples / float(sr)
         start_s = chunk_offset_s + rel_start_s
@@ -2563,7 +2614,7 @@ def synthesize_phonics_steps_sync(
         if cancel_event is not None and cancel_event.is_set():
             raise TtsSynthesisCancelledError("tts_phonics_cancelled")
 
-        stretched = apply_speed_preserve_pitch(raw_wav, norm_speed)
+        stretched = apply_speed_preserve_pitch(raw_wav, norm_speed, sr)
         start_s = round(cursor_samples / sr, 3)
         end_s = round((cursor_samples + len(stretched)) / sr, 3)
         step_timings.append(
@@ -2693,8 +2744,7 @@ def _streaming_wav_header(sample_rate: int) -> bytes:
 def _float32_to_pcm16_bytes(wav: np.ndarray) -> bytes:
     if wav.size == 0:
         return b""
-    clipped = np.clip(wav.astype(np.float32, copy=False), -1.0, 1.0)
-    return (clipped * 32767.0).astype("<i2").tobytes()
+    return (_pcm_headroom(wav) * 32767.0).astype("<i2").tobytes()
 
 
 async def _is_request_disconnected(request: Request) -> bool:

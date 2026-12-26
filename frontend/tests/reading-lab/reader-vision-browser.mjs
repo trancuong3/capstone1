@@ -10,7 +10,7 @@ const origin = new URL(process.env.VIREAD_LAB_ORIGIN || "http://localhost:3000")
   .origin;
 assert(["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname));
 const root = "/reading-comfort/v1/";
-const workerUrl = new URL(root + "comfort-vision-worker.mjs?v=17", origin);
+const workerUrl = new URL(root + "comfort-vision-worker.mjs?v=18", origin);
 const expected = [
   "comfort-vision-worker.mjs",
   "vision_bundle.mjs",

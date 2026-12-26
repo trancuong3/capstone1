@@ -421,6 +421,8 @@
     "choiceStateWrong": "לא ממש",
     "heardTranscript": "אמרת: “{transcript}”",
     "voiceHintChip": "הקש על תשובה, אמור A, B, C או קרא את האפשרות בקול",
+    "askClue": "רמז",
+    "findClue": "חפשו מילה מהשאלה בסיפור ואז בחרו תשובה.",
     "skipQuestion": "דילוג על השאלה הזאת",
     "correctAnswerFeedback": "התשובה הנכונה היא {answer}."
   },

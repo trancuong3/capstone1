@@ -33,6 +33,12 @@ export interface ComprehensionService {
   skipQuestion(sessionId: string, questionId: string): Promise<void>;
   skipRemaining?(sessionId: string): Promise<void>;
   getQuestion(sessionId: string): Promise<ComprehensionQuestionViewModelUI>;
+  getClue?(
+    sessionId: string,
+    questionId: string,
+    revisionId: string,
+    signal: AbortSignal,
+  ): Promise<string | null>;
   submitAnswer(
     sessionId: string,
     questionId: string,

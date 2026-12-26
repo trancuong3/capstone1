@@ -9,7 +9,7 @@ import math
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, or_, select
-from typing import List
+from typing import Annotated, List
 from uuid import UUID
 
 from PIL import Image, UnidentifiedImageError
@@ -840,16 +840,15 @@ async def delete_reading_report(
 
 
 #Kadepham
-from fastapi import UploadFile, File
+from fastapi import UploadFile, File, Form
 from sqlalchemy.orm import load_only
 from app.schemas.reading import CameraPageMatchRead, ReviewedCameraPageRead, ReadingPageWordRead
 from app.services.storage_service import download_object, download_object_async
-from app.services.vision_page_matcher import vision_page_matcher
+from app.services.vision_page_matcher import valid_page_dimensions, vision_page_matcher
 
 _ORIGINAL_DOWNLOAD_OBJECT = download_object
 
 MAX_CAMERA_FRAME_BYTES = 8 * 1024 * 1024
-MAX_CAMERA_FRAME_PIXELS = 40_000_000
 MAX_CAMERA_CANDIDATE_PAGES = 100
 MAX_CAMERA_STORAGE_CONCURRENCY = 8
 _CAMERA_READ_CHUNK_BYTES = 256 * 1024
@@ -899,19 +898,27 @@ async def _read_and_validate_camera_frame(file: UploadFile) -> bytes:
     if not data:
         raise HTTPException(status_code=422, detail="Uploaded camera frame is empty")
 
+    await asyncio.to_thread(_validate_camera_image, data)
+    return data
+
+
+def _validate_camera_image(data: bytes) -> None:
+    """Verify the original frame off the request loop before OpenCV drops alpha."""
+    from app.services.source_image import require_opaque
+
     try:
         with Image.open(BytesIO(data)) as image:
-            if image.width <= 0 or image.height <= 0 or image.width * image.height > MAX_CAMERA_FRAME_PIXELS:
+            if not valid_page_dimensions(*image.size):
                 raise HTTPException(status_code=422, detail="Uploaded image dimensions exceed allowed bounds")
+            if image.format not in {"JPEG", "PNG", "WEBP"} or getattr(image, "n_frames", 1) != 1:
+                raise ValueError("Expected a single camera frame")
             image.verify()
         with Image.open(BytesIO(data)) as verified_image:
-            verified_image.load()
+            require_opaque(verified_image)
     except HTTPException:
         raise
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
         raise HTTPException(status_code=422, detail="Invalid or corrupt camera image") from None
-
-    return data
 
 
 async def _fetch_stored_page_bytes(
@@ -1017,6 +1024,7 @@ async def _build_match_candidates(
                 {
                     "page_orm": p,
                     "features": cached,
+                    "db_resized_size": vision_page_matcher.get_cached_size(cache_key),
                     "cache_key": cache_key,
                 }
             )
@@ -1045,6 +1053,7 @@ async def _build_match_candidates(
             return {
                 "page_orm": page_orm,
                 "features": features,
+                "db_resized_size": vision_page_matcher.get_cached_size(key),
                 "cache_key": key,
             }
 
@@ -1056,6 +1065,25 @@ async def _build_match_candidates(
                 candidates.append(item)
 
     return candidates
+
+
+async def _match_camera_candidates(
+    camera_bytes: bytes, rows: list[tuple[_CameraCandidatePage, _CameraCandidateBook]],
+) -> dict:
+    """Narrow only the already authorized list. No photograph becomes a receipt."""
+    digest = sha256(camera_bytes).hexdigest()
+    exact = [row for row in rows if row[0].SourceImageSha256 == digest]
+    if len(exact) != 1:
+        return {"matched": False, "confidence": 0.0}
+    # For the exact raster, avoid downloading every other book. Still verify
+    # storage bytes on a miss, and recheck the current revision after matching.
+    candidates = await _build_match_candidates(exact)
+    if not candidates:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not read the image from Supabase Storage",
+        )
+    return await asyncio.to_thread(vision_page_matcher.match_page, camera_bytes, candidates)
 
 
 async def _reviewed_camera_match(
@@ -1081,6 +1109,7 @@ async def _reviewed_camera_match(
         matched=True,
         book_id=candidate.BookId,
         status_code="MATCHED",
+        exact_image=True,
         message=f"ViRead đã tìm thấy trang {page.page_number} trong thư viện.",
         confidence=match_res["confidence"],
         review_status="VERIFIED_LIBRARY_PAGE",
@@ -1100,10 +1129,59 @@ async def _reviewed_camera_match(
     )
 
 
+_limit_camera_ocr = rate_limit("reading_ocr", default_max=20, default_window=60.0)
+
+
+async def _submit_camera_page(
+    db: AsyncSession, actor_id: UUID, camera_bytes: bytes, *,
+    book_id: UUID | None, child_id: UUID | None, idempotency_key: UUID | None,
+) -> CameraPageMatchRead:
+    """One capture, one authorized OCR job. Never promote a visual resemblance."""
+    if child_id is None or idempotency_key is None:
+        raise HTTPException(status_code=422, detail="Camera scan requires a child and upload identity")
+    await _limit_camera_ocr(actor_id)
+    service = LocalOcrScanService(LocalOcrScanRepository(db))
+    # Reuse the normal upload path, including family scope, both raster
+    # hashes, previous holds, the current review policy and idempotency.
+    with BytesIO(camera_bytes) as source:
+        job = await service.enqueue_scan_page_job(
+            actor_id, UploadFile(file=source, filename="camera-frame.jpg"),
+            book_id=book_id, child_id=child_id, idempotency_key=idempotency_key,
+            request_id=str(idempotency_key),
+        )
+    result = job.result
+    if (
+        job.child_id != child_id or job.book_id != book_id
+        or (result and (job.status != "SUCCEEDED" or result.scan_job_id != job.job_id))
+    ):
+        raise HTTPException(status_code=409, detail="Camera scan identity changed")
+    if result and result.matched:
+        page = result.matched_page
+        if (
+            result.review_status != "VERIFIED_IMAGE" or result.match_confidence != 1
+            or not page or page.confidence != 1 or not result.matched_book_id
+            or (book_id and book_id != result.matched_book_id)
+        ):
+            raise HTTPException(status_code=409, detail="Camera page is unavailable")
+        candidate = _CameraCandidatePage(
+            page.page_id, result.matched_book_id, page.page_number, None,
+            page.page_revision_id, sha256(camera_bytes).hexdigest(),
+        )
+        return await _reviewed_camera_match(
+            db, actor_id, {"page": {"page_orm": candidate}, "confidence": 1.0},
+        )
+    return CameraPageMatchRead(
+        status_code="SCAN_SUBMITTED", framing_valid=True, matched=False,
+        confidence=0.0, scan_job=job, message="ViRead đã nhận trang sách.",
+    )
+
+
 @router.post("/books/{book_id}/match-page", response_model=CameraPageMatchRead)
 async def match_book_page_from_camera(
     book_id: UUID,
     file: UploadFile = File(...),
+    child_id: Annotated[UUID | None, Form()] = None,
+    idempotency_key: Annotated[UUID | None, Form()] = None,
     actor_id: UUID = Depends(get_current_parent_id),
     _rate_limited: None = Depends(
         rate_limit("reading_match", default_max=60, default_window=60.0)
@@ -1132,13 +1210,19 @@ async def match_book_page_from_camera(
             matched_page=None,
         )
 
-    # Lấy các trang ACTIVE của cuốn sách (catalog hợp lệ hoặc sách riêng đã sẵn sàng của actor)
+    if child_id is not None or idempotency_key is not None:
+        return await _submit_camera_page(
+            db, actor_id, camera_bytes, book_id=book_id, child_id=child_id,
+            idempotency_key=idempotency_key,
+        )
+
+    # Legacy lookup requests never implicitly store the camera image.
     from app.policies.book_access import (
         is_private_book,
         is_private_page_readable,
     )
 
-    max_candidates = _bounded_match_limit(MAX_MATCH_PAGE_BOOK_CANDIDATES)
+    max_candidates = max(2, _bounded_match_limit(MAX_MATCH_PAGE_BOOK_CANDIDATES))
     pages_result = await db.execute(
         select(BookPage, Book, PageRevision.ProcessingMeta["source_image_sha256"].as_string())
         .options(
@@ -1155,6 +1239,7 @@ async def match_book_page_from_camera(
         .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
         .where(
             BookPage.BookId == book_id,
+            PageRevision.ProcessingMeta["source_image_sha256"].as_string() == sha256(camera_bytes).hexdigest(),
             CatalogRepository.eligible_page(),
             BookPage.CurrentVerifiedRevisionId.is_not(None),
             CatalogRepository.readable_book(actor_id),
@@ -1173,17 +1258,7 @@ async def match_book_page_from_camera(
     if not candidate_rows:
         raise HTTPException(status_code=404, detail="Resource not found")
 
-    candidate_pages = await _build_match_candidates(candidate_rows)
-
-    if not candidate_pages:
-        raise HTTPException(
-            status_code=503,
-            detail="Could not read the image from Supabase Storage",
-        )
-
-    match_res = await asyncio.to_thread(
-        vision_page_matcher.match_page, camera_bytes, candidate_pages
-    )
+    match_res = await _match_camera_candidates(camera_bytes, candidate_rows)
 
     if not match_res["matched"]:
         return CameraPageMatchRead(
@@ -1201,6 +1276,8 @@ async def match_book_page_from_camera(
 @router.post("/match-page", response_model=CameraPageMatchRead)
 async def match_page_global_from_camera(
     file: UploadFile = File(...),
+    child_id: Annotated[UUID | None, Form()] = None,
+    idempotency_key: Annotated[UUID | None, Form()] = None,
     actor_id: UUID = Depends(get_current_parent_id),
     _rate_limited: None = Depends(
         rate_limit("reading_match", default_max=60, default_window=60.0)
@@ -1230,13 +1307,19 @@ async def match_page_global_from_camera(
             matched_page=None,
         )
 
-    # Lấy tập ứng viên giới hạn các trang sách ACTIVE của các sách mà actor được phép đọc
+    if child_id is not None or idempotency_key is not None:
+        return await _submit_camera_page(
+            db, actor_id, camera_bytes, book_id=None, child_id=child_id,
+            idempotency_key=idempotency_key,
+        )
+
+    # Apply the digest before the limit so a second edition cannot hide beyond it.
     from app.policies.book_access import (
         is_private_book,
         is_private_page_readable,
     )
 
-    max_candidates = _bounded_match_limit(MAX_MATCH_PAGE_GLOBAL_CANDIDATES)
+    max_candidates = max(2, _bounded_match_limit(MAX_MATCH_PAGE_GLOBAL_CANDIDATES))
     pages_result = await db.execute(
         select(BookPage, Book, PageRevision.ProcessingMeta["source_image_sha256"].as_string())
         .options(
@@ -1252,6 +1335,7 @@ async def match_page_global_from_camera(
         .join(Book, Book.Id == BookPage.BookId)
         .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
         .where(
+            PageRevision.ProcessingMeta["source_image_sha256"].as_string() == sha256(camera_bytes).hexdigest(),
             CatalogRepository.eligible_page(),
             BookPage.CurrentVerifiedRevisionId.is_not(None),
             CatalogRepository.readable_book(actor_id),
@@ -1270,17 +1354,7 @@ async def match_page_global_from_camera(
     if not candidate_rows:
         raise HTTPException(status_code=404, detail="No active books or pages found")
 
-    candidate_pages = await _build_match_candidates(candidate_rows)
-
-    if not candidate_pages:
-        raise HTTPException(
-            status_code=503,
-            detail="Could not read the image from Supabase Storage",
-        )
-
-    match_res = await asyncio.to_thread(
-        vision_page_matcher.match_page, camera_bytes, candidate_pages
-    )
+    match_res = await _match_camera_candidates(camera_bytes, candidate_rows)
 
     if not match_res["matched"]:
         return CameraPageMatchRead(
@@ -1365,7 +1439,7 @@ async def sync_offline_reading_session(
     return result
 
 
-from fastapi import Form, Header, Request
+from fastapi import Header, Request
 from app.repositories.local_ocr_scan_repository import LocalOcrScanRepository
 from app.schemas.reading import (
     LastReviewedPageRead,
@@ -1504,6 +1578,25 @@ async def review_edited_scan_page(
         )
     finally:
         await file.close()
+
+
+@router.get(
+    "/scan-page-ocr/submissions/{submission_id}",
+    response_model=LocalOcrPageScanJobRead,
+)
+async def get_camera_scan_submission(
+    submission_id: UUID,
+    child_id: UUID,
+    response: Response,
+    book_id: UUID | None = None,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Recover this family's camera receipt after a connection interruption."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return await LocalOcrScanService(LocalOcrScanRepository(db)).get_camera_submission(
+        actor_id, submission_id, child_id=child_id, book_id=book_id,
+    )
 
 
 @router.get(

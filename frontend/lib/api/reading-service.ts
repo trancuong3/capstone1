@@ -24,7 +24,9 @@ export interface CreateRetryEventInput {
   metadata?: {
     retry_attempt?: number;
     incorrect_retry_count?: number;
-    resolution_status?: "RETRYING" | "SELF_CORRECTED" | "UNRESOLVED";
+    resolution_status?:
+      "RETRYING" | "SELF_CORRECTED" | "ASSISTED" | "UNRESOLVED";
+    assisted?: true;
     original_status?: "OMISSION" | "MISPRONUNCIATION";
     recognized_text?: string;
     target_word?: string;
@@ -201,6 +203,10 @@ const practiceStateSchema = z
                 "OMISSION",
                 "UNCERTAIN",
               ]),
+              assisted: z
+                .boolean()
+                .transform((value) => value || undefined)
+                .optional(),
               self_corrected: z
                 .boolean()
                 .transform((value) => value || undefined)
@@ -217,7 +223,12 @@ const practiceStateSchema = z
         word_id: z.guid(),
         retry_attempt_count: z.number().int().nonnegative(),
         incorrect_retry_count: z.number().int().min(0).max(3),
-        resolution_status: z.enum(["RETRYING", "SELF_CORRECTED", "UNRESOLVED"]),
+        resolution_status: z.enum([
+          "RETRYING",
+          "SELF_CORRECTED",
+          "ASSISTED",
+          "UNRESOLVED",
+        ]),
       }),
     ),
   })
@@ -241,12 +252,22 @@ const practiceStateSchema = z
     );
     return (
       actual.size === value.words.length &&
+      value.pages.every((page) =>
+        page.initial_assessment.every(
+          (word) =>
+            !(
+              word.assisted &&
+              (word.status === "CORRECT" || word.self_corrected)
+            ),
+        ),
+      ) &&
       actual.size === expected.size &&
       [...actual].every((key) => expected.has(key)) &&
       value.words.every(
         (word) =>
           word.retry_attempt_count >= word.incorrect_retry_count &&
-          (word.resolution_status !== "SELF_CORRECTED" ||
+          ((word.resolution_status !== "SELF_CORRECTED" &&
+            word.resolution_status !== "ASSISTED") ||
             word.retry_attempt_count > 0),
       )
     );

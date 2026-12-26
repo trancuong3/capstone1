@@ -421,6 +421,8 @@
     "choiceStateWrong": "もう少し",
     "heardTranscript": "言った言葉：「{transcript}」",
     "voiceHintChip": "答えをタップするか、A・B・Cまたは選択肢を読み上げてね",
+    "askClue": "ヒント",
+    "findClue": "お話から質問に出てくる言葉を探して、答えを選んでね。",
     "skipQuestion": "この問題をスキップ",
     "correctAnswerFeedback": "正解は「{answer}」です。"
   },

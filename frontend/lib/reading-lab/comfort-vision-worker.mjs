@@ -201,7 +201,7 @@ function detectSquare(frame, size, left, top) {
   }
 }
 
-function distantFrame(frame, full) {
+function distantFrame(frame, full, check = {}) {
   if (full.length > 1) return full;
   const { width, height } = frame;
   const longest = Math.max(width, height);
@@ -210,10 +210,11 @@ function distantFrame(frame, full) {
   const previous = full[0];
   const centerLimit = 0.2;
   const outerSpan = (p) => Math.abs(p[33].x - p[263].x) * width;
+  const fullOffset = previous ? Math.abs(centerX(previous) - 0.5) : 0;
   if (
     previous &&
     outerSpan(previous) >= (tall ? 0.21 * width : 0.075 * longest) &&
-    Math.abs(centerX(previous) - 0.5) < centerLimit
+    fullOffset < centerLimit
   )
     return full;
   // When a small face is still below the detector's short-range field,
@@ -227,8 +228,27 @@ function distantFrame(frame, full) {
   );
   const left = (width - size) / 2;
   const top = (height - size) / 2;
-  let found = detectSquare(frame, size, left, top);
+  // A portrait webcam at 3:4 puts both quarter seats on the edges of
+  // a single square. Add two overlapping squares for the sides, keeping
+  // the central square for faces clipped by both of their inner edges.
+  const split = detail && height > width && !tall && width <= size * 2.25;
+  // A zoomed crop must not turn a distant full-frame observation into
+  // evidence about the eyelids. Remember conflicting estimates even if
+  // another window has the same centre and becomes the selected mesh.
+  const detailFloor = Math.max(40, longest * 0.075);
+  let near = false,
+    distant = false;
+  function noteScale(p) {
+    if (!p) return;
+    const span = Math.hypot(outerSpan(p), (p[33].y - p[263].y) * height);
+    if (span < detailFloor) distant = true;
+    else near = true;
+  }
+  noteScale(previous);
+  const firstX = split ? Math.round(width / 3 - size / 2) : left;
+  let found = detectSquare(frame, size, firstX, top);
   if (found.length > 1) return found;
+  noteScale(found[0]);
   // A laptop screen tilted a little up, or a phone resting on a stand,
   // can place a small face outside the middle square. A face off to one
   // side could also be a second reader. Cross-check the vertical windows
@@ -243,6 +263,52 @@ function distantFrame(frame, full) {
       dx > 0.09 || dy > 0.09 || Math.hypot(dx * width, dy * height) > tolerance
     );
   };
+  let lateral = false;
+  if (split) {
+    const right = detectSquare(frame, size, width - firstX - size, top);
+    if (right.length > 1) return right;
+    noteScale(right[0]);
+    if (right.length && found.length && different(right[0], found[0]))
+      return [found[0], right[0]];
+    if (!found.length) found = right;
+    const middle = detectSquare(frame, size, left, top);
+    if (middle.length > 1) return middle;
+    noteScale(middle[0]);
+    if (found.length && middle.length && different(found[0], middle[0]))
+      return [found[0], middle[0]];
+    // A detector can infer both eyes even when the central crop cuts
+    // through one of them. Prefer a complete side view in that case.
+    // A middle-only observation at its edge also needs the full perimeter
+    // and an independent crop. Neither can establish eyelid detail.
+    if (middle.length) {
+      const x = centerX(middle[0]) * width - left;
+      lateral = Math.min(x, size - x) < outerSpan(middle[0]);
+      if (!lateral || !found.length) found = middle;
+    } else {
+      lateral = found.length === 1;
+    }
+  }
+  // Keep the two eyes together before probing an overlapping middle window.
+  // Preserve at least width / 8 of overlap between neighbouring perimeter
+  // windows. On a 640px frame this leaves 40px of margin on either side.
+  function middleLeft(side, current) {
+    const midpoint = (width - side) / 2;
+    if (!current || width <= height) return midpoint;
+    const eyeX = centerX(current) * width;
+    const margin = Math.min(eyeX - midpoint, midpoint + side - eyeX);
+    const span = outerSpan(current);
+    if (margin >= span || margin <= -span * 0.3) return midpoint;
+    const overlap = side - midpoint;
+    const shift = Math.max(
+      0,
+      Math.min(
+        Math.round(span * 1.2 - margin),
+        Math.round(width * 0.04),
+        Math.floor(overlap - width / 8),
+      ),
+    );
+    return midpoint + Math.sign(eyeX - width / 2) * Math.min(shift, midpoint);
+  }
   let checkedVertical = false;
   if (
     longest >= 480 &&
@@ -251,41 +317,91 @@ function distantFrame(frame, full) {
   ) {
     checkedVertical = true;
     for (const y of [0, height - size]) {
-      const side = detectSquare(frame, size, left, y);
+      const side = detectSquare(frame, size, middleLeft(size, found[0]), y);
       if (side.length > 1) return side;
       if (!side.length) continue;
+      noteScale(side[0]);
       if (found.length && different(side[0], found[0]))
         return [found[0], side[0]];
       if (!found.length) found = side;
     }
   }
-  if (!found.length) return full;
+  // At 960 × 540 the middle 360 px square ends just before a reader
+  // seated at the first or last third. Search both sides on a miss, in
+  // native pixels. Never stop after finding the first candidate.
+  if (
+    !found.length &&
+    !split &&
+    longest >= 480 &&
+    width > size &&
+    (!previous || outerSpan(previous) < longest * 0.1)
+  ) {
+    const inset = Math.max(0, Math.round(width * 0.295 - size / 2));
+    for (const x of [inset, width - size - inset]) {
+      const side = detectSquare(frame, size, x, top);
+      if (side.length > 1) return side;
+      if (!side.length) continue;
+      if (found.length && different(side[0], found[0]))
+        return [found[0], side[0]];
+      if (!found.length) found = side;
+      lateral = true;
+    }
+  }
+  if (!found.length) {
+    if (
+      !previous ||
+      fullOffset <= centerLimit ||
+      outerSpan(previous) >= longest * 0.1
+    )
+      return full;
+    // An off-centre full-frame observation still needs the perimeter.
+    found = full;
+  }
   const current = found[0];
   if (previous && different(previous, current)) return [previous, current];
+  const offset = Math.max(fullOffset, Math.abs(centerX(current) - 0.5));
+  // Retain the source of this observation even if the new crop moves a
+  // landmark across the centre boundary. This flag lives for one frame.
+  check.lateral =
+    lateral ||
+    (near && distant) ||
+    (offset > centerLimit &&
+      (outerSpan(current) < longest * 0.1 ||
+        (previous && outerSpan(previous) < longest * 0.1)));
   if (
-    Math.abs(centerX(current) - 0.5) > centerLimit ||
-    outerSpan(current) > size * 0.32
+    !check.lateral &&
+    (offset > centerLimit || outerSpan(current) > size * 0.32)
   )
     return full;
+  check.outside = check.lateral && offset > 0.25;
   // A second distant reader can also be invisible to the full-field pass.
   // Check both ends of the long axis before accepting a recovered face.
-  if (longest >= 480 && outerSpan(current) < longest * 0.1) {
-    if (detail || outerSpan(current) < longest * 0.075) {
+  if (longest >= 480 && (check.lateral || outerSpan(current) < longest * 0.1)) {
+    if (check.lateral || detail || outerSpan(current) < longest * 0.075) {
       // A broad side crop can miss a second, smaller face and clip the
       // central one as it approaches, producing two meshes for one reader.
       // Use tighter perimeter windows throughout the distant range. Keep
       // rejecting every conflicting detection, even during a size change.
       const sideLength = Math.min(width, height, Math.round(longest * 0.4375));
+      const middleX =
+        sideLength === Math.round(width * 0.4375)
+          ? middleLeft(sideLength, current)
+          : (width - sideLength) / 2;
       for (const a of [0, 1, 0.5]) {
         for (const b of [0, 1]) {
-          const sx = (width - sideLength) * (width >= height ? a : b);
+          const sx =
+            width > height && a === 0.5
+              ? middleX
+              : (width - sideLength) * (width >= height ? a : b);
           const sy = (height - sideLength) * (width >= height ? b : a);
           const side = detectSquare(frame, sideLength, sx, sy);
           if (side.length > 1) return side;
           if (side.length && different(side[0], current))
             return [current, side[0]];
+          noteScale(side[0]);
         }
       }
+      if (near && distant) check.lateral = true;
       return found;
     }
     // On portrait cameras these are exactly the two windows already
@@ -314,12 +430,12 @@ function coincidentMeshes(frame, a, b, limit) {
   return span >= 30 && a.every((point, i) => gap(point, b[i]) < span * limit);
 }
 
-function resolveFrame(frame, full) {
-  if (full.length !== 2) return distantFrame(frame, full);
+function resolveFrame(frame, full, check = {}) {
+  if (full.length !== 2) return distantFrame(frame, full, check);
   if (!coincidentMeshes(frame, full[0], full[1], 1 / 8)) return full;
   // Independently search the native windows, including the side checks.
   // A miss, a second person or an inconsistent point is still ambiguous.
-  const other = distantFrame(frame, []);
+  const other = distantFrame(frame, [], check);
   if (
     other.length !== 1 ||
     !full.every((face) => coincidentMeshes(frame, face, other[0], 1 / 12))
@@ -346,19 +462,27 @@ function overlappingObstructions(frame, a, b) {
       eyeContrast(frame, p[33], p[133], gap(p[33], p[133])) < 10 ||
       eyeContrast(frame, p[362], p[263], gap(p[362], p[263])) < 10 ||
       // On a small mesh the edge of a cover can supply all the contrast.
-      // This check can only change the explanation for a rejected frame.
-      (span < 40 && obscuredEyeLine(frame, p, span))
+      // Inspect a taller strip only for these already-rejected candidates.
+      // A projection just below a covering can sit on a sharp edge.
+      (span < 40 && obscuredEyeLine(frame, p, span, 1.5))
     );
   };
-  return blocked(a) && blocked(b);
+  const blockedA = blocked(a);
+  const blockedB = blocked(b);
+  // A very small projection at the edge of the same obstruction cannot
+  // be used even if it has contrast. Neither outcome admits either mesh.
+  return (
+    (blockedA && (blockedB || gap(b[33], b[263]) < 22)) ||
+    (blockedB && gap(a[33], a[263]) < 22)
+  );
 }
 
 // On distant faces a mask edge can be sharper than the eye underneath.
 // Check the strip across both eyes once. A broad blank band above or below
 // a displaced landmark invalidates the observation, regardless of colour.
-function obscuredEyeLine(frame, points, span) {
+function obscuredEyeLine(frame, points, span, heightRatio = 0.9) {
   const w = 0.87 * span,
-    h = 0.9 * span;
+    h = heightRatio * span;
   const x = centerX(points) * frame.width - w / 2;
   const y = centerY(points) * frame.height - h / 2;
   if (x < 0 || y < 0 || x + w > frame.width || y + h > frame.height)
@@ -386,7 +510,7 @@ function obscuredEyeLine(frame, points, span) {
 // accepting a small eye span, locate both eyes and the nose again in a
 // smaller, unscaled window. Never replace the full-field or side checks.
 // A disagreement can only withhold the sample, never pick another face.
-function smallFaceIssue(frame, points, span, tilt) {
+function smallFaceIssue(frame, points, span, tilt, allowDetail = false) {
   const { width, height } = frame;
   const edge = Math.max(width, height);
   const size = Math.min(
@@ -395,7 +519,7 @@ function smallFaceIssue(frame, points, span, tilt) {
     248,
   );
   const missing = { kind: "missing", issue: "small" };
-  if (edge < 480 || edge >= 880 || size < 168) return missing;
+  if (edge < 480 || (edge >= 880 && !allowDetail) || size < 168) return missing;
   const left = Math.max(
     0,
     Math.min(width - size, Math.round(centerX(points) * width - size / 2)),
@@ -467,7 +591,8 @@ function measure(frame) {
     wideSkip--;
     return { kind: "missing" };
   }
-  faces = resolveFrame(frame, faces);
+  const check = {};
+  faces = resolveFrame(frame, faces, check);
   const rescued = faces.length === 0;
   if (rescued) {
     // Do not double the load on an empty room. A previously recovered
@@ -547,11 +672,17 @@ function measure(frame) {
   // supply relative scale and roll. Never report eyelid openings here.
   const forehead = points[10],
     chin = points[152];
-  if (distant) {
-    // Tiny faces near the sides can belong to a second reader entering
-    // the view. Require a central, unobstructed pair of eyes at this scale.
+  if (distant || check.lateral) {
+    // A shifted seat needs an independent close crop as well as the
+    // perimeter checks. Do not use faces entering at the outer edges.
     const center = (cornerA.x + cornerB.x) / 2;
-    if (center < 0.3 || center > 0.7)
+    const shifted = check.lateral || center < 0.3 || center > 0.7;
+    if (
+      check.outside ||
+      center < 0.25 ||
+      center > 0.75 ||
+      (shifted && span >= 0.1 * Math.max(frame.width, frame.height))
+    )
       return { kind: "missing", issue: "outside" };
     // On a tiny eye even an opaque cover can appear textured where
     // its edge meets the brow. Check detail just below the centre too.
@@ -580,8 +711,9 @@ function measure(frame) {
       return { kind: "missing", issue: "outside" };
     if (obscuredEyeLine(frame, points, span))
       return { kind: "missing", issue: "blocked" };
-    if (tiny) {
-      const issue = smallFaceIssue(frame, points, span, tilt);
+    if (tiny || shifted) {
+      // A tiny high-resolution face still fails the original pixel floor.
+      const issue = smallFaceIssue(frame, points, span, tilt, !tiny);
       if (issue) return issue;
     }
     return {
