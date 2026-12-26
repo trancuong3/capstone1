@@ -494,7 +494,7 @@
     "reviewReasons": {
       "TEXT_CONTENT": "Der Inhalt muss weiter auf seine Eignung für Kinder geprüft werden. Prüfen Sie den Text und bitten Sie die Administration um Prüfung.",
       "IMAGE_REVIEW": "Das Seitenbild wurde noch nicht vollständig geprüft. Prüfen Sie, ob das Original klar ist und alle vier Ränder enthält, und bitten Sie um Prüfung.",
-      "TEXT_QUALITY": "Textqualität oder Layout müssen mit dem Originalbild verglichen werden. Prüfen Sie Text, Rechtschreibung und fehlende oder wiederholte Zeilen.",
+      "TEXT_QUALITY": "Prüfe unklare Wörter und korrigiere den Entwurf bei Bedarf.",
       "RIGHTS_DECLARATION": "Die Grundlage für die Nutzung ist unklar. Prüfen Sie die Angaben zu Quelle und Nutzungsrechten."
     },
     "reasonNeedsAdminReview": "Die Prüfung hat Punkte markiert, die vor dem Hinzufügen geprüft werden müssen.",

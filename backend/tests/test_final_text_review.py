@@ -1,0 +1,240 @@
+"""Synthetic OCR submissions cover the temporary text-only book policy and its rollback."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from app.services.ocr_ai import page_review as page
+from app.services.ocr_ai.artwork_review import require_cover_review, reviewed_artwork
+from app.services.ocr_ai.config import OcrCorrectionConfig
+from tests.test_page_review import TEXT, clean_text, fixture, inspector
+
+
+class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.data = fixture()
+        self.sha = hashlib.sha256(self.data).hexdigest()
+        self.vision = inspector()
+        self.vision.inspect.side_effect = AssertionError("no image moderation service")
+        self.vision.read_print.side_effect = AssertionError("no second raster comparison")
+        self.request = dict(image_bytes=self.data, expected_sha256=self.sha, text=TEXT,
+                            text_report=clean_text(), config=OcrCorrectionConfig(), vision=self.vision,
+                            context="Đêm trăng", private=True)
+
+    async def check(self, **changes):
+        return await page.review_page(**{**self.request, **changes})
+
+    async def test_complete_admin_parent_and_scan_text_can_pass_without_visual_tools(self):
+        for private, correction, title in [(False, True, "Đêm trăng"), (True, False, "Truyện"), (True, False, "")]:
+            with self.subTest(private=private, title=title):
+                self.vision.reset_mock()
+                decision = await self.check(private=private, admin_correction=correction, context=title)
+                self.assertTrue(decision.approved, decision.reason)
+                receipt = decision.receipt
+                self.assertEqual(receipt["policy"], "viread-final-text-1")
+                self.assertEqual(receipt["image_safety"], "NOT_CHECKED")
+                self.assertEqual(receipt["text_safety"], "SUITABLE")
+                self.assertEqual(receipt["spelling"], "CORRECT")
+                self.assertNotIn("transcription_matches", receipt)
+                self.assertNotIn("vision_model", receipt)
+                self.assertNotIn(TEXT, json.dumps(receipt, ensure_ascii=False))
+                self.vision.inspect.assert_not_awaited()
+                self.vision.read_print.assert_not_awaited()
+                self.vision.review_correction.assert_not_awaited()
+                self.vision.proofread.assert_awaited_once_with(TEXT, title)
+                args = dict(text=TEXT, context=title, image_sha256=self.sha)
+                self.assertTrue(page.current_review(receipt, **args))
+                self.assertTrue(page.current_admin_review(receipt, **args))
+                for attr in receipt:
+                    altered = receipt.copy()
+                    altered.pop(attr)
+                    self.assertFalse(page.current_review(altered, **args), attr)
+                for change in ({"text": TEXT+"!"}, {"context": title+"X"}, {"image_sha256": "b"*64}):
+                    self.assertFalse(page.current_review(receipt, **{**args, **change}))
+                for change in ({"image_safety":"SAFE"}, {"spelling":"ERROR"}, {"text_chunks":True},
+                               {"text_safety":"UNSAFE"}, {"policy":page.POLICY}):
+                    self.assertFalse(page.current_review({**receipt, **change}, **args))
+                scope = page.reviewed_scope(receipt, local_ai_enforced=True)
+                self.assertEqual(scope["modality"], "TEXT_ONLY")
+                self.assertIs(scope["image_visual_safety_checked"], False)
+                self.assertIs(scope["requires_admin_visual_review"], False)
+                self.assertIs(scope["covers_all_chunks"], True)
+                for enabled in ("true", "typo"):
+                    with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": enabled}):
+                        self.assertFalse(page.current_review(receipt, **args))
+                        self.assertFalse(page.current_admin_review(receipt, **args))
+
+    async def test_missing_or_partial_report_unsafe_text_and_changed_file_never_pass(self):
+        for change in ({"chunks_completed":1}, {"provider_events":[]}, {"all_chunks_completed":False},
+                       {"content_hash":"b"*64}, {"findings":[{"type":"UNSAFE"}]}, {"suitability":"REVIEW_REQUIRED"}):
+            self.assertFalse((await self.check(text_report={**clean_text(), **change})).approved)
+        self.assertFalse((await self.check(image_bytes=fixture((700, 900)))).approved)
+        self.assertFalse((await self.check(image_bytes=b"bad file",
+                                          expected_sha256=hashlib.sha256(b"bad file").hexdigest())).approved)
+        self.assertFalse((await self.check(text="")).approved)
+        self.vision.proofread.assert_not_awaited()
+        for proof in ({}, {"child_safety":"SAFE", "spelling":"ERROR"},
+                      {"child_safety":"UNCERTAIN", "spelling":"CORRECT"},
+                      {"child_safety":"UNSAFE", "spelling":"CORRECT"}):
+            self.vision.proofread.return_value = proof
+            self.assertFalse((await self.check()).approved)
+        self.vision.proofread.side_effect = asyncio.TimeoutError
+        self.assertFalse((await self.check()).approved)
+
+    async def test_parent_and_scan_release_only_the_same_reviewed_versions(self):
+        from app.jobs import scan_page_review as scans
+        from app.services.parent_private_book_service import _reviewed_submission, compute_candidate_hash
+        from tests.test_scan_page_review import scan_job
+
+        book = SimpleNamespace(Title="Đêm trăng", Author=None)
+        decision = await self.check()
+        scope = page.reviewed_scope(decision.receipt, local_ai_enforced=True)
+        digest = compute_candidate_hash(TEXT, source_sha256=self.sha)
+        sub = SimpleNamespace(ToolCheckScopeJson=scope, CandidateText=TEXT, SourceSha256=self.sha,
+                              ToolCheckInputHash=digest, CandidateHash=digest, UncertainWordIndicesJson=[],
+                              IsImageOnly=False, OcrStatus="COMPLETED", ProofreadStatus="COMPLETED",
+                              ToolCheckStatus="PASSED", ToolCheckSuitability="SUITABLE", ToolCheckFindingsJson=[])
+        self.assertTrue(_reviewed_submission(book, sub))
+        for change in ({"covers_all_chunks":False}, {"image_visual_safety_checked":True},
+                       {"total_chunks":1}, {"requires_admin_visual_review":True}, {"modality":"UNKNOWN"}):
+            sub.ToolCheckScopeJson = {**scope, **change}
+            self.assertFalse(_reviewed_submission(book, sub))
+        sub.ToolCheckScopeJson = scope
+        book.Title = "Tên khác"
+        self.assertFalse(_reviewed_submission(book, sub))
+        job = scan_job()
+        job.ImageSha256 = job.ProcessingMeta["submitted_sha256"] = self.sha
+        job.ResultPayload["full_text"] = TEXT
+        scans.save_decision(job, await self.check(context=""))
+        self.assertTrue(scans.decision_for(job).approved)
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED":"true"}):
+            self.assertFalse(scans.decision_for(job).approved)
+        job.ProcessingMeta["child_id"] = "other"
+        self.assertFalse(scans.decision_for(job).approved)
+
+    async def test_prior_print_disagreement_can_be_rechecked_without_losing_real_warnings(self):
+        from app.services.admin_ai_workflow_service import AdminAiWorkflowService as Service
+        from app.jobs.admin_ai_workflow_worker import _review_metadata
+        from datetime import datetime, timezone
+
+        digest = page.content_hash(TEXT)
+        held = {"content_hash": digest, "page_review_status": "REVIEW_REQUIRED",
+                "page_review_reason": "READERS_DISAGREE", "readers_rechecked": True}
+        row = SimpleNamespace(SafetyMetadata=held, SafetyHistory=[], Status="READY_FOR_ADMIN_REVIEW",
+                              Stage="READY_FOR_ADMIN_REVIEW", SafetyStatus="PROVISIONAL", Suitability="SUITABLE",
+                              Findings=[], ErrorCode=None, CandidateText=TEXT, CandidateHash=digest, SafetyInputHash=digest,
+                              SourceImageSha256=self.sha, ImagePath="fixture.png", UncertainWordIndices=[],
+                              ImageSafetyStatus="UNASSESSED_NO_VISION_MODEL", ReviewEvents=[], SafetyConfirmedAt=None,
+                              SafetyConfirmedBy=None, CandidateVersion=1)
+        self.assertTrue(Service.can_recheck_legacy_print(row))
+        self.assertFalse(Service.has_review_hold(row, candidate_hash=page.content_hash(TEXT + " Đã sửa.")))
+        self.assertTrue(Service.has_review_hold(row, candidate_hash=digest))
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+            self.assertTrue(Service.has_review_hold(row, candidate_hash=page.content_hash(TEXT + " Đã sửa.")))
+        row.SafetyHistory = [{"metadata":held, "suitability":"SUITABLE", "findings":[]}]
+        self.assertTrue(Service.can_recheck_legacy_print(row))
+        for reason in ("CHECK_IMAGE", "CHECK_CONTENT", "CHECK_SPELLING", "CHECK_TEXT", "CONTENT_CONFLICT"):
+            with self.subTest(reason=reason):
+                row.SafetyHistory = [{"metadata": {**held, "page_review_reason": reason}, "findings":[]}]
+                self.assertFalse(Service.can_recheck_legacy_print(row))
+        row.SafetyHistory = []
+        row.ImageSafetyStatus = "ADMIN_FLAGGED_UNSAFE"
+        self.assertFalse(Service.can_recheck_legacy_print(row))
+        row.ImageSafetyStatus = "UNASSESSED_NO_VISION_MODEL"
+        decision = await self.check(private=False, admin_correction=True)
+        snap = {"image_sha256":self.sha, "image_path":"fixture.png"}
+        metadata = _review_metadata(row, snap, decision)
+        self.assertEqual(metadata["image_safety_status"], "NOT_CHECKED")
+        self.assertEqual(metadata["page_review_status"], "APPROVED")
+        now = datetime.now(timezone.utc)
+        Service._archive_safety_result(row, now)
+        row.SafetyMetadata = {**metadata,"content_hash":digest}
+        row.ReviewEvents = [{"event":"BOOK_LEVEL_SAFETY_RESCAN_QUEUED", "created_at":now.isoformat(),
+                             "reason":"Review stored print with corrected text"}]
+        self.assertFalse(Service._promotion_blocked(row))
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED":"true"}):
+            self.assertTrue(Service._promotion_blocked(row))
+
+    async def test_only_transient_outages_can_resume_a_queued_text_recheck(self):
+        from app.services.admin_ai_workflow_service import AdminAiWorkflowService as Service
+        from datetime import datetime, timezone
+        from uuid import uuid4
+        digest = page.content_hash(TEXT)
+        held = {"content_hash": digest, "page_review_status": "REVIEW_REQUIRED",
+                "page_review_reason": "READERS_DISAGREE", "readers_rechecked": True}
+        row = SimpleNamespace(SafetyMetadata=held, SafetyHistory=[], Status="READY_FOR_ADMIN_REVIEW",
+                              Stage="READY_FOR_ADMIN_REVIEW", SafetyStatus="PROVISIONAL", Suitability="SUITABLE",
+                              Findings=[], ErrorCode=None, CandidateText=TEXT, CandidateHash=digest, SafetyInputHash=digest,
+                              SourceImageSha256=self.sha, ImagePath="fixture.png", UncertainWordIndices=[],
+                              ImageSafetyStatus="UNASSESSED_NO_VISION_MODEL", ReviewEvents=[], SafetyConfirmedAt=None,
+                              SafetyConfirmedBy=None, CandidateVersion=1)
+        self.assertTrue(Service.can_recheck_legacy_print(row))
+        Service.prepare_safety_rescan(row, uuid4(), datetime.now(timezone.utc), "Review stored print with corrected text")
+        row.SafetyStatus = row.Status = "FAILED"
+        row.ErrorCode = "PROVIDER_TIMEOUT"
+        self.assertFalse(Service.has_review_hold(row))
+        self.assertTrue(Service.can_resume_text_recheck(row))
+        for key, value in (("CandidateHash", "c"*64), ("ReviewEvents", []),
+                           ("ErrorCode", "PROVIDER_SAFETY_HOLD"), ("ErrorCode", "INVALID_EVIDENCE"),
+                           ("ImageSafetyStatus", "ADMIN_FLAGGED_UNSAFE")):
+            with self.subTest(key=key):
+                changed = SimpleNamespace(**{**vars(row), key: value})
+                self.assertFalse(Service.can_resume_text_recheck(changed))
+        row.SafetyHistory.insert(0, {"metadata": {**held, "page_review_reason":"CHECK_CONTENT"}})
+        self.assertTrue(Service.has_review_hold(row))
+        self.assertFalse(Service.can_resume_text_recheck(row))
+
+    async def test_uploaded_covers_are_displayed_without_visual_or_text_comparison(self):
+        from fastapi import HTTPException
+        from app.services.ocr_ai import artwork_review as covers
+
+        def asset(receipt):
+            return SimpleNamespace(AssetHash=self.sha, MetadataJson={"artwork_review": receipt},
+                                   AssetRole="COVER", IsActive=True, ModerationStatus="APPROVED")
+
+        with patch.object(covers, "PageVision", side_effect=AssertionError("no image service")) as model:
+            for private in (True, False):
+                receipt = await require_cover_review(self.data, private=private, allow_text=True)
+                self.assertEqual(receipt["image_safety"], "NOT_CHECKED")
+                self.assertNotIn("spelling", receipt)
+                self.assertTrue(reviewed_artwork(asset(receipt)))
+                self.assertFalse(reviewed_artwork(asset({**receipt, "image_safety": "SAFE"})))
+                with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+                    self.assertFalse(reviewed_artwork(asset(receipt)))
+                for key, value in (("AssetHash", "b"*64), ("AssetRole", "PAGE_ILLUSTRATION"),
+                                   ("IsActive", False), ("ModerationStatus", "REJECTED")):
+                    stale = asset(receipt)
+                    setattr(stale, key, value)
+                    self.assertFalse(reviewed_artwork(stale))
+            with self.assertRaises(HTTPException):
+                await require_cover_review(b"bad file", private=True, allow_text=True)
+            model.assert_not_called()
+            with self.assertRaises(HTTPException):
+                await require_cover_review(self.data, private=True, allow_text=False)
+            model.assert_called_once()
+
+    async def test_text_safety_still_runs_on_new_scans(self):
+        with patch.object(page.ChildSafetyOrchestrator, "analyze", new_callable=AsyncMock,
+                          return_value=clean_text()) as analyze:
+            decision = await self.check(text_report=None, context="")
+            self.assertTrue(decision.approved, decision.reason)
+            analyze.assert_awaited_once_with(TEXT)
+        self.vision.proofread.assert_awaited_once_with(TEXT, "")
+
+    async def test_strict_mode_still_requires_vision_and_never_falls_back_after_a_warning(self):
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+            self.vision.inspect.side_effect = None
+            self.vision.inspect.return_value = {"image_safety":"UNSAFE", "legibility":"CLEAR", "printed_text":TEXT}
+            decision = await self.check()
+            self.assertFalse(decision.approved)
+            self.assertEqual(decision.reason, "CHECK_IMAGE")
+            self.vision.inspect.assert_awaited_once()
+            self.vision.proofread.assert_not_awaited()

@@ -30,6 +30,7 @@ from app.policies.book_access import (
     unsafe_image_flag,
 )
 from app.database.role_cache import get_cached_profile_role
+from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY, IMAGE_CHECKED, IMAGE_NOT_CHECKED, final_text_only
 
 
 # Vietnamese vowels (all tone/shape combinations) and đ. Keep both cases
@@ -228,8 +229,12 @@ class CatalogRepository:
             # hold or a partial live report. Match the same fields as
             # admin_page_review() in the query that grants access to any page.
             safety["page_review"] == review,
+            safety["image_safety_status"].as_string() == case(
+                (review["policy"].as_string() == FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED),
+                else_=IMAGE_CHECKED,
+            ),
             func.jsonb_contains(safety, func.jsonb_build_object(
-                "page_review_status", "APPROVED", "image_safety_status", "AI_CONFIRMED_SAFE",
+                "page_review_status", "APPROVED",
                 "content_hash", AdminAiWorkflow.CandidateHash, "all_chunks_completed", True,
             )),
             safety["chunks_completed"] == review["text_chunks"],
@@ -589,6 +594,9 @@ class AdminCatalogRepository(CatalogRepository):
         # comparison after a draft, image or workflow has changed.
         review = aliased(AdminAiWorkflow)
         meta = review.SafetyMetadata
+        conflicts = ["CONTENT_CONFLICT", "CHECK_SPELLING", "CHECK_TEXT"]
+        if not final_text_only():
+            conflicts.extend(["READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT", "CHECK_FRAMING"])
         conflict = (
             select(and_(
                 review.Status == "READY_FOR_ADMIN_REVIEW", review.ErrorCode.is_(None),
@@ -603,10 +611,7 @@ class AdminCatalogRepository(CatalogRepository):
                     review.UncertainWordIndices != [],
                     and_(
                         meta["page_review_status"].as_string() == "REVIEW_REQUIRED",
-                        meta["page_review_reason"].as_string().in_((
-                            "CONTENT_CONFLICT", "READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT",
-                            "CHECK_SPELLING", "CHECK_TEXT", "CHECK_FRAMING",
-                        )),
+                        meta["page_review_reason"].as_string().in_(conflicts),
                     ),
                 ),
             ))

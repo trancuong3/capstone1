@@ -384,6 +384,47 @@ class ProviderHttpErrorClassificationTests(unittest.TestCase):
 
 
 class CloudProviderBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
+    async def test_book_proofreading_sends_only_text_even_on_local_schema_retry(self):
+        seen = []
+
+        async def handler(request):
+            body = json.loads(request.content)
+            payload = json.dumps(body, ensure_ascii=False)
+            self.assertIn("ngay xua.", payload)
+            self.assertIn("chính tả", payload)
+            for image_field in ("SOURCE PAGE IMAGE", "data:image", "inline_data", "image_url", '"images"'):
+                self.assertNotIn(image_field, payload)
+            seen.append(request.url.host)
+            result = json.dumps({"chunk_id": 0, "corrected_words": ["ngày", "xưa."],
+                                 "uncertain_word_indices": []}, ensure_ascii=False)
+            if "contents" in body:
+                return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": result}]}}]})
+            if "response_format" in body:
+                return httpx.Response(200, json={"choices": [{"message": {"content": result}}]})
+            if body["format"] != "json":
+                return httpx.Response(422)
+            return httpx.Response(200, json={"message": {"content": result}, "done_reason": "stop"})
+
+        transport = httpx.MockTransport(handler)
+        cfg = _config()
+        for provider in (
+            GeminiOcrProvider(name="gemini_3_5", model="gemini-3.5-flash-lite", api_key="fixture",
+                              timeout_seconds=2, transport=transport),
+            GroqOcrProvider(model="qwen/qwen3.8-27b", api_key="fixture", timeout_seconds=2, transport=transport),
+            OllamaOcrProvider(cfg.local, transport=transport),
+        ):
+            with self.subTest(model=provider.model), patch(
+                "app.services.ocr_ai.orchestrator._prepare_source_image",
+                side_effect=AssertionError("no need to prepare an image for a spelling check"),
+            ):
+                result = await OcrCorrectionOrchestrator(cfg, providers=[provider]).correct(
+                    "ngay xua.", None, _boxes(2),
+                )
+                self.assertEqual(result, "ngày xưa.")
+            await provider.aclose()
+        self.assertEqual(len(seen), 4)
+
     async def test_gemini_sends_image_text_schema_and_model_without_key_in_url(self):
         plan = chunk_ocr_text("ngay xua.", _config().local.chunking)
         seen = []

@@ -84,6 +84,127 @@ function setup(result: AdminAiWorkflowDTO = clean, initial = draft) {
 const start = () =>
   screen.findByRole("button", { name: "AI rà soát và duyệt trang" });
 describe("One-click page review", () => {
+  it.each([
+    "READERS_DISAGREE",
+    "PRINT_DIFFERS",
+    "CHECK_DETAIL_TEXT",
+    "CHECK_FRAMING",
+  ])(
+    "offers only spelling and content checks for a former %s hold",
+    async (holdReason) => {
+      const user = userEvent.setup();
+      const receipt = {
+        ...approved.ocr_metadata.page_review,
+        policy: "viread-final-text-1",
+        image_safety: "NOT_CHECKED",
+        context_sha256: "a".repeat(64),
+        text_model: "fixture-local",
+        text_chunks: 1,
+      };
+      const textOnly = {
+        ...clean,
+        image_review_required: false,
+        safety_metadata: {
+          ...clean.safety_metadata,
+          image_safety_status: "NOT_CHECKED",
+          page_review: receipt,
+        },
+      };
+      const saved = {
+        ...approved,
+        ocr_metadata: {
+          ...approved.ocr_metadata,
+          image_review_required: false,
+          page_review: receipt,
+          admin_ai_workflow: {
+            ...approved.ocr_metadata.admin_ai_workflow,
+            image_safety_status: "NOT_CHECKED",
+          },
+        },
+      };
+      const services = setup(textOnly, {
+        ...draft,
+        ocr_metadata: { ...draft.ocr_metadata, image_review_required: false },
+      });
+      services.ocr.getLatestWorkflow.mockResolvedValue({
+        ...clean,
+        image_review_required: false,
+        text_recheck_available: true,
+        candidate_text: "Be",
+        proofread_text: "Be",
+        page_review_complete: false,
+        safety_metadata: {
+          content_hash: textHash,
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: holdReason,
+          readers_rechecked: true,
+        },
+      });
+      services.ocr.getRevision.mockResolvedValue(saved);
+      expect(await screen.findByText("Duyệt lại phần chữ")).toBeVisible();
+      expect(screen.queryByText("Đối chiếu ảnh và chữ")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Đọc lại ảnh đã lưu" }),
+      ).toBeNull();
+      expect(screen.queryByText("Hình ảnh")).toBeNull();
+      expect(screen.getByText("Chính tả")).toBeVisible();
+      expect(screen.getByText("Nội dung")).toBeVisible();
+      await user.click(
+        screen.getByRole("button", { name: "Kiểm tra và duyệt chữ" }),
+      );
+      expect(
+        await screen.findByText("Đã duyệt trang", {}, { timeout: 3000 }),
+      ).toBeVisible();
+      expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Bé");
+      expect(screen.getByTestId("quick-page-review")).toHaveTextContent(
+        "Ảnh chưa được kiểm duyệt",
+      );
+      expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+      expect(services.revisions.reprocess).not.toHaveBeenCalled();
+      expect(services.revisions.verify).not.toHaveBeenCalled();
+      expect(services.ocr.decideWorkflowImageSafety).not.toHaveBeenCalled();
+      expect(receiptMatchesWorkflow(saved, textOnly)).toBe(true);
+      expect(
+        pageReviewOutcome({ ...textOnly, image_review_required: true }),
+      ).not.toBe("clean");
+      expect(
+        pageReviewOutcome({
+          ...textOnly,
+          image_safety_status: "ADMIN_FLAGGED_UNSAFE",
+        }),
+      ).toBe("warning");
+      for (const invalid of [
+        { spelling: "UNCERTAIN" },
+        { text_safety: "UNSAFE" },
+        { text_model: "" },
+        { image_safety: "SAFE" },
+        { text_chunks: 0 },
+        { image_sha256: "b".repeat(64) },
+      ]) {
+        expect(
+          pageReviewOutcome({
+            ...textOnly,
+            safety_metadata: {
+              ...textOnly.safety_metadata,
+              page_review: { ...receipt, ...invalid },
+            },
+          }),
+        ).not.toBe("clean");
+      }
+      expect(
+        receiptMatchesWorkflow(
+          {
+            ...saved,
+            ocr_metadata: {
+              ...saved.ocr_metadata,
+              image_review_required: true,
+            },
+          },
+          textOnly,
+        ),
+      ).toBe(false);
+    },
+  );
   it("opens a guided comparison without tabs, overlays or a manual approval step", async () => {
     const user = userEvent.setup();
     setup();

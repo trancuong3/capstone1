@@ -100,6 +100,7 @@ from app.services.ocr_ai.exceptions import OcrConfigurationError, OcrOrchestrati
 from app.services.ocr_ai.orchestrator import OcrCorrectionOrchestrator
 from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
 from app.services.ocr_ai.page_review import admin_page_review, book_context
+from app.services.ocr_ai.review_mode import final_text_only, image_status
 from app.schemas.ocr_extraction import DocumentBoundaryResult
 from app.services.ocr_content_extraction import (
     extract_ocr_content,
@@ -2768,6 +2769,8 @@ class AdminOcrService:
         metadata.pop("word_evidence_v2", None)
         metadata.pop("word_evidence_v2_authoritative", None)
         metadata.pop("ocr_score_contract", None)
+        # The client must use the live server policy even on an older draft.
+        metadata["image_review_required"] = not final_text_only()
         # Word rows on a verified edition describe the final text. Some
         # older imports also retained a different, pre-correction draft.
         review_text = (
@@ -3333,7 +3336,7 @@ class AdminOcrService:
             "candidate_hash": workflow_text_hash,
             "safety_status": workflow.SafetyStatus,
             "safety_input_hash": workflow.SafetyInputHash,
-            "image_safety_status": "AI_CONFIRMED_SAFE",
+            "image_safety_status": image_status(receipt),
             "source_image_sha256": revision_meta.get("source_image_sha256")
             or getattr(workflow, "SourceImageSha256", None),
             "rights_evidence_id": str(rights_evidence.Id) if rights_evidence is not None else None,
@@ -3348,7 +3351,7 @@ class AdminOcrService:
             "actor_id": str(actor_id),
             "content_hash": workflow_text_hash,
             "rights_evidence_version": int(rights_evidence.Version) if rights_evidence is not None else None,
-            "image_safety_status": "AI_CONFIRMED_SAFE",
+            "image_safety_status": image_status(receipt),
             "created_at": now.isoformat(),
         }]
         workflow.UpdatedAt = now
@@ -3716,7 +3719,7 @@ class AdminOcrService:
         if not receipt:
             raise HTTPException(
                 status_code=409, detail={"code": "PAGE_REVIEW_REQUIRED",
-                    "message": "AI phải kiểm tra đầy đủ chính tả, nội dung và hình ảnh của đúng phiên bản trang này."},
+                    "message": "AI phải kiểm tra đầy đủ chính tả và nội dung của đúng phiên bản trang này."},
             )
         return receipt
 
@@ -4225,7 +4228,7 @@ class AdminOcrService:
         on_uncertain_tokens: Callable[[int, tuple[int, ...]], None] | None = None,
     ) -> str:
         try:
-            image_bytes = await run_in_threadpool(
+            image_bytes = None if final_text_only() else await run_in_threadpool(
                 download_object, prepared.image_path
             )
         except Exception as exc:

@@ -6,12 +6,38 @@ import {
 import { withRequestDeadline } from "@/lib/api/request-deadline";
 import type { AdminPageRevisionDetailDTO } from "@/types/admin";
 
+function finalTextProof(receipt: Record<string, unknown> | undefined) {
+  return (
+    receipt?.policy === "viread-final-text-1" &&
+    receipt.status === "APPROVED" &&
+    receipt.image_safety === "NOT_CHECKED" &&
+    receipt.spelling === "CORRECT" &&
+    receipt.text_safety === "SUITABLE" &&
+    typeof receipt.text_model === "string" &&
+    receipt.text_model.trim().length > 0 &&
+    typeof receipt.context_sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(receipt.context_sha256) &&
+    typeof receipt.text_chunks === "number" &&
+    Number.isInteger(receipt.text_chunks) &&
+    receipt.text_chunks > 0 &&
+    receipt.text_chunks < 10000
+  );
+}
+
 type ReviewOutcome = "warning" | "attention" | "failed" | "pending" | "clean";
 
 // A service outage or a discrepancy with the printed page is not an
 // inappropriate-content verdict. No outcome here authorizes publication.
 export function pageReviewOutcome(w: AdminAiWorkflowDTO): ReviewOutcome {
   const meta = w.safety_metadata;
+  const proof = record(meta.page_review);
+  const textOnly =
+    w.image_review_required === false &&
+    meta.image_safety_status === "NOT_CHECKED" &&
+    finalTextProof(proof) &&
+    proof?.text_sha256 === w.candidate_hash &&
+    proof?.image_sha256 === w.source_image_sha256 &&
+    proof?.text_chunks === meta.chunks_total;
   if (
     w.image_safety_status === "ADMIN_FLAGGED_UNSAFE" ||
     w.error_code === "PROVIDER_SAFETY_HOLD"
@@ -56,7 +82,10 @@ export function pageReviewOutcome(w: AdminAiWorkflowDTO): ReviewOutcome {
     w.progress.total_chunks < 1 ||
     w.progress.completed_chunks !== w.progress.total_chunks ||
     meta.page_review_status !== "APPROVED" ||
-    meta.image_safety_status !== "AI_CONFIRMED_SAFE" ||
+    (!textOnly &&
+      (meta.image_safety_status !== "AI_CONFIRMED_SAFE" ||
+        proof?.policy === "viread-final-text-1" ||
+        (proof?.image_safety != null && proof.image_safety !== "SAFE"))) ||
     meta.content_hash !== w.candidate_hash ||
     meta.all_chunks_completed !== true ||
     typeof meta.chunks_total !== "number" ||
@@ -104,12 +133,19 @@ function record(value: unknown): Record<string, unknown> | undefined {
 export function hasApprovedPageReceipt(detail: AdminPageRevisionDetailDTO) {
   const receipt = record(detail.ocr_metadata.page_review);
   const audit = record(detail.ocr_metadata.admin_ai_workflow);
+  const textOnly =
+    detail.ocr_metadata.image_review_required === false &&
+    audit?.image_safety_status === "NOT_CHECKED" &&
+    finalTextProof(receipt);
   return (
     detail.verification_status === "VERIFIED" &&
     detail.lifecycle_status === "ACTIVE" &&
     receipt?.status === "APPROVED" &&
     receipt.spelling === "CORRECT" &&
-    receipt.image_safety === "SAFE" &&
+    (textOnly ||
+      (receipt.image_safety === "SAFE" &&
+        receipt.policy !== "viread-final-text-1" &&
+        audit?.image_safety_status === "AI_CONFIRMED_SAFE")) &&
     receipt.text_safety === "SUITABLE" &&
     typeof receipt.text_sha256 === "string" &&
     /^[a-f0-9]{64}$/.test(receipt.text_sha256) &&
@@ -119,7 +155,6 @@ export function hasApprovedPageReceipt(detail: AdminPageRevisionDetailDTO) {
     audit.candidate_hash === receipt.text_sha256 &&
     audit.safety_input_hash === receipt.text_sha256 &&
     audit.source_image_sha256 === receipt.image_sha256 &&
-    audit.image_safety_status === "AI_CONFIRMED_SAFE" &&
     (audit.safety_status === "AUTO_CONFIRMED" ||
       audit.safety_status === "CONFIRMED")
   );
@@ -155,6 +190,12 @@ function storedReceiptState(
   // A rescan can keep the same ID and hashes while the book context or
   // moderation policy changes. Match all fields of the worker's flat JSON
   // receipt, independently of the order in which PostgreSQL returns them.
+  if (
+    stored.policy === "viread-final-text-1" &&
+    (workflow.image_review_required !== false ||
+      !finalTextProof(record(workflow.safety_metadata.page_review)))
+  )
+    return "conflict";
   if (workflow.safety_metadata.page_review === undefined) return "approved";
   const expected = record(workflow.safety_metadata.page_review);
   if (

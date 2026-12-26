@@ -10,6 +10,7 @@ from tests.test_page_review import fixture, inspector
 from tests.page_review_fixtures import text_report
 
 
+@patch.dict("os.environ", {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
 class CorrectedCatalogReviewTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.image = fixture()

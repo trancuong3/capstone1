@@ -817,7 +817,7 @@ class LocalOcrScanService:
             decision.receipt, image_sha256=image_sha256, text=ocr_text,
         ) and words_match_review(ocr_text, ((w.word_index, w.text) for w in parsed_words)):
             review_status = "APPROVED"
-            message = "Đã kiểm tra chính tả, nội dung và hình ảnh của trang này."
+            message = "Trang đã đạt kiểm tra chính tả và nội dung phù hợp với trẻ."
         else:
             # Old clients also get no readable passage on a hold.
             review_status = "UNAVAILABLE" if decision and decision.status == "UNAVAILABLE" else "REVIEW_REQUIRED"

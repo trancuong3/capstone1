@@ -108,7 +108,7 @@ function isApprovalBlocked(detail: AdminUserBookSubmissionDetailDTO): boolean {
     detail.tool_check_suitability !== "SUITABLE" ||
     detail.tool_check_findings.length > 0 ||
     !scope.covers_all_chunks ||
-    !scope.image_visual_safety_checked ||
+    (!scope.image_visual_safety_checked && scope.modality !== "TEXT_ONLY") ||
     scope.requires_admin_visual_review
   );
 }
@@ -1193,7 +1193,9 @@ export const AdminUserBooksQualitySection = memo(
                             {t("userBooks.toolScopeTextIncomplete")}
                           </p>
                         ) : null}
-                        {!detail.tool_check_scope.image_visual_safety_checked ||
+                        {(!detail.tool_check_scope
+                          .image_visual_safety_checked &&
+                          detail.tool_check_scope.modality !== "TEXT_ONLY") ||
                         detail.tool_check_scope.requires_admin_visual_review ? (
                           <p className="mt-1 font-semibold text-warning">
                             {t("userBooks.toolScopeImageUnverified")}

@@ -36,6 +36,7 @@ from app.services.book_quality_analyzer import (
     content_fingerprint,
     duplicate_page_finding,
 )
+from app.services.ocr_ai.review_mode import complete_review_scope, final_text_only
 from app.services.ocr_ai.page_review import (
     UNAVAILABLE, book_context, complete_text_report, current_review, review_page, reviewed_scope,
 )
@@ -650,7 +651,7 @@ async def process_submission_stages(
             )
             corrected_text = await orchestrator.correct(
                 ocr_text or "",
-                image_bytes,
+                None if final_text_only() else image_bytes,
                 word_boxes,
                 on_provider_event=on_event,
                 on_uncertain_tokens=on_uncertain,
@@ -973,7 +974,7 @@ async def process_submission_stages(
         else:
             scope = build_tool_check_scope(
                 chunks_checked=safety_result["chunks_completed"], total_chunks=safety_result["chunks_total"],
-                requires_admin_visual_review=True, local_ai_enforced=local_ai_enforced,
+                requires_admin_visual_review=not final_text_only(), local_ai_enforced=local_ai_enforced,
             )
             reason = "UNCERTAIN_SPELLING" if uncertain else review.reason
             has_high_safety = has_high_safety or reason in {"CHECK_IMAGE", "CHECK_CONTENT"}
@@ -983,8 +984,10 @@ async def process_submission_stages(
                 "finding_id": hashlib.sha256(f"PAGE:{reason}:{captured_sha}".encode()).hexdigest()[:32],
                 "source": "RULE", "category": reason, "severity": "MEDIUM",
                 "content_type": "DESCRIPTION", "excerpt": "",
-                "explanation": "Chưa xác minh được đầy đủ chữ và hình ảnh của trang này.",
-                "recommendation": "Đối chiếu ảnh với văn bản và gửi lại phiên bản rõ, đúng, phù hợp với trẻ.",
+                "explanation": "Chưa xác minh được chính tả hoặc độ an toàn của toàn bộ nội dung."
+                if final_text_only() else "Chưa xác minh được đầy đủ chữ và hình ảnh của trang này.",
+                "recommendation": "Kiểm tra lại câu chữ và gửi bản đã sửa."
+                if final_text_only() else "Đối chiếu ảnh với văn bản và gửi lại phiên bản rõ, đúng, phù hợp với trẻ.",
             })
 
         return await _persist_tool_check_result(
@@ -1144,8 +1147,7 @@ async def _persist_tool_check_result(
         suitability == "SUITABLE"
         and len(findings) == 0
         and not policy_blocked
-        and scope.get("requires_admin_visual_review") is False
-        and scope.get("image_visual_safety_checked") is True
+        and complete_review_scope(scope)
         and scope.get("covers_all_chunks") is True
         and current_review(
             scope.get("page_review"), image_sha256=locked.SourceSha256,

@@ -642,6 +642,7 @@ class AdminOcrV2WiringTests(unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 class ParentAndRemoteOcrWiringTests(unittest.IsolatedAsyncioTestCase):
     async def test_parent_pipeline_wires_boundary_extraction_and_local_privacy(self):
+        from tests.page_review_fixtures import FixtureVision, text_report
         sub_id = uuid4()
         book_id = uuid4()
         png_bytes = _make_png_bytes()
@@ -650,6 +651,8 @@ class ParentAndRemoteOcrWiringTests(unittest.IsolatedAsyncioTestCase):
         sub = SimpleNamespace(
             Id=sub_id,
             BookId=book_id,
+            OwnerParentId=uuid4(),
+            UncertainWordIndicesJson=[],
             WorkflowStatus="CHECKING",
             SubmissionVersion=1,
             SourceSha256=sha,
@@ -705,11 +708,7 @@ class ParentAndRemoteOcrWiringTests(unittest.IsolatedAsyncioTestCase):
 
         class _FakeSafety:
             async def analyze(self, _text):
-                return {
-                    "suitability": "SUITABLE",
-                    "findings": [],
-                    "provider_events": [{"provider": "ollama_local", "chunk_id": 0, "availability": True}],
-                }
+                return text_report(_text)
 
         db = MagicMock()
         db.commit = AsyncMock()
@@ -718,6 +717,7 @@ class ParentAndRemoteOcrWiringTests(unittest.IsolatedAsyncioTestCase):
 
         fake_repo = MagicMock()
         fake_repo.get_submission = AsyncMock(return_value=sub)
+        fake_repo.get_owned_private_book = AsyncMock(return_value=SimpleNamespace(Title="Bài đọc", Author=None))
         fake_repo.list_committed_page_texts = AsyncMock(return_value=[])
 
         with (
@@ -738,6 +738,7 @@ class ParentAndRemoteOcrWiringTests(unittest.IsolatedAsyncioTestCase):
                     ocr_fn=_fake_ocr,
                     proofread_orchestrator_factory=_FakeProofreader,
                     safety_orchestrator_factory=_FakeSafety,
+                    vision=FixtureVision("Mèo con đi học buổi sáng rất vui vẻ. Cô giáo khen bé đọc bài to và rõ ràng."),
                     download_fn=lambda _path: png_bytes,
                 ),
             )

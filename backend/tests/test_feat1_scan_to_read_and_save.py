@@ -10,6 +10,7 @@ Covers:
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -74,6 +75,12 @@ class _InMemoryPrivateBookRepo:
         self.words_by_revision: dict[UUID, list[Any]] = {}
         self.submissions: list[Any] = []
         self.audit_logs: list[dict[str, Any]] = []
+        self.blocked_sha: str | None = None
+        self.checked_hashes: list[list[str]] = []
+
+    async def story_images_clear(self, digests: list[str]) -> bool:
+        self.checked_hashes.append(digests)
+        return self.blocked_sha not in digests
 
     async def role(self, actor_id: UUID) -> str | None:
         return self.roles.get(actor_id)
@@ -482,6 +489,28 @@ def test_rejects_empty_payload_blank_text_and_invalid_image_files():
 
 
 class Feat1ScanToReadAndSaveTestSuite(unittest.TestCase):
+    def test_an_existing_block_on_the_original_file_survives_rasterization(self):
+        from tests.page_review_fixtures import approve_fixture
+
+        raw = _make_png_bytes() + b"unique-source"
+        test_app, _, repo, storage, upload, delete = _build_test_harness(PARENT_A)
+        repo.blocked_sha = hashlib.sha256(raw).hexdigest()
+        with (
+            patch("app.services.parent_private_book_service.ParentPrivateBookRepository", return_value=repo),
+            patch("app.services.parent_private_book_service.review_page", side_effect=approve_fixture),
+            patch("app.services.parent_private_book_service.upload_object", side_effect=upload),
+            patch("app.services.parent_private_book_service.delete_object", side_effect=delete),
+            TestClient(test_app) as client,
+        ):
+            response = client.post(
+                "/books/my-books/from-scan", files={"image": ("page.png", raw, "image/png")},
+                data={"ocr_text": "Con mèo nhỏ.", "mode": "create_book", "title": "Sách mới"},
+            )
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn(repo.blocked_sha, repo.checked_hashes[-1])
+        self.assertEqual(len(set(repo.checked_hashes[-1])), 2)
+        self.assertFalse(storage or repo.pages or repo.books)
+
     """Unittest-compatible suite wrapper so both `pytest` and `python -m unittest` run all checks."""
 
     def test_01_create_new_private_book_from_scan(self) -> None:

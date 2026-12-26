@@ -20,7 +20,7 @@
     "invalidTransition": "此操作已不適用於當前狀態。請重新整理頁面後再試。"
   },
   "backend": {
-    "scanSaveReviewRequired": "頁面未儲存。加入孩子的圖書之前，需要檢查拼寫、內容和圖片。",
+    "scanSaveReviewRequired": "頁面未儲存。加入書籍前需要檢查拼字和內容。",
     "scanSaveReviewUnavailable": "因未能完成安全檢查，頁面未儲存。等待期間可以選擇已通過審核的圖書。",
     "scanSaveCheckFraming": "頁面未儲存。請檢查照片邊緣；如果文字可能被截斷，請重新拍攝整頁，並在文字周圍留出空白。",
     "copyrightScannerNotConfigured": "暫無自動版權檢查工具，請在核准前確認使用授權。",

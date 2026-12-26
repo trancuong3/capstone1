@@ -88,6 +88,7 @@ from app.services.document_rasterizer_service import (
     spool_upload_file,
 )
 from app.services.ocr_ai.child_safety import CATEGORIES as CHILD_SAFETY_CATEGORIES, content_hash as safety_content_hash
+from app.services.ocr_ai.review_mode import complete_review_scope, final_text_only
 from app.services.ocr_ai.page_review import (
     UNAVAILABLE, book_context, current_private_review, current_review, review_page, reviewed_scope,
 )
@@ -458,9 +459,8 @@ def _reviewed_submission(book: Book, sub: ParentBookPageSubmission) -> bool:
     candidate = sub.CandidateText or ""
     return bool(
         isinstance(scope, dict)
-        and scope.get("image_visual_safety_checked") is True
+        and complete_review_scope(scope)
         and scope.get("covers_all_chunks") is True
-        and scope.get("requires_admin_visual_review") is False
         and sub.ToolCheckInputHash == sub.CandidateHash
         and sub.CandidateHash == compute_candidate_hash(candidate, source_sha256=sub.SourceSha256)
         and sub.UncertainWordIndicesJson == []
@@ -1152,6 +1152,14 @@ class ParentPrivateBookService:
             await asyncio.to_thread(gc.collect)
 
         img_sha = hashlib.sha256(page_img.image_bytes).hexdigest()
+        # A previous explicit block still applies if rasterization changed
+        # the bytes. This is a database lookup, never a visual AI check.
+        source_digests = [spooled.source_sha256, img_sha]
+        try:
+            if not await self.repo.story_images_clear(source_digests):
+                raise HTTPException(status_code=422, detail={"code": "SCAN_SAVE_REVIEW_REQUIRED"})
+        finally:
+            await self.repo.rollback()
         cand_hash = compute_candidate_hash(
             clean_text, source_sha256=img_sha, is_image_only=False
         )
@@ -1275,6 +1283,7 @@ class ParentPrivateBookService:
                 ProcessingMeta={
                     "source_image_path": permanent_path,
                     "source_image_sha256": img_sha,
+                    "submitted_image_sha256": source_digests[0],
                     "page_review": review.receipt,
                     "source_image_width": int(page_img.width),
                     "source_image_height": int(page_img.height),
@@ -1379,6 +1388,8 @@ class ParentPrivateBookService:
             committed_page_id = created_page.Id
             committed_rev_id = created_rev.Id
             committed_title = str(book_row.Title)
+            if not await self.repo.story_images_clear(source_digests):
+                raise HTTPException(status_code=422, detail={"code": "SCAN_SAVE_REVIEW_REQUIRED"})
             commit_attempted = True
             await self.repo.commit()
         except Exception as exc:
@@ -2820,7 +2831,7 @@ class ParentPrivateBookService:
         if sub.ProofreadStatus != "COMPLETED" or sub.UncertainWordIndicesJson != []:
             raise HTTPException(
                 status_code=409,
-                detail="Còn chữ chưa chắc chắn. Hãy đối chiếu với ảnh và kiểm tra lại trang.",
+                detail="Còn chữ chưa chắc chắn. Hãy sửa những từ chưa đúng và kiểm tra lại trang.",
             )
         now = datetime.now(timezone.utc)
         sub.SpellingAcceptedAt = now
@@ -3445,7 +3456,7 @@ class ParentPrivateBookService:
             if not _reviewed_submission(book_row, sub_row):
                 raise HTTPException(
                     status_code=409,
-                    detail="Cần kiểm tra lại chính tả, nội dung và hình ảnh của phiên bản hiện tại.",
+                    detail="Cần kiểm tra lại chính tả và nội dung của phiên bản hiện tại.",
                 )
             verified_actor: UUID = actor_id
             mode: str = "PARENT_CLEAN_TOOL_CHECK"
@@ -3740,7 +3751,7 @@ class ParentPrivateBookService:
                 revision_id=created_rev.Id,
                 submission=sub,
                 image_bytes=image_bytes,
-                trigger_illustration_extract=True,
+                trigger_illustration_extract=not final_text_only(),
             )
         except Exception:
             logger.warning(
@@ -4091,7 +4102,7 @@ class ParentPrivateBookService:
             approve_blocked_reason = "Phiên bản trang hiện không ở trạng thái chờ Admin duyệt."
         elif not _reviewed_submission(book, sub):
             can_approve = False
-            approve_blocked_reason = "Trang cần được AI kiểm tra lại chính tả, nội dung và hình ảnh."
+            approve_blocked_reason = "Trang cần được AI kiểm tra lại chính tả và nội dung."
 
         findings_dto = [
             ToolCheckFindingRead.model_validate(item)
@@ -4327,7 +4338,7 @@ class ParentPrivateBookService:
             if not _reviewed_submission(book, sub):
                 raise HTTPException(
                     status_code=409,
-                    detail="Không thể duyệt thay AI. Cần kiểm tra lại chính tả, nội dung và hình ảnh.",
+                    detail="Không thể duyệt thay AI. Cần kiểm tra lại chính tả và nội dung.",
                 )
             if sub.WorkflowStatus not in ("PENDING_ADMIN", "NEEDS_ADMIN_REVIEW"):
                 raise HTTPException(

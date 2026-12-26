@@ -225,6 +225,7 @@ interface MockWorkflowOptions {
     | "RIGHTS_REVIEWED";
   preloadWorkflow?: boolean;
   printDispute?: boolean;
+  finalTextOnly?: boolean;
   autoApprove?: boolean;
   approveAfterReads?: number;
 }
@@ -256,12 +257,22 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
   let revisionStatus: "NEEDS_REVIEW" | "VERIFIED" = "NEEDS_REVIEW";
   let draftText = originalText;
   let checksAfterReview = 0;
+  let submitted = false;
   const receipt = {
+    image_review_required: !opts.finalTextOnly,
     page_review: {
       status: "APPROVED",
       spelling: "CORRECT",
       text_safety: "SUITABLE",
-      image_safety: "SAFE",
+      image_safety: opts.finalTextOnly ? "NOT_CHECKED" : "SAFE",
+      ...(opts.finalTextOnly
+        ? {
+            policy: "viread-final-text-1",
+            text_model: "fixture",
+            text_chunks: 1,
+            context_sha256: sha256("Bài đọc"),
+          }
+        : {}),
       text_sha256: sha256(proofreadText),
       image_sha256: IMAGE_SHA,
     },
@@ -271,11 +282,14 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
       safety_input_hash: sha256(proofreadText),
       source_image_sha256: IMAGE_SHA,
       safety_status: "AUTO_CONFIRMED",
-      image_safety_status: "AI_CONFIRMED_SAFE",
+      image_safety_status: opts.finalTextOnly
+        ? "NOT_CHECKED"
+        : "AI_CONFIRMED_SAFE",
     },
   };
 
   const makeWorkflow = (overrides: Record<string, unknown> = {}) => {
+    const held = opts.printDispute && !(opts.finalTextOnly && submitted);
     const candidateText =
       (overrides.candidate_text as string | undefined) ?? proofreadText;
     const candidateHash = sha256(candidateText);
@@ -320,16 +334,19 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
         all_chunks_completed: true,
         text_safety_status: opts.safetyStatus ?? "CONFIRMED",
         content_hash: candidateHash,
-        ...(opts.printDispute
+        ...(held
           ? {
               page_review_status: "REVIEW_REQUIRED",
               page_review_reason: "READERS_DISAGREE",
+              ...(opts.finalTextOnly ? { readers_rechecked: true } : {}),
             }
           : {}),
-        ...(opts.autoApprove
+        ...(opts.autoApprove && !held
           ? {
               page_review_status: "APPROVED",
-              image_safety_status: "AI_CONFIRMED_SAFE",
+              image_safety_status:
+                receipt.admin_ai_workflow.image_safety_status,
+              page_review: receipt.page_review,
             }
           : {
               image_safety_status:
@@ -361,8 +378,10 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
           : null,
       source_image_sha256: IMAGE_SHA,
       all_chunks_completed: true,
+      image_review_required: !opts.finalTextOnly,
+      text_recheck_available: Boolean(opts.finalTextOnly && held),
       page_review_complete:
-        opts.autoApprove ||
+        (opts.autoApprove && !held) ||
         (opts.suitability === "SUITABLE" &&
           opts.imageSafetyStatus === "ADMIN_CONFIRMED_SAFE"),
       findings: opts.findings ?? [],
@@ -511,6 +530,7 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
       if (
         workflow &&
         opts.autoApprove &&
+        (!opts.finalTextOnly || submitted) &&
         ++checksAfterReview >= (opts.approveAfterReads ?? 2)
       ) {
         revisionStatus = "VERIFIED";
@@ -530,7 +550,10 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
           ocr_metadata:
             revisionStatus === "VERIFIED" && opts.autoApprove
               ? receipt
-              : { source_image_sha256: IMAGE_SHA },
+              : {
+                  source_image_sha256: IMAGE_SHA,
+                  image_review_required: !opts.finalTextOnly,
+                },
           created_at: NOW,
           verified_at: revisionStatus === "VERIFIED" ? NOW : null,
           verified_by: revisionStatus === "VERIFIED" ? ADMIN_ID : null,
@@ -587,6 +610,7 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
       pathname === `/books/admin/pages/${PAGE_ID}/ai-workflows` &&
       method === "POST"
     ) {
+      submitted = true;
       workflow = makeWorkflow();
       if (!opts.autoApprove) draftText = workflow.candidate_text ?? draftText;
       return route.fulfill({
@@ -883,6 +907,58 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
       monitor.assertClean("E2E 10");
     });
   }
+
+  test("Final text review resolves an old print dispute in one action", async ({
+    page,
+    context,
+  }, testInfo) => {
+    await page.setExtraHTTPHeaders(authFixtureHeaders("admin"));
+    await seedBrowserSession(context, "admin");
+    const monitor = attachHealthMonitors(page);
+    await setupOcrStateMock(page, {
+      originalText: "Con mèo nhỏ đi học",
+      proofreadText: "Con mèo nhỏ đi học",
+      suitability: "SUITABLE",
+      safetyStatus: "PROVISIONAL",
+      preloadWorkflow: true,
+      finalTextOnly: true,
+      printDispute: true,
+      autoApprove: true,
+    });
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (
+        url.origin === API_BASE &&
+        ["POST", "PATCH", "PUT"].includes(request.method())
+      )
+        writes.push(url.pathname);
+    });
+    await page.goto(`/admin/books/${BOOK_ID}/pages/${PAGE_ID}`);
+    const card = page.getByTestId("quick-page-review");
+    await expect(
+      card.getByRole("heading", { name: "Duyệt lại phần chữ" }),
+    ).toBeVisible();
+    await expect(card.getByText("Chính tả", { exact: true })).toBeVisible();
+    await expect(card.getByText("Nội dung", { exact: true })).toBeVisible();
+    await expect(card.getByText("Hình ảnh", { exact: true })).toHaveCount(0);
+    await expect(card).not.toContainText(
+      /Đối chiếu ảnh và chữ|Đọc lại ảnh đã lưu/,
+    );
+    await assertNoHorizontalOverflow(page, "Final text review");
+    await captureScreenshot(page, testInfo.project.name, "ocr-text-review");
+    await card.getByRole("button", { name: "Kiểm tra và duyệt chữ" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Đã duyệt trang" }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Nội dung trang")).toHaveValue(
+      "Con mèo nhỏ đi học",
+    );
+    await expect(card).not.toContainText("AI đã kiểm tra ảnh");
+    expect(writes).toEqual([`/books/admin/pages/${PAGE_ID}/ai-workflows`]);
+    await captureScreenshot(page, testInfo.project.name, "ocr-text-approved");
+    monitor.assertClean("Final text review");
+  });
 
   test("E2E 9: Unchanged OCR result leads to help instead of a verification loop", async ({
     page,

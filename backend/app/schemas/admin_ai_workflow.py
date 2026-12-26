@@ -117,6 +117,8 @@ class AdminAiWorkflowRead(BaseModel):
     source_image_sha256: str | None = None
     all_chunks_completed: bool = False
     page_review_complete: bool = False
+    image_review_required: bool = True
+    text_recheck_available: bool = False
     findings: list[dict[str, Any]] = Field(default_factory=list)
     provider_events: list[dict[str, Any]] = Field(default_factory=list)
     ocr_approved_at: datetime | None

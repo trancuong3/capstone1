@@ -494,7 +494,7 @@
     "reviewReasons": {
       "TEXT_CONTENT": "Le contenu doit faire l’objet d’un examen supplémentaire pour les enfants. Vérifiez le texte et demandez un examen à l’administrateur.",
       "IMAGE_REVIEW": "L’image de la page n’a pas été entièrement vérifiée. Vérifiez que l’original est net et comprend les quatre bords, puis demandez un examen.",
-      "TEXT_QUALITY": "La qualité du texte ou la mise en page doit être comparée à l’image d’origine. Vérifiez le texte, l’orthographe et les lignes manquantes ou répétées.",
+      "TEXT_QUALITY": "Vérifiez les mots incertains et corrigez le brouillon si nécessaire.",
       "RIGHTS_DECLARATION": "Le fondement de l’utilisation du contenu n’est pas clair. Vérifiez la déclaration de source et d’autorisation."
     },
     "reasonNeedsAdminReview": "La vérification a signalé des éléments à examiner avant l'ajout de la page.",

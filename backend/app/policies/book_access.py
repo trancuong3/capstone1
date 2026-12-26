@@ -20,6 +20,7 @@ from app.services.ocr_ai.page_review import (
     ADMIN_CORRECTION_POLICY, ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES,
 )
 from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS
+from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED, final_text_only
 
 from app.database.config import APP_ENVIRONMENT, SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.diagnostic_logging import log_diagnostic
@@ -135,6 +136,23 @@ def has_current_page_review():
     def digest(value):
         return func.encode(func.sha256(func.convert_to(value, "UTF8")), "hex")
 
+    full_evidence = and_(
+        func.jsonb_contains(review, func.jsonb_build_object(
+            "image_safety", "SAFE", "matrix_check", MATRIX_CHECK,
+        )),
+        func.jsonb_typeof(review["views"]) == "number",
+        func.jsonb_typeof(review["vision_model"]) == "string",
+        review["views"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
+        func.length(func.btrim(review["vision_model"].as_string())) > 0,
+    )
+    final_text = and_(
+        func.jsonb_contains(review, func.jsonb_build_object(
+            "policy", FINAL_TEXT_POLICY, "image_safety", IMAGE_NOT_CHECKED,
+        )),
+        func.jsonb_typeof(review["text_model"]) == "string",
+        func.length(func.btrim(review["text_model"].as_string())) > 0,
+    ) if final_text_only() else False
+
     return and_(
         PageRevision.VerifiedText.is_not(None),
         func.length(func.btrim(PageRevision.VerifiedText)) > 0,
@@ -142,23 +160,20 @@ def has_current_page_review():
         sha.regexp_match("^[0-9a-f]{64}$"),
         ~unsafe_image_flag(PageRevision.Id, sha),
         func.jsonb_contains(review, func.jsonb_build_object(
-            "status", "APPROVED", "image_safety", "SAFE", "spelling", "CORRECT",
-            "text_safety", "SUITABLE", "matrix_check", MATRIX_CHECK,
+            "status", "APPROVED", "spelling", "CORRECT", "text_safety", "SUITABLE",
         )),
         review["image_sha256"].as_string() == sha,
         review["text_sha256"].as_string() == digest(PageRevision.VerifiedText),
-        func.jsonb_typeof(review["views"]) == "number",
         func.jsonb_typeof(review["text_chunks"]) == "number",
-        func.jsonb_typeof(review["vision_model"]) == "string",
-        review["views"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
         review["text_chunks"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
-        func.length(func.btrim(review["vision_model"].as_string())) > 0,
         exists(
             select(checked_book.Id).where(
                 checked_book.Id == BookPage.BookId,
                 review["context_sha256"].as_string() == digest(context),
                 or_(
+                    final_text,
                     and_(
+                        full_evidence,
                         func.jsonb_contains(review, func.jsonb_build_object(
                             "policy", POLICY, "transcription_matches", True,
                         )),
@@ -166,6 +181,7 @@ def has_current_page_review():
                         review["print_reader"].as_string().in_(VERIFIED_PRINT_READERS),
                     ),
                     and_(
+                        full_evidence,
                         checked_book.VisibilityScope == VISIBILITY_CATALOG,
                         func.jsonb_contains(review, func.jsonb_build_object(
                             "policy", ADMIN_CORRECTION_POLICY, "transcription_matches", False,
@@ -174,6 +190,7 @@ def has_current_page_review():
                         )),
                     ),
                     and_(
+                        full_evidence,
                         checked_book.VisibilityScope == VISIBILITY_PARENT_PRIVATE,
                         review["story_sha256"].as_string().regexp_match("^[0-9a-f]{64}$"),
                         func.jsonb_contains(review, func.jsonb_build_object(

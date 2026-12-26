@@ -28,6 +28,7 @@ from app.services.ocr_ai.exceptions import (
 from app.services.ocr_ai.gemini_provider import GeminiOcrProvider
 from app.services.ocr_ai.groq_provider import GroqOcrProvider
 from app.services.ocr_ai.ollama_provider import OllamaOcrProvider
+from app.services.ocr_ai.review_mode import final_text_only
 from app.services.ocr_ai.runtime import (
     classify_ocr_provider_error,
     is_cloud_family,
@@ -115,7 +116,7 @@ class OcrCorrectionOrchestrator:
     async def correct(
         self,
         text: str,
-        image_bytes: bytes,
+        image_bytes: bytes | None,
         word_boxes: list[tuple[float, float, float, float]],
         *,
         on_progress: Callable[[int, int], None] | None = None,
@@ -135,10 +136,14 @@ class OcrCorrectionOrchestrator:
             raise OcrOrchestrationError("INVALID_CHUNK_PLAN") from exc
         if len(word_boxes) != len(plan.tokens):
             raise OcrOrchestrationError("WORD_BOX_MISMATCH")
-        try:
-            prepared_image = await asyncio.to_thread(_prepare_source_image, image_bytes)
-        except LocalCorrectionError as exc:
-            raise OcrOrchestrationError("SOURCE_IMAGE_UNAVAILABLE") from exc
+        prepared_image = None
+        if not final_text_only():
+            if not image_bytes:
+                raise OcrOrchestrationError("SOURCE_IMAGE_UNAVAILABLE")
+            try:
+                prepared_image = await asyncio.to_thread(_prepare_source_image, image_bytes)
+            except LocalCorrectionError as exc:
+                raise OcrOrchestrationError("SOURCE_IMAGE_UNAVAILABLE") from exc
 
         deadline = time.monotonic() + float(self.config.total_timeout_seconds)
 
@@ -148,14 +153,16 @@ class OcrCorrectionOrchestrator:
             disabled_providers: set[str] = set()
             healthy_providers: set[str] = set()
             for chunk in plan.chunks:
-                try:
-                    crop = await asyncio.to_thread(
-                        _crop_chunk_image,
-                        prepared_image,
-                        word_boxes[chunk.start_token_index : chunk.end_token_index],
-                    )
-                except LocalCorrectionError as exc:
-                    raise OcrOrchestrationError("CHUNK_IMAGE_UNAVAILABLE") from exc
+                crop = None
+                if prepared_image is not None:
+                    try:
+                        crop = await asyncio.to_thread(
+                            _crop_chunk_image,
+                            prepared_image,
+                            word_boxes[chunk.start_token_index : chunk.end_token_index],
+                        )
+                    except LocalCorrectionError as exc:
+                        raise OcrOrchestrationError("CHUNK_IMAGE_UNAVAILABLE") from exc
                 result = await self._correct_chunk(
                     chunk_id=chunk.chunk_id,
                     chunk=chunk,
@@ -338,7 +345,7 @@ class OcrCorrectionOrchestrator:
                 coro = provider.correct_chunk(
                     chunk=request_chunk,
                     image_bytes=crop,
-                    image_mime_type="image/jpeg",
+                    image_mime_type="image/jpeg" if crop is not None else None,
                 )
                 if cloud_timeout is not None:
                     try:

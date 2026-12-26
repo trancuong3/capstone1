@@ -64,6 +64,7 @@ from app.services.ocr_inference_job_service import (
     reconcile_orphaned_parent_submissions,
     worker_heartbeat_ttl_seconds,
 )
+from app.services.ocr_ai.review_mode import image_status, text_receipt
 from app.services.ocr_ai.page_review import (
     ADMIN_CORRECTION_POLICY, MATRIX_CHECK, POLICY, original_ocr_warning,
 )
@@ -170,7 +171,7 @@ STAGE_LABELS_VI: dict[str, str] = {
 }
 
 _OCR_PHASE_LABELS_VI: dict[str, str] = {
-    "page_review": "Đang kiểm tra chính tả, nội dung và hình ảnh",
+    "page_review": "Đang kiểm tra chính tả và nội dung",
     "downloading": "Đang tải ảnh trang sách",
     "fetch": "Đang tải ảnh trang sách",
     "fetching": "Đang tải ảnh trang sách",
@@ -282,22 +283,31 @@ def _admin_task_approved(wf: AdminAiWorkflow) -> bool:
                 and wf.ImageSafetyImageSha256 == wf.SourceImageSha256)
         )
         and meta.get("page_review_status") == "APPROVED"
-        and meta.get("image_safety_status") == "AI_CONFIRMED_SAFE"
+        and meta.get("image_safety_status") == image_status(review)
         and meta.get("content_hash") == wf.CandidateHash
         and meta.get("all_chunks_completed") is True
         and isinstance(review, dict) and review.get("status") == "APPROVED"
         and review.get("image_sha256") == wf.SourceImageSha256
         and review.get("text_sha256") == wf.CandidateHash
         and review.get("spelling") == "CORRECT" and review.get("text_safety") == "SUITABLE"
-        and review.get("image_safety") == "SAFE"
-        and review.get("matrix_check") == MATRIX_CHECK and review.get("print_reader") == PRINT_READER
-        and type(review.get("views")) is int and 0 < review["views"] < 10000
-        and isinstance(review.get("vision_model"), str) and review["vision_model"].strip()
+        and type(review.get("text_chunks")) is int and 0 < review["text_chunks"] < 10000
         and (
-            (review.get("policy") == POLICY and review.get("transcription_matches") is True)
-            or (review.get("policy") == ADMIN_CORRECTION_POLICY
-                and review.get("transcription_matches") is False
-                and review.get("correction") == "ORTHOGRAPHY_ONLY" and review.get("source_safety") == "SAFE")
+            (
+                text_receipt(review)
+                and isinstance(review.get("text_model"), str) and review["text_model"].strip()
+            )
+            or (
+                review.get("image_safety") == "SAFE"
+                and review.get("matrix_check") == MATRIX_CHECK and review.get("print_reader") == PRINT_READER
+                and type(review.get("views")) is int and 0 < review["views"] < 10000
+                and isinstance(review.get("vision_model"), str) and review["vision_model"].strip()
+                and (
+                    (review.get("policy") == POLICY and review.get("transcription_matches") is True)
+                    or (review.get("policy") == ADMIN_CORRECTION_POLICY
+                        and review.get("transcription_matches") is False
+                        and review.get("correction") == "ORTHOGRAPHY_ONLY" and review.get("source_safety") == "SAFE")
+                )
+            )
         )
         and (wf.TotalChunks or 0) > 0 and wf.CompletedChunks == wf.TotalChunks
         and meta.get("chunks_completed") == meta.get("chunks_total") == review.get("text_chunks") == wf.TotalChunks

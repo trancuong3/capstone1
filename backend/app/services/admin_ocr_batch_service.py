@@ -25,6 +25,7 @@ from app.schemas.admin_ocr import (
 from app.services.admin_ocr_service import AdminOcrService, geometry_quality
 from app.services.ocr_ai.child_safety import content_hash, normalize_safety_text
 from app.services.ocr_ai.page_review import admin_page_review, book_context
+from app.services.ocr_ai.review_mode import image_status
 from app.services.ocr_inference_job_service import normalize_word
 from app.services.tts_audio_cache_service import invalidate_tts_cache_best_effort
 
@@ -253,7 +254,8 @@ class AdminOcrBatchService:
                         **dict(revision.ProcessingMeta.get("admin_ai_workflow") or {}),
                         "workflow_id": str(workflow.Id), "candidate_hash": workflow.CandidateHash,
                         "safety_input_hash": workflow.CandidateHash, "safety_status": "AUTO_CONFIRMED",
-                        "image_safety_status": "AI_CONFIRMED_SAFE", "source_image_sha256": workflow.SourceImageSha256,
+                        "image_safety_status": image_status(workflow.SafetyMetadata["page_review"]),
+                        "source_image_sha256": workflow.SourceImageSha256,
                     },
                 }
             else:
@@ -339,7 +341,7 @@ class AdminOcrBatchService:
                     if not admin_page_review(
                         workflow, revision, context=book_context(book.Title, book.Author),
                     ):
-                        raise _conflict("Chưa đủ kiểm tra chính tả, nội dung và ảnh.", page,
+                        raise _conflict("Chưa đủ kết quả kiểm tra chính tả và nội dung.", page,
                                         code="PAGE_REVIEW_REQUIRED")
                     rows = words.get(revision.Id, [])
                     verification = _verification_payload(page, revision, workflow, rows)

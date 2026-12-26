@@ -38,7 +38,7 @@ class ParentPrivateBookRepository:
         return await get_cached_profile_role(self.db, actor_id)
 
     async def story_images_clear(self, digests: list[str]) -> bool:
-        """Recheck holds just before committing or returning a generated story."""
+        """Check explicit holds for the original and stored forms of book media."""
         if not digests:
             return False
         held = or_(*(unsafe_image_flag(None, sha) for sha in set(digests)))

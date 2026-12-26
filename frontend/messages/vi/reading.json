@@ -620,6 +620,6 @@
     "photoLabel": "Ảnh gốc của trang sách",
     "title": "Đọc sách giấy",
     "recognize": "Gửi ảnh để nhận chữ",
-    "upload": "Chỉ chụp trang sách. ViRead sẽ nhận chữ, kiểm tra chính tả, nội dung và toàn bộ hình ảnh trước khi mở cho bé."
+    "upload": "Chỉ chụp trang sách. ViRead sẽ kiểm tra chính tả và xem nội dung có phù hợp với trẻ không."
   }
 }

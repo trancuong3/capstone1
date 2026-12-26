@@ -265,7 +265,7 @@ def build_tool_check_scope(
     local_ai_enforced: bool,
 ) -> dict[str, Any]:
     return {
-        "modality": "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD",
+        "modality": "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD" if requires_admin_visual_review else "TEXT_ONLY",
         "covers_all_chunks": True,
         "chunks_checked": int(chunks_checked),
         "total_chunks": int(total_chunks),

@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app.database.session import AsyncSessionLocal
 from app.diagnostic_logging import log_diagnostic
 from app.models import AdminAiWorkflow, Book, BookPage
+from app.services.ocr_ai.review_mode import image_status, text_receipt
 from app.services.ocr_ai.page_review import (
     PageDecision, book_context, complete_text_report, original_ocr_warning, review_page,
 )
@@ -198,7 +199,7 @@ def _review_metadata(
         return held
     return {
         "page_review": decision.receipt, "page_review_status": "APPROVED",
-        "image_safety_status": "AI_CONFIRMED_SAFE",
+        "image_safety_status": image_status(decision.receipt),
     }
 
 
@@ -591,6 +592,13 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
         # and the image passed. Never attach the clean receipt in this case.
         if original_ocr_warning(row) and decision.reason != "CHECK_IMAGE":
             decision = PageDecision("REVIEW_REQUIRED", "CHECK_CONTENT")
+        # This stage also proofreads edits made after the original OCR pass.
+        # Keep the proof tied to the exact candidate the model actually read.
+        if (decision.approved and text_receipt(decision.receipt)
+                and decision.receipt.get("text_sha256") == expected_hash == content_hash(candidate)
+                and row.CandidateText == candidate):
+            row.ProofreadText = candidate
+            row.ProofreadOutputHash = expected_hash
         row.SafetyInputHash = expected_hash
         row.Suitability = result["suitability"]
         row.Findings = result["findings"]

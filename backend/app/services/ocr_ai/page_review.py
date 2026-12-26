@@ -30,6 +30,9 @@ from app.services.ocr_ai.printed_text import (
 )
 from app.services.ocr_ai.review_response import ProviderSafetyHold
 from app.services.source_image import require_opaque
+from app.services.ocr_ai.review_mode import (
+    FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED, final_text_only, image_status, text_receipt,
+)
 
 POLICY = "viread-page-review-6"
 ADMIN_CORRECTION_POLICY = "viread-catalog-proofreading-1"
@@ -101,7 +104,20 @@ def _positive(value: object) -> bool:
 def current_review(
     receipt: object, *, image_sha256: object, text: str, context: str = ""
 ) -> bool:
-    """Recheck after taking the row lock. A missing or partial old record is a hold."""
+    """Recheck the exact evidence for the active policy after taking the row lock."""
+    if text_receipt(receipt):
+        return bool(
+            isinstance(image_sha256, str) and _SHA.fullmatch(image_sha256)
+            and isinstance(text, str) and text.strip()
+            and receipt.get("status") == APPROVED
+            and receipt.get("image_sha256") == image_sha256
+            and receipt.get("text_sha256") == content_hash(text)
+            and receipt.get("context_sha256") == content_hash(context)
+            and receipt.get("spelling") == "CORRECT"
+            and receipt.get("text_safety") == "SUITABLE"
+            and _positive(receipt.get("text_chunks"))
+            and isinstance(receipt.get("text_model"), str) and receipt["text_model"].strip()
+        )
     return bool(
         isinstance(receipt, dict) and receipt.get("policy") == POLICY
         and receipt.get("transcription_matches") is True
@@ -267,18 +283,37 @@ def _views(data: bytes) -> list[bytes]:
         _IMAGE_SLOT.release()
 
 
+def _validate_raster(im: Image.Image) -> None:
+    if (
+        im.format not in {"JPEG", "PNG", "WEBP"} or getattr(im, "n_frames", 1) != 1
+        or min(im.size) < 64 or max(im.size) > 6000 or im.width * im.height > 25_000_000
+    ):
+        raise ValueError("Invalid page")
+    require_opaque(im)
+
+
+@limit_page_memory
+def validate_source_file(data: bytes) -> None:
+    """Decode the uploaded file within resource limits, without classifying its subject."""
+    if not data or len(data) > 20 * 1024 * 1024:
+        raise ValueError("Bad image size")
+    if not _IMAGE_SLOT.acquire(timeout=12):
+        raise _ImageReviewUnavailable
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            _validate_raster(im)
+            im.load()
+    finally:
+        _IMAGE_SLOT.release()
+
+
 @limit_page_memory
 def _checked_views(data: bytes) -> list[bytes]:
     """Always cover the whole page, plus overlapping details for dense large images."""
     if not data or len(data) > 20 * 1024 * 1024:
         raise ValueError("Bad image size")
     with Image.open(io.BytesIO(data)) as im:
-        if (
-            im.format not in {"JPEG", "PNG", "WEBP"} or getattr(im, "n_frames", 1) != 1
-            or min(im.size) < 64 or max(im.size) > 6000 or im.width * im.height > 25_000_000
-        ):
-            raise ValueError("Invalid page")
-        require_opaque(im)
+        _validate_raster(im)
         ImageOps.exif_transpose(im, in_place=True)
         # Pillow copies even an already RGB image on convert("RGB"). One
         # full-size raster can cost 95 MiB. Share it until all crops are made.
@@ -513,7 +548,7 @@ async def review_page(
     config: OcrCorrectionConfig | None = None, vision: PageVision | None = None,
     admin_correction: bool = False,
 ) -> PageDecision:
-    """Check text independently, inspect all pixels and compare a blind transcription.
+    """Check the entire final text and bind the result to the original file.
 
     A negative, ambiguous or unavailable result is never retried on a different
     model to get a pass. Only fixed reason codes are returned, never model prose.
@@ -528,8 +563,13 @@ async def review_page(
     # context budget. Longer pages need a new scan, never a truncated assessment.
     if len((text + context).encode("utf-8")) > 5000:
         return PageDecision(REVIEW_REQUIRED, "PAGE_TOO_LONG")
+    only_text = final_text_only()
     try:
-        views = await asyncio.to_thread(_views, image_bytes)
+        if only_text:
+            await asyncio.to_thread(validate_source_file, image_bytes)
+            views = []
+        else:
+            views = await asyncio.to_thread(_views, image_bytes)
     except _MatrixCodeFound:
         return PageDecision(REVIEW_REQUIRED, "CHECK_IMAGE")
     except _ImageReviewUnavailable:
@@ -553,6 +593,24 @@ async def review_page(
                 return PageDecision(UNAVAILABLE, "INCOMPLETE_TEXT_CHECK")
             if report.get("suitability") != "SUITABLE" or report.get("findings") != []:
                 return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
+            if only_text:
+                # No image is sent to the model. This receipt deliberately makes
+                # no statement about a visual verdict or a second transcription.
+                spelling = await inspector.proofread(text, context)
+                if spelling.get("child_safety") != "SAFE":
+                    return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
+                if spelling.get("spelling") != "CORRECT":
+                    return PageDecision(REVIEW_REQUIRED, "CHECK_SPELLING")
+                receipt = {
+                    "policy": FINAL_TEXT_POLICY, "status": APPROVED,
+                    "image_sha256": expected_sha256, "image_safety": IMAGE_NOT_CHECKED,
+                    "text_sha256": content_hash(text), "context_sha256": content_hash(context),
+                    "spelling": "CORRECT", "text_safety": "SUITABLE",
+                    "text_model": inspector.model, "text_chunks": report["chunks_total"],
+                }
+                if current_review(receipt, image_sha256=expected_sha256, text=text, context=context):
+                    return PageDecision(APPROVED, "COMPLETE", receipt)
+                return PageDecision(UNAVAILABLE, "INCOMPLETE_TEXT_CHECK")
             whole = await _inspect_print(inspector, views[0], whole_page=True, catalog=catalog)
             if isinstance(whole, PageDecision):
                 return whole
@@ -636,12 +694,13 @@ async def review_page(
     return PageDecision(UNAVAILABLE, "AI_UNAVAILABLE")
 
 def reviewed_scope(receipt: dict[str, Any], *, local_ai_enforced: bool) -> dict[str, Any]:
+    only_text = text_receipt(receipt)
     return {
-        "modality": "TEXT_AND_FULL_PAGE_IMAGE",
+        "modality": "TEXT_ONLY" if only_text else "TEXT_AND_FULL_PAGE_IMAGE",
         "covers_all_chunks": True,
         "chunks_checked": receipt["text_chunks"],
         "total_chunks": receipt["text_chunks"],
-        "image_visual_safety_checked": True,
+        "image_visual_safety_checked": not only_text and receipt.get("image_safety") == "SAFE",
         "requires_admin_visual_review": False,
         "copyright_scanner_status": "NOT_CONFIGURED",
         "local_ai_enforced": local_ai_enforced,
@@ -702,7 +761,7 @@ def admin_page_review(
         or getattr(workflow, "Suitability", None) != "SUITABLE"
         or getattr(workflow, "UncertainWordIndices", None) != []
         or safety.get("page_review_status") != APPROVED
-        or safety.get("image_safety_status") != "AI_CONFIRMED_SAFE"
+        or safety.get("image_safety_status") != image_status(receipt)
         or safety.get("content_hash") != receipt["text_sha256"]
         or safety.get("all_chunks_completed") is not True
         or not _positive(safety.get("chunks_completed"))

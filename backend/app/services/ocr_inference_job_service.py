@@ -34,6 +34,7 @@ from app.services.ocr_text_utils import (  # noqa: F401
     normalize_text_tokens,
     normalize_word,
 )
+from app.services.ocr_ai.review_mode import final_text_only
 from app.services.parent_private_book_post_ocr import (
     align_edited_text_to_words as _shared_align_edited_text_to_words,
     build_empty_text_findings,
@@ -980,7 +981,7 @@ async def run_parent_submission_post_ocr(
                     uncertain_set.clear()
                     return await orchestrator.correct(
                         proofread_input_text,
-                        image_bytes,
+                        None if final_text_only() else image_bytes,
                         word_boxes,
                         on_provider_event=_on_event,
                         on_uncertain_tokens=_on_uncertain,
@@ -1215,8 +1216,8 @@ async def run_parent_submission_post_ocr(
                                 "finding_id": workflow_id.hex, "source": "RULE",
                                 "category": review.reason, "severity": "HIGH" if has_high_safety else "MEDIUM",
                                 "content_type": "DESCRIPTION", "excerpt": "",
-                                "explanation": "Chưa xác minh được đầy đủ chữ và hình ảnh của trang này.",
-                                "recommendation": "Hãy kiểm tra lại ảnh và nội dung rồi gửi lại.",
+                                "explanation": "Trang chưa đạt đủ điều kiện để bé đọc.",
+                                "recommendation": "Hãy kiểm tra lại chính tả và nội dung trước khi gửi lại.",
                             })
                 except Exception as exc:
                     error_code = (
@@ -1283,7 +1284,7 @@ async def run_parent_submission_post_ocr(
                 else:
                     scope = build_tool_check_scope(
                         chunks_checked=chunks_checked, total_chunks=total_chunks,
-                        requires_admin_visual_review=True, local_ai_enforced=local_ai_enforced,
+                        requires_admin_visual_review=not final_text_only(), local_ai_enforced=local_ai_enforced,
                     )
                 tool_check_status = (
                     "PASSED"

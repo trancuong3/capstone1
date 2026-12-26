@@ -136,6 +136,7 @@ def inspector():
     return vision
 
 
+@patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
 class ReviewTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.photo = fixture()

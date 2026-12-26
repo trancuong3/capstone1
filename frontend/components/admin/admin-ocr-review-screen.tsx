@@ -2469,7 +2469,9 @@ export function AdminOcrReviewScreen({
         setNotice(
           workflow.safety_status === "FAILED"
             ? t("ocrReview.notices.proofreadNoneSafetyFailed")
-            : t("ocrReview.notices.proofreadNoneSafetyOk"),
+            : workflow.image_review_required === false
+              ? t("ocrReview.quick.textHint")
+              : t("ocrReview.notices.proofreadNoneSafetyOk"),
         );
         return;
       }
@@ -3509,7 +3511,19 @@ export function AdminOcrReviewScreen({
     aiWorkflow?.image_safety_status ?? "UNASSESSED_NO_VISION_MODEL";
   const workflowImageFlaggedUnsafe =
     workflowImageSafetyStatus === "ADMIN_FLAGGED_UNSAFE";
-  const workflowImageUnassessed = aiWorkflow?.page_review_complete !== true;
+  const pageCheckIncomplete = aiWorkflow?.page_review_complete !== true;
+  const textOnlyReview =
+    (aiWorkflow?.image_review_required ??
+      detail?.ocr_metadata.image_review_required) === false;
+  const textRecheck =
+    textOnlyReview &&
+    aiWorkflow?.text_recheck_available === true &&
+    !workflowImageFlaggedUnsafe &&
+    !hasLocalEdits &&
+    !candidateEditPending;
+  const reviewHint = textOnlyReview
+    ? t("ocrReview.quick.textHint")
+    : t("ocrReview.quick.hint");
   function reviewHoldMessage() {
     const metadata = aiWorkflow?.safety_metadata;
     const reason =
@@ -3541,7 +3555,9 @@ export function AdminOcrReviewScreen({
       case "CHECK_CONTENT":
         return t("ocrReview.draft.reviewContent");
       default:
-        return t("ocrReview.draft.blockedUnassessedImage");
+        return textOnlyReview
+          ? reviewHint
+          : t("ocrReview.draft.blockedUnassessedImage");
     }
   }
   const workflowFinalApprovalBlocked = Boolean(
@@ -3561,7 +3577,7 @@ export function AdminOcrReviewScreen({
       aiWorkflow.findings.length ||
       aiWorkflow.uncertain_word_indices.length ||
       workflowImageFlaggedUnsafe ||
-      workflowImageUnassessed),
+      pageCheckIncomplete),
   );
 
   const draftTokens = useMemo(() => tokenizePageText(draftText), [draftText]);
@@ -3904,7 +3920,9 @@ export function AdminOcrReviewScreen({
   const quickHint = checking
     ? busy === "refresh" || aiProgress?.status === "READY_FOR_ADMIN_REVIEW"
       ? t("ocrReview.quick.checking")
-      : t("ocrReview.quick.progress")
+      : textOnlyReview
+        ? t("ocrReview.quick.checking")
+        : t("ocrReview.quick.progress")
     : refreshOnly && !showWarning
       ? t(
           recovery === "changed"
@@ -3912,7 +3930,8 @@ export function AdminOcrReviewScreen({
             : "ocrReview.quick.refreshHelp",
         )
       : pageApproved
-        ? t("ocrReview.quick.complete")
+        ? t("ocrReview.quick.complete") +
+          (textOnlyReview ? " " + t("ocrReview.quick.textNotice") : "")
         : showWarning
           ? (workflowImageFlaggedUnsafe
               ? t("ocrReview.draft.blockedUnsafeImage") + " "
@@ -3941,19 +3960,23 @@ export function AdminOcrReviewScreen({
                         ? t("books.aiBatch.errors.uncertain")
                         : reviewHoldMessage()
                       : currentVerifiedNeedsReview
-                        ? t("ocrReview.draft.blockedUnassessedImage")
-                        : t("ocrReview.quick.hint");
+                        ? textOnlyReview
+                          ? reviewHint
+                          : t("ocrReview.draft.blockedUnassessedImage")
+                        : reviewHint;
   const reason =
     !hasLocalEdits &&
     aiWorkflow?.safety_metadata.page_review_status === "REVIEW_REQUIRED"
       ? aiWorkflow.safety_metadata.page_review_reason
       : null;
   const printConflict =
+    !textOnlyReview &&
     showConflict &&
     (reason === "READERS_DISAGREE" ||
       reason === "PRINT_DIFFERS" ||
       reason === "CHECK_DETAIL_TEXT");
   const sameResult =
+    !textRecheck &&
     !!aiWorkflow &&
     !showWarning &&
     printConflict &&
@@ -3995,7 +4018,7 @@ export function AdminOcrReviewScreen({
   const imageProblem =
     workflowImageFlaggedUnsafe ||
     reason === "CHECK_IMAGE" ||
-    reason === "CHECK_FRAMING" ||
+    (!textOnlyReview && reason === "CHECK_FRAMING") ||
     reason === "INVALID_IMAGE" ||
     reason === "IMAGE_CHANGED";
   const uncertainWords =
@@ -4050,7 +4073,9 @@ export function AdminOcrReviewScreen({
               {t("ocrReview.safetyPanel.heading")}
             </h2>
             <p className="mt-0.5 text-xs text-muted">
-              {t("ocrReview.safetyPanel.subtitle")}
+              {textOnlyReview
+                ? reviewHint
+                : t("ocrReview.safetyPanel.subtitle")}
             </p>
           </div>
           <AdminBadge
@@ -4106,9 +4131,11 @@ export function AdminOcrReviewScreen({
             >
               {workflowImageFlaggedUnsafe
                 ? t("ocrReview.safetyPanel.imageUnsafeLabel")
-                : workflowImageUnassessed
-                  ? t("ocrReview.safetyPanel.imageUnassessedLabel")
-                  : t("ocrReview.safetyPanel.imageSafeLabel")}
+                : textOnlyReview
+                  ? t("ocrReview.quick.textNotice")
+                  : pageCheckIncomplete
+                    ? t("ocrReview.safetyPanel.imageUnassessedLabel")
+                    : t("ocrReview.safetyPanel.imageSafeLabel")}
             </p>
           </div>
           <div className="min-w-0 rounded-lg border border-border bg-surface-subtle/60 p-2.5">
@@ -4141,7 +4168,9 @@ export function AdminOcrReviewScreen({
             {t("ocrReview.safetyPanel.manualImageHeading")}
           </p>
           <p className="mt-0.5 text-xs text-muted">
-            {t("ocrReview.safetyPanel.manualImageDesc")}
+            {textOnlyReview
+              ? t("ocrReview.quick.textNotice")
+              : t("ocrReview.safetyPanel.manualImageDesc")}
           </p>
           <div className="mt-2.5 flex flex-col gap-2.5">
             <label className="block w-full text-xs font-bold text-ink">
@@ -4156,12 +4185,12 @@ export function AdminOcrReviewScreen({
               />
             </label>
             <div className="flex flex-wrap gap-2">
-              {!verified ? (
+              {!verified && !textOnlyReview ? (
                 <Button
                   disabled={
                     busy !== null ||
                     candidateEditPending ||
-                    workflowImageUnassessed ||
+                    pageCheckIncomplete ||
                     workflowImageFlaggedUnsafe
                   }
                   isLoading={busy === "workflow"}
@@ -4466,7 +4495,9 @@ export function AdminOcrReviewScreen({
               {aiWorkflow.safety_status === "PROVISIONAL" ||
               aiWorkflow.safety_status === "CONFIRMED" ||
               aiWorkflow.safety_status === "AUTO_CONFIRMED"
-                ? t("ocrReview.safetyPanel.noFindings")
+                ? textOnlyReview
+                  ? t("ocrReview.quick.textNotice")
+                  : t("ocrReview.safetyPanel.noFindings")
                 : t("ocrReview.safetyPanel.findingsPending")}
             </p>
           )}
@@ -4625,11 +4656,13 @@ export function AdminOcrReviewScreen({
         ? quickTitle
         : misaligned
           ? t("ocrReview.quick.hold")
-          : sameResult
-            ? t("ocrReview.quick.sameTitle")
-            : printConflict
-              ? t("ocrReview.quick.compare")
-              : quickTitle;
+          : textRecheck
+            ? t("ocrReview.quick.textReview")
+            : sameResult
+              ? t("ocrReview.quick.sameTitle")
+              : printConflict
+                ? t("ocrReview.quick.compare")
+                : quickTitle;
   const guideHint =
     busy === "reprocess" || queuedOcrJob
       ? t("ocrReview.header.processingBannerDesc")
@@ -4647,15 +4680,17 @@ export function AdminOcrReviewScreen({
               t("ocrReview.quick.blocked")
             : misaligned
               ? t("ocrReview.quick.mismatchHelp")
-              : offerReread
-                ? t("ocrReview.quick.rereadHelp")
-                : sameResult
-                  ? t("ocrReview.quick.sameHelp")
-                  : printConflict
-                    ? t("ocrReview.quick.compareHelp")
-                    : hasLocalEdits || syncedDraftWords
-                      ? t("ocrReview.quick.editingHelp")
-                      : quickHint;
+              : textRecheck
+                ? reviewHint
+                : offerReread
+                  ? t("ocrReview.quick.rereadHelp")
+                  : sameResult
+                    ? t("ocrReview.quick.sameHelp")
+                    : printConflict
+                      ? t("ocrReview.quick.compareHelp")
+                      : hasLocalEdits || syncedDraftWords
+                        ? t("ocrReview.quick.editingHelp")
+                        : quickHint;
   const guideChecks = [
     {
       label: t("ocrReview.quick.spelling"),
@@ -4667,10 +4702,14 @@ export function AdminOcrReviewScreen({
       label: t("ocrReview.quick.content"),
       issue: (showWarning && !imageProblem) || reason === "CONTENT_CONFLICT",
     },
-    {
-      label: t("ocrReview.quick.picture"),
-      issue: imageProblem || printConflict,
-    },
+    ...(!textOnlyReview
+      ? [
+          {
+            label: t("ocrReview.quick.picture"),
+            issue: imageProblem || printConflict,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -4859,7 +4898,11 @@ export function AdminOcrReviewScreen({
                 <Button size="admin" onClick={() => openTools("safety")}>
                   {t("ocrReview.quick.reviewSafety")}
                 </Button>
-              ) : canCheck && verified && showConflict && !printConflict ? (
+              ) : canCheck &&
+                verified &&
+                showConflict &&
+                !printConflict &&
+                !textRecheck ? (
                 <Button
                   size="admin"
                   disabled={busy !== null}
@@ -4876,9 +4919,11 @@ export function AdminOcrReviewScreen({
                 >
                   <Sparkles aria-hidden className="size-4" />
                   {t(
-                    reviewState && !syncedDraftWords
-                      ? "ocrReview.quick.retry"
-                      : "ocrReview.quick.action",
+                    textRecheck
+                      ? "ocrReview.quick.textCheck"
+                      : reviewState && !syncedDraftWords
+                        ? "ocrReview.quick.retry"
+                        : "ocrReview.quick.action",
                   )}
                 </Button>
               ) : null}
@@ -5526,7 +5571,9 @@ export function AdminOcrReviewScreen({
                 >
                   {verified
                     ? t("ocrReview.header.verifiedBannerDesc")
-                    : t("ocrReview.draft.aiHint")}
+                    : textOnlyReview
+                      ? reviewHint
+                      : t("ocrReview.draft.aiHint")}
                 </p>
 
                 {busy === "ai_correct" ? (
@@ -6273,7 +6320,7 @@ export function AdminOcrReviewScreen({
                         )}
                       </h2>
                       <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted">
-                        {t("ocrReview.quick.hint")}
+                        {reviewHint}
                       </p>
                     </section>
                   ))
@@ -6590,7 +6637,7 @@ export function AdminOcrReviewScreen({
                             ? t("ocrReview.draft.blockedHighSafety")
                             : workflowImageFlaggedUnsafe
                               ? t("ocrReview.draft.blockedUnsafeImage")
-                              : workflowImageUnassessed
+                              : pageCheckIncomplete
                                 ? reviewHoldMessage()
                                 : aiWorkflow.safety_status !== "CONFIRMED" &&
                                     !workflowCanAutoConfirmSafety

@@ -22,7 +22,9 @@ from app.schemas.admin_ai_workflow import (
 )
 from app.services.admin_ocr_service import AdminOcrService
 from app.services.ocr_ai.page_review import admin_page_review, book_context
+from app.services.ocr_ai.review_mode import final_text_only, text_receipt
 from app.services.ocr_ai.child_safety import (
+    NON_RETRYABLE_SAFETY_ERRORS,
     compact_finding_text,
     normalize_safety_text,
 )
@@ -57,6 +59,8 @@ class AdminAiWorkflowService:
         ):
             return True
         candidate = candidate_hash or getattr(row, "CandidateHash", None)
+        if AdminAiWorkflowService.can_resume_text_recheck(row):
+            return False
         records = [getattr(row, "SafetyMetadata", None)]
         records.extend(
             entry.get("metadata") for entry in (getattr(row, "SafetyHistory", None) or [])
@@ -66,7 +70,9 @@ class AdminAiWorkflowService:
             if not isinstance(metadata, dict) or metadata.get("page_review_status") != "REVIEW_REQUIRED":
                 continue
             reason = metadata.get("page_review_reason")
-            if reason in {"CHECK_IMAGE", "READERS_DISAGREE", "INVALID_IMAGE", "IMAGE_CHANGED"}:
+            if reason in {"CHECK_IMAGE", "INVALID_IMAGE", "IMAGE_CHANGED"}:
+                return True
+            if reason == "READERS_DISAGREE" and not final_text_only():
                 return True
             checked = metadata.get("content_hash")
             if candidate and checked and checked != candidate:
@@ -83,17 +89,62 @@ class AdminAiWorkflowService:
 
     @staticmethod
     def _legacy_print_only(meta: object, history: list) -> bool:
+        # Previously the image/text comparator could hold the same clean
+        # candidate twice. A policy change permits one new textual review
+        # without discarding a real image, content or spelling objection.
+        replaceable = {"READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT"}
+        if final_text_only():
+            replaceable.add("CHECK_FRAMING")
         return bool(
             isinstance(meta, dict)
             and meta.get("page_review_status") == "REVIEW_REQUIRED"
-            and meta.get("page_review_reason") in {"READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT"}
-            and "readers_rechecked" not in meta
+            and meta.get("page_review_reason") in replaceable
+            and (final_text_only() or "readers_rechecked" not in meta)
             and not any(
                 not isinstance(event, dict) or event.get("findings")
                 or event.get("suitability") not in (None, "SUITABLE")
                 or not isinstance(event.get("metadata"), dict)
-                or event["metadata"].get("page_review_status") == "REVIEW_REQUIRED"
+                or (
+                    event["metadata"].get("page_review_status") == "REVIEW_REQUIRED"
+                    and not (
+                        final_text_only()
+                        and event["metadata"].get("page_review_reason") in replaceable
+                        and event["metadata"].get("content_hash") == meta.get("content_hash")
+                    )
+                )
                 for event in history
+            )
+        )
+
+    @staticmethod
+    def can_resume_text_recheck(row: AdminAiWorkflow) -> bool:
+        """The first text review of a former print dispute may have lost its provider."""
+        if not (
+            final_text_only() and getattr(row, "Status", None) == "FAILED"
+            and getattr(row, "Stage", None) == "CHILD_SAFETY_SCANNING"
+            and getattr(row, "SafetyStatus", None) == "FAILED"
+            and getattr(row, "ErrorCode", None) and row.ErrorCode not in NON_RETRYABLE_SAFETY_ERRORS
+            and not getattr(row, "SafetyInputHash", None)
+            and getattr(row, "Suitability", None) is None and getattr(row, "Findings", None) == []
+            and getattr(row, "ImageSafetyStatus", None) in {"UNASSESSED_NO_VISION_MODEL", "ADMIN_CONFIRMED_SAFE"}
+            and getattr(row, "HasUnsafeImageFlag", None) is not True
+            and getattr(row, "UncertainWordIndices", None) == []
+            and getattr(row, "CandidateText", None) and row.CandidateHash == AdminAiWorkflowService._hash(row.CandidateText)
+        ):
+            return False
+        history = getattr(row, "SafetyHistory", None) or []
+        last = history[-1] if history else None
+        return bool(
+            isinstance(last, dict) and last.get("archived_at")
+            and last.get("content_hash") == row.CandidateHash
+            and last.get("metadata") == row.SafetyMetadata
+            and AdminAiWorkflowService._legacy_print_only(row.SafetyMetadata, history)
+            and row.SafetyMetadata.get("content_hash") == row.CandidateHash
+            and any(
+                isinstance(event, dict) and event.get("event") == "BOOK_LEVEL_SAFETY_RESCAN_QUEUED"
+                and event.get("reason") == "Review stored print with corrected text"
+                and event.get("created_at") == last["archived_at"]
+                for event in (getattr(row, "ReviewEvents", None) or [])
             )
         )
 
@@ -130,6 +181,7 @@ class AdminAiWorkflowService:
             and archived.get("suitability") == "SUITABLE" and archived.get("findings") == []
             and archived.get("content_hash") == meta.get("content_hash") == row.CandidateHash
             and row.SafetyMetadata.get("page_review_status") == "APPROVED"
+            and ("readers_rechecked" not in meta or text_receipt(row.SafetyMetadata.get("page_review")))
             and row.ImageSafetyStatus != "ADMIN_FLAGGED_UNSAFE"
             and getattr(row, "HasUnsafeImageFlag", None) is not True
             and row.ErrorCode is None
@@ -287,7 +339,7 @@ class AdminAiWorkflowService:
         if page.ImagePath != row.ImagePath:
             # Until approval a replacement keeps its previous published image.
             # The draft must describe a complete replacement raster. Its path,
-            # digest, spelling, text and imagery are verified by admin_page_review.
+            # digest and complete receipt are verified by admin_page_review.
             meta = revision.ProcessingMeta or {}
             if (
                 revision.VerificationStatus != "NEEDS_REVIEW"
@@ -301,7 +353,11 @@ class AdminAiWorkflowService:
         )
 
     async def _response(self, row: AdminAiWorkflow) -> AdminAiWorkflowRead:
-        return self._read(row).model_copy(update={"page_review_complete": await self._review_complete(row)})
+        return self._read(row).model_copy(update={
+            "page_review_complete": await self._review_complete(row),
+            "image_review_required": not final_text_only(),
+            "text_recheck_available": final_text_only() and self.can_recheck_legacy_print(row),
+        })
 
     async def start(
         self, actor_id: UUID, page_id: UUID, payload: AdminAiWorkflowCreate
@@ -354,6 +410,15 @@ class AdminAiWorkflowService:
             page_id, revision.Id, input_hash, image_hash=source_image_sha256,
         )
         if existing_snapshot is not None and existing_snapshot.ImagePath == prepared.image_path:
+            if (source_image_sha256 and existing_snapshot.SourceImageSha256 == source_image_sha256
+                    and self.can_resume_text_recheck(existing_snapshot)):
+                self.prepare_retry(existing_snapshot, actor_id, datetime.now(timezone.utc))
+                await self.db.commit()
+                await self.db.refresh(existing_snapshot)
+                from app.jobs.admin_ai_workflow_worker import schedule_admin_ai_workflow
+
+                schedule_admin_ai_workflow()
+                return await self._response(existing_snapshot)
             if (
                 source_image_sha256 and existing_snapshot.SourceImageSha256 == source_image_sha256
                 and self.can_recheck_legacy_print(existing_snapshot)

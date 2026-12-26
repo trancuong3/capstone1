@@ -29,6 +29,7 @@ from app.repositories.admin_ai_workflow_repository import AdminAiWorkflowReposit
 from app.repositories.admin_ocr_repository import AdminOcrRepository
 from app.services.admin_ai_workflow_service import AdminAiWorkflowService
 from app.services.ocr_ai.page_review import admin_page_review, book_context
+from app.services.ocr_ai.review_mode import final_text_only
 from app.schemas.admin_ai_workflow import AdminAiWorkflowCreate
 from app.schemas.admin_ocr import AdminOcrWordInput
 from app.schemas.book_content_quality import (
@@ -604,7 +605,7 @@ class BookContentQualityService:
                 )
             elif not receipt or page.ImagePath != workflow.ImagePath:
                 page_blockers.append(
-                    f"Trang {page.PageNumber} chưa qua đủ kiểm tra chính tả, nội dung và hình ảnh."
+                    f"Trang {page.PageNumber} chưa đạt kiểm tra chính tả và nội dung."
                 )
             if not (
                 workflow.SafetyStatus in {"PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED"}
@@ -2144,6 +2145,13 @@ class BookContentQualityService:
             for row in rows:
                 page, revision, workflow = row[:3]
                 if page.LifecycleStatus not in {"ACTIVE", "PROCESSING"} or workflow is None:
+                    continue
+                if (final_text_only() and revision is not None
+                        and workflow.PageRevisionId == revision.Id
+                        and AdminAiWorkflowService.can_recheck_legacy_print(workflow)):
+                    AdminAiWorkflowService.prepare_safety_rescan(
+                        workflow, actor_id, now, "Review stored print with corrected text",
+                    )
                     continue
                 if AdminAiWorkflowService.has_review_hold(workflow, context=context):
                     continue
