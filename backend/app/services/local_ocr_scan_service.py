@@ -1305,6 +1305,25 @@ class LocalOcrScanService:
             jobs=[self._with_worker_state(item, worker_online) for item in serialized_jobs],
         )
 
+    async def get_camera_submission(
+        self, actor_id: UUID, submission_id: UUID, *, child_id: UUID, book_id: UUID | None,
+    ) -> LocalOcrPageScanJobRead:
+        """Resolve a lost camera receipt without uploading or processing a new photo."""
+        await self._authorize_scan(actor_id, child_id=child_id, book_id=book_id)
+        service = OcrInferenceJobService(self.repository.db)
+        job = await service.repo.get_by_idempotency(
+            JOB_KIND_LOCAL_SCAN, actor_id, f"local_scan_job:{submission_id}",
+        )
+        meta = job.ProcessingMeta if job is not None and isinstance(job.ProcessingMeta, dict) else {}
+        if (
+            job is None or job.BookId != book_id
+            or meta.get("child_id") != str(child_id)
+            or meta.get("idempotency_key") != str(submission_id)
+            or meta.get("request_id") != str(submission_id)
+        ):
+            raise HTTPException(status_code=404, detail="Scan OCR job not found")
+        return await self._job_response(service, job, request_id=str(submission_id))
+
     async def get_scan_page_job(
         self,
         actor_id: UUID,

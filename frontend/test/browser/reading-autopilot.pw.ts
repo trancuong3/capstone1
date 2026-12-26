@@ -1277,11 +1277,11 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     });
   });
 
-  test("G25-G28: Multi-chunk low-confidence Grade-1 spelling ('ê' -> 'tơ' -> 'ê' -> 'tê') & ~1.5s empathetic multi-sentence comfort with companion bubble", async ({
+  test("G25-G28: Grade-1 spelling, a tone variation and two clear attempts before one short spelling lesson", async ({
     page,
   }, testInfo) => {
     mkdirSync(EVIDENCE_DIR, { recursive: true });
-    const harness = await installAutopilotSession(page, {
+    await installAutopilotSession(page, {
       initialState: "reading",
       customFirstPageWords: ["Tê", "mèo", "nhỏ", "đang"],
     });
@@ -1332,26 +1332,49 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       "celebrating",
     );
 
-    // 2. Child misreads "mèo" as "méo" (tone error) and goes quiet -> empathetic multi-sentence comfort fires ~1.5s later!
-    await page.evaluate(() => {
-      const api = (
-        window as unknown as {
-          __autopilotSpeech: {
-            say: (t: string) => void;
-            setQuiet: (q: boolean) => void;
-          };
-        }
-      ).__autopilotSpeech;
-      api.say("méo");
-      api.setQuiet(true);
-    });
+    // A single transcript with a different tone is not a pronunciation diagnosis.
+    const tryWord = async (word: string) => {
+      await page.evaluate((text) => {
+        const api = (
+          window as unknown as {
+            __autopilotSpeech: {
+              say: (t: string) => void;
+              setQuiet: (q: boolean) => void;
+            };
+          }
+        ).__autopilotSpeech;
+        api.say(text);
+        api.setQuiet(true);
+      }, word);
+    };
+    const micStarts = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            __autopilotSpeech: { count: () => number };
+          }
+        ).__autopilotSpeech.count(),
+      );
+    const lesson = page.getByTestId("phonics-lesson-card");
+    await tryWord("méo");
+    await page.waitForTimeout(1_900);
+    await expect(page.getByText(/sai dấu|thiếu dấu/i)).toHaveCount(0);
+    await expect(lesson).toHaveCount(0);
+    expect(await micStarts()).toBe(1);
 
-    const bubble = page.getByTestId("reading-companion-bubble");
-    await expect(bubble).toHaveAttribute("data-companion-mood", "comforting", {
-      timeout: 6_000,
-    });
-    await expect(bubble).toContainText(/dấu thanh/i);
-    expect(harness.ttsRequests.some((t) => t.includes("mèo"))).toBe(true);
+    await tryWord("bàn");
+    await page.waitForTimeout(1_900);
+    await expect(lesson).toHaveCount(0);
+    expect(await micStarts()).toBe(1);
+    await tryWord("ghế");
+    await expect(lesson).toBeVisible({ timeout: 8_000 });
+    await expect(lesson).toContainText(/mèo/i);
+    await expect.poll(micStarts, { timeout: 15_000 }).toBe(2);
+    await expect(page.getByTestId("reading-tutor-choices")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Tê" })).toHaveAttribute(
+      "data-reading-state",
+      "correct",
+    );
 
     await assertNoHorizontalOverflow(page);
     await page.screenshot({
@@ -1363,7 +1386,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     });
   });
 
-  test("QA-01/QA-22: Prose reflow, Thầy giáo AI male persona, and forward reading after coaching", async ({
+  test("QA-01/QA-22: Prose reflow, Thầy giáo AI male persona, and forward reading after a single quiet reminder", async ({
     page,
   }, testInfo) => {
     mkdirSync(EVIDENCE_DIR, { recursive: true });
@@ -1436,16 +1459,18 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     });
 
     const bubble = page.getByTestId("reading-companion-bubble");
-    await expect(bubble).toHaveAttribute("data-companion-mood", "comforting", {
-      timeout: 6_000,
+    await expect(bubble).toHaveAttribute("data-companion-mood", "listening", {
+      timeout: 12_000,
     });
+    await expect(page.getByTestId("phonics-lesson-card")).toHaveCount(0);
+    await expect(bubble).not.toContainText(/sai dấu|thiếu dấu|đọc sai/i);
     // QA-22: Thầy giáo AI male persona — zero "Cô giáo" / "cô" leaks!
     await expect(bubble).toHaveAttribute("data-teacher-persona", "male");
     const bubbleText = await bubble.innerText();
     expect(bubbleText).toContain("Thầy giáo AI");
     expect(bubbleText).not.toMatch(/Cô giáo|\bcô\b/i);
 
-    // Wait for Thầy giáo AI's comforting TTS to finish, mic to reopen, and echo tail guard to clear
+    // Wait for the one reminder to finish and the echo guard to clear.
     await expect
       .poll(
         () =>
@@ -1635,13 +1660,21 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     await expect(
       page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
     ).toBeVisible();
-    await page.evaluate(() => {
-      (
-        window as unknown as {
-          __autopilotSpeech: { say: (text: string) => void };
-        }
-      ).__autopilotSpeech.say("mèo");
-    });
+    // No acoustic onset is available in this fixture. A matching final in
+    // the playback tail cannot count as the child's independent reading.
+    const repeatWord = () =>
+      page.evaluate(() => {
+        (
+          window as unknown as {
+            __autopilotSpeech: { say: (text: string) => void };
+          }
+        ).__autopilotSpeech.say("mèo");
+      });
+    await repeatWord();
+    await page.waitForTimeout(1_650);
+    expect(harnessB.retryEvents).toHaveLength(0);
+    expect(harnessB.finishCalls()).toBe(0);
+    await repeatWord();
     await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
       timeout: 15_000,
     });

@@ -22,6 +22,7 @@ export interface SpeechRecorder {
   cancel(options?: { retainStream?: boolean }): void;
   getStream(): MediaStream | null;
   getIsSpeaking(): boolean;
+  getSpeechCandidateStart?(): number | null;
   getAudioLevel?(): number;
   getQuality?(): AudioQualitySnapshot;
   getSettings?(): MediaTrackSettings | null;
@@ -624,6 +625,13 @@ export function useSpeechRecorder(
 
   const getStream = useCallback(() => streamRef.current, []);
   const getIsSpeaking = useCallback(() => isSpeakingRef.current, []);
+  const getSpeechCandidateStart = useCallback(
+    () =>
+      isRecordingRef.current && !captureErrorRef.current
+        ? qualityRef.current.getSpeechCandidateStart()
+        : null,
+    [],
+  );
   const getAudioLevel = useCallback(() => audioLevelRef.current, []);
   const getQuality = useCallback(
     (): AudioQualitySnapshot =>
@@ -648,6 +656,7 @@ export function useSpeechRecorder(
       getStream,
       getIsSpeaking,
       getAudioLevel,
+      getSpeechCandidateStart,
       getQuality,
       getSettings,
     }),
@@ -662,6 +671,7 @@ export function useSpeechRecorder(
       getStream,
       getIsSpeaking,
       getAudioLevel,
+      getSpeechCandidateStart,
       getQuality,
       getSettings,
     ],

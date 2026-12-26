@@ -233,6 +233,7 @@ class Item2AlignmentSchemaAndComparisonTests(unittest.IsolatedAsyncioTestCase):
 class Item3ReadingRoutesTests(unittest.IsolatedAsyncioTestCase):
     async def test_camera_match_rolls_back_before_storage_and_opencv(self):
         events: list[str] = []
+        image_sha = reading_routes.sha256(_png_bytes()).hexdigest()
 
         class ExpiringPage:
             def __init__(self):
@@ -306,14 +307,15 @@ class Item3ReadingRoutesTests(unittest.IsolatedAsyncioTestCase):
                     book_orm = ExpiringBook()
                     loaded_orms.extend([page_orm, book_orm])
                     pages_result = MagicMock()
-                    pages_result.all.return_value = [(page_orm, book_orm, "a" * 64)]
+                    self.assertIn(image_sha, _stmt.compile(dialect=postgresql.dialect()).params.values())
+                    pages_result.all.return_value = [(page_orm, book_orm, image_sha)]
                     return pages_result
                 events.append("recheck")
                 query = _stmt.compile(dialect=postgresql.dialect())
                 self.assertIn("page_review", query.params.values())
                 self.assertEqual(params, {
                     "preview_actor": ACTOR_ID, "preview_book": BOOK_ID, "preview_page": PAGE_ID,
-                    "preview_revision": REV_ID, "preview_image": "a" * 64,
+                    "preview_revision": REV_ID, "preview_image": image_sha,
                 })
                 self.assertTrue(params.keys() <= query.params.keys())
                 return words_result

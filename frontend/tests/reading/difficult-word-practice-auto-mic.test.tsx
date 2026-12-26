@@ -1,10 +1,17 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DifficultWordPracticePanel } from "@/components/reports/difficult-word-practice-panel";
 import type { AudioQualitySnapshot } from "@/lib/reading/audio-quality";
 import * as browserWasmStt from "@/lib/reading/browser-wasm-stt";
+import * as localRecognition from "@/lib/reading/local-segment-speech-recognition";
 import { resetAndroidNativeSpeechBridgeForTests } from "@/lib/reading/native-speech-bridge";
 import {
   resetVoiceLockAndPolicyForTests,
@@ -42,8 +49,12 @@ const {
       isPaused: false,
       state: "idle" as const,
       fallbackNotice: null,
-      play: vi.fn<(text: string) => Promise<void>>(async () => {}),
+      play: vi.fn<
+        (text: string, options?: { onPlay?: () => void }) => Promise<void>
+      >(async () => {}),
+      prefetch: vi.fn(async () => {}),
       playWithWordTimings: vi.fn(async () => {}),
+      matchesRecentPlayback: vi.fn(() => false),
       pause: vi.fn(),
       resume: vi.fn(async () => {}),
       stop: vi.fn(),
@@ -104,12 +115,13 @@ const nextWordItem: DifficultWordDTO = {
   evidence_word_ids: ["33333333-3333-4333-8333-333333333334"],
 };
 
+let fixtureAttemptId = 0;
 function makeAttempt(
   status: DifficultWordPracticeAttemptDTO["assessment_status"],
   transcript: string | null,
 ): DifficultWordPracticeAttemptDTO {
   return {
-    attempt_id: "44444444-4444-4444-8444-444444444444",
+    attempt_id: `44444444-4444-4444-8444-${String(++fixtureAttemptId).padStart(12, "0")}`,
     child_id: TEST_CHILD_ID,
     normalized_word: "một",
     display_text: "một",
@@ -152,6 +164,9 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
   beforeEach(() => {
     speechPlayerMock.play.mockReset().mockResolvedValue(undefined);
     speechPlayerMock.stop.mockClear();
+    speechPlayerMock.prefetch.mockClear();
+    speechPlayerMock.matchesRecentPlayback.mockReset().mockReturnValue(false);
+    speechRecorderMock.getStream.mockReset().mockReturnValue(null);
     speechRecorderMock.prepare.mockReset().mockResolvedValue(undefined);
     speechRecorderMock.start.mockReset().mockResolvedValue(undefined);
     speechRecorderMock.stop
@@ -188,6 +203,379 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     resetVoiceLockAndPolicyForTests();
     browserWasmStt.resetBrowserWasmSttForTests();
     resetAndroidNativeSpeechBridgeForTests();
+  });
+
+  it("keeps an interim target out of assessment and lets the child finish without answer hints", async () => {
+    const user = userEvent.setup();
+    const segment = Object.assign(
+      Object.create(localRecognition.LocalSegmentSpeechRecognition.prototype),
+      {
+        start: vi.fn(),
+        stop: vi.fn(() => segment.onend?.()),
+        abort: vi.fn(),
+        getEpoch: () => 1,
+      },
+    );
+    const resolve = vi
+      .spyOn(localRecognition, "resolveLocalFirstSpeechRecognitionConstructor")
+      .mockReturnValue(
+        class {
+          constructor() {
+            return segment;
+          }
+        } as never,
+      );
+    speechRecorderMock.getStream.mockReturnValue({
+      getAudioTracks: () => [{}],
+    } as never);
+    evaluatePracticeWordMock.mockResolvedValue(
+      makeAttempt("NO_CLEAR_AUDIO", null),
+    );
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn(async () => {})}
+        onSelectWord={vi.fn()}
+        word={wordItem}
+        words={[wordItem]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+    await waitFor(() => expect(segment.start).toHaveBeenCalledOnce());
+    const context = resolve.mock.calls[0][2]?.();
+    expect.soft(context?.keyterms).toBeUndefined();
+    const now = performance.now() + 2000;
+    vi.spyOn(performance, "now").mockReturnValue(now);
+    await act(async () =>
+      segment.onresult({
+        resultIndex: 0,
+        results: [
+          {
+            isFinal: false,
+            length: 1,
+            epoch: 1,
+            onsetAt: now - 150,
+            0: { transcript: "một", confidence: 0.96 },
+          },
+        ],
+      }),
+    );
+    expect(speechRecorderMock.stop).not.toHaveBeenCalled();
+    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+    await waitFor(() =>
+      expect(evaluatePracticeWordMock).toHaveBeenCalledOnce(),
+    );
+    const payload = evaluatePracticeWordMock.mock.calls[0][1];
+    expect(payload.browser_transcript).toBeUndefined();
+    expect(payload.browser_confidence).toBeUndefined();
+  });
+
+  it("offers the next word without starting a recording on an unsupported token", async () => {
+    const word = { ...wordItem, normalized_word: "trng", display_text: "trng" };
+    const choose = vi.fn();
+    render(
+      <DifficultWordPracticePanel
+        autoStart
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn(async () => {})}
+        onSelectWord={choose}
+        word={word}
+        words={[word, nextWordItem]}
+      />,
+    );
+    const next = await screen.findByRole("button", {
+      name: /Sang từ tiếp theo/,
+    });
+    expect(
+      screen.queryByRole("button", {
+        name: /Nghe từ|Nghe phát âm mẫu|Bắt đầu luyện/,
+      }),
+    ).toBeNull();
+    fireEvent.click(next);
+    expect(choose).toHaveBeenCalledWith(nextWordItem.normalized_word, {
+      autoStart: false,
+    });
+    expect(speechRecorderMock.prepare).not.toHaveBeenCalled();
+    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["a+b", "A.I.", "hòá", "trng", "SGK", "Bé@Lan", "k9"])(
+    "will not warm, speak or assess an ambiguous source even on auto-start: %s",
+    async (text) => {
+      const word = { ...wordItem, normalized_word: text, display_text: text };
+      render(
+        <DifficultWordPracticePanel
+          autoStart
+          child={childFixture}
+          onClose={vi.fn()}
+          onProgressSaved={vi.fn(async () => {})}
+          onSelectWord={vi.fn()}
+          word={word}
+          words={[word]}
+        />,
+      );
+      await screen.findByTestId("phonics-lesson-unsupported");
+      expect(screen.queryByText(/vẫn có thể nghe đọc mẫu cả từ/i)).toBeNull();
+      expect(screen.queryByTestId("phonics-tab-meaning")).toBeNull();
+      await act(async () => new Promise((r) => setTimeout(r, 18)));
+      for (const button of screen.queryAllByRole("button", {
+        name: /Nghe phát âm mẫu|Bắt đầu luyện|Nghe từ/,
+      })) {
+        fireEvent.click(button);
+      }
+      expect(speechPlayerMock.prefetch).not.toHaveBeenCalled();
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+      expect(speechRecorderMock.prepare).not.toHaveBeenCalled();
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("allows a nine-second cold sample to finish without reopening the mic", async () => {
+    vi.useFakeTimers();
+    try {
+      speechPlayerMock.play.mockImplementationOnce(
+        async (_text, options?: { onPlay?: () => void }) => {
+          await new Promise((r) => setTimeout(r, 9_000));
+          options?.onPlay?.();
+          await new Promise((r) => setTimeout(r, 8_100));
+        },
+      );
+      render(
+        <DifficultWordPracticePanel
+          child={childFixture}
+          onClose={vi.fn()}
+          onProgressSaved={vi.fn(async () => {})}
+          onSelectWord={vi.fn()}
+          word={wordItem}
+          words={[wordItem]}
+        />,
+      );
+      const button = screen.getByRole("button", { name: "Nghe phát âm mẫu" });
+      speechPlayerMock.stop.mockClear();
+      fireEvent.click(button);
+      await act(async () => vi.advanceTimersByTimeAsync(16_900));
+      fireEvent.click(button);
+      expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+      expect(speechPlayerMock.stop).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+      fireEvent.click(button);
+      expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not listen or evaluate after an instruction fails to play", async () => {
+    speechPlayerMock.play.mockRejectedValueOnce(new Error("no audio"));
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn(async () => {})}
+        onSelectWord={vi.fn()}
+        word={wordItem}
+        words={[wordItem]}
+      />,
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+    await waitFor(() => expect(speechPlayerMock.play).toHaveBeenCalledOnce());
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+    expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+      retainStream: false,
+    });
+    const retry = screen.getByRole("button", { name: "Thử lại từ này" });
+    expect(retry).toBeEnabled();
+    await userEvent.setup().click(retry);
+    await waitFor(() =>
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce(),
+    );
+    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+  });
+
+  it("does not truncate a practice sample on a repeat tap and lets the child replay once it ends", async () => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    speechPlayerMock.play.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn(async () => {})}
+        onSelectWord={vi.fn()}
+        word={wordItem}
+        words={[wordItem]}
+      />,
+    );
+    const sample = screen.getByRole("button", { name: "Nghe phát âm mẫu" });
+    await user.click(sample);
+    await user.click(sample);
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    await user.click(sample);
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+  });
+
+  it("keeps an acoustic copy of the just-played sample out of word practice evaluation", async () => {
+    speechPlayerMock.matchesRecentPlayback.mockReturnValue(true);
+    const user = userEvent.setup();
+    const progress = vi.fn(async () => {});
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={progress}
+        onSelectWord={vi.fn()}
+        word={wordItem}
+        words={[wordItem]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+    await user.click(
+      await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+    );
+    await waitFor(() =>
+      expect(speechPlayerMock.matchesRecentPlayback).toHaveBeenCalled(),
+    );
+    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
+    expect(screen.queryByText("Đọc sai")).not.toBeInTheDocument();
+  });
+
+  it("keeps a clear try separate from noise, spells only on two fresh turns and waits for an explicit choice after the phrase", async () => {
+    const onSelectWord = vi.fn();
+    const user = userEvent.setup();
+    const lesson = vi.fn(
+      async (_plan: { steps: readonly { kind: string }[] }) => {},
+    );
+    Object.assign(speechPlayerMock, { playPhonicsLesson: lesson });
+    try {
+      let attempt = 0;
+      evaluatePracticeWordMock.mockImplementation(async () => {
+        attempt++;
+        return {
+          ...makeAttempt(
+            attempt === 1 ? "UNCERTAIN" : "INCORRECT",
+            attempt === 1 ? "mốt" : "ghế",
+          ),
+          attempt_id: "turn-" + attempt,
+        };
+      });
+      render(
+        <DifficultWordPracticePanel
+          child={childFixture}
+          onClose={vi.fn()}
+          onProgressSaved={vi.fn(async () => {})}
+          onSelectWord={onSelectWord}
+          contextPhrase="Bé cầm một bông hoa."
+          word={wordItem}
+          words={[wordItem, nextWordItem]}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      const submit = async (at: number) => {
+        await waitFor(() =>
+          expect(speechRecorderMock.start).toHaveBeenCalledTimes(at),
+        );
+        await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+        await waitFor(() =>
+          expect(evaluatePracticeWordMock).toHaveBeenCalledTimes(at),
+        );
+      };
+      await submit(1);
+      await submit(2);
+      expect(lesson).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("practice-phrase-prompt")).toBeNull();
+      await submit(3);
+      await waitFor(() => expect(lesson).toHaveBeenCalledTimes(1));
+      expect(
+        lesson.mock.calls[0][0].steps.map((step) => step.kind),
+      ).not.toContain("context_phrase");
+      expect(
+        speechPlayerMock.play.mock.calls.map(([text]) => text).join(" "),
+      ).not.toMatch(/một bông|Đến lượt/i);
+      await submit(4);
+      expect(
+        await screen.findByTestId("practice-phrase-prompt"),
+      ).toHaveTextContent("một bông hoa");
+      expect(
+        speechPlayerMock.play.mock.calls.filter(
+          ([text]) => text === "một bông hoa",
+        ),
+      ).toHaveLength(1);
+      expect(onSelectWord).not.toHaveBeenCalled();
+      expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+        retainStream: false,
+      });
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(4);
+      await user.click(
+        await screen.findByRole("button", { name: /Nghe phát âm mẫu/ }),
+      );
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(4);
+      await user.click(screen.getByRole("button", { name: /Tiếp tục thử/ }));
+      await submit(5);
+      expect(
+        await screen.findByRole("button", { name: /Tiếp tục thử/ }),
+      ).toBeEnabled();
+      expect(lesson).toHaveBeenCalledTimes(1);
+      expect(
+        speechPlayerMock.play.mock.calls.filter(
+          ([text]) => text === "một bông hoa",
+        ),
+      ).toHaveLength(1);
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(5);
+      await user.click(screen.getByRole("button", { name: "Tạm dừng" }));
+      expect(
+        screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+      ).toBeEnabled();
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(5);
+    } finally {
+      Reflect.deleteProperty(speechPlayerMock, "playPhonicsLesson");
+    }
+  }, 20000);
+
+  it("does not escalate a replay of the same evaluation or let it open an endless mic loop", async () => {
+    const user = userEvent.setup();
+    evaluatePracticeWordMock.mockResolvedValue(makeAttempt("INCORRECT", "ghế"));
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn(async () => {})}
+        onSelectWord={vi.fn()}
+        contextPhrase="Bé cầm một bông hoa."
+        word={wordItem}
+        words={[wordItem, nextWordItem]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+    for (const turn of [1, 2]) {
+      await waitFor(() =>
+        expect(speechRecorderMock.start).toHaveBeenCalledTimes(turn),
+      );
+      await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+    }
+    expect(
+      await screen.findByRole("button", { name: /Tiếp tục thử/ }),
+    ).toBeEnabled();
+    expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+    expect(
+      speechPlayerMock.play.mock.calls.map(([text]) => text).join(" "),
+    ).not.toMatch(/một bông|mờ|một$/i);
+    expect(screen.queryByTestId("practice-phrase-prompt")).toBeNull();
   });
 
   it("pre-warms mic before prompt, auto-reopens mic after wrong pronunciation, and pauses with explicit buttons on repeated silence", async () => {
@@ -239,7 +627,7 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     await waitFor(() =>
       expect(speechRecorderMock.start).toHaveBeenCalledTimes(2),
     );
-    expect(screen.getByText("Đọc sai")).toBeInTheDocument();
+    expect(screen.queryByText("Đọc sai")).toBeNull();
 
     speechRecorderMock.getQuality.mockReturnValue({
       ...speechRecorderMock.getQuality(),
@@ -255,32 +643,30 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     );
 
     await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
-    await waitFor(() =>
-      expect(speechRecorderMock.start).toHaveBeenCalledTimes(4),
-    );
-    expect(speechPlayerMock.play).toHaveBeenCalledWith(
-      "một",
-      expect.objectContaining({
-        wordSample: true,
-      }),
-    );
-
-    // Silence after the model pauses the automatic loop.
-    await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
     expect(
       await screen.findByRole("button", { name: /Tiếp tục thử/ }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Nhờ ba mẹ giúp/ }),
+      screen.getByRole("button", { name: "Tạm dừng" }),
     ).toBeInTheDocument();
-    expect(speechRecorderMock.cancel).toHaveBeenCalled();
-    expect(speechRecorderMock.start).toHaveBeenCalledTimes(4);
+    expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+      retainStream: false,
+    });
+    expect(
+      speechPlayerMock.play.mock.calls
+        .map(([text]) => text)
+        .filter((s) => s.includes("đang nghe")),
+    ).toHaveLength(1);
+    expect(
+      speechPlayerMock.play.mock.calls.map(([text]) => text),
+    ).not.toContain("một");
+    expect(speechRecorderMock.start).toHaveBeenCalledTimes(3);
     expect(evaluatePracticeWordMock).toHaveBeenCalledTimes(1);
 
     // Explicit continue button resumes fresh cycle
     await user.click(screen.getByRole("button", { name: /Tiếp tục thử/ }));
     await waitFor(() =>
-      expect(speechRecorderMock.start).toHaveBeenCalledTimes(5),
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(4),
     );
   }, 15_000);
 
@@ -410,7 +796,37 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     );
   });
 
-  it("AUTO-DW-01: hands-free ladder (wrong -> context phrase -> 'đánh vần giúp con' -> partial syllable SPELLING_STEP_ONLY -> full word CORRECT -> auto-advances with autoStart=true)", async () => {
+  it("does not reopen a server-paused mic for a manual sample", async () => {
+    const user = userEvent.setup();
+    evaluatePracticeWordMock.mockResolvedValueOnce(
+      makeAttempt("UNCERTAIN", "dừng luyện"),
+    );
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn(async () => {})}
+        onSelectWord={vi.fn()}
+        word={wordItem}
+        words={[wordItem]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+    await user.click(
+      await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+    );
+    expect(
+      await screen.findByRole("button", { name: /Tiếp tục luyện/ }),
+    ).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: /Nghe phát âm mẫu/ }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+    expect(speechRecorderMock.start).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+    ).toBeEnabled();
+  });
+
+  it("AUTO-DW-01: hands-free ladder (first miss -> waits -> 'đánh vần giúp con' -> partial syllable SPELLING_STEP_ONLY -> full word CORRECT -> auto-advances with autoStart=true)", async () => {
     class DwRecognition {
       static instances: DwRecognition[] = [];
       onresult: ((e: unknown) => void) | null = null;
@@ -499,18 +915,12 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
       await waitFor(() =>
         expect(speechRecorderMock.start).toHaveBeenCalledTimes(1),
       );
-
-      // Attempt 1: wrong -> context phrase cue & displayed phrase ("có một bông")
+      // Wait for the child before choosing the next level of support.
       await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
-      await waitFor(() =>
-        expect(speechPlayerMock.play).toHaveBeenCalledWith(
-          expect.stringContaining("có một bông"),
-          expect.any(Object),
-        ),
-      );
-      expect(screen.getByTestId("practice-phrase-prompt")).toHaveTextContent(
-        /^có một bông$/,
-      );
+      expect(
+        speechPlayerMock.play.mock.calls.map(([text]) => text).join(" "),
+      ).not.toContain("có một bông");
+      expect(screen.queryByTestId("practice-phrase-prompt")).toBeNull();
       await waitFor(() =>
         expect(speechRecorderMock.start).toHaveBeenCalledTimes(2),
       );
@@ -536,11 +946,29 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
       expect(evaluatePracticeWordMock).toHaveBeenCalledTimes(
         evalCallsBeforePartial,
       );
-      expect(speechPlayerMock.play).toHaveBeenCalledWith(
-        expect.stringContaining("Con đánh vần đúng nhịp rồi!"),
-        expect.any(Object),
+      expect(speechPlayerMock.play.mock.calls.at(-1)?.[0]).toMatch(
+        /đọc trọn tiếng/i,
       );
+      expect(speechPlayerMock.play.mock.calls.at(-1)?.[0]).not.toMatch(/“có”/i);
       expect(onSelectWord).not.toHaveBeenCalled();
+      DwRecognition.instances.at(-1)!.say("cờ o");
+      await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+      expect(
+        await screen.findByRole("button", { name: /Tiếp tục thử/ }),
+      ).toBeEnabled();
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(4);
+      expect(evaluatePracticeWordMock).toHaveBeenCalledTimes(
+        evalCallsBeforePartial,
+      );
+      expect(
+        speechPlayerMock.play.mock.calls.filter(([s]) =>
+          s.includes("đọc trọn tiếng"),
+        ),
+      ).toHaveLength(1);
+      await user.click(screen.getByRole("button", { name: /Tiếp tục thử/ }));
+      await waitFor(() =>
+        expect(speechRecorderMock.start).toHaveBeenCalledTimes(5),
+      );
 
       // Attempt 4: child says full word "có" -> CORRECT_AFTER_SPELLING -> auto-advances with autoStart=true
       DwRecognition.instances.at(-1)!.say("có");
@@ -552,6 +980,10 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
           }),
         { timeout: 4000 },
       );
+      expect(evaluatePracticeWordMock.mock.calls[0][1].assisted).not.toBe(true);
+      expect(evaluatePracticeWordMock.mock.calls.at(-1)?.[1]).toMatchObject({
+        assisted: true,
+      });
       expect(screen.getByTestId("word-mastery-outcome")).toHaveAttribute(
         "data-mastery-outcome",
         "CORRECT_AFTER_SPELLING",
@@ -562,7 +994,7 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     }
   }, 15_000);
 
-  it("AUTO-DW-02: max attempts encourages & advances, voice 'từ tiếp theo'/'dừng luyện' work, and offline evaluate retries idempotently with same request_id", async () => {
+  it("AUTO-DW-02: max attempts waits for explicit next, voice 'từ tiếp theo'/'dừng luyện' work, and offline evaluate retries idempotently with same request_id", async () => {
     class DwRecognition {
       static instances: DwRecognition[] = [];
       onresult: ((e: unknown) => void) | null = null;
@@ -656,7 +1088,14 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
       expect(
         await screen.findByRole("button", { name: /Tiếp tục luyện/ }),
       ).toBeInTheDocument();
-
+      await user.click(
+        screen.getByRole("button", { name: "Nghe phát âm mẫu" }),
+      );
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+      expect(
+        screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+      ).toBeEnabled();
       await user.click(screen.getByRole("button", { name: /Tiếp tục luyện/ }));
       await waitFor(() =>
         expect(speechRecorderMock.start).toHaveBeenCalledTimes(3),
@@ -667,10 +1106,11 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
       expect(onSelectWord).toHaveBeenCalledWith("có", { autoStart: true });
       unmountPause();
 
-      // 3) Max attempts (3 incorrect) -> encourages & auto-advances
-      evaluatePracticeWordMock.mockResolvedValue(
-        makeAttempt("INCORRECT", "mốt"),
-      );
+      let attempt = 0;
+      evaluatePracticeWordMock.mockImplementation(async () => ({
+        ...makeAttempt("INCORRECT", "ghế"),
+        attempt_id: "try-" + ++attempt,
+      }));
       onSelectWord.mockClear();
       render(
         <DifficultWordPracticePanel
@@ -689,17 +1129,15 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
         );
         await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
       }
-      await waitFor(() =>
-        expect(speechPlayerMock.play).toHaveBeenCalledWith(
-          expect.stringContaining("từ này mình luyện thêm sau"),
-          expect.any(Object),
-        ),
-      );
-      await waitFor(
-        () =>
-          expect(onSelectWord).toHaveBeenCalledWith("có", { autoStart: true }),
-        { timeout: 4000 },
-      );
+      const next = await screen.findByRole("button", {
+        name: /Sang từ tiếp theo/,
+      });
+      expect(onSelectWord).not.toHaveBeenCalled();
+      expect(
+        speechPlayerMock.play.mock.calls.map(([text]) => text).join(" "),
+      ).not.toContain("từ này mình luyện thêm sau");
+      await user.click(next);
+      expect(onSelectWord).toHaveBeenCalledWith("có", { autoStart: true });
     } finally {
       if (prevRec) Object.defineProperty(window, "SpeechRecognition", prevRec);
       else Reflect.deleteProperty(window, "SpeechRecognition");
@@ -911,11 +1349,11 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
       audio: undefined,
       audio_quality_status: "BROWSER_WASM_VERIFIED",
       browser_transcript: "mốt",
-      browser_confidence: 0.85,
+      browser_confidence: undefined,
       includeNextRecommended: false,
     });
 
-    // Turn 2: WASM exact match ("một") -> omits audio, BROWSER_WASM_VERIFIED with 0.95 confidence, keeps local self-playback
+    // An exact transcript is not a calibrated probability. Keep self-playback local.
     await waitFor(() =>
       expect(speechRecorderMock.start).toHaveBeenCalledTimes(2),
     );
@@ -927,7 +1365,7 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
       audio: undefined,
       audio_quality_status: "BROWSER_WASM_VERIFIED",
       browser_transcript: "một",
-      browser_confidence: 0.95,
+      browser_confidence: undefined,
       includeNextRecommended: false,
     });
     expect(
@@ -979,7 +1417,7 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     ).toBe(false);
   }, 15_000);
 
-  it("omits fabricated silent WAV and sends ANDROID_NATIVE_STT on Android native speech", async () => {
+  async function startNativePractice() {
     setCachedVoiceEngineHealth({
       default_mode: "local_only",
       default_voice_id: "local_north_truc_ly",
@@ -1064,7 +1502,44 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     await screen.findByRole("button", { name: /Dừng ghi âm/ });
     await waitFor(() => expect(activeSttRequestId).not.toBeNull());
     expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    return { user, emitNative, currentRequest: () => activeSttRequestId };
+  }
 
+  it("does not grade Android returning the spoken sample with no independent onset after a replay", async () => {
+    const { user, emitNative, currentRequest } = await startNativePractice();
+    const original = currentRequest();
+    act(() =>
+      emitNative({
+        type: "stt_final",
+        requestId: original,
+        transcript: "nghe lại",
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+    await waitFor(() =>
+      expect(speechPlayerMock.play).toHaveBeenCalledWith(
+        "một",
+        expect.objectContaining({ wordSample: true }),
+      ),
+    );
+    await waitFor(() => expect(currentRequest()).not.toBe(original));
+    expect(currentRequest()).not.toBeNull();
+    const received = performance.now() + 480;
+    vi.spyOn(performance, "now").mockReturnValue(received);
+    act(() =>
+      emitNative({
+        type: "stt_final",
+        requestId: currentRequest(),
+        transcript: "một",
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+  });
+
+  it("omits fabricated silent WAV and sends ANDROID_NATIVE_STT on Android native speech", async () => {
+    const { user, emitNative, currentRequest } = await startNativePractice();
+    const activeSttRequestId = currentRequest();
     act(() => {
       emitNative({
         type: "stt_final",
@@ -1083,7 +1558,7 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
       audio: undefined,
       audio_quality_status: "ANDROID_NATIVE_STT",
       browser_transcript: "mốt",
-      browser_confidence: 0.9,
+      browser_confidence: undefined,
       includeNextRecommended: false,
     });
   }, 15_000);

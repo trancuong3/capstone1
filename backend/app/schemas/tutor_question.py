@@ -55,6 +55,12 @@ class TutorNextQuestionRead(BaseModel):
     completed: bool
 
 
+class TutorClueRead(BaseModel):
+    question_id: UUID
+    page_revision_id: UUID
+    clue: str | None = Field(max_length=240)
+
+
 class TutorAnswerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

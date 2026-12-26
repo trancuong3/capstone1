@@ -328,8 +328,8 @@
     "hesitation": "Ngập ngừng",
     "self-corrected": "Bé đã tự sửa đúng",
     "unresolved": "Mình sẽ luyện thêm",
-    "assisted": "Cô đã đọc mẫu từ này",
-    "assistedMale": "Thầy đã đọc mẫu từ này",
+    "assisted": "Đọc được sau hỗ trợ",
+    "assistedMale": "Đọc được sau hỗ trợ",
     "uncertain": "Chưa nghe rõ"
   },
   "phonics": {
@@ -420,6 +420,8 @@
     "choiceStateWrong": "Chưa đúng",
     "heardTranscript": "Bé vừa nói: “{transcript}”",
     "voiceHintChip": "Chạm đáp án hoặc nói A, B, C hay đọc nội dung",
+    "askClue": "Gợi ý",
+    "findClue": "Con tìm một từ trong câu hỏi ở bài vừa đọc rồi thử chọn nhé.",
     "skipQuestion": "Bỏ qua câu này",
     "correctAnswerFeedback": "Đáp án đúng là {answer}."
   },

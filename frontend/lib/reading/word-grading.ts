@@ -1,4 +1,7 @@
-import type { RealtimeAlignmentSnapshot } from "@/lib/reading/realtime-alignment";
+import type {
+  RealtimeAlignmentSnapshot,
+  RealtimeWordStatus,
+} from "@/lib/reading/realtime-alignment";
 
 /**
  * Trạng thái hiển thị/lưu của từng từ, tách bạch với con trỏ tạm:
@@ -16,9 +19,10 @@ export interface GradeableWord {
 }
 
 export function gradeWord(
-  status: "MATCH" | "SUBSTITUTE" | "DELETE" | "REPEATED" | undefined,
+  status: RealtimeWordStatus | undefined,
   helped: boolean,
 ): GradedWordState {
+  if (status === "UNCERTAIN") return "NO_EVIDENCE";
   if (status === "SUBSTITUTE") return "RETRY";
   if (status === "MATCH") return helped ? "ASSISTED" : "CORRECT";
   if (status === "DELETE") return helped ? "ASSISTED" : "SKIPPED";

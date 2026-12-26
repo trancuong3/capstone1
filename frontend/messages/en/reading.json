@@ -420,6 +420,8 @@
     "choiceStateWrong": "Not quite",
     "heardTranscript": "You said: “{transcript}”",
     "voiceHintChip": "Tap an answer, say A, B, C, or read the option aloud",
+    "askClue": "Hint",
+    "findClue": "Find a word from the question in the story, then choose your answer.",
     "skipQuestion": "Skip this question",
     "correctAnswerFeedback": "The correct answer is {answer}."
   },

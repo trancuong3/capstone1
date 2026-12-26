@@ -16,7 +16,9 @@ from app.schemas.reading import (
     ReadingComparisonReportRead,
     ReadingSessionReportsRead,
 )
-from app.services.reading_assessment import build_initial_snapshot, initial_snapshot
+from app.services.reading_assessment import (
+    assistance_times, build_initial_snapshot, initial_snapshot, is_assisted_retry,
+)
 from app.services.reading_content_service import ReadingContentService
 from app.services.reviewed_reading_words import words_match_review
 from app.services.text_alignment import align_text, normalize_text, summarize_alignment
@@ -47,6 +49,7 @@ def _annotate_report_variants(report: ReadingComparisonReportRead, profile: str 
     from app.services.vietnamese_phonics import normalize_vietnamese_word
 
     corrected = {str(word_id) for word_id in report.self_corrected_word_ids}
+    assisted = {str(word_id) for word_id in report.assisted_word_ids}
     pairs: list[tuple[int, str]] = []
     decisions: dict[tuple[str, str], bool] = {}
     for position, (word, item) in enumerate(zip(snapshot, report.alignment)):
@@ -67,6 +70,8 @@ def _annotate_report_variants(report: ReadingComparisonReportRead, profile: str 
             item["status"] == "SUBSTITUTE"
             and word["status"] == "MISPRONUNCIATION"
             and not word.get("self_corrected")
+            and not word.get("assisted")
+            and word["word_id"] not in assisted
             and word["word_id"] not in corrected
             and reference.isalpha() and heard.isalpha()
         ):
@@ -99,6 +104,7 @@ class ReadingComparisonService:
     def _to_read(
         report: ReadingComparisonReport,
         self_corrected_word_ids: list[UUID] | None = None,
+        assisted_word_ids: list[UUID] | None = None,
     ) -> ReadingComparisonReportRead:
         return ReadingComparisonReportRead(
             report_id=report.Id,
@@ -111,6 +117,7 @@ class ReadingComparisonService:
             summary=report.Summary,
             created_at=report.CreatedAt,
             self_corrected_word_ids=self_corrected_word_ids or [],
+            assisted_word_ids=assisted_word_ids or [],
         )
 
     async def compare(
@@ -253,7 +260,7 @@ class ReadingComparisonService:
             )
             if isinstance(existing_initial, list):
                 omitted_evidence = {
-                    str(word.word_id): {"self_corrected", "repeated", "hesitated"} - word.model_fields_set
+                    str(word.word_id): {"assisted", "self_corrected", "repeated", "hesitated"} - word.model_fields_set
                     for word in payload.initial_assessment or []
                 }
                 existing_initial_nfc = []
@@ -362,14 +369,15 @@ class ReadingComparisonService:
         # Gom các từ đã đọc lại thành công theo trang và phiên bản để đoạn tô màu trên báo
         # cáo chỉ phản ánh đúng nội dung đã chấm.
         corrected_by_page: dict[tuple[UUID, UUID], set[UUID]] = {}
+        assisted_by_page: dict[tuple[UUID, UUID], set[UUID]] = {}
+        examples = assistance_times(session_id, events)
         for event in events:
-            if (
-                event.Type == "WORD_RETRY"
-                and event.Status == "CONFIRMED"
-                and event.WordId is not None
-            ):
-                key = (event.PageId, event.PageRevisionId)
-                corrected_by_page.setdefault(key, set()).add(event.WordId)
+            if (event.SessionId != session_id or event.Type != "WORD_RETRY"
+                    or event.Status != "CONFIRMED" or event.WordId is None):
+                continue
+            key = (event.PageId, event.PageRevisionId)
+            target = assisted_by_page if is_assisted_retry(event, examples) else corrected_by_page
+            target.setdefault(key, set()).add(event.WordId)
         profile = (
             getattr(session, "phonetic_profile", None)
             if getattr(session, "State", None) in ("FINISHED", "COMPLETED")
@@ -392,8 +400,10 @@ class ReadingComparisonService:
                     )
                 ):
                     continue
-            corrected = corrected_by_page.get((report.PageId, report.PageRevisionId), set())
-            saved = self._to_read(report, sorted(corrected, key=str))
+            key = (report.PageId, report.PageRevisionId)
+            corrected = corrected_by_page.get(key, set())
+            assisted = assisted_by_page.get(key, set())
+            saved = self._to_read(report, sorted(corrected, key=str), sorted(assisted - corrected, key=str))
             _annotate_report_variants(saved, profile if saved.session_id == session_id else None)
             saved_reports.append(saved)
         return ReadingSessionReportsRead(

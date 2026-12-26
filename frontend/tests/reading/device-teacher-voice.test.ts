@@ -73,6 +73,29 @@ afterEach(() => {
 });
 
 describe("device teacher voice", () => {
+  it("does not reuse or publish an ephemeral story clip in a device cache", async () => {
+    const device = installDeviceTtsFixture({ ready: true });
+    setSpeechPreferences({ voiceId: "local_central_quang_son", speed: 0.9 });
+    const first = player();
+    const next = player();
+    const line = "Hôm nay bé ra vườn.";
+    await finish(first.play(line, { ephemeral: true }));
+    await finish(first.play(line, { ephemeral: true }));
+    await finish(next.play(line));
+    expect(device.synthesize).toHaveBeenCalledTimes(3);
+    await finish(next.play(line));
+    expect(device.synthesize).toHaveBeenCalledTimes(3);
+    await finish(
+      first.playWithWordTimings(line.split(" "), {
+        text: line,
+        ephemeral: true,
+        onPlay: vi.fn(),
+      }),
+    );
+    expect(device.synthesize).toHaveBeenCalledTimes(4);
+    expect(server.synthesize).not.toHaveBeenCalled();
+  });
+
   it("uses the selected teacher for passage, phonics and practice despite a healthy server and an older session lock", async () => {
     const device = installDeviceTtsFixture({ ready: true });
     setVoicePolicyPreferences({

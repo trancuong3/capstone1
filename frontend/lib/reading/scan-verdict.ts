@@ -86,7 +86,7 @@ export function scanVerdict(result: LocalOcrPageScanDTO | null | undefined) {
   return "hold";
 }
 
-// A camera match is a locator, not approval of the camera frame. Build every
+// A visual resemblance cannot authorize a library shortcut. Build every
 // line from the reviewed transcript. Geometry may be missing or incomplete
 // and is never a source of words, even if the response contains line labels.
 export function reviewedCameraMatch(
@@ -96,6 +96,8 @@ export function reviewedCameraMatch(
   const page = result.matched_page;
   if (
     result.review_status !== "VERIFIED_LIBRARY_PAGE" ||
+    result.exact_image !== true ||
+    result.scan_job != null ||
     result.status_code !== "MATCHED" ||
     !result.framing_valid ||
     !result.matched ||

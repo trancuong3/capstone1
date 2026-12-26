@@ -313,9 +313,9 @@ def decompose_vietnamese_syllable(word: str) -> VietnameseSyllableParts | None:
 
 
 def _resolve_underlying_rhyme(onset: str, rhyme: str) -> str:
-    if onset == "gi" and rhyme in {"êng", "êt", "êc", "êu", "êm", "ên"}:
+    if onset == "gi" and rhyme in {"êng", "êt", "êc", "êp", "êu", "êm", "ên"}:
         return f"i{rhyme}"
-    if onset == "qu" and rhyme in {"ynh", "yt", "ych"}:
+    if onset == "qu" and rhyme in {"ynh", "yt", "ych", "ya", "yu", "yên", "yêt"}:
         return f"u{rhyme}"
     return rhyme
 
@@ -337,8 +337,9 @@ def _is_orthographically_valid(onset: str, untoned_rhyme: str, coda: str, tone: 
 def _apply_sac_for_checked_rhyme(untoned_rhyme: str, coda: str) -> str:
     nucleus = untoned_rhyme[: -len(coda)] if coda else untoned_rhyme
     target_idx = 0
-    for idx, ch in enumerate(nucleus):
-        if ch in "ăâêôơư":
+    # In ươ the tone belongs on ơ, as in “nước” and “mướp”.
+    for idx in range(len(nucleus) - 1, -1, -1):
+        if nucleus[idx] in "ăâêôơư":
             target_idx = idx
             break
     if (
@@ -391,21 +392,64 @@ def _pick_focus_index(syllables: list[tuple[str, str]]) -> int:
     return best_idx
 
 
-def build_vietnamese_phonics_steps(raw_input: str) -> list[dict[str, Any]]:
-    """Build exact SGK phonics TTS steps matching `frontend/lib/reading/phonics-lesson.ts`."""
+def phonics_rhyme(parts: VietnameseSyllableParts) -> tuple[str, str, str, str]:
+    """Return the canonical rhyme, nucleus, coda and spoken rhyme for one syllable."""
+    # Khôi phục vần để đọc từng âm, đồng thời giữ cách viết gốc cho bước ghép tiếng có dấu.
+    canonical_rhyme = _resolve_underlying_rhyme(parts.onset, parts.rhyme)
+    nucleus, coda = split_vietnamese_rhyme(canonical_rhyme)
+    is_checked_coda = coda in {"c", "ch", "p", "t"}
+    spoken_rhyme = (
+        _apply_sac_for_checked_rhyme(canonical_rhyme, coda)
+        if is_checked_coda
+        else canonical_rhyme
+    )
+    return canonical_rhyme, nucleus, coda, spoken_rhyme
+
+
+def has_ambiguous_phonics_notation(text: str) -> bool:
+    """Validate before splitting. Technical notation must never be read as syllables."""
+    text = unicodedata.normalize("NFC", text)
+    if any(not (ch.isalnum() or ch.isspace() or ch in ".,;:!?…\"'“”‘’«»()–—-") for ch in text):
+        return True
+    if re.search(r"[^\W_][.:][^\W_]", text):
+        return True
+    return any(
+        sum(ch in "\u0300\u0301\u0303\u0309\u0323" for ch in unicodedata.normalize("NFD", word)) > 1
+        for word in re.findall(r"[^\W\d_]+", text)
+    )
+
+
+_WHOLE_WORD_LOANS = frozenset({"robot", "camera", "micro", "video", "internet"})
+
+
+def can_read_whole_word(raw_input: str) -> bool:
+    """Keep the local AI response and the reader's manual fallback in sync."""
+    raw = unicodedata.normalize("NFC", str(raw_input or "")).strip()
+    clean = _strip_outer_non_alnum(raw)
+    if not clean or has_ambiguous_phonics_notation(raw):
+        return False
+    if re.fullmatch(r"(?:0|[1-9][0-9]{0,5})", clean):
+        return not re.search(r"[-–—]", raw)
+    if not clean.isupper() and clean.lower() in _WHOLE_WORD_LOANS:
+        return True
+    return bool(build_vietnamese_phonics_steps(raw))
+
+
+def build_vietnamese_phonics_steps(
+    raw_input: str, *, focus_syllable_index: int | None = None,
+) -> list[dict[str, Any]]:
+    """Mirror the reader's spelling sequence using only the supplied surface text."""
     raw_nfc = unicodedata.normalize("NFC", str(raw_input or ""))
     clean_phrase = _strip_outer_non_alnum(raw_nfc)
-    if not clean_phrase or _DIGIT_RE.search(clean_phrase):
+    if not clean_phrase or _DIGIT_RE.search(clean_phrase) or has_ambiguous_phonics_notation(raw_nfc):
         return []
 
     slices = _extract_syllable_slices(clean_phrase)
     if not slices:
         return []
 
-    # Reject all-uppercase acronyms >= 2 chars (e.g. "SGK", "UBND", "TV")
-    for surface, _norm in slices:
-        if len(surface) >= 2 and surface == surface.upper() and surface != surface.lower():
-            return []
+    # Valid uppercase headings (e.g. TRƯỜNG) pass exactly the same spelling
+    # rules. Initialisms like SGK fail the syllable check below.
 
     decomposed: list[VietnameseSyllableParts] = []
     for surface, norm in slices:
@@ -417,19 +461,21 @@ def build_vietnamese_phonics_steps(raw_input: str) -> list[dict[str, Any]]:
         _nuc, coda = split_vietnamese_rhyme(parts.rhyme)
         if not _is_orthographically_valid(parts.onset, parts.rhyme, coda, parts.tone):
             return []
+        first = parts.rhyme[:1]
+        if parts.onset == "k" and first not in "eêiy":
+            return []
+        if parts.onset == "c" and first in "eêiy":
+            return []
+        if parts.onset in {"g", "ng"} and first in "eêi":
+            return []
         decomposed.append(parts)
 
-    focus_idx = _pick_focus_index(slices)
+    focus_idx = _pick_focus_index(slices) if focus_syllable_index is None else focus_syllable_index
+    if type(focus_idx) is not int or not 0 <= focus_idx < len(slices):
+        return []
     parts = decomposed[focus_idx]
-    # Khôi phục vần để đọc từng âm, đồng thời giữ cách viết gốc cho bước ghép tiếng có dấu.
-    canonical_rhyme = _resolve_underlying_rhyme(parts.onset, parts.rhyme)
-    nucleus, coda = split_vietnamese_rhyme(canonical_rhyme)
+    canonical_rhyme, nucleus, coda, spoken_rhyme = phonics_rhyme(parts)
     is_checked_coda = coda in {"c", "ch", "p", "t"}
-    spoken_rhyme = (
-        _apply_sac_for_checked_rhyme(canonical_rhyme, coda)
-        if is_checked_coda
-        else canonical_rhyme
-    )
     focus_syllable = parts.normalized
     onset_spoken = ONSET_SPOKEN.get(parts.onset, parts.onset) if parts.onset else None
     tone_spoken = TONE_SPOKEN.get(parts.tone)
@@ -456,8 +502,10 @@ def build_vietnamese_phonics_steps(raw_input: str) -> list[dict[str, Any]]:
         if len(canonical_rhyme) >= 2:
             if parts.tone == "ngang":
                 spoken = f"{onset_spoken}, {spoken_rhyme}, {focus_syllable}."
-            else:
+            elif is_checked_coda:
                 spoken = f"{onset_spoken}, {spoken_rhyme}."
+            else:
+                spoken = f"{onset_spoken}, {spoken_rhyme}, {parts.untoned_syllable}."
         else:
             vowel_spoken = VOWEL_LETTER_SPOKEN.get(canonical_rhyme, canonical_rhyme)
             spoken = f"{onset_spoken}, {vowel_spoken}, {parts.untoned_syllable}."

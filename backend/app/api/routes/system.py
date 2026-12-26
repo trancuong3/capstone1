@@ -871,6 +871,7 @@ async def evaluate_difficult_word_direct(
     file: Annotated[UploadFile | None, File(description="Child reading recording for this word")] = None,
     audio_duration_ms: Annotated[int | None, Form(ge=0, le=60_000)] = None,
     audio_quality_status: Annotated[str | None, Form(max_length=32)] = None,
+    assisted: Annotated[bool, Form()] = False,
     browser_transcript: Annotated[str | None, Form(max_length=160)] = None,
     browser_confidence: Annotated[float | None, Form(ge=0.0, le=1.0)] = None,
     book_id: Annotated[UUID | None, Form()] = None,
@@ -941,6 +942,8 @@ async def evaluate_difficult_word_direct(
         "word_id": word_id,
         "context_phrase": context_phrase,
     }
+    if assisted:
+        evaluate_kwargs["assisted"] = True
     if ephemeral_transcript:
         evaluate_kwargs["ephemeral_transcript"] = True
     import inspect
@@ -994,6 +997,7 @@ async def evaluate_difficult_word_practice_audio(
     file: Annotated[UploadFile, File(description="Child reading recording for this word")],
     audio_duration_ms: Annotated[int | None, Form(ge=0, le=60_000)] = None,
     audio_quality_status: Annotated[str | None, Form(max_length=32)] = None,
+    assisted: Annotated[bool, Form()] = False,
     browser_transcript: Annotated[str | None, Form(max_length=160)] = None,
     browser_confidence: Annotated[float | None, Form(ge=0.0, le=1.0)] = None,
     provider_mode: Annotated[str | None, Form(max_length=40)] = None,
@@ -1026,6 +1030,8 @@ async def evaluate_difficult_word_practice_audio(
         "browser_transcript": browser_transcript,
         "browser_confidence": browser_confidence,
     }
+    if assisted:
+        eval_kwargs["assisted"] = True
     try:
         sig = inspect.signature(service.evaluate_audio_attempt)
         if "policy" in sig.parameters or any(

@@ -832,6 +832,41 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
                         setattr(target, field, original)
                         self.sync_db.commit()
 
+    def test_only_complete_proofs_from_readers_with_original_margin_checks_allow_offline_reading(self) -> None:
+        from app.services.ocr_ai.printed_text import PRINT_READER
+
+        old = "vie-lstm-nodict-paper-tone-angle-8"
+        for book_id, revision_id in (
+            (self.private_book_id, self.private_rev_v1),
+            (self.catalog_book_id, self.catalog_rev_v1),
+        ):
+            revision = self.sync_db.get(PageRevision, revision_id)
+            original = revision.ProcessingMeta
+            workflow = self.sync_db.scalar(select(AdminAiWorkflow).where(AdminAiWorkflow.BookId == book_id))
+            original_safety = workflow.SafetyMetadata if workflow else None
+            path = f"/offline/children/{self.child_a}/books/{book_id}/pack-manifest"
+            try:
+                for version, allowed in (
+                    (old, True), (PRINT_READER, True), ("vie-lstm-nodict-paper-tone-7", False),
+                    (old + " ", False), ([old], False), (None, False), ({}, False),
+                ):
+                    with self.subTest(book=book_id, version=version):
+                        receipt = {**original["page_review"], "print_reader": version}
+                        revision.ProcessingMeta = {**original, "page_review": receipt}
+                        if workflow:
+                            if version == old:
+                                # A v8 revision alone cannot override a different live decision.
+                                self.sync_db.commit()
+                                self.assertIn(self.client.get(path).status_code, (404, 409))
+                            workflow.SafetyMetadata = admin_report(receipt)
+                        self.sync_db.commit()
+                        self.assertIn(self.client.get(path).status_code, (200,) if allowed else (404, 409))
+            finally:
+                revision.ProcessingMeta = original
+                if workflow:
+                    workflow.SafetyMetadata = original_safety
+                self.sync_db.commit()
+
     def test_native_story_receipt_only_works_for_matching_private_story_layers(self) -> None:
         from app.services.ocr_ai.page_review import ILLUSTRATED_POLICY
         from app.services.ocr_ai.printed_text import ARTWORK_READER

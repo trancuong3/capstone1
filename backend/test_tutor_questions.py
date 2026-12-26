@@ -906,10 +906,83 @@ class RouteTests(unittest.TestCase):
         sid, qid = uuid4(), uuid4()
         self.assertEqual(client.post(f"/tutor/sessions/{sid}/questions/generate").status_code, 401)
         self.assertEqual(client.get(f"/tutor/sessions/{sid}/questions/next").status_code, 401)
+        self.assertEqual(client.get(f"/tutor/sessions/{sid}/questions/{qid}/clue").status_code, 401)
         self.assertEqual(client.post(f"/tutor/sessions/{sid}/questions/{qid}/skip").status_code, 401)
         self.assertEqual(
             client.post(f"/tutor/sessions/{sid}/questions/{qid}/answer", json={"answer": "x"}).status_code, 401
         )
+
+    def test_clue_precedes_grading_and_is_limited_to_the_current_reviewed_span(self):
+        repo = FakeRepository()
+        service = make_service(repo)
+        run(service.generate_for_session(repo.session.Id, PARENT_ID))
+        first, second = repo.question_rows[:2]
+        first.ExpectedAnswer = "Bên cửa sổ"
+        first.AcceptedAnswers = ["Bên cửa sổ", "cạnh cửa"]
+        first.SourceSpan = {
+            "start_word_index": 7, "end_word_index_exclusive": 14,
+            "choices": ["Bên cửa sổ", "Trên mái nhà", "Dưới gầm bàn"],
+        }
+        base = f"/tutor/sessions/{repo.session.Id}/questions"
+        url = f"{base}/{first.Id}/clue"
+        with patch.object(tutor_routes, "_service", return_value=service):
+            client = self.client()
+            self.assertEqual(client.get(f"{base}/{second.Id}/clue").status_code, 404)
+            repo.owner = OTHER_PARENT_ID
+            self.assertEqual(client.get(url).status_code, 404)
+            repo.owner = PARENT_ID
+            before = repo.commits
+            for _ in range(2):
+                response = client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("no-store", response.headers["cache-control"])
+                self.assertEqual(response.json(), {
+                    "question_id": str(first.Id),
+                    "page_revision_id": str(first.PageRevisionId),
+                    "clue": "Chú mèo thích nằm …",
+                })
+            self.assertEqual(repo.commits, before)
+            self.assertEqual(repo.answer_rows, [])
+            self.assertEqual(client.get(f"{base}/next").json()["question"]["id"], str(first.Id))
+            # A stale question row must not make a withdrawn source readable.
+            first.PageRevisionId = uuid4()
+            self.assertEqual(client.get(url).status_code, 404)
+            first.PageRevisionId = repo.page.revision_id
+            self.assertEqual(client.post(f"{base}/{first.Id}/skip").status_code, 204)
+            self.assertEqual(client.get(url).status_code, 404)
+
+    def test_clue_does_not_guess_a_span_or_use_unverified_tokens(self):
+        repo = FakeRepository()
+        service = make_service(repo)
+        run(service.generate_for_session(repo.session.Id, PARENT_ID))
+        first = repo.question_rows[0]
+        first.ExpectedAnswer = "Bên cửa sổ"
+        first.AcceptedAnswers = ["Bên cửa sổ", "mèo"]
+        first.SourceSpan = {
+            "choices": ["Bên cửa sổ", "Chú chó", "Dưới gầm bàn"],
+            "start_word_index": 7, "end_word_index_exclusive": 14,
+        }
+        async def stray_words(_revision_id):
+            return ["chưa", "duyệt"] * 20
+        repo.revision_word_texts = stray_words
+        with patch.object(tutor_routes, "_service", return_value=service):
+            client = self.client()
+            url = f"/tutor/sessions/{repo.session.Id}/questions/{first.Id}/clue"
+            self.assertEqual(client.get(url).json()["clue"], "… thích nằm …")
+            # Punctuation has its own database position. The clue must not start a word late.
+            async def split_punctuation(_revision_id):
+                values = list(repo.page.tokens)
+                return values[:6] + ["nhỏ", "."] + values[7:]
+            repo.revision_word_texts = split_punctuation
+            first.SourceSpan.update(start_word_index=8, end_word_index_exclusive=15)
+            first.AcceptedAnswers = ["bên cửa sổ"]
+            self.assertEqual(client.get(url).json()["clue"], "… mèo thích nằm …")
+            first.SourceSpan["choices"][1] = "Trên mái nhà"
+            self.assertEqual(client.get(url).json()["clue"], "Chú mèo thích nằm …")
+            for start, end in [(None, 14), (-1, 14), (7, 1000), (7, 7), (True, 4), (11, 14), (0, 5)]:
+                first.SourceSpan.update(start_word_index=start, end_word_index_exclusive=end)
+                self.assertIsNone(client.get(url).json()["clue"])
+            self.assertEqual(repo.answer_rows, [])
 
     def test_skip_one_question_requires_ownership_and_is_ungraded_and_idempotent(self):
         repo = FakeRepository()

@@ -1,7 +1,7 @@
 """Shared single-source-of-truth feed of a child's active difficult reading words.
 
 Aggregates real reading mistakes from `ReadingComparisonReport` (SUBSTITUTE/DELETE),
-`ReadingEvent` (`WORD_RETRY` FAILED/UNCERTAIN + legacy error events),
+`ReadingEvent` (`WORD_RETRY` FAILED + legacy error events),
 `DifficultWordPracticeAttempt` (mastery exclusion & active/incorrect boost),
 and `LearningSkillEvidence` (7-day spaced interleaving rotation).
 """
@@ -40,7 +40,7 @@ from app.services.difficult_words_service import (
     clean_difficult_word_display_text,
     normalize_vietnamese_practice_word,
 )
-from app.services.reading_assessment import initial_snapshot
+from app.services.reading_assessment import ASSISTED_PRACTICE_VERSION, initial_snapshot
 
 
 DEFAULT_WINDOW_DAYS = 90
@@ -53,8 +53,8 @@ _LEGACY_DIFFICULT_EVENT_TYPES = (
     "REPETITION",
     "LONG_PAUSE",
 )
-_IGNORED_EVENT_STATUSES = ("IGNORED_BY_GATE", "DISMISSED")
-_VALID_PRACTICE_STATUSES = frozenset({"CORRECT", "INCORRECT", "UNCERTAIN"})
+_IGNORED_EVENT_STATUSES = ("IGNORED_BY_GATE", "DISMISSED", "UNCERTAIN")
+_VALID_PRACTICE_STATUSES = frozenset({"CORRECT", "INCORRECT"})
 
 
 def _ensure_utc(value: datetime | None) -> datetime | None:
@@ -221,7 +221,7 @@ class ChildDifficultWordFeed:
                     or_(
                         and_(
                             ReadingEvent.Type == "WORD_RETRY",
-                            ReadingEvent.Status.in_(("FAILED", "UNCERTAIN")),
+                            ReadingEvent.Status == "FAILED",
                         ),
                         and_(
                             ReadingEvent.Type.in_(_LEGACY_DIFFICULT_EVENT_TYPES),
@@ -262,6 +262,7 @@ class ChildDifficultWordFeed:
                 DifficultWordPracticeAttempt.CompletedAt,
                 DifficultWordPracticeAttempt.StartedAt,
                 DifficultWordPracticeAttempt.CreatedAt,
+                    DifficultWordPracticeAttempt.AssessmentVersion,
             ).where(
                 DifficultWordPracticeAttempt.ChildId == child_id,
                 DifficultWordPracticeAttempt.CreatedAt >= since,
@@ -424,13 +425,13 @@ class ChildDifficultWordFeed:
                     seen_at=report.created_at,
                 )
 
-        # 2. ReadingEvent (WORD_RETRY FAILED/UNCERTAIN + legacy reading error events)
+        # 2. ReadingEvent (WORD_RETRY FAILED + legacy reading error events)
         for row in event_rows:
             ev_type, ev_status, metadata, created_at, page_id, book_id, word_text = row
             if ev_type == "WORD_RETRY":
-                if ev_status not in ("FAILED", "UNCERTAIN"):
+                if ev_status != "FAILED":
                     continue
-                weight = 2.5 if ev_status == "FAILED" else 1.5
+                weight = 2.5
             elif ev_type in _LEGACY_DIFFICULT_EVENT_TYPES:
                 if ev_status in _IGNORED_EVENT_STATUSES:
                     continue
@@ -484,7 +485,10 @@ class ChildDifficultWordFeed:
                 completed_at,
                 started_at,
                 created_at,
+                *version,
             ) = row
+            if version and version[0] == ASSISTED_PRACTICE_VERSION:
+                continue
             if state is not None and state != "COMPLETED" and assessment_status is None:
                 continue
             if assessment_status not in _VALID_PRACTICE_STATUSES:
@@ -517,22 +521,21 @@ class ChildDifficultWordFeed:
                 continue
 
             incorrect_n = sum(1 for item in items if item[2] == "INCORRECT")
-            uncertain_n = sum(1 for item in items if item[2] == "UNCERTAIN")
             correct_n = sum(1 for item in items if item[2] == "CORRECT")
 
-            if incorrect_n > 0 or uncertain_n > 0:
+            if incorrect_n > 0:
                 latest_ts, _, latest_status, latest_display, book_id, page_id = items[0]
                 acc = _acc(norm)
                 acc.observe(
                     display_text=latest_display,
-                    weight=incorrect_n * 2.5 + uncertain_n * 1.5 - correct_n * 0.3,
-                    error_increment=incorrect_n + uncertain_n,
+                    weight=incorrect_n * 2.5 - correct_n * 0.3,
+                    error_increment=incorrect_n,
                     from_reading=False,
                     book_id=book_id,
                     page_id=page_id,
                     seen_at=latest_ts if latest_ts.year > 1900 else None,
                 )
-                if latest_status in ("INCORRECT", "UNCERTAIN"):
+                if latest_status == "INCORRECT":
                     acc.has_active_incorrect = True
             elif norm in accumulators and correct_n == 1:
                 accumulators[norm].weighted_errors = max(

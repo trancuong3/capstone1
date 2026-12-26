@@ -1233,6 +1233,37 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     ).toEqual(["book-1", "book-3"]);
   });
 
+  it("keeps assisted evidence separate from an unanswered word in the offline outbox", async () => {
+    setNavigatorOnline(false);
+    const scope = {
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+      clientSessionId: "99999999-9999-4999-8999-999999999999",
+      bookId: "33333333-3333-4333-8333-333333333333",
+      pageId: "44444444-4444-4444-8444-444444444444",
+      pageRevisionId: "55555555-5555-4555-8555-555555555555",
+    };
+    const evidence = [
+      {
+        word_id: "16000000-0000-4000-8000-000000000001",
+        status: "UNCERTAIN",
+        assisted: true,
+      },
+      { word_id: "16000000-0000-4000-8000-000000000002", status: "UNCERTAIN" },
+    ] as const;
+    const event = await enqueueOfflineSessionEvent({
+      ...scope,
+      eventKind: "PAGE_READ",
+      transcript: "giấy",
+      initialAssessment: evidence,
+    });
+    expect(event.payload.initial_assessment).toEqual(evidence);
+    const queued = await listPendingOutboxEvents(PARENT_A, CHILD_A1);
+    expect(queued).toHaveLength(1);
+    expect(queued[0].payload.initial_assessment).toEqual(evidence);
+    expect(await listPendingOutboxEvents(PARENT_B, CHILD_B1)).toHaveLength(0);
+  });
+
   it("queues offline attempts per partition and auto-drains with Idempotency-Key on reconnect", async () => {
     setNavigatorOnline(false);
     const sessionUuid = "99999999-9999-4999-8999-999999999999";

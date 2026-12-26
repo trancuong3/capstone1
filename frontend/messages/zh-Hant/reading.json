@@ -420,6 +420,8 @@
     "choiceStateWrong": "還不太對",
     "heardTranscript": "你剛才說：「{transcript}」",
     "voiceHintChip": "點擊答案、說出 A、B、C，或朗讀選項內容",
+    "askClue": "提示",
+    "findClue": "在故事裡找一找問題中的詞，再選擇答案。",
     "skipQuestion": "略過這一題",
     "correctAnswerFeedback": "正確答案是{answer}。"
   },

@@ -14,7 +14,8 @@ import {
   tokenizeVietnameseText,
 } from "@/lib/reading/vietnamese-text";
 
-export type RealtimeWordStatus = "MATCH" | "SUBSTITUTE" | "DELETE" | "REPEATED";
+export type RealtimeWordStatus =
+  "MATCH" | "SUBSTITUTE" | "DELETE" | "REPEATED" | "UNCERTAIN";
 
 const FILLER_WORDS = new Set([
   "ờ",
@@ -65,6 +66,7 @@ export interface RealtimeWordMismatch {
   readonly expectedText: string;
   readonly spokenToken: string;
   readonly seq: number;
+  readonly competingAttempt?: boolean;
 }
 
 export interface RealtimeAlignmentSnapshot {
@@ -278,6 +280,7 @@ export class RealtimeAlignmentEngine {
   private readonly finalSegmentIds = new Set<string>();
   private currentBookIndex = 0;
   private spokenWords: string[] = [];
+  private readonly unscoredIndices = new Set<number>();
 
   /**
    * Giữ lại một từ chưa khớp để chờ từ tiếp theo xác nhận.
@@ -287,6 +290,7 @@ export class RealtimeAlignmentEngine {
     token: string;
     spokenIndex: number;
     seq: number;
+    competingAttempt?: boolean;
   } | null = null;
 
   private readonly statusByWordId = new Map<string, RealtimeWordState>();
@@ -349,6 +353,7 @@ export class RealtimeAlignmentEngine {
   addFinalTranscript(
     text: string,
     segmentId?: string,
+    evidence?: { readonly unscored: boolean },
   ): RealtimeAlignmentSnapshot {
     if (segmentId && this.finalSegmentIds.has(segmentId))
       return this.getSnapshot();
@@ -487,7 +492,11 @@ export class RealtimeAlignmentEngine {
       }
       this.spellingBuffer = null;
       this.spellingInProgress = false;
-      this.processToken(tokens[index]);
+      this.processToken(
+        tokens[index],
+        evidence?.unscored ?? false,
+        tokens.length === 1,
+      );
       index += 1;
     }
 
@@ -963,7 +972,14 @@ export class RealtimeAlignmentEngine {
       // ("bàn... bạn") → chỉ đánh dấu SUBSTITUTE tạm khi còn từ kế tiếp xác nhận,
       // không vội nháy đỏ ở âm tiết cuối cùng của interim.
       if (tokenIndex < tokens.length - 1) {
-        setPreviewStatus(cursor, "SUBSTITUTE");
+        const contrast = classifyReadingMistake(
+          this.bookWords[cursor].normalizedText,
+          token,
+        );
+        setPreviewStatus(
+          cursor,
+          contrast === "GENERAL" ? "SUBSTITUTE" : "UNCERTAIN",
+        );
       }
       previewSpelling = false;
 
@@ -999,7 +1015,11 @@ export class RealtimeAlignmentEngine {
     return -1;
   }
 
-  private processToken(token: string): void {
+  private processToken(
+    token: string,
+    unscored: boolean,
+    isolatedTurn: boolean,
+  ): void {
     if (!token) return;
 
     // Preserve printed interjections, but never turn a breath into a failed attempt.
@@ -1007,6 +1027,7 @@ export class RealtimeAlignmentEngine {
 
     const spokenIndex = this.spokenWords.length;
     this.spokenWords.push(token);
+    if (unscored) this.unscoredIndices.add(spokenIndex);
 
     // Đã đọc hết nội dung sách: chỉ còn có thể nhận diện từ lặp ở cuối.
     if (this.currentBookIndex >= this.bookWords.length) {
@@ -1109,6 +1130,22 @@ export class RealtimeAlignmentEngine {
       // The child went back to a word behind the cursor: the pending word was
       // a self-corrected slip, not a confirmed error.
       if (this.tryStartReplay(token)) return;
+
+      // A single new final with no forward or replay anchor may be another
+      // attempt at the same word. Keep the raw tokens, but don't move the
+      // cursor or charge the next printed word for a guess.
+      if (isolatedTurn && !this.trailingMismatch) {
+        this.mismatchSeq += 1;
+        this.pendingToken = {
+          token,
+          spokenIndex,
+          seq: this.mismatchSeq,
+          competingAttempt:
+            token !== pending.token &&
+            !this.uncertainContrast(this.currentBookIndex, pending.spokenIndex),
+        };
+        return;
+      }
 
       // Hai từ liên tiếp đều không khớp: xác nhận từ trước là đọc sai.
       this.recordSubstitute(
@@ -1219,14 +1256,33 @@ export class RealtimeAlignmentEngine {
     this.pendingToken = { token, spokenIndex, seq: this.mismatchSeq };
   }
 
+  private uncertainContrast(bookIndex: number, spokenIndex: number): boolean {
+    const target = this.bookWords[bookIndex]?.normalizedText;
+    const heard = this.spokenWords[spokenIndex];
+    return Boolean(
+      target &&
+      heard &&
+      target !== heard &&
+      this.unscoredIndices.has(spokenIndex) &&
+      classifyReadingMistake(target, heard) !== "GENERAL",
+    );
+  }
+
   private recordSubstitute(
     bookIndex: number,
     spokenToken: string,
     spokenIndex: number,
   ): void {
     const word = this.bookWords[bookIndex];
-    this.setWordStatus(bookIndex, "SUBSTITUTE");
+    // A later matching word locates a contrast, but cannot tell whether
+    // the speaker or the recognizer changed its tone or final consonant.
     this.spokenToBookIndex.set(spokenIndex, bookIndex);
+    if (this.uncertainContrast(bookIndex, spokenIndex)) {
+      this.setWordStatus(bookIndex, "UNCERTAIN");
+      this.trailingMismatch = null;
+      return;
+    }
+    this.setWordStatus(bookIndex, "SUBSTITUTE");
     if (word && !this.trailingMismatch) {
       this.mismatchSeq += 1;
       this.trailingMismatch = {
@@ -1260,9 +1316,12 @@ export class RealtimeAlignmentEngine {
     const word = this.bookWords[bookIndex];
     if (!word) return;
     const status = this.statusByWordId.get(word.wordId)?.status;
-    if (!this.finished && (status === "SUBSTITUTE" || status === "DELETE")) {
+    if (
+      !this.finished &&
+      (status === "SUBSTITUTE" || status === "DELETE" || status === "UNCERTAIN")
+    ) {
       this.setWordStatus(bookIndex, "MATCH");
-      this.correctedWordIds.add(word.wordId);
+      if (status !== "UNCERTAIN") this.correctedWordIds.add(word.wordId);
     }
     this.replayPos =
       bookIndex + 1 < this.currentBookIndex ? bookIndex + 1 : null;
@@ -1311,6 +1370,13 @@ export class RealtimeAlignmentEngine {
       };
     }
     if (this.pendingToken && this.currentBookIndex < this.bookWords.length) {
+      if (
+        this.uncertainContrast(
+          this.currentBookIndex,
+          this.pendingToken.spokenIndex,
+        )
+      )
+        return null;
       const prev = this.bookWords[this.currentBookIndex - 1];
       if (prev && prev.normalizedText === this.pendingToken.token) {
         return null;
@@ -1322,6 +1388,9 @@ export class RealtimeAlignmentEngine {
         expectedText: current.text,
         spokenToken: this.pendingToken.token,
         seq: this.pendingToken.seq,
+        ...(this.pendingToken.competingAttempt
+          ? { competingAttempt: true }
+          : {}),
       };
     }
     return null;
@@ -1402,7 +1471,12 @@ export class RealtimeAlignmentEngine {
       return;
     }
 
-    this.setWordStatus(this.currentBookIndex, "SUBSTITUTE");
+    this.setWordStatus(
+      this.currentBookIndex,
+      this.uncertainContrast(this.currentBookIndex, pending.spokenIndex)
+        ? "UNCERTAIN"
+        : "SUBSTITUTE",
+    );
     this.spokenToBookIndex.set(pending.spokenIndex, this.currentBookIndex);
     this.currentBookIndex += 1;
   }
@@ -1442,10 +1516,13 @@ export class RealtimeAlignmentEngine {
     const existingStatus = this.statusByWordId.get(previousWord.wordId)?.status;
     if (
       !this.finished &&
-      (existingStatus === "SUBSTITUTE" || existingStatus === "DELETE")
+      (existingStatus === "SUBSTITUTE" ||
+        existingStatus === "DELETE" ||
+        existingStatus === "UNCERTAIN")
     ) {
       this.setWordStatus(previousIndex, "MATCH");
-      this.correctedWordIds.add(previousWord.wordId);
+      if (existingStatus !== "UNCERTAIN")
+        this.correctedWordIds.add(previousWord.wordId);
       this.trailingMismatch = null;
       this.spokenToBookIndex.set(spokenIndex, previousIndex);
       return true;
@@ -1617,6 +1694,7 @@ export class RealtimeAlignmentEngine {
     this.rejectedSegments = 0;
     this.finalSegmentIds.clear();
     this.spokenWords = [];
+    this.unscoredIndices.clear();
     this.pendingToken = null;
 
     this.statusByWordId.clear();

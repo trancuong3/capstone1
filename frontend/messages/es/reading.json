@@ -420,6 +420,8 @@
     "choiceStateWrong": "No del todo",
     "heardTranscript": "Dijiste: «{transcript}»",
     "voiceHintChip": "Toca una respuesta, di A, B, C o lee la opción en voz alta",
+    "askClue": "Pista",
+    "findClue": "Busca una palabra de la pregunta en el texto y elige tu respuesta.",
     "skipQuestion": "Omitir esta pregunta",
     "correctAnswerFeedback": "La respuesta correcta es {answer}."
   },

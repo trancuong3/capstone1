@@ -2,17 +2,241 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import dataclass
+from io import BytesIO
 import os
 import threading
 from typing import Any, Dict, List, Tuple
 
 import cv2
 import numpy as np
+from PIL import Image
 
 DescriptorCacheKey = Tuple[str, str]
-PageFeatures = Tuple[np.ndarray, np.ndarray]
 
 DEFAULT_DESCRIPTOR_CACHE_MAX_ENTRIES = 256
+MAX_CAMERA_FRAME_PIXELS = 40_000_000
+
+
+# A page locator cannot certify a scan. These short-lived descriptors
+# provide an additional veto when two otherwise identical prints disagree.
+# Keep only geometry from the approved page, never camera pixels.
+@dataclass(frozen=True, slots=True)
+class _PrintMarks:
+    shapes: np.ndarray
+    bounds: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class PageFeatures:
+    points: np.ndarray
+    descriptors: np.ndarray
+    marks: _PrintMarks | None
+
+    def __iter__(self):
+        # Preserve the two-value ORB interface used by existing callers.
+        yield self.points
+        yield self.descriptors
+
+
+def _print_marks(gray: np.ndarray) -> _PrintMarks | None:
+    """Describe small, detached ink strokes in normalized page coordinates."""
+    height, width = gray.shape
+    ink = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 72,
+    )
+    body = ink[round(height * 0.2):round(height * 0.8), round(width * 0.08):round(width * 0.92)]
+    # Do not construct a large contour list for halftones or sensor noise.
+    if not body.size or np.count_nonzero(body[:, 1:] != body[:, :-1]) > 32_000:
+        return None
+    contours, _ = cv2.findContours(body, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if len(contours) > 768:
+        return None
+    bounds, shapes = [], []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        bounds.append((x, y, x + w - 1, y + h - 1))
+        if not (2 <= w <= 19 and 2 <= h <= 16):
+            continue
+        moment = cv2.moments(contour)
+        area = moment["m00"]
+        if not 3 <= area <= 90:
+            continue
+        # Normalized cross moment distinguishes opposite stroke directions.
+        direction = moment["mu11"] / max(0.01, moment["mu20"] * moment["mu02"]) ** 0.5
+        shapes.append((moment["m10"] / area, moment["m01"] / area, w, h, area, direction))
+        if len(shapes) > 256:
+            return None
+    if not shapes:
+        return None
+    return _PrintMarks(np.asarray(shapes, np.float32), np.asarray(bounds, np.int16))
+
+
+def _changed_stroke(first: _PrintMarks, second: _PrintMarks) -> bool:
+    """Look for opposing accents or a missing stroke above an intact base."""
+    marks = first.shapes
+    diagonal = marks[
+        (np.abs(marks[:, 5]) >= 0.51)
+        & (marks[:, 4] >= 5) & (marks[:, 4] <= 45)
+        & (marks[:, 2:4] >= 4).all(axis=1) & (marks[:, 2:4] <= 12).all(axis=1)
+    ]
+    if not len(diagonal):
+        return False
+    gaps = np.linalg.norm(diagonal[:, None, :2] - second.shapes[:, :2], axis=2)
+    nearest = np.argmin(gaps, axis=1)
+    other = second.shapes[nearest]
+    gap = gaps[np.arange(len(diagonal)), nearest]
+    opposite = (
+        (diagonal[:, 5] * other[:, 5] < -0.21) & (gap < 6)
+        & (np.abs(other[:, 4] - diagonal[:, 4]) < np.maximum(5, diagonal[:, 4] * 0.7))
+    )
+    if opposite.any():
+        return True
+    # A blurred mark can merge into the letter. Only veto if there is a
+    # wider base nearby and no ink component spans the old stroke centre.
+    lost = (
+        (gap > 5.5) & (gap < 14) & (np.abs(other[:, 5]) < 0.35)
+        & (other[:, 4] > diagonal[:, 4] * 0.9) & (other[:, 2] >= diagonal[:, 2])
+        & (other[:, 1] > diagonal[:, 1] + 0.6)
+    )
+    left, top, right, bottom = second.bounds.T
+    for x, y in diagonal[lost, :2]:
+        if not ((left <= x + 1) & (top <= y + 1) & (right >= x - 1) & (bottom >= y - 1)).any():
+            return True
+    return False
+
+
+def _conflicting_print(
+    gray: np.ndarray, model: np.ndarray, library: PageFeatures, size: tuple[int, int],
+) -> bool:
+    reference = library.marks
+    if reference is None:
+        return False
+    # Rectify only the single winner after the geometric and ambiguity gates.
+    captured = _print_marks(cv2.warpPerspective(gray, model, size, borderValue=255))
+    return captured is not None and (
+        _changed_stroke(reference, captured) or _changed_stroke(captured, reference)
+    )
+
+
+def valid_page_dimensions(width: int, height: int) -> bool:
+    """Bound single-page inputs before decoding pixels or allocating an ORB pyramid."""
+    return (
+        min(width, height) > 0
+        and max(width, height) <= min(width, height) * 4
+        and width * height <= MAX_CAMERA_FRAME_PIXELS
+    )
+
+
+def _page_gray(data: bytes, *, framing: bool = False) -> np.ndarray | None:
+    """Use the same bounded coordinates for the camera and the library."""
+    if not data:
+        return None
+    try:
+        with Image.open(BytesIO(data)) as header:
+            if not valid_page_dimensions(*header.size):
+                return None
+            mode = cv2.IMREAD_GRAYSCALE
+            if header.format == "JPEG" and min(header.size) >= 3200:
+                mode = cv2.IMREAD_REDUCED_GRAYSCALE_4
+            elif header.format == "JPEG" and min(header.size) >= 1600:
+                mode = cv2.IMREAD_REDUCED_GRAYSCALE_2
+        gray = cv2.imdecode(np.frombuffer(data, np.uint8), mode)
+    except (OSError, ValueError, cv2.error, Image.DecompressionBombError):
+        return None
+    if gray is None or gray.ndim != 2 or not valid_page_dimensions(*gray.shape):
+        return None
+    height, width = gray.shape
+    if min(height, width) < 2:
+        return None
+    if framing and width <= 800 and height <= 1600:
+        return gray
+    if height <= 2 * width:
+        target = (800, 800 * height // width)
+    else:
+        target = (1600 * width // height, 1600)
+    if target == (width, height):
+        return gray
+    return cv2.resize(gray, target, interpolation=cv2.INTER_AREA if framing else cv2.INTER_LINEAR)
+
+
+def _in_page_body(points: np.ndarray) -> np.ndarray:
+    return (
+        (points[:, 0] >= 0.08) & (points[:, 0] <= 0.92)
+        & (points[:, 1] >= 0.20) & (points[:, 1] <= 0.80)
+    )
+
+
+def _page_support(
+    source: np.ndarray, destination: np.ndarray, db_size: tuple[int, int],
+) -> tuple[int, np.ndarray] | None:
+    """Require one coherent page body, not repeated decorations in the margins."""
+    # At least half of the ratio-filtered pairs must fit the same plane.
+    # Even at this floor, 192 samples of four points leave ample headroom
+    # for RANSAC. An unrelated page used to consume up to 2,000 iterations.
+    model, mask = cv2.findHomography(source, destination, cv2.RANSAC, 5.0, maxIters=192)
+    if model is None or mask is None or not np.isfinite(model).all():
+        return None
+    inside = mask.ravel().astype(bool)
+    if np.count_nonzero(inside) * 2 < len(source):
+        return None
+    # Re-evaluate the final fitted transform. Several scales of a repeated
+    # letter can vote for the same location. Give that location one vote.
+    predicted = cv2.perspectiveTransform(source, model)
+    inside &= np.linalg.norm(predicted - destination, axis=2).ravel() <= 5.0
+    if np.count_nonzero(inside) * 2 < len(source):
+        return None
+    size = np.asarray(db_size, dtype=np.float32)
+    points = destination[:, 0] / size
+    body = _in_page_body(points)
+    votes = points[inside & body]
+    if len(votes) < 12 or len(votes) * 5 < np.count_nonzero(body):
+        return None
+    distinct = np.unique(np.rint(votes * 100).astype(np.int32), axis=0)
+    if len(distinct) < 12:
+        return None
+    # A single line or one repeated logo must not identify the edition.
+    if np.any(np.ptp(distinct, axis=0) < 20):
+        return None
+    return len(distinct), model
+
+
+def _covers_printed_bands(
+    model: np.ndarray, camera: tuple[np.ndarray, np.ndarray], library: PageFeatures, db_size: tuple[int, int],
+) -> bool:
+    """Veto a substituted paragraph even when the rest of the page agrees."""
+    reference, descriptors = library
+    normalized = reference / np.asarray(db_size, dtype=np.float32)
+    body = _in_page_body(normalized)
+
+    def strips(points: np.ndarray) -> np.ndarray:
+        # Overlap adjacent bands in both directions. An unchanged left
+        # column must not supply all the votes for a replaced right column.
+        rows = np.histogram(points[:, 1], bins=16, range=(0.2, 0.8))[0]
+        columns = np.histogram(points[:, 0], bins=16, range=(0.08, 0.92))[0]
+        return np.concatenate((rows[:-1] + rows[1:], columns[:-1] + columns[1:]))
+
+    expected = strips(normalized[body])
+    dense = expected >= 40
+    if not dense.any():
+        return True
+    # The ratio test discards repeated letters even on the right page.
+    # For the winning page only, compare nearby ORB descriptors at the
+    # projected location. Retain no image and bound the temporary arrays.
+    points, captured = camera
+    mapped = cv2.perspectiveTransform(points.reshape(-1, 1, 2), model)[:, 0]
+    aligned = np.zeros(len(reference), dtype=bool)
+    indices = np.flatnonzero(body)
+    for start in range(0, len(indices), 32):
+        selected = indices[start:start + 32]
+        dx = reference[selected, None, 0] - mapped[:, 0]
+        dy = reference[selected, None, 1] - mapped[:, 1]
+        row, col = np.nonzero(dx * dx + dy * dy <= 36)
+        if len(row):
+            xor = np.bitwise_xor(descriptors[selected[row]], captured[col])
+            distance = np.unpackbits(xor, axis=1).sum(axis=1)
+            aligned[selected[row[distance <= 54]]] = True
+    return bool(np.all(strips(normalized[aligned])[dense] * 10 >= expected[dense]))
 
 
 def _resolve_cache_max_entries() -> int:
@@ -100,32 +324,20 @@ class ViReadPageMatcher:
     def _extract_features_with_size(
         self, image_bytes: bytes
     ) -> Tuple[PageFeatures, Tuple[int, int]] | None:
-        if not image_bytes:
-            return None
-        db_arr = np.frombuffer(image_bytes, np.uint8)
-        db_gray = cv2.imdecode(db_arr, cv2.IMREAD_GRAYSCALE)
-        if (
-            db_gray is None
-            or db_gray.size == 0
-            or db_gray.ndim < 2
-            or db_gray.shape[0] <= 0
-            or db_gray.shape[1] <= 0
-        ):
+        db_resized = _page_gray(image_bytes)
+        if db_resized is None:
             return None
 
-        db_h, db_w = db_gray.shape
-        target_w = 800
-        target_h = max(1, int(target_w * db_h / max(db_w, 1)))
-        db_resized = cv2.resize(db_gray, (target_w, target_h))
+        target_h, target_w = db_resized.shape
         orb, _ = self._get_thread_detectors()
         kp_db, des_db = orb.detectAndCompute(db_resized, None)
         if des_db is None or len(kp_db) < 15:
             return None
         pts = np.array([kp.pt for kp in kp_db], dtype=np.float32)
-        return (pts, np.ascontiguousarray(des_db)), (target_w, target_h)
+        return PageFeatures(pts, np.ascontiguousarray(des_db), _print_marks(db_resized)), (target_w, target_h)
 
     def extract_features(self, image_bytes: bytes) -> PageFeatures | None:
-        """Compute lightweight ORB keypoint coordinates + uint8 descriptors (~40 KB/page)."""
+        """Cache ORB descriptors and at most 12 KiB of additional stroke geometry."""
         extracted = self._extract_features_with_size(image_bytes)
         if extracted is None:
             return None
@@ -150,23 +362,10 @@ class ViReadPageMatcher:
             "status_code": "INVALID_IMAGE",
             "message": "Không đọc được hình ảnh từ camera. Bé thử lại nhé!",
         }
-        if not image_bytes:
+        gray = _page_gray(image_bytes, framing=True)
+        if gray is None:
             return invalid_response
-        nparr = np.frombuffer(image_bytes, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-        if (
-            img is None
-            or img.size == 0
-            or img.ndim < 2
-            or img.shape[0] <= 0
-            or img.shape[1] <= 0
-        ):
-            return invalid_response
-
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-        h, w = gray.shape[:2]
-        if h < 2 or w < 2:
-            return invalid_response
+        h, w = gray.shape
 
         # 1. Kiểm tra ánh sáng
         brightness = float(np.mean(gray))
@@ -216,23 +415,11 @@ class ViReadPageMatcher:
         Đối chiếu ảnh từ camera với tất cả các trang của cuốn sách đã chọn bằng ORB + Homography.
         Hỗ trợ sẵn `features` đã cache (tránh giải mã/tải lại ảnh) và giữ tương thích với `image_bytes`.
         """
-        if not camera_bytes:
-            return {"matched": False, "confidence": 0.0}
-        nparr = np.frombuffer(camera_bytes, np.uint8)
-        cam_gray = cv2.imdecode(nparr, cv2.IMREAD_GRAYSCALE)
-        if (
-            cam_gray is None
-            or cam_gray.size == 0
-            or cam_gray.ndim < 2
-            or cam_gray.shape[0] <= 0
-            or cam_gray.shape[1] <= 0
-        ):
+        cam_resized = _page_gray(camera_bytes)
+        if cam_resized is None:
             return {"matched": False, "confidence": 0.0}
 
-        cam_h, cam_w = cam_gray.shape
-        target_w = 800
-        cam_rh = max(1, int(target_w * cam_h / max(cam_w, 1)))
-        cam_resized = cv2.resize(cam_gray, (target_w, cam_rh))
+        cam_rh, target_w = cam_resized.shape
         orb, bf = self._get_thread_detectors()
         kp_cam, des_cam = orb.detectAndCompute(cam_resized, None)
 
@@ -242,10 +429,10 @@ class ViReadPageMatcher:
         cam_pts = np.array([kp.pt for kp in kp_cam], dtype=np.float32)
 
         best_page = None
-        best_inliers = 0
-        best_confidence = 0.0
+        best_support = second_support = 0
         best_homography: np.ndarray | None = None
         best_db_size: Tuple[int, int] | None = None
+        best_features: PageFeatures | None = None
 
         for page in candidate_pages:
             features = page.get("features")
@@ -276,13 +463,11 @@ class ViReadPageMatcher:
             if not (
                 isinstance(db_size, tuple)
                 and len(db_size) == 2
-                and db_size[0] > 0
-                and db_size[1] > 0
+                and isinstance(db_size[0], int) and 0 < db_size[0] <= 800
+                and isinstance(db_size[1], int) and 0 < db_size[1] <= 1600
             ):
-                page_orm = page.get("page_orm")
-                pw = max(1, int(getattr(page_orm, "Width", 1000) or 1000))
-                ph = max(1, int(getattr(page_orm, "Height", 1400) or 1400))
-                db_size = (800, max(1, int(800 * ph / pw)))
+                # An evicted entry has no reliable coordinate system.
+                continue
 
             pts_db, des_db = features
             if des_db is None or len(pts_db) < 15:
@@ -296,40 +481,42 @@ class ViReadPageMatcher:
                     if m.distance < 0.75 * n.distance:
                         good_matches.append(m)
 
-            if len(good_matches) >= 10:
-                src_pts = np.float32(
-                    [cam_pts[m.queryIdx] for m in good_matches]
-                ).reshape(-1, 1, 2)
-                dst_pts = np.float32(
-                    [pts_db[m.trainIdx] for m in good_matches]
-                ).reshape(-1, 1, 2)
+            if len(good_matches) < 12:
+                continue
+            good_matches.sort(key=lambda m: m.distance)
+            src_pts = cam_pts[[m.queryIdx for m in good_matches]].reshape(-1, 1, 2)
+            dst_pts = pts_db[[m.trainIdx for m in good_matches]].reshape(-1, 1, 2)
+            result = _page_support(src_pts, dst_pts, db_size)
+            if result is None:
+                continue
+            support, homography = result
+            if support > best_support:
+                second_support, best_support = best_support, support
+                best_page, best_homography, best_db_size = page, homography, db_size
+                best_features = features
+            else:
+                second_support = max(second_support, support)
 
-                homography, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, 5.0)
-                if mask is not None:
-                    inliers = int(np.sum(mask))
-                    confidence = min(1.0, round(inliers / 40.0, 2))
-                    if inliers > best_inliers:
-                        best_inliers = inliers
-                        best_confidence = confidence
-                        best_page = page
-                        best_homography = homography
-                        best_db_size = db_size
-
-        # Ngưỡng xác nhận khớp trang: tối thiểu 12 điểm khớp đồng phẳng (inliers)
-        if best_page is not None and best_inliers >= 12:
+        # Never choose by cache or SQL order when two pages are plausible.
+        if (best_page is not None and best_features is not None
+                and best_homography is not None and best_db_size is not None
+                and 5 * second_support < 4 * best_support
+                and project_page_lines_to_camera(
+                    best_homography, cam_size=(target_w, cam_rh), db_size=best_db_size, words=[],
+                )["page_quad"] is not None
+                and _covers_printed_bands(best_homography, (cam_pts, des_cam), best_features, best_db_size)
+                and isinstance(best_features, PageFeatures)
+                and not _conflicting_print(cam_resized, best_homography, best_features, best_db_size)):
             return {
                 "matched": True,
-                "confidence": max(0.75, best_confidence),
+                "confidence": min(1.0, round(best_support / 40.0, 2)),
                 "page": best_page,
                 "homography_cam_to_db": best_homography,
                 "cam_resized_size": (target_w, cam_rh),
                 "db_resized_size": best_db_size,
             }
 
-        return {
-            "matched": False,
-            "confidence": best_confidence,
-        }
+        return {"matched": False, "confidence": 0.0}
 
 
 def _signed_quad_area(pts: np.ndarray) -> float:
