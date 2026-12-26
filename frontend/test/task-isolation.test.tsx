@@ -456,6 +456,11 @@ describe("AI Task Center strict Admin/Parent & per-Parent isolation", () => {
     await waitFor(() =>
       expect(screen.getByText(/Sách Danh Mục Quản Trị/)).toBeInTheDocument(),
     );
+    // worker_online is the OCR heartbeat, not the health of every AI pipeline.
+    expect(
+      screen.getByText("Máy xử lý OCR đang trực tuyến."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Máy xử lý AI \/ OCR/)).not.toBeInTheDocument();
     // Cross-role filter controls MUST NOT exist!
     expect(screen.queryByText("Tất cả vai trò")).not.toBeInTheDocument();
     expect(
@@ -474,6 +479,122 @@ describe("AI Task Center strict Admin/Parent & per-Parent isolation", () => {
       "href",
       "/admin/books/book-admin-1/pages/page-admin-1",
     );
+  });
+
+  it("does not present zero tasks as a fact when the admin task feed fails", async () => {
+    const service = makeMockService(
+      makeFeed([], {
+        actor_id: "admin-1",
+        actor_role: "admin",
+        portal: "admin",
+      }),
+    );
+    service.listTasks.mockRejectedValue(new Error("private service error"));
+    render(
+      <AiTaskCenterProvider
+        actorId="admin-1"
+        actorRole="admin"
+        service={service}
+      >
+        <StudioTasksPageScreen viewMode="admin" />
+      </AiTaskCenterProvider>,
+    );
+    const dashboard = screen.getByTestId("studio-tasks-page");
+    await screen.findByText("Chưa tải được danh sách tác vụ AI.");
+    expect(
+      within(dashboard).queryByText("Chưa có tác vụ AI quản trị nào"),
+    ).not.toBeInTheDocument();
+    expect(within(dashboard).queryAllByText("0", { exact: true })).toHaveLength(
+      0,
+    );
+    expect(dashboard).not.toHaveTextContent("private service error");
+
+    // Empty is a legitimate state only after the verified scope returns 200.
+    service.listTasks.mockResolvedValue(
+      makeFeed([], {
+        actor_id: "admin-1",
+        actor_role: "admin",
+        portal: "admin",
+      }),
+    );
+    fireEvent.click(within(dashboard).getByRole("button", { name: "Làm mới" }));
+    await within(dashboard).findByText("Chưa có tác vụ AI quản trị nào");
+    expect(
+      within(dashboard).getAllByText("0", { exact: true }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      within(dashboard).queryByText("Chưa tải được danh sách tác vụ AI."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("labels the last same-scope task snapshot as stale when refresh fails", async () => {
+    const service = makeMockService(
+      makeFeed(
+        [
+          makeTask({
+            id: "previous-admin",
+            actor_id: "admin-1",
+            actor_role: "admin",
+            portal: "admin",
+            book_title: "Sách QA cũ",
+          }),
+        ],
+        { actor_id: "admin-1", actor_role: "admin", portal: "admin" },
+      ),
+    );
+    render(
+      <AiTaskCenterProvider
+        actorId="admin-1"
+        actorRole="admin"
+        service={service}
+      >
+        <StudioTasksPageScreen viewMode="admin" />
+      </AiTaskCenterProvider>,
+    );
+    const dashboard = screen.getByTestId("studio-tasks-page");
+    await within(dashboard).findByTestId("studio-task-row-previous-admin");
+    service.listTasks.mockRejectedValue(new Error("private error"));
+    fireEvent.click(within(dashboard).getByRole("button", { name: "Làm mới" }));
+    await within(dashboard).findByText("Chưa tải được danh sách tác vụ AI.");
+    expect(
+      within(dashboard).getByText(
+        "Đang hiển thị dữ liệu từ lần tải thành công trước; trạng thái có thể đã thay đổi.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dashboard).getByTestId("studio-task-row-previous-admin"),
+    ).toBeInTheDocument();
+    expect(within(dashboard).queryAllByText("0", { exact: true })).toHaveLength(
+      0,
+    );
+    let completeRetry!: (response: GlobalTaskListResponse) => void;
+    service.listTasks.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          completeRetry = resolve;
+        }),
+    );
+    fireEvent.click(within(dashboard).getByRole("button", { name: "Làm mới" }));
+    expect(
+      within(dashboard).getByText(
+        /Đang hiển thị dữ liệu từ lần tải thành công trước/,
+      ),
+    ).toBeInTheDocument();
+    await act(async () =>
+      completeRetry(
+        makeFeed([], {
+          actor_id: "admin-1",
+          actor_role: "admin",
+          portal: "admin",
+        }),
+      ),
+    );
+    await within(dashboard).findByText("Chưa có tác vụ AI quản trị nào");
+    expect(
+      within(dashboard).queryByText(
+        /Đang hiển thị dữ liệu từ lần tải thành công trước/,
+      ),
+    ).not.toBeInTheDocument();
   });
 
   it("ignores cross-portal STUDIO_TASKS_CHANGED events and wipes tasks on cross-tab actor switch broadcast", async () => {

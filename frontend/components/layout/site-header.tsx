@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { ButtonLink } from "@/components/common/button";
 import { ViReadLogo } from "@/components/common/viread-logo";
 import { LanguageSelector } from "@/components/i18n/language-selector";
+import { AssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
 import { useTranslations } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
 
@@ -29,9 +30,10 @@ export function SiteHeader({ className, variant = "auth" }: SiteHeaderProps) {
         className,
       )}
     >
-      <div className="mx-auto flex min-h-14 w-full max-w-[1376px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:min-h-20 sm:flex-nowrap sm:gap-6 sm:px-8 sm:py-4">
+      <div className="mx-auto flex min-h-14 w-full max-w-[1376px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:min-h-20 sm:px-8 sm:py-4 md:flex-nowrap md:gap-6">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <ViReadLogo
+            className="max-[360px]:min-w-11 max-[360px]:justify-center max-[360px]:[&>span:last-child]:sr-only"
             ariaLabel={
               isAdminLogin
                 ? tAuth("adminLogin.logoAria")
@@ -52,55 +54,52 @@ export function SiteHeader({ className, variant = "auth" }: SiteHeaderProps) {
             <p className="hidden truncate text-xs font-medium text-muted sm:block sm:text-label">
               {tAuth("adminLogin.areaLabel")}
             </p>
-            <LanguageSelector variant="compact" />
+            <AccountTools />
           </div>
         ) : (
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:flex-nowrap sm:gap-3">
+          <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2 sm:gap-3 md:flex-nowrap">
             <nav
               aria-label={tNav("accountMenu.accountNavAria")}
-              className="flex shrink-0 items-center gap-2 sm:gap-3"
+              className="flex flex-wrap items-center justify-end gap-2 sm:gap-3"
             >
-              <span
-                className={isLoginActive ? "hidden sm:inline-flex" : undefined}
-              >
+              {!isLoginActive && (
                 <ButtonLink
-                  aria-current={isLoginActive ? "page" : undefined}
                   fullWidth={false}
                   href="/login"
                   size="compact"
-                  variant={isLoginActive ? "primary" : "quiet"}
-                  className={cn(
-                    "min-h-11 whitespace-nowrap px-3 py-2 text-sm leading-5 sm:min-h-12 sm:min-w-32 sm:px-4 sm:py-2.5 sm:text-label",
-                    !isLoginActive && "border border-border",
-                  )}
+                  variant="quiet"
+                  className="min-h-11 whitespace-nowrap rounded-full border border-border px-3 py-2 text-sm leading-5 sm:min-h-12 sm:min-w-32 sm:px-4 sm:py-2.5 sm:text-label"
                 >
                   {tAuth("login.submit")}
                 </ButtonLink>
-              </span>
-              <span
-                className={
-                  isRegisterActive ? "hidden sm:inline-flex" : undefined
-                }
-              >
+              )}
+              {!isRegisterActive && (
                 <ButtonLink
-                  aria-current={isRegisterActive ? "page" : undefined}
                   fullWidth={false}
                   href="/register"
                   size="compact"
                   variant={isLoginActive ? "quiet" : "primary"}
-                  className={cn(
-                    "min-h-11 whitespace-nowrap px-3 py-2 text-sm leading-5 sm:min-h-12 sm:min-w-32 sm:px-4 sm:py-2.5 sm:text-label",
-                    isLoginActive && "border border-border",
-                  )}
+                  className="min-h-11 whitespace-nowrap rounded-full border border-border px-3 py-2 text-sm leading-5 sm:min-h-12 sm:min-w-32 sm:px-4 sm:py-2.5 sm:text-label"
                 >
                   {tAuth("register.submit")}
                 </ButtonLink>
-              </span>
+              )}
             </nav>
-            <LanguageSelector variant="compact" />
+            <AccountTools />
           </div>
         )}
       </div>
     </header>
+  );
+}
+
+function AccountTools() {
+  return (
+    <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+      <LanguageSelector variant="compact" iconOnMobile />
+      <span className="grid size-11 shrink-0 place-items-center">
+        <AssistantHeaderSlot />
+      </span>
+    </div>
   );
 }

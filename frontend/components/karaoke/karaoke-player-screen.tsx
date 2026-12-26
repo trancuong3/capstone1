@@ -12,6 +12,7 @@ import {
 } from "@/components/karaoke/karaoke-stage";
 import { useKaraokeService } from "@/components/karaoke/karaoke-services-provider";
 import { SelectedChildIdentity } from "@/components/children/selected-child-identity";
+import { AssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
 import { Button, ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
@@ -121,7 +122,7 @@ function Song({
       }
     >
       {isMobile ? (
-        <div className="flex min-h-12 items-center justify-between gap-2">
+        <div className="flex min-h-12 min-w-0 items-center justify-between gap-2">
           <ButtonLink
             className="border border-border shadow-xs"
             fullWidth={false}
@@ -136,16 +137,16 @@ function Song({
             {t("karaoke.playerScreen.backToLibrary")}
           </ButtonLink>
           <Link
-            className="inline-flex min-h-11 max-w-[152px] shrink-0 items-center truncate rounded-full border border-border bg-sky/80 px-3 text-xs font-bold text-primary-hover focus-visible:outline-3 focus-visible:outline-primary"
+            className="ms-auto inline-flex min-h-11 min-w-0 max-w-[152px] items-center truncate rounded-full border border-border bg-sky/80 px-3 text-xs font-bold text-primary-hover focus-visible:outline-3 focus-visible:outline-primary"
             href="/dashboard?focus=child-selection"
+            aria-label={t("hub.childOptionLabel", {
+              alias: child.alias,
+              grade: child.grade,
+            })}
           >
-            <span className="truncate">
-              {t("hub.childOptionLabel", {
-                alias: child.alias,
-                grade: child.grade,
-              })}
-            </span>
+            <bdi className="truncate">{child.alias}</bdi>
           </Link>
+          <AssistantHeaderSlot />
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -214,18 +215,20 @@ function ChildKaraokeSession({
   });
   useEffect(() => {
     if (focusWords.length > 0) return;
-    let active = true;
+    const controller = new AbortController();
     void adaptiveService
-      .getRecommendations(child.id)
+      .getRecommendations(child.id, undefined, { signal: controller.signal })
       .then((rec) => {
-        if (active && rec.focus_difficult_words?.length) {
+        if (
+          !controller.signal.aborted &&
+          rec.child_id === child.id &&
+          rec.focus_difficult_words?.length
+        ) {
           setFocusWords(rec.focus_difficult_words.slice(0, 6));
         }
       })
       .catch(() => {});
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [adaptiveService, child.id, focusWords.length]);
 
   const player = useKaraokePlayer(

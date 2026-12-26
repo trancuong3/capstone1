@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session
 from app.repositories.global_tasks_repository import GlobalTasksRepository
 from app.services.global_tasks_service import GlobalTasksService
+from tests.page_review_fixtures import admin_report, receipt_for
 
 
 class AdminTaskFeedProjectionTests(unittest.IsolatedAsyncioTestCase):
@@ -36,7 +37,12 @@ class AdminTaskFeedProjectionTests(unittest.IsolatedAsyncioTestCase):
                   totalchunks INTEGER, completedchunks INTEGER,
                   createdat TEXT, updatedat TEXT, bookid TEXT, pageid TEXT,
                   pagerevisionid TEXT, attempts INTEGER, errorcode TEXT, ocrapprovedat TEXT,
-                  safetymetadata JSON, candidatehash TEXT
+                  safetymetadata JSON, candidatehash TEXT,
+                  ocrapprovedby TEXT, finalapprovedtexthash TEXT, safetyconfirmedat TEXT,
+                  safetyconfirmedby TEXT, safetyinputhash TEXT, safetystatus TEXT,
+                  suitability TEXT, findings JSON, uncertainwordindices JSON, safetyhistory JSON,
+                  sourceimagesha256 TEXT, imagesafetystatus TEXT, imagesafetyimagesha256 TEXT,
+                  candidateversion INTEGER
                 )
             """))
             for task_id, owner, status, updated in (
@@ -45,7 +51,10 @@ class AdminTaskFeedProjectionTests(unittest.IsolatedAsyncioTestCase):
                 (other_id, other_actor, "READY_FOR_ADMIN_REVIEW", "2026-12-25 09:02:00"),
             ):
                 conn.execute(text("""
-                    INSERT INTO adminaiworkflows VALUES
+                    INSERT INTO adminaiworkflows
+                    (id, actorid, status, stage, totalchunks, completedchunks, createdat, updatedat,
+                     bookid, pageid, pagerevisionid, attempts, errorcode, ocrapprovedat,
+                     safetymetadata, candidatehash) VALUES
                     (:id, :actor, :status, 'PROOFREADING', 1, 0, :updated, :updated,
                      :book, :page, :revision, 0, NULL, NULL, :metadata, :candidate_hash)
                 """), dict(id=task_id.hex, actor=owner.hex, status=status, updated=updated,
@@ -74,3 +83,26 @@ class AdminTaskFeedProjectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(items[1].actor_id, actor_id)
             self.assertTrue({"InputText", "CandidateText", "ImagePath", "ProviderEvents", "InputWords"}.issubset(inspect(rows[1]).unloaded))
             self.assertNotIn(candidate_hash, items[1].model_dump_json())
+
+        # Promotion keeps READY_FOR_ADMIN_REVIEW. Read a fresh projection so
+        # the identity map cannot supply omitted fields during this check.
+        review = receipt_for("Bé đi học.", "c" * 64, "Tập đọc")
+        with engine.begin() as conn:
+            conn.execute(text("""
+                UPDATE adminaiworkflows SET stage=status, completedchunks=totalchunks,
+                  ocrapprovedat=updatedat, ocrapprovedby=actorid, safetyconfirmedat=updatedat,
+                  candidateversion=1, candidatehash=:digest, finalapprovedtexthash=:digest,
+                  safetyinputhash=:digest, safetystatus='AUTO_CONFIRMED', suitability='SUITABLE',
+                  findings='[]', uncertainwordindices='[]', safetyhistory='[]',
+                  sourceimagesha256=:sha, imagesafetystatus='UNASSESSED_NO_VISION_MODEL',
+                  safetymetadata=:metadata WHERE id=:id
+            """), dict(id=waiting_id.hex, digest=review["text_sha256"], sha=review["image_sha256"],
+                       metadata=json.dumps(admin_report(review))))
+        with Session(engine) as session:
+            rows = await repository._read_admin_workflows(actor_id=actor_id, limit=40)()
+            item = service._map_admin_workflow(rows[1], book_titles={book_id: "QA"}, page_numbers={page_id: 1})
+            self.assertEqual((item.status, item.stage), ("SUCCEEDED", "COMPLETED"))
+            self.assertIsNotNone(item.completed_at)
+            self.assertTrue({"InputText", "CandidateText", "ImagePath", "ProviderEvents", "InputWords"}
+                            .issubset(inspect(rows[1]).unloaded))
+            self.assertNotIn(review["text_sha256"], item.model_dump_json())

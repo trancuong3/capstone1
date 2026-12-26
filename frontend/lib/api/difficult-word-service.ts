@@ -137,6 +137,7 @@ export const difficultWordSchema = z.object({
   practice_status: practiceStatusSchema.optional(),
   practice_attempts_count: z.number().int().nonnegative().optional(),
   practice_correct_count: z.number().int().nonnegative().optional(),
+  practice_assisted_count: z.number().int().nonnegative().optional(),
   practice_incorrect_count: z.number().int().nonnegative().optional(),
   practice_uncertain_count: z.number().int().nonnegative().optional(),
   consecutive_correct_count: z.number().int().nonnegative().optional(),
@@ -150,6 +151,7 @@ const wordProgressSchema = z.object({
   practice_status: practiceStatusSchema,
   practice_attempts_count: z.number().int().nonnegative(),
   practice_correct_count: z.number().int().nonnegative(),
+  practice_assisted_count: z.number().int().nonnegative().optional(),
   practice_incorrect_count: z.number().int().nonnegative(),
   practice_uncertain_count: z.number().int().nonnegative(),
   consecutive_correct_count: z.number().int().nonnegative(),
@@ -301,6 +303,7 @@ export function createDifficultWordService(): DifficultWordService {
         : new Blob([input.audio], { type: mimeType });
       const form = new FormData();
       form.append("completion_request_id", input.completion_request_id);
+      if (input.assisted) form.append("assisted", "true");
       form.append(
         "file",
         fileBlob,
@@ -343,6 +346,7 @@ export function createDifficultWordService(): DifficultWordService {
     evaluatePracticeWord(childId, input, signal) {
       const form = new FormData();
       form.append("request_id", input.request_id);
+      if (input.assisted) form.append("assisted", "true");
       form.append("normalized_word", input.normalized_word);
       if (input.display_text) {
         form.append("display_text", input.display_text);

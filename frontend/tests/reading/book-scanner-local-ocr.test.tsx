@@ -263,57 +263,86 @@ describe("Unfinished scans in child mode", () => {
 });
 
 describe("BookScannerScreen local OCR photo upload", () => {
-  it("resumes an approved job once when React replays the initial effects", async () => {
-    const jobId = ocrSuccessPayload.scan_job_id;
-    writeStoredScanJobId("parent-a", jobId, TEST_CHILD_ID);
-    let lookups = 0;
-    apiFetchFixture.mockImplementation(async (input) => {
-      const path = new URL(String(input)).pathname;
-      if (path === `/profiles/children/${TEST_CHILD_ID}`)
-        return Response.json(childFixture);
-      if (path === "/reading/scan-page-ocr/jobs")
-        return Response.json({ worker_online: true, jobs: [] });
-      if (path === `/reading/scan-page-ocr/jobs/${jobId}`) {
-        lookups++;
-        return Response.json({
-          job_id: jobId,
-          child_id: TEST_CHILD_ID,
-          status: "SUCCEEDED",
-          worker_online: true,
-          created_at: "2026-12-14T04:00:00Z",
-          updated_at: "2026-12-14T04:00:02Z",
-          result: {
-            ...ocrSuccessPayload,
-            review_status: "APPROVED",
-            matched: false,
-            matched_book_id: null,
-            matched_book_title: null,
-            matched_page: null,
-            match_confidence: 0,
-          },
-        });
-      }
-      return Response.json({}, { status: 404 });
-    });
-    try {
-      render(
-        <StrictMode>
-          <WithSelectedChild childId={TEST_CHILD_ID}>
-            <AppServicesProvider>
-              <BookScannerScreen />
-            </AppServicesProvider>
-          </WithSelectedChild>
-        </StrictMode>,
+  it.each(["empty", "different-job", "camera-receipt"] as const)(
+    "resumes the selected approved page once under StrictMode with %s",
+    async (scenario) => {
+      const jobId = ocrSuccessPayload.scan_job_id;
+      const submissionId = "82b605ae-beb4-417b-88a9-c8ee2dc83852";
+      const restoringCamera = scenario === "camera-receipt";
+      writeStoredScanJobId(
+        "parent-a",
+        restoringCamera ? "camera:" + submissionId : jobId,
+        TEST_CHILD_ID,
       );
-      await waitFor(() => expect(lookups).toBe(1));
-      expect(
-        await screen.findByTestId("instant-scan-readalong-cta"),
-      ).toBeVisible();
-      expect(lookups).toBe(1);
-    } finally {
-      writeStoredScanJobId("parent-a", null, TEST_CHILD_ID);
-    }
-  });
+      let lookups = 0;
+      apiFetchFixture.mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === `/profiles/children/${TEST_CHILD_ID}`)
+          return Response.json(childFixture);
+        if (path === "/reading/scan-page-ocr/jobs")
+          return Response.json({
+            worker_online: true,
+            jobs:
+              scenario === "empty"
+                ? []
+                : [
+                    {
+                      job_id: "e2519379-f721-4acd-81d7-fcdd4b6c33ec",
+                      child_id: TEST_CHILD_ID,
+                      status: "RUNNING",
+                      worker_online: true,
+                      created_at: "2026-12-12T03:00:00Z",
+                      updated_at: "2026-12-12T03:00:00Z",
+                    },
+                  ],
+          });
+        if (
+          path ===
+          (restoringCamera
+            ? "/reading/scan-page-ocr/submissions/" + submissionId
+            : "/reading/scan-page-ocr/jobs/" + jobId)
+        ) {
+          lookups++;
+          return Response.json({
+            job_id: jobId,
+            child_id: TEST_CHILD_ID,
+            status: "SUCCEEDED",
+            worker_online: true,
+            created_at: "2026-12-14T04:00:00Z",
+            updated_at: "2026-12-14T04:00:02Z",
+            result: {
+              ...ocrSuccessPayload,
+              review_status: "APPROVED",
+              matched: false,
+              matched_book_id: null,
+              matched_book_title: null,
+              matched_page: null,
+              match_confidence: 0,
+            },
+          });
+        }
+        return Response.json({}, { status: 404 });
+      });
+      try {
+        render(
+          <StrictMode>
+            <WithSelectedChild childId={TEST_CHILD_ID}>
+              <AppServicesProvider>
+                <BookScannerScreen />
+              </AppServicesProvider>
+            </WithSelectedChild>
+          </StrictMode>,
+        );
+        await waitFor(() => expect(lookups).toBe(1));
+        expect(
+          await screen.findByTestId("instant-scan-readalong-cta"),
+        ).toBeVisible();
+        expect(lookups).toBe(1);
+      } finally {
+        writeStoredScanJobId("parent-a", null, TEST_CHILD_ID);
+      }
+    },
+  );
 
   it("opens the selected OCR history item without a selected child or a new scan", async () => {
     const jobId = ocrSuccessPayload.scan_job_id;
@@ -800,16 +829,16 @@ describe("BookScannerScreen local OCR photo upload", () => {
     expect(card).toHaveAttribute("data-ocr-job-status", "QUEUED");
     expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
 
-    // The authoritative claim, not elapsed time or worker availability,
-    // exposes a labeled, static stage estimate.
+    // A claim proves the stage. Its fixed 18% is not a measured fraction.
     response = { ...queued, status: "CLAIMED", progress_pct: 18 };
     fireEvent.click(screen.getByTestId("check-queued-ocr-now"));
     await waitFor(() =>
       expect(card).toHaveAttribute("data-ocr-job-status", "CLAIMED"),
     );
     const progress = screen.getByTestId("scanner-queued-progress");
-    expect(progress).toHaveTextContent("Ước tính");
-    expect(progress).toHaveTextContent("18%");
+    expect(progress).toHaveTextContent("Đang chuẩn bị dữ liệu");
+    expect(card).not.toHaveTextContent(/\d+\s*%/);
+    expect(card.querySelector("[aria-valuenow]")).toBeNull();
     expect(screen.queryByTestId("ocr-queue-position")).toBeNull();
 
     response = { ...queued, status: "FAILED_RETRYABLE", progress_pct: 12 };

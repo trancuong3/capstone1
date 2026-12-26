@@ -964,6 +964,7 @@ test.describe("F-18: Admin Books, OCR Review, Quality Hub & Parent Reports", () 
         )
         .toBe(true);
 
+      await admin.page.getByRole("tab", { name: /An toàn/ }).click();
       await admin.page
         .getByRole("button", { name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG" })
         .click();
@@ -1210,6 +1211,7 @@ test.describe("F-18: Admin Books, OCR Review, Quality Hub & Parent Reports", () 
         `/admin/books/${OPAQUE_BOOK_ID}/pages/${OPAQUE_PAGE_ID}`,
         { waitUntil: "domcontentloaded" },
       );
+      await admin.page.getByRole("tab", { name: /An toàn/ }).click();
       await admin.page
         .getByRole("button", { name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG" })
         .click();

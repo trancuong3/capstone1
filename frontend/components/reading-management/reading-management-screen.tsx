@@ -437,10 +437,9 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
 
   async function submitPlan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!childId || planDays.length === 0) {
-      setError(t("readingManagement.validation.selectReadingDay"));
-      return;
-    }
+    // Weekday feedback is derived from the form state, not a persistent banner.
+    // Keep this defensive guard for a programmatic submit.
+    if (!childId || planDays.length === 0) return;
     const targetMinutes = Number(planMinutes);
     if (
       !Number.isInteger(targetMinutes) ||

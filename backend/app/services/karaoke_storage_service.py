@@ -84,28 +84,63 @@ class KaraokeStorage:
                            stage="storage_verify", exception=exc)
             raise HTTPException(503, "Karaoke media is unavailable") from None
 
+    @staticmethod
+    def _checked_link(result, path):
+        signed = result.get("signedURL") or result.get("signedUrl") or result.get("signed_url")
+        if not isinstance(signed, str) or not signed:
+            raise ValueError("Missing signed URL")
+        # Kho lưu trữ có thể trả đường dẫn tương đối. Ghép với địa chỉ đã cấu hình rồi đối
+        # chiếu nguồn trước khi đưa liên kết cho trình phát.
+        base = (SUPABASE_URL or "").rstrip("/")
+        if signed.startswith("/storage/v1/"):
+            signed = base + signed
+        elif signed.startswith("/object/sign/"):
+            signed = base + "/storage/v1" + signed
+        url, origin = urlsplit(signed), urlsplit(base)
+        if (url.scheme not in {"http", "https"} or url.scheme != origin.scheme
+                or url.netloc != origin.netloc or url.username or url.password
+                or unquote(url.path) != f"/storage/v1/object/sign/{BUCKET}/{path}"
+                or not url.query or url.fragment):
+            raise ValueError("Unexpected signed URL origin")
+        return signed
+
+    def sign_covers(self, pairs):
+        """One Storage request per visible page, preserving order and never signing audio."""
+        accepted = []
+        for path, song_id in pairs:
+            try:
+                self.validate_path(path, song_id)
+            except HTTPException:
+                accepted.append(None)
+            else:
+                accepted.append(path if path.endswith(".webp") else None)
+        paths = list(dict.fromkeys(path for path in accepted if path))
+        links = {}
+        if paths:
+            try:
+                results = self._bucket().create_signed_urls(paths, URL_TTL)
+                for result in results:
+                    if not isinstance(result, dict) or result.get("error"):
+                        continue
+                    path = result.get("path")
+                    if path not in paths:
+                        continue
+                    try:
+                        links[path] = self._checked_link(result, path)
+                    except (ValueError, TypeError):
+                        continue
+            except Exception as exc:
+                # Covers are optional. Do not repeat a failed batch once per song.
+                log_diagnostic(logger, logging.WARNING, event="karaoke_cover_batch_failed",
+                               stage="storage_sign", exception=exc)
+        return [links.get(path) for path in accepted]
+
     # Ký URL có hạn sử dụng cho media đã được kiểm tra đường dẫn; không lưu URL này như dữ liệu lâu dài.
     def sign(self, path, song_id):
         self.validate_path(path, song_id)
         try:
             result = self._bucket().create_signed_url(path, URL_TTL)
-            signed = result.get("signedURL") or result.get("signedUrl") or result.get("signed_url")
-            if not isinstance(signed, str) or not signed:
-                raise ValueError("Missing signed URL")
-            # Kho lưu trữ có thể trả đường dẫn tương đối. Ghép với địa chỉ đã cấu hình rồi đối
-            # chiếu nguồn trước khi đưa liên kết cho trình phát.
-            base = (SUPABASE_URL or "").rstrip("/")
-            if signed.startswith("/storage/v1/"):
-                signed = base + signed
-            elif signed.startswith("/object/sign/"):
-                signed = base + "/storage/v1" + signed
-            url, origin = urlsplit(signed), urlsplit(base)
-            if (url.scheme not in {"http", "https"} or url.scheme != origin.scheme
-                    or url.netloc != origin.netloc or url.username or url.password
-                    or unquote(url.path) != f"/storage/v1/object/sign/{BUCKET}/{path}"
-                    or not url.query or url.fragment):
-                raise ValueError("Unexpected signed URL origin")
-            return signed
+            return self._checked_link(result, path)
         except Exception as exc:
             log_diagnostic(logger, logging.WARNING, event="karaoke_storage_sign_failed",
                            stage="storage_sign", exception=exc)

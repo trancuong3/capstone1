@@ -6,14 +6,18 @@ Xem chi tiết [quản trị và xuất bản](karaoke-quan-tri.md), [cách bé 
 
 ## 1. Quản trị viên chuẩn bị bài hát
 
+Vào **Bài hát → Thêm nhanh MP3** và chọn một tệp có giọng hát. ViRead đọc thông tin bài, tìm lời, căn mốc và lưu nháp. Nghe thử, sửa nếu cần rồi bấm **Xác nhận và cho bé hát** sau khi kiểm tra quyền sử dụng và nội dung. [Hướng dẫn nhập một tệp](karaoke-quan-tri.md) giải thích giới hạn và cách tiếp tục nếu giọng bị nhạc lấn át.
+
 ```mermaid
 flowchart TD
-    A["/admin/karaoke/new hoặc sửa bài"] --> B["Tạo hoặc mở bản nháp"]
+    A["Chọn một MP3 ở /admin/karaoke/new hoặc mở lại bài"] --> B["Tạo hoặc mở bản nháp"]
     B --> C{"Nguồn lời và mốc thời gian"}
     C -->|Có sẵn| D["Đọc thẻ MP3, LRC hoặc nhập lời"]
-    C -->|Cần xử lý| E["Đưa tác vụ vào hàng đợi"]
-    E --> F["Tách giọng, kiểm tra thời gian, nhận dạng hoặc căn lời"]
-    F --> G{"Đầu vào còn khớp với bản nháp?"}
+    C -->|Cần xử lý| E["Máy chủ nhận dạng nếu đã cấu hình"]
+    E --> F["Nếu thiếu mốc, thử nhận dạng trên thiết bị khi đủ điều kiện"]
+    F -->|Chưa có kết quả tin cậy| N["Giữ nháp để thử lại hoặc bổ sung lời"]
+    N --> J
+    F -->|Có kết quả| G{"Đầu vào còn khớp với bản nháp?"}
     G -->|Không| H["Giữ bản sửa mới và yêu cầu kiểm tra lại"]
     G -->|Có| I["Xem thử, áp dụng kết quả vào nháp"]
     I --> J["Kiểm tra lời, mốc từng câu và từng tiếng"]
@@ -31,6 +35,8 @@ flowchart TD
 - Bước [xác nhận nghe](../../backend/app/services/karaoke_processing_review.py) gắn với nội dung cụ thể. [Luồng nhập nhanh](../../backend/app/services/karaoke_simple_import_service.py) kiểm tra quyền sử dụng, an toàn cho trẻ, nguồn và việc đã nghe. Bài có hai bản thu phải được nghe, kiểm tra cùng mốc ở trình chỉnh sửa đầy đủ. [Nghiệp vụ xuất bản](../../backend/app/services/karaoke_service.py) kiểm tra lại tệp, nội dung và phiên bản trong lúc ghi. Khi có xung đột 409, tải lại bản mới để đối chiếu.
 
 ## 2. Bé chọn bài và hát
+
+Nếu một từ bé đang ôn xuất hiện trọn vẹn trong câu có giọng mẫu, bé có thể chạm từ để nghe chậm cả câu, nhìn lại chữ và tự đọc theo. Thao tác này không mở mic hoặc ghi điểm. Chọn **Trở về hát cả bài** để tiếp tục từ vị trí trước đó.
 
 ```mermaid
 sequenceDiagram

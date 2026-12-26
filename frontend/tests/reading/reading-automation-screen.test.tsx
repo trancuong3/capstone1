@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -656,7 +657,8 @@ describe("automatic reading flow on the reading screen", () => {
   it("ignores the echo of its own help sample but accepts the child's later imitation (G4)", async () => {
     const recognition = await startWithFakeClock();
     act(() => recognition.say("Bé mèo"));
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    act(() => recognition.say("đọc mẫu giúp con"));
+    await act(async () => vi.advanceTimersByTimeAsync(430));
     expect(speechPlayerMock.play).toHaveBeenCalledWith("nhỏ", {
       wordSample: true,
     });
@@ -675,29 +677,132 @@ describe("automatic reading flow on the reading screen", () => {
     expect(word("đang")).toHaveClass(SUCCESS);
   });
 
-  it("walks the help ladder during quiet windows without counting silence as a reading mistake (G9)", async () => {
+  it("keeps a child's manual microphone stop through idle timers and recovery", async () => {
+    await startWithFakeClock();
+    await act(async () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+      ),
+    );
+    const starts = speechRecorderMock.start.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(45_000));
+    expect(speechRecorderMock.start).toHaveBeenCalledTimes(starts);
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", MIC_BUTTON)).toBeEnabled();
+  });
+
+  function useLastPage() {
+    const finalProgress: ReadingSessionPageProgressDTO = {
+      ...pageProgressFixture,
+      current_page_id: pageFive.page_id,
+      current_page_number: pageFive.page_number,
+      current_index: 1,
+      completed_pages: 1,
+      pages: [
+        {
+          ...pageProgressFixture.pages[0],
+          status: "COMPLETED",
+          completed_at: "2026-10-21T07:00:00Z",
+        },
+        {
+          ...pageProgressFixture.pages[1],
+          status: "IN_PROGRESS",
+        },
+      ],
+    };
+    (
+      services.readingService.getCurrentPage as ReturnType<typeof vi.fn>
+    ).mockResolvedValue(pageFive);
+    (
+      services.readingService.getPageProgress as ReturnType<typeof vi.fn>
+    ).mockResolvedValue(finalProgress);
+    services.readingService.completeCurrentPage.mockResolvedValue({
+      ...finalProgress,
+      completed_pages: 2,
+      pages: [
+        finalProgress.pages[0],
+        {
+          ...finalProgress.pages[1],
+          status: "COMPLETED",
+          completed_at: "2026-10-21T07:01:00Z",
+        },
+      ],
+    });
+  }
+
+  it("honours the child's final self-correction during microphone drain before tutoring", async () => {
+    useLastPage();
+    const rec = await startWithFakeClock();
+    act(() => rec.say("Bé mèo bàn"));
+    act(() => rec.say("ghế"));
+    const stop = rec.stop.bind(rec);
+    rec.stop = () => {
+      rec.stop = stop;
+      rec.say("nhỏ");
+      stop();
+    };
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(word("nhỏ")).toHaveClass(SUCCESS);
+    expect(word("nhỏ")).not.toHaveClass("underline");
+    expect(
+      screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+    ).toBeEnabled();
+    expect(screen.queryByTestId("reading-tutor-choices")).toBeNull();
+    act(() => lastRecognition().say("đang"));
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(
+      compareTranscriptMock.mock.calls[0]?.[3]?.initial_assessment[2],
+    ).toMatchObject({ status: "CORRECT" });
+  });
+
+  it("keeps independent credit for the word before a final assisted phrase", async () => {
+    useLastPage();
+    const rec = await startWithFakeClock();
+    act(() => rec.say("Bé mèo nhỏ bàn"));
+    act(() => rec.say("ghế"));
+    await act(async () => vi.advanceTimersByTimeAsync(4300));
+    expect(word("nhỏ")).toHaveClass(SUCCESS);
+    act(() => lastRecognition().say("bàn"));
+    await act(async () => vi.advanceTimersByTimeAsync(2100));
+    expect(speechPlayerMock.play.mock.calls.map(([text]) => text)).toContain(
+      "nhỏ đang",
+    );
+    const panel = within(screen.getByTestId("reading-tutor-choices"));
+    await act(async () =>
+      fireEvent.click(panel.getByRole("button", { name: "Đọc tiếp" })),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(
+      compareTranscriptMock.mock.calls[0]?.[3]?.initial_assessment[2],
+    ).toEqual({ word_id: pageFive.words[2].word_id, status: "CORRECT" });
+  });
+
+  it("reminds once on silence, keeps the cursor and lets the child rest without saving a mistake", async () => {
     await startWithFakeClock();
     act(() => lastRecognition().say("Bé mèo"));
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    const calls = speechPlayerMock.play.mock.calls;
-    expect(calls).toEqual(
-      expect.arrayContaining([
-        ["Cô đọc mẫu cho con nhé.", { coaching: true }],
-        ["nhỏ", { wordSample: true }],
-        ["nhỏ đang"],
-      ]),
-    );
-    const order = calls.map(([text]) => text);
-    expect(order.indexOf("Cô đọc mẫu cho con nhé.")).toBeLessThan(
-      order.indexOf("nhỏ đang"),
-    );
-    expect(order).not.toContain(
-      "Con đã cố gắng rất tốt rồi. Mình đọc tiếp nhé!",
-    );
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(1);
+    expect(speechPlayerMock.play.mock.calls[0][0]).toContain("thong thả");
+    expect(speechPlayerMock.play.mock.calls[0][0]).not.toContain("nhỏ");
+    await act(async () => vi.advanceTimersByTimeAsync(14_000));
+    const panel = within(screen.getByTestId("reading-tutor-choices"));
+    expect(panel.getByRole("button", { name: "Nghe mẫu" })).toBeEnabled();
+    expect(panel.queryByRole("button", { name: "Đọc tiếp" })).toBeNull();
+    const starts = speechRecorderMock.start.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(speechRecorderMock.start.mock.calls.length).toBe(starts);
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(1);
     expect(word("nhỏ")).not.toHaveClass(SUCCESS);
+    expect(word("nhỏ")).not.toHaveClass("underline");
+    expect(compareTranscriptMock).not.toHaveBeenCalled();
+    await act(async () =>
+      fireEvent.click(panel.getByRole("button", { name: "Tạm dừng" })),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Bé đang nghỉ một chút" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("reading-tutor-choices")).toBeNull();
     expect(compareTranscriptMock).not.toHaveBeenCalled();
   });
 
@@ -724,9 +829,8 @@ describe("automatic reading flow on the reading screen", () => {
     await act(async () => vi.advanceTimersByTimeAsync(15_000));
     expect(speechPlayerMock.play).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTimeAsync(25_000));
-    expect(speechPlayerMock.play).toHaveBeenCalledWith("Bé", {
-      wordSample: true,
-    });
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(1);
+    expect(speechPlayerMock.play.mock.calls[0]?.[0]).toContain("thong thả");
   });
 
   it("with automatic help off it never intervenes on silence, but still answers a spoken request", async () => {
@@ -797,42 +901,7 @@ describe("automatic reading flow on the reading screen", () => {
   ])(
     "AUTO-READ-01: finishes and saves $transcript with the mic closed",
     async ({ transcript, selfCorrected }) => {
-      const finalProgress: ReadingSessionPageProgressDTO = {
-        ...pageProgressFixture,
-        current_page_id: pageFive.page_id,
-        current_page_number: pageFive.page_number,
-        current_index: 1,
-        completed_pages: 1,
-        pages: [
-          {
-            ...pageProgressFixture.pages[0],
-            status: "COMPLETED",
-            completed_at: "2026-10-21T07:00:00Z",
-          },
-          {
-            ...pageProgressFixture.pages[1],
-            status: "IN_PROGRESS",
-          },
-        ],
-      };
-      (
-        services.readingService.getCurrentPage as ReturnType<typeof vi.fn>
-      ).mockResolvedValue(pageFive);
-      (
-        services.readingService.getPageProgress as ReturnType<typeof vi.fn>
-      ).mockResolvedValue(finalProgress);
-      services.readingService.completeCurrentPage.mockResolvedValue({
-        ...finalProgress,
-        completed_pages: 2,
-        pages: [
-          finalProgress.pages[0],
-          {
-            ...finalProgress.pages[1],
-            status: "COMPLETED",
-            completed_at: "2026-10-21T07:01:00Z",
-          },
-        ],
-      });
+      useLastPage();
 
       const user = userEvent.setup();
       renderReading("reading");
@@ -963,7 +1032,7 @@ describe("automatic reading flow on the reading screen", () => {
     expect(word("Tôi")).not.toHaveClass(SUCCESS);
   });
 
-  it("triggers auto-coaching on Page 2 and Page 3 without stale-closure page bug (Mũi B P0)", async () => {
+  it("uses the current page for help on pages two and three without stale closure", async () => {
     const pageFive: ReadingPageDTO = {
       ...pageFour,
       page_id: "30000000-0000-4000-8000-000000000005",
@@ -1055,10 +1124,11 @@ describe("automatic reading flow on the reading screen", () => {
     await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(word("Chú")).toBeInTheDocument();
 
-    // On Page 2: child reads "Chú chó" then hesitates on "trắng" -> auto-coaching MUST speak "trắng" (Page 2 word, NOT stale Page 1!)
+    // Explicit help must use the new page and current word.
     speechPlayerMock.play.mockClear();
     act(() => lastRecognition().say("Chú chó"));
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    act(() => lastRecognition().say("đọc mẫu giúp con"));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
     expect(speechPlayerMock.play).toHaveBeenCalledWith("trắng", {
       wordSample: true,
     });
@@ -1071,10 +1141,11 @@ describe("automatic reading flow on the reading screen", () => {
     await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(word("Bông")).toBeInTheDocument();
 
-    // On Page 3: child reads "Bông hoa" then hesitates on "hồng" -> auto-coaching MUST speak "hồng" (Page 3 word!)
+    // Repeat the same request after another page transition.
     speechPlayerMock.play.mockClear();
     act(() => lastRecognition().say("Bông hoa"));
-    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    act(() => lastRecognition().say("đọc mẫu giúp con"));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
     expect(speechPlayerMock.play).toHaveBeenCalledWith("hồng", {
       wordSample: true,
     });

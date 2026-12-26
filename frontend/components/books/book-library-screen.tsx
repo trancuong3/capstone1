@@ -1,8 +1,10 @@
 "use client";
 
+import Image from "next/image";
 import {
   BookMarked,
-  BookOpenText,
+  Gamepad2,
+  ScanLine,
   Bot,
   RefreshCw,
   Search,
@@ -24,6 +26,7 @@ import { openViReadAssistant } from "@/components/assistant/viread-assistant-wid
 import { BookCard, QuietBookOpenContext } from "@/components/books/book-card";
 import { BookChildHeader } from "@/components/books/book-child-header";
 import { QuietBookDialog } from "@/components/books/quiet-book-dialog";
+import styles from "./shelf.module.css";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -53,6 +56,23 @@ type CatalogState =
   | { status: "error" };
 
 const BOOKS_PAGE_SIZE = 9;
+const CATALOG_LOAD_DEADLINE_MS = 15_000;
+
+function foldVietnameseCatalogText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[đĐ]/gu, "d")
+    .toLocaleLowerCase("vi");
+}
+
+function matchesAccentlessCatalogSearch(book: BookListItemDTO, search: string) {
+  const query = foldVietnameseCatalogText(search.trim());
+  return [book.name, book.title, book.author].some(
+    (field) =>
+      field != null && foldVietnameseCatalogText(field).includes(query),
+  );
+}
 
 // Keep the expensive card grid as stable children while the dialog opens.
 // Keep the dialog mounted across search results, but key it to the current reader.
@@ -129,7 +149,7 @@ export function BookLibraryScreen() {
     state: childState,
     selectedChildId: appSelectedChildId,
     retry: retryChild,
-  } = useValidatedSelectedChild();
+  } = useValidatedSelectedChild(CATALOG_LOAD_DEADLINE_MS);
   const readingManagementService = useReadingManagementService();
   const [catalogState, setCatalogState] = useState<CatalogState>({
     status: "loading",
@@ -299,6 +319,13 @@ export function BookLibraryScreen() {
     }
 
     let isActive = true;
+    const controller = new AbortController();
+    // One deadline covers authentication, all list reads and their retries.
+    // Never keep stale granted books visible while a new read is timed out.
+    const deadline = globalThis.setTimeout(() => {
+      controller.abort();
+      if (isActive) setCatalogState({ status: "error" });
+    }, CATALOG_LOAD_DEADLINE_MS);
     const withdrawn = new Set<string>();
     const unsubscribe = watchCatalogAccess(currentUserId, null, (id) => {
       withdrawn.add(id);
@@ -323,23 +350,41 @@ export function BookLibraryScreen() {
       );
 
       try {
-        const result = await bookService.list({
-          search: effectiveSearch,
-          include_private: true,
-        });
-        if (!isActive) return;
-        const hasFilters = effectiveSearch.length > 0;
-        // A previous non-empty catalog is not evidence that a family still
-        // has access to a book. For an empty filtered response, ask for the
-        // current unfiltered catalog and exclude access withdrawals received
-        // while the request was pending. Never substitute an unapproved book.
+        const hasFilters = effectiveSearch.trim().length > 0;
+        const accentlessSearch =
+          hasFilters &&
+          Array.from(effectiveSearch).every(
+            (char) => char.charCodeAt(0) <= 127,
+          );
+        // ASCII queries use one fresh authorized catalog read, not a stale
+        // grant or an accent-sensitive search from an older backend. All
+        // returned books still pass the backend's current safety/owner gates.
+        const result = await bookService.list(
+          {
+            search: accentlessSearch ? undefined : effectiveSearch,
+            include_private: true,
+          },
+          controller.signal,
+        );
+        if (!isActive || controller.signal.aborted) return;
+        const matching = accentlessSearch
+          ? result.filter((book) =>
+              matchesAccentlessCatalogSearch(book, effectiveSearch),
+            )
+          : result;
+        // For an empty server-filtered response, ask for the current full
+        // catalog to distinguish an empty library from zero search results.
         const unfiltered =
-          hasFilters && result.every((book) => withdrawn.has(book.id))
-            ? await bookService.list({ include_private: true })
+          hasFilters &&
+          !accentlessSearch &&
+          matching.every((book) => withdrawn.has(book.id))
+            ? await bookService.list(
+                { include_private: true },
+                controller.signal,
+              )
             : result;
-
-        if (isActive) {
-          const books = result.filter((book) => !withdrawn.has(book.id));
+        if (isActive && !controller.signal.aborted) {
+          const books = matching.filter((book) => !withdrawn.has(book.id));
           const hasCatalog = hasFilters
             ? unfiltered.some((book) => !withdrawn.has(book.id))
             : books.length > 0;
@@ -354,12 +399,16 @@ export function BookLibraryScreen() {
         if (isActive) {
           setCatalogState({ status: "error" });
         }
+      } finally {
+        globalThis.clearTimeout(deadline);
       }
     }
 
     void loadCatalog();
     return () => {
       isActive = false;
+      globalThis.clearTimeout(deadline);
+      controller.abort();
       unsubscribe();
     };
   }, [
@@ -404,7 +453,10 @@ export function BookLibraryScreen() {
         </StatusMessage>
         <Button
           className="w-full sm:w-auto"
-          onClick={retryChild}
+          onClick={() => {
+            retryChild();
+            setRequestKey((key) => key + 1);
+          }}
           variant="secondary"
         >
           <RefreshCw aria-hidden="true" className="size-5" />
@@ -417,6 +469,7 @@ export function BookLibraryScreen() {
   return (
     <section
       className={cn(
+        styles.shelf,
         "mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col",
         isMobile ? "gap-4 px-3.5 pt-0 pb-28" : "gap-6 px-8 pt-8 pb-28 xl:py-8",
       )}
@@ -554,7 +607,7 @@ export function BookLibraryScreen() {
           </div>
         )}
 
-        <fieldset className="min-w-0">
+        <fieldset className={styles.grades}>
           <legend className="sr-only">{t("catalog.gradeFilterLegend")}</legend>
           <div
             className={cn(
@@ -645,14 +698,28 @@ export function BookLibraryScreen() {
         {catalogState.status === "ready" &&
         filteredBooks.length === 0 &&
         !catalogState.hasCatalog ? (
-          <EmptyState
-            action={
-              <div className="flex flex-wrap items-center justify-center gap-3">
+          <div className={styles.waiting}>
+            <Image
+              src="/images/reading-owl.webp"
+              alt=""
+              width={184}
+              height={184}
+              unoptimized
+            />
+            <div>
+              <h2 className="book-title text-balance text-2xl font-extrabold sm:text-3xl">
+                {t("catalog.updatingTitle")}
+              </h2>
+              <p className="mt-1.5 text-base">
+                {t("catalog.updatingDescription")}
+              </p>
+              <div className={styles.actions}>
                 <ButtonLink
                   data-testid="empty-library-play"
                   href="/entertainment"
                   fullWidth={false}
                 >
+                  <Gamepad2 className="size-6" aria-hidden="true" />
                   {tHome("dashboard.entertainmentTitle")}
                 </ButtonLink>
                 <ButtonLink
@@ -661,27 +728,20 @@ export function BookLibraryScreen() {
                   fullWidth={false}
                   variant="secondary"
                 >
+                  <ScanLine className="size-5" aria-hidden="true" />
                   {tHome("dashboard.scanBookTitle")}
                 </ButtonLink>
                 <Button
                   fullWidth={false}
-                  onClick={() => setRequestKey((key) => key + 1)}
                   variant="secondary"
+                  onClick={() => setRequestKey((key) => key + 1)}
                 >
-                  <RefreshCw aria-hidden="true" className="size-5" />
+                  <RefreshCw className="size-5" aria-hidden="true" />
                   {t("catalog.retry")}
                 </Button>
               </div>
-            }
-            description={t("catalog.updatingDescription")}
-            icon={
-              <BookOpenText
-                aria-hidden="true"
-                className="size-10 text-primary"
-              />
-            }
-            title={t("catalog.updatingTitle")}
-          />
+            </div>
+          </div>
         ) : null}
 
         {catalogState.status === "ready" &&

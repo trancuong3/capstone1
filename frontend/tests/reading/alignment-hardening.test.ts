@@ -27,6 +27,71 @@ const engineFor = (text: string) =>
 const status = (e: RealtimeAlignmentEngine, id: string) =>
   e.getSnapshot().statusByWordId.get(id)?.status;
 
+describe("passage evidence for similar Vietnamese syllables", () => {
+  it.each([
+    ["ngọn", "ngon"],
+    ["đang", "đan"],
+    ["chân", "trân"],
+  ])(
+    "keeps an unscored %s / %s contrast neutral across segments and at page end",
+    (printed, heard) => {
+      for (const more of [false, true]) {
+        const e = engineFor("Bé đọc " + printed + (more ? " rồi" : ""));
+        e.addFinalTranscript("Bé đọc " + heard, "first", { unscored: true });
+        expect(e.getTrailingMismatch()).toBeNull();
+        if (more) e.addFinalTranscript("rồi", "second");
+        const end = e.finish();
+        expect(end.statusByWordId.get("w2")?.status).toBe("UNCERTAIN");
+        if (more) expect(status(e, "w3")).toBe("MATCH");
+        expect(end.spokenWords).toContain(heard);
+      }
+    },
+  );
+  it("holds distinct isolated tries at the same target until a reliable anchor or self-correction", () => {
+    const e = engineFor("Bé mèo nhỏ đang đọc");
+    e.addFinalTranscript("Bé mèo bàn", "a", { unscored: true });
+    const first = e.getTrailingMismatch();
+    const retry = e.addFinalTranscript("ghế", "b", { unscored: true });
+    expect(first?.wordId).toBe("w2");
+    expect(e.getTrailingMismatch()?.seq).toBeGreaterThan(first!.seq);
+    expect(retry.currentWordId).toBe("w2");
+    expect(status(e, "w2")).toBeUndefined();
+    expect(
+      e.addFinalTranscript("nhỏ", "c", { unscored: true }).currentWordId,
+    ).toBe("w3");
+    expect(status(e, "w2")).toBe("MATCH");
+    expect(status(e, "w3")).toBeUndefined();
+    expect(
+      e.addFinalTranscript("đang đọc", "d", { unscored: true }).currentWordId,
+    ).toBeNull();
+  });
+
+  it("does not turn repeated unscored tone differences into a mismatch on the following word", () => {
+    const e = engineFor("Bé leo ngọn đồi");
+    e.addFinalTranscript("Bé leo ngon", "a", { unscored: true });
+    for (const turn of ["b", "c", "d"]) {
+      const result = e.addFinalTranscript("ngon", turn, { unscored: true });
+      expect(result.currentWordId).toBe("w2");
+      expect(e.getTrailingMismatch()).toBeNull();
+      expect(status(e, "w3")).toBeUndefined();
+    }
+    e.addFinalTranscript("đồi", "e", { unscored: true });
+    expect(status(e, "w2")).toBe("UNCERTAIN");
+    expect(status(e, "w3")).toBe("MATCH");
+  });
+  it("accepts the child's correction, ignores a duplicate and keeps a clear unrelated contrast", () => {
+    const e = engineFor("Bé leo ngọn đồi");
+    e.addFinalTranscript("Bé leo ngon", "a", { unscored: true });
+    e.addFinalTranscript("Bé leo ngon", "a", { unscored: true });
+    const end = e.addFinalTranscript("ngọn đồi", "b", { unscored: true });
+    expect(end.statusByWordId.get("w2")?.status).toBe("MATCH");
+    expect(end.spokenWords.join(" ")).toBe("bé leo ngon ngọn đồi");
+    const clear = engineFor("Bé đọc sách");
+    clear.addFinalTranscript("Bé đọc xe", "a", { unscored: true });
+    expect(clear.finish().statusByWordId.get("w2")?.status).toBe("SUBSTITUTE");
+  });
+});
+
 describe("alignment hardening: self-correction, restart, jumps", () => {
   it.each(["à", "ơ", "ưm", "ừm", "ờ", "ừ", "ờm", "hmm"])(
     "ignores the hesitation %s before normal reading without inventing a correction",
@@ -347,6 +412,8 @@ describe("word grading", () => {
     expect(gradeWord("DELETE", true)).toBe("ASSISTED");
     expect(gradeWord("SUBSTITUTE", true)).toBe("RETRY");
     expect(gradeWord(undefined, false)).toBe("NO_EVIDENCE");
+    expect(gradeWord("UNCERTAIN", false)).toBe("NO_EVIDENCE");
+    expect(gradeWord("UNCERTAIN", true)).toBe("NO_EVIDENCE");
     expect(needsPractice("CORRECT")).toBe(false);
     expect(needsPractice("NO_EVIDENCE")).toBe(false);
     for (const state of ["RETRY", "SKIPPED", "ASSISTED"] as const) {

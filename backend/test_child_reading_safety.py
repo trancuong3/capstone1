@@ -14,6 +14,7 @@ def load_tests(
     for name in (
         "test_page_review",
         "test_printed_text",
+        "test_camera_page_identity",
         "test_private_web_page_review",
         "test_reviewed_reading_words",
         "test_scan_page_review",

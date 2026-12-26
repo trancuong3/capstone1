@@ -196,9 +196,15 @@ class ChildProfileRepository:
         self,
         child: ChildProfile,
     ):
-        await self.db.delete(child)
+        from app.repositories.word_illustration_repository import WordIllustrationRepository
+        from app.services.games.word_illustration_service import remove_discarded
 
+        records = []
+        if isinstance(self.db, AsyncSession):
+            records = await WordIllustrationRepository(self.db).discard_for_profile(child.ParentId, child.Id)
+        await self.db.delete(child)
         await self.db.commit()
+        await remove_discarded(records)
 
 
 # =========================================================

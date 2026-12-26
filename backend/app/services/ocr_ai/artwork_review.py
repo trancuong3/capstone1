@@ -13,8 +13,8 @@ from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.page_review import (
     MATRIX_CHECK, _details_match, _needs_review, _print_key, _views, complete_text_report,
 )
-from app.services.ocr_ai.page_vision import PageVision
-from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER
+from app.services.ocr_ai.page_vision import AmbiguousReview, PageVision, ReviewUnavailable
+from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS
 
 ART_POLICY = "viread-artwork-review-4"
 
@@ -42,7 +42,7 @@ def reviewed_artwork(asset: Any, *, require_active: bool = True) -> bool:
              and (role == "COVER" or getattr(asset, "TextFreeVerified", False) is True))
             or (
                 role == "COVER" and receipt.get("text") == "REVIEWED"
-                and receipt.get("print_reader") == PRINT_READER
+                and receipt.get("print_reader") in VERIFIED_PRINT_READERS
                 and receipt.get("spelling") == "CORRECT" and receipt.get("text_safety") == "SUITABLE"
                 and type(receipt.get("text_chunks")) is int and receipt["text_chunks"] > 0
                 and isinstance(receipt.get("text_sha256"), str)
@@ -55,6 +55,7 @@ def reviewed_artwork(asset: Any, *, require_active: bool = True) -> bool:
 async def check_artwork(
     data: bytes, *, private: bool, role: str, allow_text: bool = False,
     config: OcrCorrectionConfig | None = None, vision: PageVision | None = None,
+    propagate_outages: bool = False,
 ) -> dict[str, Any] | None:
     """Only a complete decision for bytes that will actually be served may be persisted."""
     if role not in {"COVER", "PAGE_ILLUSTRATION"}:
@@ -115,6 +116,13 @@ async def check_artwork(
                     text_sha256=content_hash(entire), text_chunks=safety["chunks_total"],
                 )
             return receipt
+    except AmbiguousReview:
+        # An ambiguous model reply is a completed hold, not an outage.
+        return None
+    except (ReviewUnavailable, TimeoutError):
+        if propagate_outages:
+            raise
+        return None
     except Exception:
         return None
 

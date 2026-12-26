@@ -915,6 +915,7 @@ test("camera line guide shows only the verified library text and clears captured
         framing_valid: true,
         matched: true,
         status_code: "MATCHED",
+        exact_image: true,
         review_status: "VERIFIED_LIBRARY_PAGE",
         book_id: ids.book,
         confidence: 0.96,
@@ -1035,6 +1036,9 @@ test("camera line guide shows only the verified library text and clears captured
 
 for (const scenario of [
   "held",
+  "camera",
+  "lostReceipt",
+  "replacedWhileOffline",
   "moved",
   "failed",
   "adult",
@@ -1044,9 +1048,18 @@ for (const scenario of [
   const moved = scenario === "moved";
   const failed = scenario === "failed" || scenario === "adult";
   const approved = scenario === "approved" || scenario === "matched";
-  const childMode = scenario === "failed" || approved;
+  const recovering =
+    scenario === "lostReceipt" || scenario === "replacedWhileOffline";
+  const camera = scenario === "camera" || recovering;
+  const childMode = scenario === "failed" || camera || approved;
   test(
     {
+      camera:
+        "one camera upload goes through full review without interrupting the last approved word",
+      lostReceipt:
+        "one lost camera receipt recovers after reconnect while the child keeps reading",
+      replacedWhileOffline:
+        "a lost camera receipt cannot keep a replaced reading page open on reconnect",
       approved:
         "a newly approved scan leaves the old word in focus until the child exits",
       matched:
@@ -1083,6 +1096,131 @@ for (const scenario of [
       });
       const blocked = "Một dòng chưa được duyệt";
       const oldText = "Bé mở sách.";
+      let submissionId = "";
+      let receiptReads = 0;
+      let reviewChecks = 0;
+      if (camera) {
+        const held = reviewedJob(blocked, true);
+        const waiting = {
+          ...held,
+          file_name: "private-camera.jpg",
+          status: "RUNNING",
+          worker_phase: "PAGE_REVIEW",
+          result: null,
+        };
+        if (recovering) {
+          // The selected page is page 4. Only change its revision for the
+          // withdrawal case. Exercise the real reconnect access check.
+          await page.route(
+            `**/books/catalog/${ids.book}/preview`,
+            async (route) => {
+              if (route.request().method() === "OPTIONS")
+                return route.fulfill({ status: 204, headers });
+              reviewChecks++;
+              return route.fulfill({
+                headers,
+                json: [
+                  {
+                    page_id: ids.page,
+                    page_number: 4,
+                    lifecycle_status: "ACTIVE",
+                    current_verified_revision_id:
+                      scenario === "replacedWhileOffline"
+                        ? "66000000-0000-4000-8000-000000004321"
+                        : ids.revision,
+                  },
+                ],
+              });
+            },
+          );
+          await page.route(
+            "**/reading/scan-page-ocr/submissions/**",
+            async (route) => {
+              const request = route.request();
+              if (request.method() === "OPTIONS")
+                return route.fulfill({ status: 204, headers });
+              const lookup = new URL(request.url());
+              expect(request.method()).toBe("GET");
+              expect(lookup.pathname).toBe(
+                "/reading/scan-page-ocr/submissions/" + submissionId,
+              );
+              expect(lookup.searchParams.get("child_id")).toBe(ids.child);
+              if (++receiptReads === 1)
+                return route.abort("internetdisconnected");
+              return route.fulfill({ headers, json: waiting });
+            },
+          );
+        }
+        await page.route("**/reading/match-page", async (route) => {
+          if (route.request().method() === "OPTIONS")
+            return route.fulfill({ status: 204, headers });
+          const body = route.request().postDataBuffer()!;
+          expect(body.includes(Buffer.from(ids.child))).toBe(true);
+          expect(body.includes(Buffer.from('name="idempotency_key"'))).toBe(
+            true,
+          );
+          submissionId =
+            /name="idempotency_key"\r?\n\r?\n([a-f0-9-]{36})/i.exec(
+              body.toString("latin1"),
+            )?.[1] ?? "";
+          expect(submissionId).toHaveLength(36);
+          // Let the child start reading before the server has issued a job ID.
+          await wait;
+          if (recovering) return route.abort("internetdisconnected");
+          return route.fulfill({
+            headers,
+            json: {
+              framing_valid: true,
+              matched: false,
+              confidence: 0,
+              matched_page: null,
+              status_code: "SCAN_SUBMITTED",
+              message: blocked,
+              scan_job: waiting,
+            },
+          });
+        });
+        await page.route(
+          "**" + reviewPath + "/" + held.job_id,
+          async (route) => {
+            if (route.request().method() === "OPTIONS")
+              return route.fulfill({ status: 204, headers });
+            await wait;
+            held.result.ocr_text = blocked;
+            await route.fulfill({ headers, json: held });
+          },
+        );
+        await page.evaluate(() => {
+          const sheet = document.createElement("canvas");
+          sheet.width = 640;
+          sheet.height = 480;
+          const ctx = sheet.getContext("2d")!;
+          Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+            configurable: true,
+            value: async () => {
+              const stream = sheet.captureStream(10);
+              const track = stream.getVideoTracks()[0];
+              Reflect.set(window, "__scanTrack", track);
+              const draw = () => {
+                if (track.readyState !== "live") return;
+                ctx.fillStyle = "#fffdf7";
+                ctx.fillRect(0, 0, 640, 480);
+                ctx.fillStyle = "#172522";
+                ctx.font = "bold 22px Arial";
+                for (let i = 0; i < 6; i++)
+                  ctx.fillText(
+                    "Bé nghe bà kể chuyện bên hiên nhà.",
+                    84,
+                    100 + i * 54,
+                  );
+                requestAnimationFrame(draw);
+              };
+              draw();
+              return stream;
+            },
+          });
+        });
+      }
       const pageRequests: string[] = [];
       let releasePosition!: () => void;
       const positionReady = new Promise<void>((resolve) => {
@@ -1215,9 +1353,19 @@ for (const scenario of [
         else await expect(action).toHaveAttribute("aria-haspopup", "dialog");
       };
       try {
-        await page
-          .getByTestId("local-ocr-file-input")
-          .setInputFiles(await pageFile(page));
+        if (camera) {
+          await page
+            .getByRole("button", { name: "Bật camera để quét", exact: true })
+            .click();
+          await expect(page.getByTestId("scan-review-wait")).toBeVisible({
+            timeout: 15000,
+          });
+          await expect(page.getByText("private-camera.jpg")).toHaveCount(0);
+        } else {
+          await page
+            .getByTestId("local-ocr-file-input")
+            .setInputFiles(await pageFile(page));
+        }
         await expect(
           page.getByTestId(
             childMode ? "scan-review-wait" : "scanner-processing-progress",
@@ -1231,8 +1379,23 @@ for (const scenario of [
         await expect(word).toBeVisible();
         await expect(reader.getByText("Khu vườn nhỏ")).toBeVisible();
         expect(pageRequests).toHaveLength(moved ? 2 : 1);
+        if (camera)
+          expect(
+            await page.evaluate(
+              () => Reflect.get(window, "__scanTrack").readyState,
+            ),
+          ).toBe("ended");
         await word.focus();
         resume();
+        if (recovering) {
+          await expect(page.getByTestId("scan-unavailable")).toBeVisible();
+          await expect(word).toBeFocused();
+          expect(receiptReads).toBe(1);
+          await page.evaluate(() => {
+            window.dispatchEvent(new Event("online"));
+            window.dispatchEvent(new Event("online"));
+          });
+        }
         const outcome = approved
           ? page
               .getByTestId("local-ocr-result")
@@ -1248,7 +1411,25 @@ for (const scenario of [
           );
           await expect(reader).not.toContainText("Trang mới");
         } else await withheld(scenario === "held");
-        expect(uploads).toEqual([reviewPath]);
+        expect(uploads).toEqual([camera ? "/reading/match-page" : reviewPath]);
+        if (recovering) {
+          expect(receiptReads).toBe(2);
+          expect(reviewChecks).toBe(1);
+        }
+        if (scenario === "replacedWhileOffline") {
+          await expect(reader).toHaveCount(0);
+          await expect(
+            page.getByRole("dialog").getByRole("alert"),
+          ).toBeVisible();
+          await expect(page.getByText(oldText)).toHaveCount(0);
+          expect(
+            await page.evaluate(() => Reflect.get(window, "__automaticSpeech")),
+          ).toBe(0);
+          expect(
+            await page.evaluate(() => Reflect.get(window, "__mediaAttempts")),
+          ).toBe(0);
+          return;
+        }
         await expect(word).toBeFocused();
         await expect(page).toHaveURL(/\/book-scanner/);
         await page.keyboard.press("Escape");

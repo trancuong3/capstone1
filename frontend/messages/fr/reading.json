@@ -421,6 +421,8 @@
     "choiceStateWrong": "Pas tout à fait",
     "heardTranscript": "Tu as dit : « {transcript} »",
     "voiceHintChip": "Touche une réponse, dis A, B, C ou lis l'option à voix haute",
+    "askClue": "Indice",
+    "findClue": "Retrouve un mot de la question dans le texte, puis choisis ta réponse.",
     "skipQuestion": "Passer cette question",
     "correctAnswerFeedback": "La bonne réponse est {answer}."
   },

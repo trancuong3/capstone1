@@ -10,6 +10,12 @@
 4. [PlaybackModes](../../frontend/components/karaoke/karaoke-player-screen.tsx) chọn nguồn. Hát theo ưu tiên giọng mẫu nếu có bản riêng hợp lệ. Hát có chấm điểm cần thiết bị hỗ trợ. Đổi nguồn dựng lại trình phát, chờ có thông tin nhạc rồi mới tua về vị trí đã nhớ. Khi trình duyệt chặn tự phát, giao diện đợi thao tác của bé.
 5. [useKaraokePlayer](../../frontend/hooks/use-karaoke-player.ts) cung cấp thời điểm thật của bản thu cho [câu hiện tại](../../frontend/components/karaoke/lyrics-display.tsx), [từng tiếng](../../frontend/components/karaoke/syllable-lyrics.tsx) và [đường cao độ](../../frontend/components/karaoke/pitch-highway-canvas.tsx). Khi đếm ngược, [tiếng báo](../../frontend/lib/karaoke/countdown-sound.ts) chỉ hỗ trợ nghe. Thời điểm phát do sân khấu điều khiển.
 
+### Nghe câu có từ vừa đọc
+
+[Sân khấu](../../frontend/components/karaoke/karaoke-stage.tsx) đối chiếu danh sách từ của đúng hồ sơ với từng câu hát. Phải khớp cả tiếng và dấu. Cụm từ ở hai câu khác nhau không được ghép thành một gợi ý. Với giọng mẫu, bé chạm vào từ để nghe câu ở tốc độ 0,85×, không cần đếm ngược hoặc cấp quyền micro. Khi hết câu, ViRead giữ nguyên chữ để bé đọc theo. Bé có thể nghe lại hoặc quay về vị trí và tốc độ đã chọn trước đó.
+
+Nghe câu không tạo lượt chấm điểm, không thay đổi mức thành thạo từ. Các mốc chỉ được ước tính trên thiết bị mang nhãn `estimated` nên không được dùng làm bằng chứng đúng nhịp.
+
 ## 2. Bốn cách luyện và tín hiệu thu được
 
 | `practice_mode` | Bé làm gì | Kết quả |

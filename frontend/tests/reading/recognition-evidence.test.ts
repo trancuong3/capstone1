@@ -82,19 +82,53 @@ describe("shared Vietnamese normalization", () => {
 });
 
 describe("hasHighConfidenceKeytermResult", () => {
+  it("rejects scores for another tone or for only a prefix of the detected phrase", () => {
+    const words = [{ text: "ngon", start: 0, end: 0.3, logprob: -0.1 }];
+    expect(
+      hasHighConfidenceKeytermResult(
+        { ...transcript, text: "ngọn", words },
+        "ngọn",
+      ),
+    ).toBe(false);
+    expect(
+      hasHighConfidenceKeytermResult(
+        { ...transcript, text: "ngon quá", words },
+        "ngon quá",
+      ),
+    ).toBe(false);
+    expect(
+      hasHighConfidenceKeytermResult(
+        { ...transcript, text: "ngon", words },
+        "ngọn",
+      ),
+    ).toBe(false);
+    expect(
+      hasHighConfidenceKeytermResult(
+        {
+          ...transcript,
+          text: "ngọn".normalize("NFD"),
+          words: [{ ...words[0], text: "ngọn" }],
+        },
+        "ngọn",
+      ),
+    ).toBe(true);
+  });
+
   it("accepts a single word with high logprob", () => {
     expect(
       hasHighConfidenceKeytermResult({
         ...transcript,
+        text: "mình",
         words: [{ text: "mình", start: 0, end: 0.5, logprob: -0.2 }],
       }),
     ).toBe(true);
   });
 
-  it("accepts when all words have logprob >= -0.5", () => {
+  it("accepts when every word meets the keyterm threshold", () => {
     expect(
       hasHighConfidenceKeytermResult({
         ...transcript,
+        text: "bé mình",
         words: [
           { text: "bé", start: 0, end: 0.3, logprob: -0.3 },
           { text: "mình", start: 0.3, end: 0.6, logprob: -0.5 },
@@ -103,10 +137,11 @@ describe("hasHighConfidenceKeytermResult", () => {
     ).toBe(true);
   });
 
-  it("rejects when any word has logprob below -0.5", () => {
+  it("rejects when one word is below the keyterm threshold", () => {
     expect(
       hasHighConfidenceKeytermResult({
         ...transcript,
+        text: "mình ơi",
         words: [
           { text: "mình", start: 0, end: 0.5, logprob: -0.3 },
           { text: "ơi", start: 0.5, end: 0.8, logprob: -0.8 },
@@ -119,6 +154,7 @@ describe("hasHighConfidenceKeytermResult", () => {
     expect(
       hasHighConfidenceKeytermResult({
         ...transcript,
+        text: "mình",
         words: [{ text: "mình", start: 0, end: 0.5 }],
       }),
     ).toBe(false);
@@ -140,6 +176,7 @@ describe("hasHighConfidenceKeytermResult", () => {
     expect(
       hasHighConfidenceKeytermResult({
         ...transcript,
+        text: "mình",
         words: [
           { text: "mình", start: 0, end: 0.5, logprob: -0.1 },
           {
@@ -154,15 +191,16 @@ describe("hasHighConfidenceKeytermResult", () => {
     ).toBe(true);
   });
 
-  it("treats words without logprob as passing when at least one scored word exists", () => {
+  it("rejects an unscored word even when the rest of the phrase looks confident", () => {
     expect(
       hasHighConfidenceKeytermResult({
         ...transcript,
+        text: "mình nè",
         words: [
           { text: "mình", start: 0, end: 0.5, logprob: -0.2 },
           { text: "nè", start: 0.5, end: 0.8 },
         ],
       }),
-    ).toBe(true);
+    ).toBe(false);
   });
 });

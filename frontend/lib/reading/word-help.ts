@@ -1,7 +1,28 @@
 import { normalizeVietnameseText } from "./vietnamese-text";
 
 export const WORD_HELP_SILENCE_LIMIT = 2;
-export const MAX_WORD_HELP_ROUNDS = 1;
+export const MAX_WORD_HELP_ROUNDS = 2;
+
+export type WordSupportReason = "help" | "silence" | "unclear" | "incorrect";
+export type WordSupportAction =
+  "retry" | "remind" | "sample" | "spell" | "phrase" | "choose";
+
+/** Called after one distinct, completed turn. Only finished cues spend
+ * automatic help. Asking for a sample or retrying never resets the budget. */
+export function planWordSupport(
+  reason: WordSupportReason,
+  clearAttempts: number,
+  unclearStreak: number,
+  played: number,
+  hasContext: boolean,
+): WordSupportAction {
+  if (reason === "help") return "sample";
+  if (played >= MAX_WORD_HELP_ROUNDS) return "choose";
+  if (reason !== "incorrect")
+    return unclearStreak >= WORD_HELP_SILENCE_LIMIT ? "choose" : "remind";
+  if (played === 1) return hasContext ? "phrase" : "choose";
+  return clearAttempts >= 2 ? "spell" : "retry";
+}
 
 // Các câu xin trợ giúp, đánh vần và nghe lại cùng kiểm tra phần đầu của bài để tránh nhận nhầm
 // lời bé đang đọc.

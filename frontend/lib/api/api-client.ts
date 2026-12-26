@@ -351,6 +351,8 @@ const safeBackendMessageKeys: Record<string, string> = {
     "errors.backend.uploadedDocumentNoText",
   "Document upload failed to produce any valid OCR page":
     "errors.backend.uploadedDocumentNoPages",
+  "DOCX emoji rendering is not available. Export to PDF or upload page images.":
+    "errors.backend.docxEmojiRenderingUnavailable",
   "Server Unicode font for DOCX rendering is unavailable":
     "errors.backend.serverDocxFontMissing",
   "PDF rendering engine is not available on the server":
@@ -694,6 +696,9 @@ function isColdStartRetryableGetError(error: ServiceError): boolean {
 
 function invalidateReadCacheForMutationPath(path: string): void {
   const pathname = path.split("?")[0] ?? path;
+  // This private look-up uses POST to keep the child's word out of URLs.
+  // It cannot change learning progress, game state or practice recommendations.
+  if (pathname === "/games/word-illustrations") return;
   if (
     pathname === "/reading" ||
     pathname.startsWith("/reading/") ||

@@ -2139,6 +2139,7 @@ test.describe("Tier 3: Cross-Feature Pairwise Interactions (26 Pairs)", () => {
         )
         .toBe(true);
 
+      await admin.page.getByRole("tab", { name: /An toàn/ }).click();
       await admin.page
         .getByRole("button", { name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG" })
         .click();

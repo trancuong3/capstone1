@@ -22,6 +22,7 @@ export interface SpeechRecorder {
   cancel(options?: { retainStream?: boolean }): void;
   getStream(): MediaStream | null;
   getIsSpeaking(): boolean;
+  getSpeechCandidateStart?(): number | null;
   getAudioLevel?(): number;
   getQuality?(): AudioQualitySnapshot;
   getSettings?(): MediaTrackSettings | null;
@@ -546,6 +547,11 @@ export function useSpeechRecorder(
     const recorder = recorderRef.current;
 
     if (!recorder || recorder.state === "inactive") {
+      // No active capture remains. A new retry must not join the permission
+      // or start promise just invalidated above; late grants are still released
+      // by their own generation checks without touching the new stream.
+      prepareRef.current = null;
+      startRef.current = null;
       const finalBlob = chunksRef.current.length
         ? new Blob(chunksRef.current, {
             type:
@@ -624,6 +630,13 @@ export function useSpeechRecorder(
 
   const getStream = useCallback(() => streamRef.current, []);
   const getIsSpeaking = useCallback(() => isSpeakingRef.current, []);
+  const getSpeechCandidateStart = useCallback(
+    () =>
+      isRecordingRef.current && !captureErrorRef.current
+        ? qualityRef.current.getSpeechCandidateStart()
+        : null,
+    [],
+  );
   const getAudioLevel = useCallback(() => audioLevelRef.current, []);
   const getQuality = useCallback(
     (): AudioQualitySnapshot =>
@@ -648,6 +661,7 @@ export function useSpeechRecorder(
       getStream,
       getIsSpeaking,
       getAudioLevel,
+      getSpeechCandidateStart,
       getQuality,
       getSettings,
     }),
@@ -662,6 +676,7 @@ export function useSpeechRecorder(
       getStream,
       getIsSpeaking,
       getAudioLevel,
+      getSpeechCandidateStart,
       getQuality,
       getSettings,
     ],

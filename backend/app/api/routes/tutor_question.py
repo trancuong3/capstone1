@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_parent_id, get_db
@@ -10,6 +10,7 @@ from app.repositories.tutor_question_repository import TutorQuestionRepository
 from app.schemas.tutor_question import (
     TutorAnswerRequest,
     TutorAnswerResultRead,
+    TutorClueRead,
     TutorNextQuestionRead,
     TutorQuestionSetRead,
 )
@@ -57,6 +58,25 @@ async def next_question(
 ):
     """Return the next question the child has not answered or skipped."""
     return await _service(db).next_question(session_id, actor_id)
+
+
+@router.get(
+    "/sessions/{session_id}/questions/{question_id}/clue",
+    response_model=TutorClueRead,
+)
+async def reading_clue(
+    session_id: UUID,
+    question_id: UUID,
+    response: Response,
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("tutor_questions", default_max=120, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Give a clue for the active question without submitting or revealing an answer."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _service(db).reading_clue(session_id, question_id, actor_id)
 
 
 @router.post("/sessions/{session_id}/questions/skip", status_code=204)

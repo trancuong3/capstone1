@@ -719,7 +719,9 @@ export class AndroidNativeSpeechRecognition implements SegmentSpeechRecognitionL
           uniqueAlts.forEach((alt, idx) => {
             itemBase[idx] = {
               transcript: alt,
-              confidence: idx === 0 ? 0.9 : 0.7,
+              // Android supplies ranked alternatives here, not probabilities.
+              // Zero is the bridge's existing "score unavailable" sentinel.
+              confidence: 0,
             };
           });
           const finalItem: SegmentSpeechResultItem = {

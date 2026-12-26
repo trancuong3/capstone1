@@ -11,14 +11,14 @@ from app.services.ocr_text_utils import normalize_word
 
 def require_reviewed_source(page, revision, *, text: str, context: str, private: bool) -> dict:
     """Check the actual rows exported offline after the database eligibility filter."""
-    from app.services.ocr_ai.page_review import current_private_review, current_review
+    from app.services.ocr_ai.page_review import current_private_review, current_admin_review
 
     meta = revision.ProcessingMeta if isinstance(revision.ProcessingMeta, dict) else {}
     path = meta.get("source_image_path")
     receipt = meta.get("page_review")
     checked = (
         current_private_review(getattr(page, "ProcessingMeta", None), meta, text=text, context=context)
-        if private else current_review(
+        if private else current_admin_review(
             receipt, image_sha256=meta.get("source_image_sha256"), text=text, context=context,
         )
     )

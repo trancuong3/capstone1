@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "Tệp tải lên bị rỗng hoặc bị hỏng không thể đọc được.",
     "uploadedDocumentNoText": "Không phát hiện được chữ trong tài liệu tải lên. Hãy kiểm tra chất lượng bản scan hoặc nội dung tệp.",
     "uploadedDocumentNoPages": "Không tạo được trang đọc hợp lệ nào từ tài liệu này.",
+    "docxEmojiRenderingUnavailable": "DOCX có biểu tượng emoji mà hệ thống chưa thể dựng đầy đủ. Hãy xuất sang PDF hoặc tải ảnh từng trang.",
     "serverDocxFontMissing": "Hệ thống tạm thời chưa hỗ trợ tạo tệp tài liệu này. Vui lòng thử lại sau.",
     "serverPdfEngineUnavailable": "Hệ thống tạm thời chưa sẵn sàng xử lý tệp PDF. Ba mẹ hãy thử tải ảnh trang sách hoặc thử lại sau nhé.",
     "difficultWordStorageUnavailable": "Tính năng lưu lịch sử luyện từ hiện chưa sẵn sàng. Ba mẹ và bé vui lòng thử lại sau nhé.",

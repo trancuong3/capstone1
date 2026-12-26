@@ -22,7 +22,7 @@
     "loadErrorBody": "エラーが発生しました。しばらくしてからもう一度お試しください。",
     "retry": "再試行",
     "updatingTitle": "ライブラリを更新中",
-    "updatingDescription": "準備ができたお話はここに表示されます。",
+    "updatingDescription": "お子さま向けに承認された本だけがここに表示されます。アップロードした本の状況は「マイブック」で確認できます。",
     "emptyFilteredTitle": "一致する本が見つかりませんでした",
     "emptyFilteredDescription": "別のタイトル、著者、または学年でお試しください。",
     "clearFilter": "フィルターを解除",

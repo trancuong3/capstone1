@@ -150,6 +150,77 @@ describe("History-only read contract", () => {
     ).toBeFalsy();
   });
 
+  it("reopens assisted outcomes without promoting them to independent retries", async () => {
+    const first = "16000000-0000-4000-8000-000000000001";
+    const other = "16000000-0000-4000-8000-000000000002";
+    const page = {
+      page_id: sessionDetailFixture.events[0].page_id,
+      page_revision_id: sessionDetailFixture.events[0].page_revision_id,
+    };
+    const snapshot = [
+      {
+        word_id: first,
+        word_index: 0,
+        text: "Bé",
+        status: "UNCERTAIN",
+        assisted: true,
+      },
+      { word_id: other, word_index: 1, text: "đọc", status: "OMISSION" },
+    ];
+    const state = {
+      session_id: TEST_SESSION_ID,
+      legacy_evidence_present: false,
+      pages: [
+        {
+          ...page,
+          page_number: 1,
+          transcript: "Bé",
+          initial_assessment: snapshot,
+        },
+      ],
+      words: [
+        {
+          ...page,
+          word_id: other,
+          retry_attempt_count: 1,
+          incorrect_retry_count: 0,
+          resolution_status: "ASSISTED",
+        },
+      ],
+    };
+    const service = createReadingService();
+    fetchMock.mockResolvedValueOnce(Response.json(state));
+    await expect(
+      service.getPracticeState!(TEST_SESSION_ID),
+    ).resolves.toMatchObject(state);
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        ...state,
+        words: [{ ...state.words[0], retry_attempt_count: 0 }],
+      }),
+    );
+    await expect(
+      service.getPracticeState!(TEST_SESSION_ID),
+    ).rejects.toBeDefined();
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        ...state,
+        pages: [
+          {
+            ...state.pages[0],
+            initial_assessment: [
+              { ...snapshot[0], status: "CORRECT" },
+              snapshot[1],
+            ],
+          },
+        ],
+      }),
+    );
+    await expect(
+      service.getPracticeState!(TEST_SESSION_ID),
+    ).rejects.toBeDefined();
+  });
+
   it("does not accept a successful comparison for another page revision", async () => {
     const page = sessionDetailFixture.events[0];
     fetchMock.mockResolvedValueOnce(

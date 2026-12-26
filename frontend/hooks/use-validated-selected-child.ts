@@ -100,7 +100,7 @@ function stabilizeImmediateChild(
  * Khôi phục trẻ đã chọn theo tài khoản và xác nhận qua service/cache gắn với người dùng.
  * Đổi tài khoản hoặc đổi trẻ sẽ vô hiệu hóa request cũ; quyền sở hữu cuối cùng vẫn được API kiểm tra.
  */
-export function useValidatedSelectedChild() {
+export function useValidatedSelectedChild(initialCheckTimeoutMs?: number) {
   const { replace } = useRouter();
   const replaceRef = useRef(replace);
   useEffect(() => {
@@ -198,9 +198,24 @@ export function useValidatedSelectedChild() {
     }
 
     const hadImmediateChild = Boolean(immediateChildRef.current);
-
-    void childService
-      .get(selectedChildId)
+    // Chỉ giới hạn bước chờ hồ sơ ban đầu. Khi đã có hồ sơ, để lần
+    // kiểm tra quyền đang chạy tiếp tục nhận cả phản hồi thu hồi quyền.
+    const controller =
+      !hadImmediateChild && initialCheckTimeoutMs
+        ? new AbortController()
+        : null;
+    const deadline = controller
+      ? globalThis.setTimeout(() => {
+          if (!active || requestEpoch !== requestEpochRef.current) return;
+          active = false;
+          controller.abort();
+          setState({ status: "error", childId: requestChildId });
+        }, initialCheckTimeoutMs)
+      : undefined;
+    const lookup = controller
+      ? childService.get(selectedChildId, controller.signal)
+      : childService.get(selectedChildId);
+    void lookup
       .then((child) => {
         // Bỏ qua phản hồi của lần chọn cũ sau khi đổi bé hoặc rời trang để dữ liệu đến muộn
         // không thay thế báo cáo đang xem.
@@ -243,14 +258,18 @@ export function useValidatedSelectedChild() {
         if (!hadImmediateChild) {
           setState({ status: "error", childId: requestChildId });
         }
-      });
+      })
+      .finally(() => globalThis.clearTimeout(deadline));
 
     return () => {
       active = false;
+      globalThis.clearTimeout(deadline);
+      controller?.abort();
     };
   }, [
     childService,
     clearSelectedChild,
+    initialCheckTimeoutMs,
     retryKey,
     selectChild,
     selectedChildId,
@@ -298,6 +317,11 @@ export function useValidatedSelectedChild() {
   return {
     state: visibleState,
     selectedChildId,
-    retry: () => setRetryKey((key) => key + 1),
+    retry: () => {
+      if (visibleState.status === "error") {
+        setState({ status: "loading", childId: selectedChildId });
+      }
+      setRetryKey((key) => key + 1);
+    },
   };
 }

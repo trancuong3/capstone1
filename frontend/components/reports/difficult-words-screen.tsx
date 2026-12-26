@@ -455,6 +455,8 @@ export function DifficultWordsScreen({
                     attempt.word_progress.practice_attempts_count,
                   practice_correct_count:
                     attempt.word_progress.practice_correct_count,
+                  practice_assisted_count:
+                    attempt.word_progress.practice_assisted_count,
                   practice_incorrect_count:
                     attempt.word_progress.practice_incorrect_count,
                   practice_uncertain_count:

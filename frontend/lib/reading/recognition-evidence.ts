@@ -81,50 +81,30 @@ export function hasUsableTranscript(
   );
 }
 
-/**
- * Returns true when a keyterm-biased transcription has high enough word-level
- * confidence to be trusted without independent browser corroboration.
- *
- * Accepts valid contrastive Zipformer/Google logprobs (>= -0.75) when the exact
- * target matched, while still returning false if logprob is null/undefined
- * unless `browserStatus === "CORRECT"`.
- */
+/** A hint may only confirm the exact reading, with evidence for every spoken word. */
 export function hasHighConfidenceKeytermResult(
   transcript: SpeechTranscript,
   expectedTarget?: string | null,
   browserStatus?: string | null,
 ): boolean {
+  if (!hasUsableTranscript(transcript)) return false;
+  const heard = normalizeShortWordTranscript(transcript.text);
+  if (
+    !heard ||
+    (expectedTarget && heard !== normalizeShortWordTranscript(expectedTarget))
+  ) {
+    return false;
+  }
   const words =
     transcript.words?.filter((word) => !word.type || word.type === "word") ??
     [];
-  const hasScoredWord = words.some((w) => w.logprob != null);
-  // Nếu máy nhận dạng không có điểm tin cậy theo từ, cần thêm kết quả đúng từ trình duyệt để
-  // củng cố lần gợi từ.
-  if (!hasScoredWord) {
+  if (!words.some((word) => word.logprob != null)) {
     return browserStatus === "CORRECT";
   }
-  const allLogprobsValid = words.every(
-    (word) =>
-      word.logprob == null ||
-      (Number.isFinite(word.logprob) && word.logprob >= -0.75),
+  return (
+    hasAlignedWordScores(transcript) &&
+    words.every((word) => word.logprob != null && word.logprob >= -0.75)
   );
-  if (!allLogprobsValid) return false;
-  if (expectedTarget) {
-    const expectedTokens = tokenizeVietnameseText(expectedTarget);
-    const actualTokens = tokenizeVietnameseText(transcript.text);
-    if (expectedTokens.length > 0) {
-      const span = expectedTokens.length;
-      let matched = false;
-      for (let i = 0; i <= actualTokens.length - span; i += 1) {
-        if (expectedTokens.every((tok, j) => actualTokens[i + j] === tok)) {
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) return false;
-    }
-  }
-  return true;
 }
 
 export function hasUsableBrowserConfidence(confidence?: number): boolean {
@@ -191,4 +171,19 @@ export function hasUsableChildWindowBrowserConfidence(
   }
   if (allowed.size === 0) return false;
   return spoken.every((tok) => allowed.has(tok));
+}
+/** A language score or a score for only one fragment cannot settle a tone contrast. */
+export function hasAlignedWordScores(
+  transcript: Pick<SpeechTranscript, "text" | "words">,
+): boolean {
+  const words =
+    transcript.words?.filter((word) => !word.type || word.type === "word") ??
+    [];
+  if (!words.length || !words.every((word) => Number.isFinite(word.logprob)))
+    return false;
+  const scored = words.map((word) => word.text ?? "").join(" ");
+  return (
+    normalizeShortWordTranscript(scored) ===
+    normalizeShortWordTranscript(transcript.text)
+  );
 }

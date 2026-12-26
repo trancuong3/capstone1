@@ -13,6 +13,22 @@ def register_review_sqlite_functions(connection) -> None:
     import re
 
     connection.create_function("regexp", 2, lambda pattern, v: int(bool(re.search(pattern, str(v)))))
+    connection.create_function("regexp_replace", 3, lambda v, pat, repl: re.sub(pat, repl, str(v)))
+
+    def archived_warning(value, path):
+        # Mirror the PostgreSQL JSON paths used by the catalog warning gate.
+        if not all(token in path for token in ("CHECK_IMAGE", "CHECK_CONTENT", "NOT_RECOMMENDED", "findings")):
+            raise ValueError("Unrecognized review path in the SQLite fixture")
+        return int(any(
+            (event.get("metadata") or {}).get("page_review_reason") in {"CHECK_IMAGE", "CHECK_CONTENT"}
+            or event.get("suitability") in {"NOT_RECOMMENDED", "SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED"}
+            or bool(event.get("findings"))
+            for event in (json.loads(value or "null") or []) if isinstance(event, dict)
+            and ("PROOFREADING_CHANGED_CONTENT_HASH" not in path
+                 or event.get("reason") == "PROOFREADING_CHANGED_CONTENT_HASH")
+        ))
+
+    connection.create_function("jsonb_path_exists", 2, archived_warning)
     connection.create_function("btrim", 1, lambda v: v.strip() if v else v)
     connection.create_function("concat_ws", -1, lambda sep, *values: sep.join(s for s in values if s is not None))
     connection.create_function("convert_to", 2, lambda s, enc: s.encode(enc) if s else b"")

@@ -22,7 +22,7 @@
     "loadErrorBody": "Se ha producido un error. Inténtelo de nuevo más tarde.",
     "retry": "Reintentar",
     "updatingTitle": "Biblioteca actualizándose",
-    "updatingDescription": "Las historias listas aparecerán aquí en cuanto estén disponibles.",
+    "updatingDescription": "Aquí solo aparecen libros aprobados para tu hijo. Consulta el estado de tus archivos en «Mis libros».",
     "emptyFilteredTitle": "No se encontraron libros coincidentes",
     "emptyFilteredDescription": "Prueba con otro título, autor o grado.",
     "clearFilter": "Borrar filtros",

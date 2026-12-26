@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { z } from "zod";
 
 import { AdminQualityHubScreen } from "@/components/admin/admin-quality-hub-screen";
 import { translateMessage } from "@/lib/i18n/formatter";
@@ -21,9 +22,25 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function MetadataQualityPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{
+    tab?: string | string[];
+    bookId?: string | string[];
+  }>;
 }) {
   const query = await searchParams;
-  const initialTab = parseQualityHubTab(query.tab);
-  return <AdminQualityHubScreen initialTab={initialTab} />;
+  const initialTab = parseQualityHubTab(
+    typeof query.tab === "string" ? query.tab : undefined,
+  );
+  const target = z.guid().safeParse(query.bookId);
+  const initialBookId =
+    initialTab === "approval" && target.success
+      ? target.data.toLowerCase()
+      : undefined;
+  return (
+    <AdminQualityHubScreen
+      key={initialBookId}
+      initialTab={initialTab}
+      initialBookId={initialBookId}
+    />
+  );
 }

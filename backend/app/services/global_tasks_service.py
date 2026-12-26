@@ -64,6 +64,10 @@ from app.services.ocr_inference_job_service import (
     reconcile_orphaned_parent_submissions,
     worker_heartbeat_ttl_seconds,
 )
+from app.services.ocr_ai.page_review import (
+    ADMIN_CORRECTION_POLICY, MATRIX_CHECK, POLICY, original_ocr_warning,
+)
+from app.services.ocr_ai.printed_text import PRINT_READER
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +162,7 @@ STAGE_LABELS_VI: dict[str, str] = {
     "TEXT_FREE_VERIFY": "Kiểm chứng tranh không chứa chữ",
     "SAVING": "Đang lưu kết quả",
     "WAITING_FOR_REVIEW": "Chờ người dùng xác minh",
+    "READY_FOR_ADMIN_REVIEW": "Chờ xác minh kết quả",
     "COMPLETED": "Hoàn tất",
     "FAILED": "Gặp lỗi",
     "CANCELLED": "Đã hủy",
@@ -243,6 +248,56 @@ def _status_label(status_value: str, job_type: str = "") -> str:
 
 def _stage_label(stage_value: str) -> str:
     return STAGE_LABELS_VI.get(stage_value.upper(), stage_value)
+
+
+def _admin_task_approved(wf: AdminAiWorkflow) -> bool:
+    """Show a completed workflow only after approval was committed for this candidate.
+
+    The audit row deliberately stays READY_FOR_ADMIN_REVIEW even after promotion.
+    This reports the task's own result, never a grant of access to a book.
+    """
+    meta = wf.SafetyMetadata
+    if wf.OcrApprovedAt is None or wf.ErrorCode or not isinstance(meta, dict):
+        return False
+    review = meta.get("page_review")
+    return bool(
+        wf.Stage == "READY_FOR_ADMIN_REVIEW" and wf.PageRevisionId
+        and wf.OcrApprovedBy and wf.SafetyConfirmedAt
+        and (wf.CandidateVersion or 0) > 0
+        and wf.CandidateHash and wf.CandidateHash == wf.SafetyInputHash == wf.FinalApprovedTextHash
+        and wf.Suitability == "SUITABLE" and wf.Findings == [] and wf.UncertainWordIndices == []
+        and not original_ocr_warning(wf)
+        and (
+            (wf.SafetyStatus == "AUTO_CONFIRMED" and wf.SafetyConfirmedBy is None)
+            or (wf.SafetyStatus == "CONFIRMED" and wf.SafetyConfirmedBy is not None)
+        )
+        and wf.SourceImageSha256
+        and (
+            wf.ImageSafetyStatus == "UNASSESSED_NO_VISION_MODEL"
+            or (wf.ImageSafetyStatus == "ADMIN_CONFIRMED_SAFE"
+                and wf.ImageSafetyImageSha256 == wf.SourceImageSha256)
+        )
+        and meta.get("page_review_status") == "APPROVED"
+        and meta.get("image_safety_status") == "AI_CONFIRMED_SAFE"
+        and meta.get("content_hash") == wf.CandidateHash
+        and meta.get("all_chunks_completed") is True
+        and isinstance(review, dict) and review.get("status") == "APPROVED"
+        and review.get("image_sha256") == wf.SourceImageSha256
+        and review.get("text_sha256") == wf.CandidateHash
+        and review.get("spelling") == "CORRECT" and review.get("text_safety") == "SUITABLE"
+        and review.get("image_safety") == "SAFE"
+        and review.get("matrix_check") == MATRIX_CHECK and review.get("print_reader") == PRINT_READER
+        and type(review.get("views")) is int and 0 < review["views"] < 10000
+        and isinstance(review.get("vision_model"), str) and review["vision_model"].strip()
+        and (
+            (review.get("policy") == POLICY and review.get("transcription_matches") is True)
+            or (review.get("policy") == ADMIN_CORRECTION_POLICY
+                and review.get("transcription_matches") is False
+                and review.get("correction") == "ORTHOGRAPHY_ONLY" and review.get("source_safety") == "SAFE")
+        )
+        and (wf.TotalChunks or 0) > 0 and wf.CompletedChunks == wf.TotalChunks
+        and meta.get("chunks_completed") == meta.get("chunks_total") == review.get("text_chunks") == wf.TotalChunks
+    )
 
 
 WAITING_FOR_OCR_WORKER_SUBSTATUS_VI = (
@@ -1460,6 +1515,8 @@ class GlobalTasksService:
             mapped_status = "QUEUED"
         elif raw_status in ("RUNNING", "IN_PROGRESS", "PROOFREADING", "CHILD_SAFETY_SCANNING"):
             mapped_status = "RUNNING"
+        elif raw_status == "READY_FOR_ADMIN_REVIEW" and _admin_task_approved(wf):
+            mapped_status = "SUCCEEDED"
         elif raw_status in ("READY_FOR_ADMIN_REVIEW", "READY_FOR_REVIEW", "NEEDS_REVIEW"):
             mapped_status = "WAITING_FOR_REVIEW"
         elif raw_status in ("APPROVED", "COMPLETED", "VERIFIED"):
@@ -1525,16 +1582,34 @@ class GlobalTasksService:
                 and wf.CandidateHash
                 and wf.SafetyMetadata.get("content_hash") == wf.CandidateHash
             ):
-                if wf.SafetyMetadata.get("page_review_reason") == "CHECK_FRAMING":
+                reason = wf.SafetyMetadata.get("page_review_reason")
+                if reason == "CHECK_FRAMING":
                     message = (
-                        "Chưa đủ điều kiện cho trẻ đọc. Kiểm tra bốn mép ảnh gốc; "
-                        "nếu chữ bị cắt hoặc sát mép, hãy chụp lại toàn bộ trang có đủ lề."
+                        "Xem ảnh đã lưu. Chỉ thay ảnh nếu chữ bị cắt mất. "
+                        "Nếu còn đủ chữ, hãy đối chiếu bản nháp và cho AI kiểm tra lại."
                     )
+                elif reason in ("READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT", "CONTENT_CONFLICT"):
+                    message = (
+                        "Đối chiếu chữ với ảnh đã lưu, sửa bản nháp nếu cần rồi cho AI kiểm tra lại."
+                    )
+                elif reason == "CHECK_CONTENT":
+                    message = (
+                        "Xem nội dung bị cảnh báo. Sửa hoặc bỏ phần không phù hợp với trẻ "
+                        "rồi cho AI kiểm tra lại."
+                    )
+                elif reason == "CHECK_IMAGE":
+                    message = (
+                        "Xem ảnh đã lưu, kể cả chữ nhỏ và hình minh họa. Nếu ảnh chưa bảo đảm an toàn "
+                        "cho trẻ, hãy thay ảnh rồi cho AI kiểm tra lại."
+                    )
+                elif reason == "CHECK_SPELLING":
+                    message = "Kiểm tra chính tả và dấu tiếng Việt, sửa bản nháp rồi cho AI kiểm tra lại."
                 else:
                     message = "Cần xác minh thêm trước khi trẻ có thể đọc. Xem chi tiết trang để biết bước cần xử lý."
 
         created_at = wf.CreatedAt or datetime.now(timezone.utc)
         updated_at = wf.UpdatedAt or created_at
+        stage = "COMPLETED" if mapped_status == "SUCCEEDED" else str(wf.Stage or "PROOFREADING")
         item = GlobalTaskItem(
             id=wf.Id,
             source="admin_ai_workflow",
@@ -1550,8 +1625,8 @@ class GlobalTasksService:
             portal="admin",
             status=mapped_status,
             status_label_vi=_status_label(mapped_status, "ADMIN_AI_WORKFLOW"),
-            stage=str(wf.Stage or "PROOFREADING"),
-            stage_label_vi=_stage_label(str(wf.Stage or "PROOFREADING")),
+            stage=stage,
+            stage_label_vi=_stage_label(stage),
             priority=60,
             attempt_count=attempts,
             max_attempts=max_attempts,
@@ -1572,7 +1647,7 @@ class GlobalTasksService:
             error_message_vi=message,
             created_at=created_at,
             updated_at=updated_at,
-            completed_at=wf.OcrApprovedAt,
+            completed_at=wf.OcrApprovedAt if mapped_status == "SUCCEEDED" else None,
         )
         return _with_available_book(item, book_titles)
 

@@ -26,6 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install pinned VieNeu + Sherpa voice runtime (kept separate from OCR ABI pins)
 RUN pip install --no-cache-dir --upgrade \
     "vieneu==3.8.5" \
+    "tokenizers==0.23.3" \
     "sherpa-onnx==2.0.2" \
     "onnxruntime==1.32.0" \
     "sea-g2p==0.10.0" \
@@ -65,8 +66,9 @@ RUN curl -fsSL \
 USER 1000
 WORKDIR /app
 
-# Pre-bake VieNeu v3 Turbo ONNX assets into HF_HOME for fast cold starts
-RUN python -c "from vieneu import Vieneu; Vieneu(mode='v3turbo', backend='onnx', precision='int8', threads=2)"
+# Exercise the tokenizer too. Loading the model alone can succeed with an
+# incompatible tokenizer API and leave speech unusable on the first word.
+RUN python -c "from vieneu import Vieneu; tts = Vieneu(mode='v3turbo', backend='onnx', precision='int8', threads=2); tts.infer('Xin chào.', voice='Trúc Ly', temperature=0.22, top_k=15, apply_watermark=False)"
 
 COPY --chown=1000:1000 scripts/windows/voice_worker.py /app/scripts/windows/voice_worker.py
 COPY --chown=1000:1000 backend/app/services/vietnamese_tts_normalizer.py /app/backend/app/services/vietnamese_tts_normalizer.py

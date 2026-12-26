@@ -53,7 +53,8 @@ jobs:
       ADMIN_OCR_TEST_DATABASE_URL: postgresql+asyncpg://test:test@127.0.0.1:5432/test
       BOOK_CONTENT_QUALITY_TEST_DATABASE_URL: postgresql+asyncpg://test:test@127.0.0.1:5432/test
       TESSERACT_CMD: /usr/bin/tesseract
-      # Dedicated test-only databases; both test suites validate exact loopback ports/users.
+      # Test-only databases. Each suite checks its own loopback target.
+      WORD_ART_TEST_DATABASE_URL: postgresql+asyncpg://test:test@127.0.0.1:5432/viread_wordart_qa
       KARAOKE_TEST_DATABASE_URL: postgresql+asyncpg://karaoke_test:karaoke-test-password@127.0.0.1:55447/karaoke_phase2_test
       VIREAD_PHASE7_TEST_DATABASE_URL: postgresql+asyncpg://phase7:phase7-test-password@127.0.0.1:55439/viread_phase7_test
 
@@ -99,7 +100,7 @@ jobs:
           soffice --version
           fc-match Calibri
 
-      - name: Prepare disposable Karaoke and Phase 7 databases
+      - name: Prepare disposable Karaoke, word illustration and Phase 7 databases
         run: |
           # The PostgreSQL container is isolated from every Supabase/project database.
           PGPASSWORD=test psql -h 127.0.0.1 -p 5432 -U test -d test -v ON_ERROR_STOP=1 <<'SQL'
@@ -107,6 +108,7 @@ jobs:
           CREATE ROLE karaoke_test SUPERUSER LOGIN PASSWORD 'karaoke-test-password';
           CREATE DATABASE viread_phase7_test OWNER phase7;
           CREATE DATABASE karaoke_phase2_test OWNER karaoke_test;
+          CREATE DATABASE viread_wordart_qa OWNER test;
           SQL
           PGPASSWORD=phase7-test-password psql -h 127.0.0.1 -p 55439 -U phase7 -d viread_phase7_test -v ON_ERROR_STOP=1 -c 'SELECT 1'
           PGPASSWORD=karaoke-test-password psql -h 127.0.0.1 -p 55447 -U karaoke_test -d karaoke_phase2_test -v ON_ERROR_STOP=1 -c 'SELECT 1'

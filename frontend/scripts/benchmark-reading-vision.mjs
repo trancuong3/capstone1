@@ -5,8 +5,9 @@
  * from a distance and a second reader at each edge. With --edge 960,
  * include even smaller faces and all four corners. Add --framing to
  * isolate high and low seating positions and two-person scenes. Use
- * --seated-motion to test sustained approaches from those positions. No physical distances
- * or health conditions can be inferred from these synthetic scenes.
+ * --seated-motion to test sustained approaches from those positions, or
+ * --lateral for side seats, brief movement, obstructions and a second reader.
+ * These synthetic scenes cannot establish physical distances or health conditions.
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -55,7 +56,27 @@ assert.equal(
 const origin = "http://127.0.0.1:3807";
 const framing = process.argv.includes("--framing");
 const seatedMotion = process.argv.includes("--seated-motion");
-assert(!(framing && seatedMotion), "Select one seating suite");
+const lateral = process.argv.includes("--lateral");
+assert(
+  [framing, seatedMotion, lateral].filter(Boolean).length <= 1,
+  "Select one seating suite",
+);
+// Fractions of the original image, not the detection window. The inner
+// positions cross the detector's middle crop as the reader moves closer.
+const sideSeats = {
+  approachLeft: 0.26,
+  approachRight: 0.74,
+  approachInnerLeft: 0.31,
+  approachInnerRight: 0.69,
+  tiltLeft: 0.26,
+  tiltRight: 0.74,
+  briefApproach: 0.26,
+  shiftRight: 0.74,
+  covered: 0.26,
+  oneCovered: 0.74,
+  pairSides: 0.26,
+  pairMiddle: 0.74,
+};
 const challengeFrames = framing ? 6 : Math.ceil(COMFORT_HOLD_MS / 400) + 5;
 const target = {
   near: "near",
@@ -67,6 +88,12 @@ const target = {
   approachLow: "near",
   tiltHigh: "tilted",
   tiltLow: "tilted",
+  approachLeft: "near",
+  approachRight: "near",
+  approachInnerLeft: "near",
+  approachInnerRight: "near",
+  tiltLeft: "tilted",
+  tiltRight: "tilted",
 };
 const standard = [
   "seated",
@@ -95,7 +122,7 @@ const edgeArg = process.argv.indexOf("--edge");
 const edge = edgeArg < 0 ? 320 : Number(process.argv[edgeArg + 1]);
 const adaptive = process.argv.includes("--adaptive");
 const distance = process.argv.includes("--distance");
-if (framing || seatedMotion)
+if (framing || seatedMotion || lateral)
   assert.ok(distance, "Choose --distance for seat tests");
 const detail = distance && edge === MAX_COMFORT_EDGE;
 if (distance)
@@ -103,32 +130,34 @@ if (distance)
     adaptive && (edge === START_COMFORT_EDGE || detail),
     "Use --edge 640 or 960 with --adaptive",
   );
-const scenarios = framing
-  ? ["highSeat", "lowSeat", "pairVertical", "pairHighLeft", "pairLowRight"]
-  : seatedMotion
-    ? ["approachHigh", "approachLow", "tiltHigh", "tiltLow"]
-    : distance
-      ? [
-          "far",
-          "offset",
-          "approachFromFar",
-          "tiltFromFar",
-          "oneCovered",
-          "covered",
-          "pairRight",
-          "pairLeft",
-          "pairAbove",
-          "pairBelow",
-          ...(detail
-            ? [
-                "pairNorthLeft",
-                "pairNorthRight",
-                "pairSouthLeft",
-                "pairSouthRight",
-              ]
-            : []),
-        ]
-      : standard;
+const scenarios = lateral
+  ? Object.keys(sideSeats)
+  : framing
+    ? ["highSeat", "lowSeat", "pairVertical", "pairHighLeft", "pairLowRight"]
+    : seatedMotion
+      ? ["approachHigh", "approachLow", "tiltHigh", "tiltLow"]
+      : distance
+        ? [
+            "far",
+            "offset",
+            "approachFromFar",
+            "tiltFromFar",
+            "oneCovered",
+            "covered",
+            "pairRight",
+            "pairLeft",
+            "pairAbove",
+            "pairBelow",
+            ...(detail
+              ? [
+                  "pairNorthLeft",
+                  "pairNorthRight",
+                  "pairSouthLeft",
+                  "pairSouthRight",
+                ]
+              : []),
+          ]
+        : standard;
 assert.ok([320, 384, 640, 960, 1280].includes(edge), "Unknown sensor size");
 assert.ok(
   adaptive || edge <= MAX_COMFORT_EDGE,
@@ -187,6 +216,7 @@ try {
       encoded,
       sizes,
       scenarios,
+      seats,
       glasses,
       distance,
       adaptive,
@@ -254,10 +284,26 @@ try {
               if (mode === "shortApproach") mode = n < 27 ? "near" : "seated";
               if (mode === "interrupted") mode = n === 8 ? "two" : "near";
               if (mode === "leaving") mode = n < 5 ? "near" : "page";
+              if (seats && n >= 0) {
+                if (scene.startsWith("approach")) mode = "approachFromFar";
+                if (scene.startsWith("tilt")) mode = "tiltFromFar";
+                if (scene === "briefApproach")
+                  mode = n < 15 ? "approachFromFar" : "far";
+                if (scene === "shiftRight") mode = "far";
+              }
               const k = Math.min(width / 320, height / 240);
+              const seat =
+                seats && (scene !== "shiftRight" || n >= 0)
+                  ? seats[scene]
+                  : undefined;
               const x =
                 width *
-                  (mode === "shift" ? 0.32 : mode === "offset" ? 0.38 : 0.5) +
+                  (seat ??
+                    (mode === "shift"
+                      ? 0.32
+                      : mode === "offset"
+                        ? 0.38
+                        : 0.5)) +
                 ((n % 5) - 2) * 0.38;
               const y =
                 height *
@@ -313,11 +359,13 @@ try {
                 draw(x, y);
                 draw(
                   width *
-                    (mode.endsWith("Left")
-                      ? 0.18
-                      : mode.endsWith("Right")
-                        ? 0.82
-                        : 0.5),
+                    (mode === "pairSides"
+                      ? 0.74
+                      : mode.endsWith("Left")
+                        ? 0.18
+                        : mode.endsWith("Right")
+                          ? 0.82
+                          : 0.5),
                   height *
                     (mode === "pairAbove" || mode.startsWith("pairNorth")
                       ? 0.17
@@ -417,6 +465,7 @@ try {
       encoded: portrait.toString("base64"),
       sizes,
       scenarios,
+      seats: lateral ? sideSeats : null,
       glasses,
       distance,
       adaptive,
@@ -475,6 +524,7 @@ try {
     distance,
     framing,
     seatedMotion,
+    lateral,
     adaptive,
     framesAtLowerLimit: data.rows
       .flatMap((r) => r.samples)

@@ -29,6 +29,7 @@ export interface SpeechPlayer {
   readonly state: PlaybackState;
   readonly fallbackNotice: string | null;
   setCacheContext?: (context: TtsPlaybackCacheContext | null) => void;
+  matchesRecentPlayback?: (pcm: Float32Array | null | undefined) => boolean;
   play(text: string, options?: SpeechPlayOptions): Promise<void>;
   prefetch?(
     text: string,
@@ -140,6 +141,7 @@ export function useSpeechPlayer({
               new DOMException("Audio player is not ready", "AbortError"),
             ),
       setCacheContext: player.setCacheContext,
+      matchesRecentPlayback: player.matchesRecentPlayback,
     }),
     [player],
   );

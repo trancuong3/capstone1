@@ -75,6 +75,7 @@ class SimpleImportResult(Contract):
     processing_queued: bool = False
     processing_job_id: UUID | None = None
     pending_analysis: bool = False
+    browser_transcription_allowed: bool = False
     rights_confirmed: bool = False
     child_safe_confirmed: bool = False
     processing_notice: str | None = None

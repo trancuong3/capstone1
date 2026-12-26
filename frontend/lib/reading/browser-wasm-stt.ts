@@ -101,6 +101,12 @@ export interface WasmModelCacheStatus {
 export interface BrowserWasmDecodeResult {
   readonly text: string;
   readonly decodeMs: number;
+  /** Opt-in onsets in the original audio. Spaces start new words. */
+  readonly timedTokens?: ReadonlyArray<{
+    text: string;
+    startMs: number;
+    logProbability: number | null;
+  }>;
 }
 
 export function detectBrowserWasmSttSupport(): BrowserWasmCapabilities {
@@ -645,6 +651,7 @@ export class BrowserWasmSttClient {
         id?: string;
         text?: string;
         decodeMs?: number;
+        timedTokens?: BrowserWasmDecodeResult["timedTokens"];
         message?: string;
         stage?: string;
         file?: string;
@@ -680,6 +687,7 @@ export class BrowserWasmSttClient {
         job.resolve({
           text: msg.text ?? "",
           decodeMs: msg.decodeMs ?? 0,
+          ...(msg.timedTokens ? { timedTokens: msg.timedTokens } : {}),
         } satisfies BrowserWasmDecodeResult);
       } else {
         job.resolve(undefined);
@@ -823,6 +831,7 @@ export class BrowserWasmSttClient {
       initTimeoutMs?: number;
       sampleRate?: number;
       reduceSteadyHum?: boolean;
+      includeTokenTimings?: boolean;
       voicedDurationMs?: number;
       interim?: boolean;
       onProgress?: (event: WasmSttProgressEvent) => void;
@@ -849,6 +858,7 @@ export class BrowserWasmSttClient {
         type: "transcribe",
         samples: copy,
         sampleRate: options.sampleRate ?? 16_000,
+        ...(options.includeTokenTimings ? { includeTokenTimings: true } : {}),
         ...(typeof options.voicedDurationMs === "number" &&
         Number.isFinite(options.voicedDurationMs)
           ? { voicedDurationMs: options.voicedDurationMs }

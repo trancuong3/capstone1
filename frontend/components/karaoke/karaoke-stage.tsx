@@ -462,6 +462,7 @@ export function KaraokeStage({
   const [expanded, setExpanded] = useState(false);
   const [showAudioSettings, setShowAudioSettings] = useState(false);
   const [practiceId, setPracticeId] = useState<string | null>(null);
+  const [listeningToWord, setListeningToWord] = useState(false);
   const [practiceMode, setPracticeMode] =
     useState<KaraokePracticeMode>("FULL_SONG");
   const [repeat, setRepeat] = useState(false);
@@ -737,36 +738,66 @@ export function KaraokeStage({
     targetNotes,
   ]);
 
-  const songMatchedFocusWords = useMemo(() => {
-    if (!focusWords.length) return [];
-    const fullLyricNorm =
-      " " +
-      lines
-        .map((l) => l.text)
-        .join(" ")
+  const focusLines = useMemo(() => {
+    const normalize = (text: string) =>
+      text
         .normalize("NFC")
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}\s]/gu, " ")
-        .replace(/\s+/g, " ")
-        .trim() +
-      " ";
-    const matched: string[] = [];
-    for (const word of focusWords) {
-      const clean = word
-        .normalize("NFC")
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}\s]/gu, " ")
-        .replace(/\s+/g, " ")
+        .toLocaleLowerCase("vi")
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
         .trim();
-      if (clean.length >= 2 && fullLyricNorm.includes(` ${clean} `)) {
-        matched.push(word);
-      }
+    const indexed = lines.map((line) => ({
+      line,
+      text: " " + normalize(line.text) + " ",
+    }));
+    const seen = new Set<string>();
+    const matches: { word: string; line: KaraokeLine }[] = [];
+    for (const value of focusWords) {
+      const word = value.trim().normalize("NFC");
+      const normalized = normalize(word);
+      if (!normalized || seen.has(normalized)) continue;
+      const hit = indexed.find((candidate) =>
+        candidate.text.includes(" " + normalized + " "),
+      );
+      if (!hit) continue;
+      seen.add(normalized);
+      matches.push({ word, line: hit.line });
     }
-    return matched;
+    return matches;
   }, [focusWords, lines]);
+  const songMatchedFocusWords = useMemo(
+    () => focusLines.map((match) => match.word),
+    [focusLines],
+  );
+  const canListenToFocus =
+    !scoredMode &&
+    !hasBackingTrack &&
+    practiceMode !== "RHYTHM_TAP" &&
+    !scoring.listening &&
+    !source.guide_unavailable &&
+    scoring.status !== "finishing" &&
+    source.audio_role === "VOCAL_GUIDE";
+  const hasFocusTiming = (line: KaraokeLine) =>
+    line.start_ms !== null &&
+    line.end_ms !== null &&
+    line.start_ms >= 0 &&
+    line.end_ms > line.start_ms &&
+    line.end_ms <= source.duration_ms;
 
+  const wordPreview = Boolean(
+    listeningToWord &&
+    practiceLine &&
+    canListenToFocus &&
+    practiceMode === "LINE_PRACTICE",
+  );
   const activeIndex = activeLyricIndex(lines, player.currentMs);
   const activeLine = lines[activeIndex];
+  // At the end marker, keep the practiced words readable without animating a new line.
+  const finishedPhrase =
+    practiceLine &&
+    !player.playing &&
+    player.currentMs >= (practiceLine.end_ms ?? Infinity)
+      ? practiceLine
+      : null;
   const next = lines.find(
     (line) => line.start_ms !== null && line.start_ms > player.currentMs,
   );
@@ -816,7 +847,7 @@ export function KaraokeStage({
         .toLowerCase()
         .replace(/[^\p{L}\p{N}\s]/gu, " ")
         .split(/\s+/)
-        .filter((tok) => tok.length >= 2);
+        .filter((tok) => tok.length > 0);
       if (!targetToks.length) continue;
 
       let sungOk = false;
@@ -1369,6 +1400,7 @@ export function KaraokeStage({
       line: KaraokeLine | undefined = targetLine,
       options?: {
         mode?: "SEGMENT" | "LINE_PRACTICE";
+        listenOnly?: boolean;
         rate?: number;
         loop?: boolean;
       },
@@ -1378,6 +1410,15 @@ export function KaraokeStage({
         line.start_ms === null ||
         line.end_ms === null ||
         scoring.status === "finishing"
+      )
+        return;
+      if (
+        options?.listenOnly &&
+        (!canListenToFocus ||
+          !player.ready ||
+          line.start_ms < 0 ||
+          line.end_ms <= line.start_ms ||
+          line.end_ms > source.duration_ms)
       )
         return;
       cancelAutopilotCoach();
@@ -1393,11 +1434,25 @@ export function KaraokeStage({
       if (options?.loop !== undefined) setRepeat(options.loop);
       setPracticeMode(nextMode);
       setPracticeId(line.id);
+      setListeningToWord(Boolean(options?.listenOnly));
+      if (options?.listenOnly) {
+        // A reading hint plays immediately in the tap gesture. It never
+        // opens the microphone, starts scoring or contributes practice evidence.
+        cancelPreparation();
+        setAutoplayDismissed(true);
+        setMicBlockedOnAutoplay(false);
+        setStarted(true);
+        player.pause();
+        player.seek(line.start_ms);
+        void player.play(line.start_ms, line.end_ms, false);
+        return;
+      }
       prepare(line.start_ms, line.end_ms, nextLoop, microphoneScoring, line.id);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       targetLine,
+      canListenToFocus,
       scoring.status,
       practiceId,
       ended,
@@ -1700,7 +1755,11 @@ export function KaraokeStage({
             ) : (
               <Maximize2 aria-hidden className="size-4" />
             )}
-            {expanded ? t("karaoke.stage.collapse") : t("karaoke.stage.expand")}
+            <span className="max-sm:sr-only">
+              {expanded
+                ? t("karaoke.stage.collapse")
+                : t("karaoke.stage.expand")}
+            </span>
           </button>
         </div>
       ) : (
@@ -1779,15 +1838,46 @@ export function KaraokeStage({
           data-testid="karaoke-focus-words-banner"
           className="flex flex-wrap items-center gap-2 rounded-control border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-bold text-amber-950"
         >
-          <span>⭐ Từ bé đang luyện có trong bài hát:</span>
-          {songMatchedFocusWords.map((word) => (
-            <span
-              key={word}
-              className="rounded-full border border-amber-400 bg-white px-2.5 py-0.5 font-extrabold text-amber-900"
-            >
-              {word}
-            </span>
-          ))}
+          <span>
+            {t(
+              canListenToFocus &&
+                focusLines.some(({ line }) => hasFocusTiming(line))
+                ? "karaoke.stage.listenFocus"
+                : "karaoke.stage.readingWords",
+            )}
+          </span>
+          {focusLines.map(({ word, line }) =>
+            canListenToFocus && hasFocusTiming(line) ? (
+              <button
+                key={word}
+                type="button"
+                lang="vi"
+                dir="ltr"
+                aria-label={t("karaoke.stage.listenFocusWord", { word })}
+                disabled={!player.ready}
+                onClick={() =>
+                  practice(line, {
+                    listenOnly: true,
+                    rate: SEGMENT_PRACTICE_DEFAULT_RATE,
+                    loop: false,
+                  })
+                }
+                className="viread-learning-content inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full border border-amber-500 bg-white px-3 text-base font-extrabold text-amber-950 hover:bg-amber-100 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-60"
+              >
+                <Volume2 aria-hidden className="size-4 shrink-0" />
+                {word}
+              </button>
+            ) : (
+              <span
+                key={word}
+                className="viread-learning-content rounded-full border border-amber-400 bg-white px-2.5 py-1 font-extrabold text-amber-900"
+                lang="vi"
+                dir="ltr"
+              >
+                {word}
+              </span>
+            ),
+          )}
         </div>
       )}
 
@@ -2043,7 +2133,9 @@ export function KaraokeStage({
                       }
                     />
                   )}
-                  {status}
+                  {wordPreview && finishedPhrase
+                    ? t("karaoke.stage.readThisLine")
+                    : status}
                   {countdown !== null && (
                     <span
                       className={styles.countdown}
@@ -2059,7 +2151,15 @@ export function KaraokeStage({
                       className={styles.line}
                       data-testid="karaoke-active-line"
                     >
-                      {activeLine ? (
+                      {finishedPhrase ? (
+                        <span
+                          className="viread-learning-content"
+                          dir="ltr"
+                          lang="vi"
+                        >
+                          {finishedPhrase.text}
+                        </span>
+                      ) : activeLine ? (
                         <SyllableLyrics
                           line={activeLine}
                           currentMs={player.currentMs}
@@ -2170,7 +2270,7 @@ export function KaraokeStage({
                             : t("karaoke.stage.dottedMatchingHint")}
                         </p>
                       )}
-                    {activeLine && next && (
+                    {activeLine && next && !practiceLine && (
                       <p className={styles.next}>
                         {t("karaoke.lyrics.nextPrefix")}
                         <span
@@ -2226,11 +2326,15 @@ export function KaraokeStage({
           {practiceLine && scoring.status === "insufficient" && (
             <p role="status">{t("karaoke.stage.notClearRetry")}</p>
           )}
-          {practiceLine && (scoredMode || practiceMode === "SEGMENT") && (
+          {practiceLine && (
             <Button fullWidth={false} variant="quiet" onClick={leavePractice}>
               {scoring.songScore || practiceReturnMs >= source.duration_ms
                 ? t("karaoke.stage.backToSongScore")
-                : t("karaoke.stage.backToFullSong")}
+                : t(
+                    scoredMode || practiceMode === "SEGMENT"
+                      ? "karaoke.stage.backToFullSong"
+                      : "karaoke.stage.backToWholeSong",
+                  )}
             </Button>
           )}
           <div className="flex flex-wrap justify-center gap-2.5 sm:gap-3">
@@ -2255,19 +2359,27 @@ export function KaraokeStage({
                       : (!started || isAutoplayBlocked) &&
                           player.currentMs === 0
                         ? t("karaoke.stage.startSinging")
-                        : t("karaoke.stage.resumeSinging")}
+                        : wordPreview
+                          ? t(
+                              finishedPhrase
+                                ? "karaoke.stage.hearAgain"
+                                : "karaoke.stage.keepListening",
+                            )
+                          : t("karaoke.stage.resumeSinging")}
               </Button>
             )}
-            <Button
-              variant="secondary"
-              className={styles.action}
-              disabled={!player.ready || !targetLine}
-              fullWidth={false}
-              onClick={() => practice()}
-            >
-              <RotateCcw aria-hidden className="size-5" />
-              {t("karaoke.stage.practiceThisLine")}
-            </Button>
+            {!wordPreview && (
+              <Button
+                variant="secondary"
+                className={styles.action}
+                disabled={!player.ready || !targetLine}
+                fullWidth={false}
+                onClick={() => practice()}
+              >
+                <RotateCcw aria-hidden className="size-5" />
+                {t("karaoke.stage.practiceThisLine")}
+              </Button>
+            )}
             {(scoredMode || practiceMode === "RHYTHM_TAP") &&
               started &&
               !practiceLine &&
@@ -2282,7 +2394,7 @@ export function KaraokeStage({
                   {t("karaoke.stage.finishAndScore")}
                 </Button>
               )}
-            {practiceLine && (
+            {practiceLine && !wordPreview && (
               <Button
                 variant="secondary"
                 className={styles.action}
@@ -2634,16 +2746,6 @@ export function KaraokeStage({
               practiceId={practiceId}
               onSelectLine={practice}
             />
-            {practiceLine && (
-              <Button
-                variant="secondary"
-                className="mt-3"
-                fullWidth={false}
-                onClick={leavePractice}
-              >
-                {t("karaoke.stage.backToWholeSong")}
-              </Button>
-            )}
           </details>
           <details
             className="min-w-0 rounded-2xl border border-border bg-white/85 px-3.5 py-2 sm:rounded-control sm:bg-white/70 sm:p-4"

@@ -9,7 +9,9 @@ from unicodedata import normalize
 from uuid import UUID
 
 from sqlalchemy import and_, case, cast, exists, func, not_, or_, select, String
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models import (
     AdminAiWorkflow,
@@ -25,6 +27,7 @@ from app.policies.book_access import (
     is_catalog_book,
     is_private_book_readable_by,
     is_private_page_readable,
+    unsafe_image_flag,
 )
 from app.database.role_cache import get_cached_profile_role
 
@@ -40,6 +43,79 @@ _VIETNAMESE_SEARCH_TO = "".join(
     "d" if char == "đ" else "D" if char == "Đ" else normalize("NFD", char)[0]
     for char in _VIETNAMESE_SEARCH_FROM
 )
+
+
+def _revision_order(revision):
+    """Order positive numeric revision strings without a fixed integer limit."""
+    normalized = func.regexp_replace(revision.RevisionNo, r"^0+", "")
+    positive = and_(revision.RevisionNo.regexp_match(r"^[0-9]+$"), normalized != "")
+    number = case((positive, normalized), else_=None)
+    return (
+        case((positive, 1), else_=0).desc(),
+        func.length(number).desc().nullslast(),
+        number.desc().nullslast(),
+        revision.CreatedAt.desc(),
+        revision.Id.desc(),
+    )
+
+
+def _page_review_warning():
+    """Resolve the last safety decision, including a held replacement.
+
+    A new draft, OCR mismatch or outage is not an inappropriate-content
+    warning. It also cannot clear a warning. Only an approved, current
+    replacement can supersede a previous hold. Same-image human flags are
+    checked independently by has_current_page_review().
+    """
+    review = aliased(AdminAiWorkflow)
+    revision = aliased(PageRevision)
+    warning = or_(
+        review.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE",
+        review.Suitability.in_(("NOT_RECOMMENDED", "SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED")),
+        review.ErrorCode == "PROVIDER_SAFETY_HOLD",
+        review.Findings != [],
+        and_(
+            review.SafetyMetadata["page_review_status"].as_string() == "REVIEW_REQUIRED",
+            review.SafetyMetadata["page_review_reason"].as_string().in_(("CHECK_IMAGE", "CHECK_CONTENT")),
+        ),
+    )
+    published = and_(
+        revision.Id == BookPage.CurrentVerifiedRevisionId,
+        revision.VerificationStatus == "VERIFIED",
+        review.OcrApprovedAt.is_not(None),
+        revision.ProcessingMeta["admin_ai_workflow"]["workflow_id"].as_string() == cast(review.Id, String),
+    )
+    # Editing a candidate archives its previous finding. A subsequent clean
+    # scan alone must not remove that hold while publication is still pending.
+    def history_warning(*, original_only=False):
+        condition = (
+            '@.metadata.page_review_reason == "CHECK_CONTENT"'
+            ' || @.metadata.page_review_reason == "CHECK_IMAGE"'
+            ' || @.suitability == "NOT_RECOMMENDED" || @.suitability == "SUITABLE_WITH_GUIDANCE"'
+            ' || @.suitability == "REVIEW_REQUIRED"'
+            ' || (@.findings.type() == "array" && @.findings.size() > 0)'
+        )
+        if original_only:
+            condition = f'@.reason == "PROOFREADING_CHANGED_CONTENT_HASH" && ({condition})'
+        return func.jsonb_path_exists(review.SafetyHistory, cast(
+            f'$[*] ? ({condition})', JSONPATH().with_variant(String(), "sqlite"),
+        ))
+
+    archived_warning = history_warning()
+    decision = (
+        select(case((warning, True), (published, history_warning(original_only=True)), else_=True))
+        .select_from(review)
+        .join(revision, revision.Id == review.PageRevisionId)
+        .where(
+            review.PageId == BookPage.Id, review.BookId == BookPage.BookId,
+            revision.PageId == BookPage.Id, or_(published, warning, archived_warning),
+        )
+        .order_by(*_revision_order(revision), review.CreatedAt.desc(), review.Id.desc())
+        .limit(1)
+        .correlate(BookPage)
+        .scalar_subquery()
+    )
+    return func.coalesce(decision, False)
 
 
 class BookRepository:
@@ -99,6 +175,7 @@ class CatalogRepository:
             PageRevision.PageId == BookPage.Id,
             PageRevision.VerificationStatus == "VERIFIED",
             has_current_page_review(),
+            not_(_page_review_warning()),
         )
 
     @staticmethod
@@ -204,6 +281,7 @@ class CatalogRepository:
                 or_(
                     BookPage.LifecycleStatus != "ACTIVE",
                     BookPage.CurrentVerifiedRevisionId.is_(None),
+                    _page_review_warning(),
                     not_(cls.current_page_safety_approved(require_verified=True)),
                 ),
             ).correlate(Book)
@@ -368,12 +446,6 @@ class AdminCatalogRepository(CatalogRepository):
     @staticmethod
     def _latest_revision_subquery(*, book_id: UUID | None = None):
         """Return one revision per active page, preserving numeric revision order."""
-        normalized_number = func.regexp_replace(PageRevision.RevisionNo, r"^0+", "")
-        positive_number = and_(
-            PageRevision.RevisionNo.op("~")(r"^[0-9]+$"),
-            normalized_number != "",
-        )
-        numeric_value = case((positive_number, normalized_number), else_=None)
         query = select(
             PageRevision.Id.label("revision_id"),
             PageRevision.PageId.label("page_id"),
@@ -382,6 +454,7 @@ class AdminCatalogRepository(CatalogRepository):
             PageRevision.DraftText.label("draft_text"),
             PageRevision.VerifiedText.label("verified_text"),
             PageRevision.VerifiedAt.label("verified_at"),
+            PageRevision.ProcessingMeta["source_image_sha256"].as_string().label("source_sha"),
             func.jsonb_build_object(
                 "ai_proofread_audit",
                 PageRevision.ProcessingMeta["ai_proofread_audit"],
@@ -389,13 +462,7 @@ class AdminCatalogRepository(CatalogRepository):
             func.row_number()
             .over(
                 partition_by=PageRevision.PageId,
-                order_by=(
-                    case((positive_number, 1), else_=0).desc(),
-                    func.length(numeric_value).desc().nullslast(),
-                    numeric_value.desc().nullslast(),
-                    PageRevision.CreatedAt.desc(),
-                    PageRevision.Id.desc(),
-                ),
+                order_by=_revision_order(PageRevision),
             )
             .label("revision_rank"),
         ).join(BookPage, BookPage.Id == PageRevision.PageId).where(
@@ -508,6 +575,44 @@ class AdminCatalogRepository(CatalogRepository):
     async def page_list_rows(self, book_id: UUID):
         """Fetch active pages with their latest revision in one database query."""
         latest = self._latest_revision_subquery(book_id=book_id)
+        # A verified edition is immutable. Only its final text is reviewed,
+        # even if the original OCR draft is still stored on the same row.
+        missing_receipt = and_(
+            latest.c.verification_status == "VERIFIED",
+            latest.c.revision_id == BookPage.CurrentVerifiedRevisionId,
+            func.length(func.btrim(latest.c.verified_text)) > 0,
+            not_(self.current_page_safety_approved(require_verified=True)),
+        )
+        # Persist the admin hint across refreshes, without presenting a stale
+        # comparison after a draft, image or workflow has changed.
+        review = aliased(AdminAiWorkflow)
+        meta = review.SafetyMetadata
+        conflict = (
+            select(and_(
+                review.Status == "READY_FOR_ADMIN_REVIEW", review.ErrorCode.is_(None),
+                review.SourceImageSha256 == latest.c.source_sha,
+                review.InputText == case(
+                    (latest.c.verification_status == "VERIFIED", latest.c.verified_text),
+                    else_=latest.c.draft_text,
+                ),
+                review.CandidateHash == review.SafetyInputHash,
+                meta["content_hash"].as_string() == review.CandidateHash,
+                or_(
+                    review.UncertainWordIndices != [],
+                    and_(
+                        meta["page_review_status"].as_string() == "REVIEW_REQUIRED",
+                        meta["page_review_reason"].as_string().in_((
+                            "CONTENT_CONFLICT", "READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT",
+                            "CHECK_SPELLING", "CHECK_TEXT", "CHECK_FRAMING",
+                        )),
+                    ),
+                ),
+            ))
+            .where(review.PageId == BookPage.Id, review.BookId == book_id,
+                   review.PageRevisionId == latest.c.revision_id)
+            .order_by(review.CreatedAt.desc(), review.Id.desc())
+            .limit(1).correlate(BookPage, latest).scalar_subquery()
+        )
         result = await self.db.execute(
             select(
                 BookPage,
@@ -517,7 +622,15 @@ class AdminCatalogRepository(CatalogRepository):
                 latest.c.draft_text,
                 latest.c.verified_text,
                 latest.c.verified_at,
-                latest.c.processing_meta,
+                latest.c.processing_meta.op("||")(
+                    func.jsonb_build_object(
+                        "ai_review_warning", or_(
+                            _page_review_warning(), unsafe_image_flag(latest.c.revision_id, latest.c.source_sha),
+                        ),
+                        "ai_review_missing", missing_receipt,
+                        "ai_review_conflict", conflict,
+                    ),
+                ).label("processing_meta"),
             )
             .outerjoin(
                 latest,

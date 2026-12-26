@@ -2768,6 +2768,12 @@ class AdminOcrService:
         metadata.pop("word_evidence_v2", None)
         metadata.pop("word_evidence_v2_authoritative", None)
         metadata.pop("ocr_score_contract", None)
+        # Word rows on a verified edition describe the final text. Some
+        # older imports also retained a different, pre-correction draft.
+        review_text = (
+            revision.VerifiedText if revision.VerificationStatus == "VERIFIED"
+            else revision.DraftText
+        )
         return AdminRevisionDetailRead(
             page_id=page.Id, page_revision_id=revision.Id, revision_no=int(raw_revision),
             verification_status=revision.VerificationStatus, lifecycle_status=page.LifecycleStatus,
@@ -2779,7 +2785,7 @@ class AdminOcrService:
                 )
                 else None
             ),
-            draft_text=unicodedata.normalize("NFC", revision.DraftText if revision.DraftText is not None else (revision.VerifiedText or "")),
+            draft_text=unicodedata.normalize("NFC", review_text or ""),
             words=words, ocr_metadata=metadata, created_at=revision.CreatedAt,
             verified_at=revision.VerifiedAt, verified_by=revision.VerifiedBy,
         )
@@ -3479,6 +3485,12 @@ class AdminOcrService:
         workflows = list(result.all()) if result is not None and hasattr(result, "all") else []
         now = datetime.now(timezone.utc)
         for workflow in workflows:
+            # This row is locked by both Save and update_candidate. Advance
+            # the edit version so a delayed PATCH cannot supersede this Save,
+            # even when the editor reverted to the previously checked text.
+            if workflow.CandidateVersion > 0 and workflow.OcrApprovedAt is None:
+                workflow.CandidateVersion += 1
+                workflow.UpdatedAt = now
             if (
                 workflow.CandidateHash == draft_hash
                 and workflow.SafetyInputHash == draft_hash
@@ -3506,6 +3518,7 @@ class AdminOcrService:
             workflow.ReviewEvents = list(workflow.ReviewEvents or []) + [{
                 "event": "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT",
                 "actor_id": str(actor_id),
+                "candidate_version": workflow.CandidateVersion,
                 "draft_hash": draft_hash,
                 "created_at": now.isoformat(),
             }]

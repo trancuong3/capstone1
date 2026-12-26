@@ -843,11 +843,36 @@ self.onmessage = async (event) => {
       const t0 = self.performance ? self.performance.now() : Date.now();
       const stream = activeRecognizer.createStream();
       let rawText = "";
+      let timedTokens;
       try {
         stream.acceptWaveform(sr, waveform);
         activeRecognizer.decode(stream);
         const result = activeRecognizer.getResult(stream);
         rawText = result && result.text ? String(result.text) : "";
+        // Karaoke alone requests onsets. Undo the recognizer's padding or
+        // trimming so the caller can seek in the original recording.
+        if (
+          msg.includeTokenTimings &&
+          Array.isArray(result?.tokens) &&
+          Array.isArray(result.timestamps) &&
+          result.tokens.length === result.timestamps.length &&
+          result.tokens.length <= 1000
+        ) {
+          const trimmed =
+            (audioForDecode.byteOffset - preprocessed.byteOffset) /
+            Float32Array.BYTES_PER_ELEMENT;
+          const offset = (trimmed - leadPadSamples) / sr;
+          timedTokens = result.tokens.map((piece, i) => ({
+            text: String(piece),
+            startMs: Math.max(
+              0,
+              Math.round((result.timestamps[i] + offset) * 1000),
+            ),
+            logProbability: Number.isFinite(result.ys_log_probs?.[i])
+              ? result.ys_log_probs[i]
+              : null,
+          }));
+        }
       } finally {
         stream.free();
       }
@@ -861,7 +886,13 @@ self.onmessage = async (event) => {
         return;
       }
       const text = rawText.normalize("NFC").toLowerCase().trim();
-      self.postMessage({ type: "result", id, text, decodeMs });
+      self.postMessage({
+        type: "result",
+        id,
+        text,
+        decodeMs,
+        ...(timedTokens ? { timedTokens } : {}),
+      });
     } catch (err) {
       if (cancelledIds.has(id)) {
         cancelledIds.delete(id);
