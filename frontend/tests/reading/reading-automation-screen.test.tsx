@@ -27,6 +27,8 @@ import {
   setAutomationPreferences,
 } from "@/lib/reading/automation-preferences";
 import { LocalSegmentSpeechRecognition } from "@/lib/reading/local-segment-speech-recognition";
+import * as authRuntime from "@/hooks/use-auth-runtime";
+import * as offlineOutbox from "@/lib/offline/offline-session-outbox";
 
 let previousSpeechRecognition: PropertyDescriptor | undefined;
 const {
@@ -569,6 +571,161 @@ describe("automatic reading flow on the reading screen", () => {
     );
     expect(speechPlayerMock.play).not.toHaveBeenCalled(); // no needless help
   }, 30_000);
+
+  function prepareAutomaticTurn(nextPage: ReadingPageDTO) {
+    const advanced: ReadingSessionPageProgressDTO = {
+      ...pageProgressFixture,
+      current_page_id: nextPage.page_id,
+      current_page_number: nextPage.page_number,
+      current_index: 1,
+      completed_pages: 1,
+      pages: [
+        { ...pageProgressFixture.pages[0], status: "COMPLETED" },
+        { ...pageProgressFixture.pages[1], status: "IN_PROGRESS" },
+      ],
+    };
+    services.pageMatchService.selectPageWithProgress = vi
+      .fn()
+      .mockResolvedValue({
+        page: nextPage,
+        progress: advanced,
+      });
+    services.readingService.completeCurrentPage
+      .mockResolvedValueOnce({
+        ...pageProgressFixture,
+        completed_pages: 1,
+        pages: [advanced.pages[0], pageProgressFixture.pages[1]],
+      })
+      .mockResolvedValue({
+        ...advanced,
+        completed_pages: 2,
+        pages: [
+          advanced.pages[0],
+          { ...advanced.pages[1], status: "COMPLETED" },
+        ],
+      });
+  }
+
+  it("counts two clear attempts on the new page after self-correction on the previous page", async () => {
+    prepareAutomaticTurn(pageFive);
+    const first = await startWithFakeClock();
+    act(() => first.say("Bé mèo bàn"));
+    act(() => first.say("nhỏ đang"));
+    for (const ms of [1_000, 2_000, 2_000])
+      await act(async () => vi.advanceTimersByTimeAsync(ms));
+    expect(screen.getByLabelText("Trang sách 5")).toBeInTheDocument();
+    expect(lastRecognition()).not.toBe(first);
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    act(() => lastRecognition().say("Bé mèo bàn"));
+    await act(async () => vi.advanceTimersByTimeAsync(1_700));
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    act(() => lastRecognition().say("ghế"));
+    await act(async () => vi.advanceTimersByTimeAsync(2_500));
+    const spoken = speechPlayerMock.play.mock.calls.map(([text]) => text);
+    expect(spoken).toContainEqual(expect.stringContaining("nhỏ"));
+    expect(spoken).not.toContain("Bé mèo nhỏ");
+    expect(word("nhỏ")).not.toHaveClass(SUCCESS);
+  });
+
+  function useScoredRecording(texts: string[]) {
+    speechRecorderMock.getStream.mockReturnValue({
+      getAudioTracks: () => [{ readyState: "live" }],
+    });
+    speechServiceMock.transcribe.mockResolvedValue({
+      text: texts.join(" "),
+      language_code: "vi",
+      words: texts.map((text, i) => ({
+        text,
+        start: i * 0.4,
+        end: i * 0.4 + 0.3,
+        logprob: -0.02,
+      })),
+    });
+  }
+
+  it("keeps scored recorder evidence after an automatic page turn", async () => {
+    const texts = ["Thỏ", "trắng", "đi", "học"];
+    const nextPage = {
+      ...pageFive,
+      words: pageFive.words.map((word, i) => ({ ...word, text: texts[i] })),
+    };
+    prepareAutomaticTurn(nextPage);
+    vi.mocked(
+      services.readingService.getCompletionSummary,
+    ).mockRejectedValueOnce(new Error("Summary unavailable"));
+    useScoredRecording(texts);
+
+    const first = await startWithFakeClock();
+    act(() => first.say("Bé mèo nhỏ đang"));
+    for (const ms of [1_000, 2_000, 2_000])
+      await act(async () => vi.advanceTimersByTimeAsync(ms));
+    expect(word("Thỏ")).toBeInTheDocument();
+    expect(lastRecognition()).not.toBe(first);
+    // A late result from the first microphone cannot score the new page.
+    act(() => first.say("Thỏ trắng đi học"));
+    expect(word("Thỏ")).not.toHaveClass(SUCCESS);
+    // On the next page only the recorder returns speech, as the tutor
+    // drains pending audio before prompting. No live result arrives.
+    for (let i = 0; i < 10 && compareTranscriptMock.mock.calls.length < 2; i++)
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(speechServiceMock.transcribe).toHaveBeenCalledOnce();
+    expect(compareTranscriptMock).toHaveBeenCalledTimes(2);
+    for (const [index, expected] of [pageFour, nextPage].entries()) {
+      expect(
+        compareTranscriptMock.mock.calls[index][3].initial_assessment,
+      ).toEqual(
+        expected.words.map(({ word_id }) =>
+          expect.objectContaining({ word_id, status: "CORRECT" }),
+        ),
+      );
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    vi.useRealTimers();
+    expect(
+      (await screen.findByText("Đã hoàn thành", {}, { timeout: 5000 }))
+        .parentElement,
+    ).toHaveTextContent("2 trang");
+  });
+
+  it("queues the last revision exactly once when the connection drops at the end of automatic reading", async () => {
+    const connection = vi
+      .spyOn(navigator, "onLine", "get")
+      .mockReturnValue(true);
+    vi.spyOn(authRuntime, "useAuthRuntime").mockReturnValue({
+      initialUserId: childFixture.parent_id,
+      initializationFailure: null,
+      isPasswordRecovery: false,
+      lastEvent: null,
+      mode: "supabase",
+      session: null,
+      status: "ready",
+    });
+    const queue = vi
+      .spyOn(offlineOutbox, "enqueueOfflineSessionEvent")
+      .mockResolvedValue({} as offlineOutbox.StoredOutboxRecord);
+    prepareAutomaticTurn(pageFive);
+    useScoredRecording(pageFive.words.map(({ text }) => text));
+    const first = await startWithFakeClock();
+    act(() => first.say("Bé mèo nhỏ đang"));
+    for (const ms of [1_000, 2_000, 2_000])
+      await act(async () => vi.advanceTimersByTimeAsync(ms));
+    expect(screen.getByLabelText("Trang sách 5")).toBeInTheDocument();
+    connection.mockReturnValue(false);
+    for (let i = 0; i < 10 && !queue.mock.calls.length; i++)
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(speechServiceMock.transcribe).toHaveBeenCalledOnce();
+    const finishes = queue.mock.calls
+      .map(([input]) => input)
+      .filter((input) => input.eventKind === "SESSION_FINISH");
+    expect(finishes).toEqual([
+      expect.objectContaining({
+        pageId: pageFive.page_id,
+        pageRevisionId: pageFive.page_revision_id,
+      }),
+    ]);
+    expect(services.readingService.finish).not.toHaveBeenCalled();
+    expect(screen.getByText("Đã lưu tiến độ đọc")).toBeInTheDocument();
+  });
 
   it("shows the next verified page within two seconds even if the old mic never sends onend", async () => {
     const completedProgress: ReadingSessionPageProgressDTO = {

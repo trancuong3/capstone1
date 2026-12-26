@@ -552,7 +552,13 @@ export class RealtimeAlignmentEngine {
     remaining: readonly string[],
     cursor: number,
   ): number {
-    if (remaining.length < 2) return 0;
+    // In “Ở lớp”, “ân cần” and “êm đềm” the first word can sound like
+    // a cue for the next. Keep the exact word at the reading position.
+    if (
+      remaining.length < 2 ||
+      remaining[0] === this.bookWords[cursor]?.normalizedText
+    )
+      return 0;
     const maxAhead = Math.min(this.bookWords.length - 1, cursor + 3);
     for (let ahead = cursor + 1; ahead <= maxAhead; ahead += 1) {
       const aheadMatch = matchPhonicsSpelling(

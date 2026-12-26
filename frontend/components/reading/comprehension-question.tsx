@@ -64,6 +64,7 @@ import { EchoGuard } from "@/lib/reading/echo-guard";
 import { InteractivePromptSelector } from "@/lib/reading/interactive-prompts";
 import { parseVoiceIntent } from "@/lib/reading/voice-intent";
 import {
+  fetchVoiceEngineHealth,
   getFreshVoiceEngineHealth,
   getVoiceEngineHealthForRouting,
 } from "@/lib/reading/voice-engine-status";
@@ -468,6 +469,7 @@ export function ComprehensionQuestion({
   } | null>(null);
   const choiceButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const voicePausedRef = useRef(false);
+  const warmedFallbackRef = useRef(false);
   // Android can stop audio before WebView reports a visibility change.
   const suspendedRef = useRef<VoicePhase | null>(null);
   const voicePhaseRef = useRef<VoicePhase>("idle");
@@ -543,7 +545,7 @@ export function ComprehensionQuestion({
   useEffect(() => {
     mountedRef.current = true;
     lockSessionVoice(sessionId);
-    void preloadReadingVoiceEngines();
+    void preloadReadingVoiceEngines({ warmWasmStt: false });
     const cleanupVoice = () => {
       flowGenRef.current += 1;
       clueAbortRef.current?.abort();
@@ -1336,17 +1338,23 @@ export function ComprehensionQuestion({
       silenceReminderCountRef.current = 0;
       setVoicePhase("reading");
 
-      if (process.env.NODE_ENV !== "test") {
+      if (
+        !isAndroidNativeSpeechAvailable() &&
+        detectBrowserWasmSttSupport().supported &&
+        !getBrowserWasmSttClient().isReady()
+      ) {
         const routingHealth = getVoiceEngineHealthForRouting();
-        const localSttReady = Boolean(
-          routingHealth?.local.available && routingHealth.local.stt_ready,
-        );
-        if (
-          !isAndroidNativeSpeechAvailable() &&
-          !localSttReady &&
-          detectBrowserWasmSttSupport().supported &&
-          !getBrowserWasmSttClient().isReady()
+        if (!routingHealth) {
+          // A long quiz can outlive the health cache. Refresh it while the
+          // question plays. The listening phase still handles real outages.
+          void fetchVoiceEngineHealth().catch(() => null);
+        } else if (
+          routingHealth.local.available &&
+          routingHealth.local.stt_ready
         ) {
+          warmedFallbackRef.current = false;
+        } else if (!warmedFallbackRef.current) {
+          warmedFallbackRef.current = true;
           void getBrowserWasmSttClient()
             .init()
             .catch(() => undefined);

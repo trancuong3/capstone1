@@ -1603,6 +1603,9 @@ function ReadingSessionScreen({
   });
 
   useEffect(() => {
+    // Trailing mismatch sequence numbers start over with each page engine.
+    lastTrailingMismatchRef.current = null;
+    lastCoachedMismatchSeqRef.current = 0;
     if (!page?.words?.length) {
       alignmentEngineRef.current = null;
       return;
@@ -3265,11 +3268,18 @@ function ReadingSessionScreen({
     uiState,
   ]);
 
-  function applyRealtimeSnapshot(snapshot: RealtimeAlignmentSnapshot) {
+  function applyRealtimeSnapshot(
+    engine: RealtimeAlignmentEngine,
+    snapshot: RealtimeAlignmentSnapshot,
+  ) {
+    // Tutor callbacks live across page turns. Only the current engine can
+    // update the active revision, even when a previous capture drains late.
+    const activePage = pageRef.current;
     if (
-      page &&
+      !activePage ||
+      engine !== alignmentEngineRef.current ||
       completedPageAssessmentsRef.current.has(
-        `${page.page_id}:${page.page_revision_id}`,
+        `${activePage.page_id}:${activePage.page_revision_id}`,
       )
     )
       return;
@@ -3467,8 +3477,6 @@ function ReadingSessionScreen({
     automationRuntimeRef.current?.dispatch({ type: "PAUSE", by: "background" });
     pageHelpWordRef.current = null;
     disambiguationPendingRef.current = null;
-    lastTrailingMismatchRef.current = null;
-    lastCoachedMismatchSeqRef.current = 0;
     setReadingChoice(null);
     setCompanionBubble(null);
     sentenceReinforcementRef.current.reset();
@@ -3857,7 +3865,7 @@ function ReadingSessionScreen({
           lastGivenUpWordForEncourageRef.current = wordId;
           const engine = alignmentEngineRef.current;
           if (engine) {
-            applyRealtimeSnapshot(engine.giveUpWord(wordId));
+            applyRealtimeSnapshot(engine, engine.giveUpWord(wordId));
           }
         },
         // A child who skips a word has not necessarily heard a model.
@@ -4028,7 +4036,10 @@ function ReadingSessionScreen({
           if (!isCurrent() || !encourageWord) return;
           gaveUpWordIdsRef.current.add(encourageWord.word_id);
           pageHelpWordRef.current = null;
-          applyRealtimeSnapshot(engine.giveUpWord(encourageWord.word_id));
+          applyRealtimeSnapshot(
+            engine,
+            engine.giveUpWord(encourageWord.word_id),
+          );
           const reinforced = maybeArmSentenceReinforcement(
             capturePage,
             encourageWord.word_id,
@@ -4149,7 +4160,7 @@ function ReadingSessionScreen({
           if (mismatch) {
             const held = engine.holdAtTrailingMismatchForCoaching();
             if (!held) return;
-            applyRealtimeSnapshot(held.snapshot);
+            applyRealtimeSnapshot(engine, held.snapshot);
           }
           if (spelling && lesson.supported) {
             const plan = {
@@ -5533,7 +5544,7 @@ function ReadingSessionScreen({
                     };
                   }
                 }
-                applyRealtimeSnapshot(scored);
+                applyRealtimeSnapshot(engine, scored);
                 if (scored.spellingInProgress) {
                   rt.dispatch({
                     type: "SPEECH_ACTIVITY",
@@ -6487,7 +6498,7 @@ function ReadingSessionScreen({
             !browserText ||
             timings.length > 0
           ) {
-            applyRealtimeSnapshot(snapshot);
+            applyRealtimeSnapshot(targetEngine, snapshot);
           }
           if (!options.preserveAlignment) {
             setLatestTranscript(resolvedText);
@@ -7568,7 +7579,7 @@ function ReadingSessionScreen({
           currentSnapshot.spokenWords.length > 0 ||
           currentSnapshot.statusByWordId.size > 0
         ) {
-          applyRealtimeSnapshot(currentEngine.finish());
+          applyRealtimeSnapshot(currentEngine, currentEngine.finish());
         }
       }
 
@@ -7682,7 +7693,7 @@ function ReadingSessionScreen({
 
       const engine = alignmentEngineRef.current;
       if (engine && engine.getSnapshot().spokenWords.length > 0) {
-        applyRealtimeSnapshot(finishPassageAlignment(engine));
+        applyRealtimeSnapshot(engine, finishPassageAlignment(engine));
       }
 
       freezeCompletedPageAssessment(page);
@@ -7880,7 +7891,7 @@ function ReadingSessionScreen({
         return;
 
       const engine = alignmentEngineRef.current;
-      if (engine) applyRealtimeSnapshot(finishPassageAlignment(engine));
+      if (engine) applyRealtimeSnapshot(engine, finishPassageAlignment(engine));
 
       freezeCompletedPageAssessment(completedPage);
       const nextProgress = await persistPageProgress(
@@ -10405,16 +10416,19 @@ function ReadingSessionScreen({
           ? Math.round((correctWordsList.length / totalTracked) * 100)
           : null;
 
+      // The tutor can finish from a callback created on the first page.
+      // Use the last confirmed save even before React has rendered it.
+      const finalProgress = pageProgressRef.current;
       const updatedSummary: ReadingCompletionSummaryUI = {
         correct_words: correctWordsList,
         duration_minutes: durationMinutes,
         mispronounced_words: mispronouncedWordsList,
         skipped_words: skippedWordsList,
-        pages_explored: pageProgress?.persisted
-          ? pageProgress.completed_pages
+        pages_explored: finalProgress?.persisted
+          ? finalProgress.completed_pages
           : null,
-        selected_range_pages: pageProgress?.persisted
-          ? pageProgress.total_pages
+        selected_range_pages: finalProgress?.persisted
+          ? finalProgress.total_pages
           : null,
         practiced_words: wordsList.length,
         score,
@@ -10455,7 +10469,7 @@ function ReadingSessionScreen({
       // khi đã đưa được sự kiện vào hàng đợi.
       if (isOfflineFinish) {
         const scope = offlineReportScope();
-        const pg = page ?? offlineSessionCtxRef.current?.loadedPack.pages[0];
+        const pg = pageRef.current;
         if (!pg) throw new Error("Missing offline reading page");
         await enqueueOfflineSessionEvent({
           ...scope,
@@ -10627,7 +10641,7 @@ function ReadingSessionScreen({
           currentSnapshot.spokenWords.length > 0 ||
           currentSnapshot.statusByWordId.size > 0
         ) {
-          applyRealtimeSnapshot(finishPassageAlignment(engine));
+          applyRealtimeSnapshot(engine, finishPassageAlignment(engine));
         }
       }
       // Persist a comparison for every page with an actual transcript.

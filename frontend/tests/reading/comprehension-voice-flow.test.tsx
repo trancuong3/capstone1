@@ -9,6 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComprehensionQuestion } from "@/components/reading/comprehension-question";
 import type { ReadingServices } from "@/hooks/use-reading-services";
 import { matchComprehensionVoiceInput } from "@/lib/reading/comprehension-voice-matcher";
+import * as wasmStt from "@/lib/reading/browser-wasm-stt";
+import * as voiceHealth from "@/lib/reading/voice-engine-status";
+import * as preloader from "@/lib/reading/voice-preloader";
 import {
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
@@ -296,6 +299,53 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       },
     };
   }
+
+  it.each(["expired", "ready", "unavailable"] as const)(
+    "checks STT availability during a question without speculative model downloads (%s)",
+    async (state) => {
+      const preload = vi
+        .spyOn(preloader, "preloadReadingVoiceEngines")
+        .mockResolvedValue();
+      const health: voiceHealth.VoiceEngineHealthSnapshot = {
+        default_mode: "local_only",
+        default_voice_id: "teacher",
+        local: {
+          available: true,
+          stt_ready: state === "ready",
+          tts_ready: true,
+        },
+        google: {
+          stt_configured: false,
+          tts_configured: false,
+          stt_cooldown: false,
+          tts_cooldown: false,
+        },
+      };
+      vi.spyOn(voiceHealth, "getVoiceEngineHealthForRouting").mockReturnValue(
+        state === "expired" ? null : health,
+      );
+      const refresh = vi
+        .spyOn(voiceHealth, "fetchVoiceEngineHealth")
+        .mockResolvedValue(health);
+      vi.spyOn(wasmStt, "detectBrowserWasmSttSupport").mockReturnValue({
+        ...wasmStt.detectBrowserWasmSttSupport(),
+        supported: true,
+      });
+      const client = wasmStt.getBrowserWasmSttClient();
+      vi.spyOn(client, "isReady").mockReturnValue(false);
+      const init = vi.spyOn(client, "init").mockResolvedValue();
+      // Keep the prompt playing. Starting to listen is a separate decision.
+      speechPlayerMock.play.mockImplementation(() => new Promise(() => {}));
+      const { question } = await openClueQuestion();
+      expect(screen.getByText(question.question.prompt)).toBeVisible();
+      expect(refresh).toHaveBeenCalledTimes(state === "expired" ? 1 : 0);
+      expect(init).toHaveBeenCalledTimes(state === "unavailable" ? 1 : 0);
+      expect(preload).toHaveBeenCalledWith(
+        expect.objectContaining({ warmWasmStt: false }),
+      );
+      expect(QuizRecognition.instances).toHaveLength(0);
+    },
+  );
 
   it.each([
     "Con chưa biết ạ",
