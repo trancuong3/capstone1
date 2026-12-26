@@ -1155,6 +1155,9 @@ button:disabled {
   border: 1px solid #c6dfd7;
   box-shadow: 0 12px 36px #16384524;
 }
+.family-tools-panel[hidden] {
+  display: none;
+}
 .parent-shell [data-testid="mobile-bottom-nav"] a[href="/books"] svg {
   color: #125987;
 }

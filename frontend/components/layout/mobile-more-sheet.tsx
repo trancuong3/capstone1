@@ -9,6 +9,7 @@ import {
   registerOverlayLayer,
   unlockBodyScroll,
 } from "@/components/common/modal";
+import { LinkPendingFeedback } from "@/components/common/route-navigation-link";
 import { useI18n } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
 
@@ -70,8 +71,6 @@ export function MobileMoreSheet({
     };
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
   function handleTabKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.key !== "Tab" || !sectionRef.current) {
       return;
@@ -105,7 +104,11 @@ export function MobileMoreSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col justify-end xl:hidden"
+      className={cn(
+        "fixed inset-0 z-50 flex-col justify-end xl:hidden",
+        isOpen ? "flex" : "hidden",
+      )}
+      hidden={!isOpen}
       role="presentation"
     >
       <button
@@ -173,6 +176,7 @@ export function MobileMoreSheet({
                   href={href}
                   key={href}
                   onClick={onClose}
+                  prefetch={false}
                 >
                   <span
                     aria-hidden="true"
@@ -199,6 +203,7 @@ export function MobileMoreSheet({
                     aria-hidden="true"
                     className="size-4 shrink-0 text-muted viread-rtl-flip"
                   />
+                  <LinkPendingFeedback />
                 </Link>
               );
             },
