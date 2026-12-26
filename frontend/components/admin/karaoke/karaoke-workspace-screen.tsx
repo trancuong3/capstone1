@@ -9,6 +9,7 @@ import { Button, ButtonLink } from "@/components/common/button";
 import { Card } from "@/components/common/card";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAdminKaraoke } from "@/components/karaoke/karaoke-services-provider";
+import { useHydrated } from "@/hooks/use-hydrated";
 import { useTranslations } from "@/hooks/use-i18n";
 import { karaokeErrorMessage } from "@/lib/api/admin-karaoke-service";
 import type { KaraokeSimpleImportService } from "@/lib/api/karaoke-simple-import-service";
@@ -77,7 +78,7 @@ function KaraokeWorkspaceContent({
           simpleHref={
             activeSongId
               ? `/admin/karaoke/${activeSongId}/edit`
-              : "/admin/karaoke/new?mode=simple"
+              : "/admin/karaoke/new"
           }
         />
       </div>
@@ -112,7 +113,12 @@ function SimpleWorkspace({
 }) {
   const service = useAdminKaraoke();
   const t = useTranslations("admin");
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const hydrated = useHydrated();
+  // New uploads have their own authenticated endpoint. An optional capabilities
+  // request must not delay choosing a file or resuming an existing receipt.
+  const [loaded, setLoaded] = useState<Loaded | null>(() =>
+    songId ? null : { detail: null, capabilities: null },
+  );
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [creating, setCreating] = useState(false);
@@ -184,7 +190,9 @@ function SimpleWorkspace({
         </Button>
       </StatusMessage>
     );
-  if (!loaded)
+  // A file selection before hydration cannot be replayed. Mount the
+  // picker once it can handle changes, independently of AI capabilities.
+  if (!hydrated || !loaded)
     return <AdminLoading label={t("karaoke.workspace.loadingCapabilities")} />;
   // Khi mở bài đã xuất bản mà chưa có nháp, yêu cầu tạo bản nháp trước. Mọi thao tác sau đó
   // chỉnh bản nháp và giữ nguyên bài bé đang hát.
@@ -221,10 +229,10 @@ function SimpleWorkspace({
       </Card>
     );
 
-  // Màn nhập nhanh chỉ mở khi admin đã chọn chế độ này hoặc đang khôi phục receipt.
-  if (!songId && loaded.capabilities !== null && !useLegacyWizard) {
+  // Nhập và khôi phục MP3 dùng API riêng. Capabilities chỉ quyết định có mở thêm trình tách giọng hay không.
+  if (!songId && !useLegacyWizard) {
     const wizardAvailable = Boolean(
-      loaded.capabilities.enabled && loaded.capabilities.configured,
+      loaded.capabilities?.enabled && loaded.capabilities.configured,
     );
     return (
       <KaraokeSimpleUploadScreen

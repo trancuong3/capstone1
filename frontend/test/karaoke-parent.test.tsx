@@ -308,6 +308,29 @@ describe("parent karaoke library with real guards and HTTP adapters", () => {
     await screen.findByRole("heading", { name: "Chưa có bài hát phù hợp" });
     expect(screen.queryByText("private token")).not.toBeInTheDocument();
   });
+  it("searches after a short typing pause and clears the filter without an extra submit", async () => {
+    render(
+      <Harness>
+        <KaraokeLibraryScreen />
+      </Harness>,
+    );
+    await screen.findByRole("heading", { name: card.title });
+    const input = screen.getByLabelText("Tìm bài hát hoặc tác giả");
+    fireEvent.change(input, { target: { value: "Ho" } });
+    fireEvent.change(input, { target: { value: "Hoa" } });
+    await waitFor(() => expect(karaokeCalls()).toHaveLength(2));
+    expect(
+      new URL(String(karaokeCalls()[1][0])).searchParams.get("search"),
+    ).toBe("Hoa");
+    fireEvent.change(input, { target: { value: "" } });
+    await screen.findByRole("heading", { name: card.title });
+    await waitFor(() => expect(karaokeCalls()).toHaveLength(3));
+    expect(
+      new URL(String(karaokeCalls()[2][0])).searchParams.get("search") ?? "",
+    ).toBe("");
+    expect(input).toHaveValue("");
+  });
+
   it("searches on submit and uses real server pagination", async () => {
     fetchMock.mockImplementation(async (input) =>
       String(input).includes("/karaoke/songs")

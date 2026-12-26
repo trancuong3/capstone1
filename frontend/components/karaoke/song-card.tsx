@@ -1,8 +1,10 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { Music2, Play } from "lucide-react";
 import { useState } from "react";
+import styles from "./sing.module.css";
 import { Card } from "@/components/common/card";
 import { ButtonLink } from "@/components/common/button";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
@@ -156,7 +158,11 @@ export function SongCard({
   );
   const extraQuery = launchQuery ? `&${launchQuery}` : "";
   return (
-    <Card className={isMobile ? "h-full shadow-sm" : "song-cover h-full"}>
+    <Card
+      className={
+        styles.song + (isMobile ? " h-full shadow-sm" : " song-cover h-full")
+      }
+    >
       {showCoverImage ? (
         <Image
           src={song.cover_url!}
@@ -171,6 +177,7 @@ export function SongCard({
         <SongCoverIllustration palette={palette} />
       )}
       <h2
+        aria-label={song.title}
         className={
           isMobile
             ? "viread-learning-content break-words text-xl font-extrabold leading-snug text-ink"
@@ -179,7 +186,16 @@ export function SongCard({
         dir="ltr"
         lang="vi"
       >
-        {song.title}
+        <Link
+          href={`/karaoke/${song.song_id}?version=${song.version_id}${extraQuery}`}
+          aria-label={t("karaoke.library.singSongAction", {
+            title: song.title,
+          })}
+          prefetch={false}
+          className="flex min-h-12 items-center break-words rounded-lg hover:underline focus-visible:outline-3 focus-visible:outline-primary"
+        >
+          {song.title}
+        </Link>
       </h2>
       {phonicsBadge && (
         <span
@@ -235,22 +251,15 @@ export function SongCard({
           </div>
         </div>
       )}
-      <div className="mt-auto grid gap-2">
+      <div className={styles.play}>
         <ButtonLink
           className="min-h-12 break-words"
+          prefetch={false}
           style={{ height: "auto" }}
           href={`/karaoke/${song.song_id}?version=${song.version_id}&autoplay=1&scored=0${extraQuery}`}
         >
           <Play aria-hidden className="size-4 shrink-0" />
           {t("karaoke.library.singNowAction")}
-        </ButtonLink>
-        <ButtonLink
-          variant="secondary"
-          className="min-h-12 break-words"
-          style={{ height: "auto" }}
-          href={`/karaoke/${song.song_id}?version=${song.version_id}${extraQuery}`}
-        >
-          {t("karaoke.library.singSongAction", { title: song.title })}
         </ButtonLink>
       </div>
     </Card>

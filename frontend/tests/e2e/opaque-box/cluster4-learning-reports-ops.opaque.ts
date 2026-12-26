@@ -1814,10 +1814,10 @@ test.describe("Cluster 4 - F-14: Entertainment V4 & Adaptive Learning", () => {
       await page.goto("/entertainment");
 
       await expect(page.locator("section.activity-library")).toBeVisible();
-      await expect(page.getByTestId("hub-child-selector")).toBeVisible();
-      await expect(
-        page.getByText("Giúp con ôn tập từ khó lấp lánh qua ghép câu."),
-      ).toBeVisible();
+      await expect(page.getByTestId("header-child-switcher")).toBeVisible();
+      await expect(page.getByTestId("hub-misread-word-chips")).toContainText(
+        "lấp lánh",
+      );
       await assertNoMobileHorizontalOverflow(page);
       assertNoUnexpectedPageErrors(errors);
     } finally {
@@ -2436,14 +2436,16 @@ test.describe("Cluster 4 - F-15: Karaoke Ecosystem", () => {
       });
 
       await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
+      const publishBtn = page.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
+      });
+      await expect(publishBtn).toBeDisabled();
+      await expect(publishBtn).toHaveAccessibleDescription(
+        /đã nghe và kiểm tra lời.*có quyền sử dụng.*phù hợp với học sinh/,
+      );
       await page
-        .getByLabel("Tôi xác nhận quyền sử dụng bài hát phù hợp")
-        .check();
-      await page
-        .getByLabel("Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5")
-        .check();
-
-      const publishBtn = page.getByRole("button", { name: "Xuất bản ngay" });
+        .getByRole("button", { name: /Nghe câu đầu|Nghe câu \d+ cần kiểm tra/ })
+        .click();
       await expect(publishBtn).toBeEnabled();
       await publishBtn.click();
 
@@ -2660,7 +2662,7 @@ test.describe("Cluster 4 - F-15: Karaoke Ecosystem", () => {
     }
   });
 
-  test("[T2-F15-04] Simple-upload compliance checkboxes keep publish button disabled until both checked", async ({
+  test("[T2-F15-04] Simple upload requires rights, child safety and a listening review", async ({
     browser,
   }) => {
     const context = await createRoleContext(browser, "admin");
@@ -2680,16 +2682,18 @@ test.describe("Cluster 4 - F-15: Karaoke Ecosystem", () => {
         mimeType: "audio/mpeg",
         buffer: makeMinimalMp3Buffer(),
       });
-      const publishBtn = page.getByRole("button", { name: "Xuất bản ngay" });
+      const publishBtn = page.getByRole("button", {
+        name: "Xác nhận và cho bé hát",
+      });
       await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
       await expect(publishBtn).toBeDisabled();
+      await expect(publishBtn).toHaveAccessibleDescription(
+        /đã nghe và kiểm tra lời.*có quyền sử dụng.*phù hợp với học sinh/,
+      );
+      await expect(page.getByRole("checkbox")).toHaveCount(0);
       await page
-        .getByLabel("Tôi xác nhận quyền sử dụng bài hát phù hợp")
-        .check();
-      await expect(publishBtn).toBeDisabled();
-      await page
-        .getByLabel("Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5")
-        .check();
+        .getByRole("button", { name: /Nghe câu đầu|Nghe câu \d+ cần kiểm tra/ })
+        .click();
       await expect(publishBtn).toBeEnabled();
       assertNoUnexpectedPageErrors(errors);
     } finally {

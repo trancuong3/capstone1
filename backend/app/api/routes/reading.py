@@ -6,7 +6,7 @@ from io import BytesIO
 import logging
 import math
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, or_, select
 from typing import Annotated, List
@@ -230,6 +230,7 @@ async def finish_session(
     session_id: UUID,
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
+    background_tasks: BackgroundTasks = None,
 ):
     summary = await ReadingContentService(ReadingContentRepository(db)).finish_session(
         session_id, actor_id
@@ -247,6 +248,10 @@ async def finish_session(
         except Exception:
             pass
     await update_saved_progress(db, summary.child_id, actor_id)
+    if background_tasks is not None:
+        from app.services.games.word_illustration_service import prepare_after_reading
+
+        background_tasks.add_task(prepare_after_reading, actor_id, summary.child_id, session_id)
     return summary
 
 

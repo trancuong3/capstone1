@@ -18,7 +18,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-/** Mở workspace tạo bài, ưu tiên editor thủ công, giữ link khôi phục lần nhập nhanh. */
+/** Mở workspace tạo bài, mặc định nhập nhanh và luôn ưu tiên khôi phục lượt nhập đang dở. */
 export default async function Page({
   searchParams,
 }: {
@@ -31,6 +31,9 @@ export default async function Page({
   // trống, người dùng có thể tải lại cùng bài.
   const { mode, upload } = await searchParams;
   return (
-    <KaraokeWorkspaceScreen key="new" advanced={mode !== "simple" && !upload} />
+    <KaraokeWorkspaceScreen
+      key={typeof upload === "string" ? upload : "new"}
+      advanced={mode === "advanced" && !upload}
+    />
   );
 }

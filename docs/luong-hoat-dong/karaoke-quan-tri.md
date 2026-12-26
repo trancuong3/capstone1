@@ -2,12 +2,20 @@
 
 [Luồng chung](README.md) · [Tổng quan karaoke](karaoke.md) · [Bé hát, luyện từ và nhận điểm](karaoke-diem-va-luyen-tap.md)
 
-## 1. Chọn đúng đường vào
+## 1. Thêm bài bằng một tệp MP3
+
+1. Mở **Bài hát → Thêm nhanh MP3** rồi chọn hoặc thả một bản MP3 có giọng hát, tối đa 20 MiB và 5 phút. Có thể dùng nút **Tùy chọn trước khi tải lên** để đổi phạm vi lớp 1–5 hoặc bổ sung thông tin nguồn. Không bắt buộc chuẩn bị lời riêng.
+2. Giữ trang mở khi ViRead lấy lời và căn thời gian. Khi hiện **Nghe thử cùng lời**, nghe và đối chiếu lời với bản thu, nhất là những câu được đánh dấu. Để sửa đúng câu đang nghe, chạm câu có biểu tượng bút rồi chọn **Áp dụng và nghe lại**. Các mốc từng tiếng được giữ nguyên nếu số tiếng không đổi. Những chỉnh sửa khác về lời, mốc hoặc thông tin bài nằm trong **Chỉnh sửa nếu cần**. Sau khi sửa, nghe lại bản mới.
+3. Khi đã kiểm tra quyền sử dụng, độ phù hợp và phần lời, bấm **Xác nhận và cho bé hát**. Bài mới xuất hiện trong thư viện của các bé thuộc phạm vi lớp đã chọn. Thao tác tải lên chỉ tạo bản nháp. Bản có hai nguồn nhạc cần đối chiếu riêng.
+
+Bài có giọng hát có thể dùng ngay làm bản hát theo sau khi duyệt. Việc tạo riêng một bản nhạc đệm phụ thuộc khả năng tách giọng của máy chủ. Nếu âm thanh là nhạc không lời, hợp xướng hoặc giọng quá nhỏ để chép lời, bản nháp được giữ lại. Có thể thử lại nhận dạng, chọn bản có giọng rõ hơn hoặc bổ sung lời TXT/LRC.
+
+### Đường vào từng màn hình
 
 | Màn hình | Điểm xử lý | Sau khi mở |
 | --- | --- | --- |
 | `/admin/karaoke` | [Trang danh sách](../../frontend/app/admin/(protected)/karaoke/page.tsx) → [KaraokeLibraryScreen](../../frontend/components/admin/karaoke/karaoke-library-screen.tsx) | Tìm theo từ khóa, lớp và trạng thái. Khi ẩn hoặc hiện lại bài, hộp thoại giữ đúng thao tác đã chọn và khóa nút trong lúc gửi. |
-| `/admin/karaoke/new` | [Trang tạo](../../frontend/app/admin/(protected)/karaoke/new/page.tsx) → [KaraokeWorkspaceScreen](../../frontend/components/admin/karaoke/karaoke-workspace-screen.tsx) | Mặc định vào trình chỉnh sửa thủ công. `?mode=simple` hoặc tham số `upload` đưa về luồng nhập nhanh. |
+| `/admin/karaoke/new` | [Trang tạo](../../frontend/app/admin/(protected)/karaoke/new/page.tsx) → [KaraokeWorkspaceScreen](../../frontend/components/admin/karaoke/karaoke-workspace-screen.tsx) | Mặc định mở nhập nhanh ngay cả khi máy chủ chưa báo khả năng xử lý. `?upload=…` khôi phục lượt nhập. `?mode=advanced` mở trình sửa đầy đủ. |
 | `/admin/karaoke/{songId}/edit` | [Trang sửa](../../frontend/app/admin/(protected)/karaoke/[songId]/edit/page.tsx) → `SimpleWorkspace` | Kiểm tra mã bài trước khi tải. Nếu mới có bản phát hành, tạo nháp riêng rồi mới sửa. `?mode=advanced` mở thẳng trình chỉnh sửa. |
 | Chọn trình hướng dẫn | [KaraokeWizardScreen](../../frontend/components/admin/karaoke/karaoke-wizard-screen.tsx) → [Bộ điều khiển](../../frontend/lib/karaoke/wizard-controller.ts) | Khi năng lực xử lý cho phép, có thể chạy từng bước, theo dõi và nghe kết quả. Chuyển sang sửa nâng cao phải chờ lưu thành công. |
 
@@ -28,14 +36,20 @@ Xem [bảng bài và phiên bản](../../backend/app/models/karaoke.py), [giao d
 
 ```mermaid
 flowchart TD
-    A["Chọn MP3, lớp và thông tin nguồn"] --> B["Gắn mã lượt nhập và gửi tệp"]
+    A["Chọn một MP3 có giọng hát"] --> B["Gắn mã lượt nhập và gửi tệp"]
     B --> C{"Phản hồi đến trình duyệt?"}
     C -->|Mất kết nối| D["Mở lại biên nhận theo mã lượt"]
     C -->|Có| E["Nhận nháp và nguồn lời"]
     D --> E
     E --> F{"Đã có lời và mốc hợp lệ?"}
-    F -->|Chưa| G["Nhập lời, chạm theo nhạc hoặc chạy xử lý nền"]
-    G --> H["Nghe từng câu và sửa mốc còn thiếu"]
+    F -->|Chưa| G["Nhận dạng trên máy chủ nếu có cấu hình"]
+    G --> X{"Đủ lời và mốc?"}
+    X -->|Có| H["Nghe lại và sửa nếu cần"]
+    X -->|Chưa, đủ điều kiện| Y["Thử nhận dạng trên thiết bị của quản trị viên"]
+    Y -->|Lưu đúng bản nháp| H
+    Y -->|Chưa nghe rõ| Z["Giữ nháp, thử lại hoặc bổ sung lời"]
+    X -->|Cần bổ sung| Z
+    Z --> H
     F -->|Có| H
     H --> I{"Có cả nhạc nền và giọng mẫu?"}
     I -->|Có| J["Đối chiếu hai bản trong trình sửa nâng cao"]
@@ -44,9 +58,13 @@ flowchart TD
     K --> L
 ```
 
-1. [Màn nhập nhanh](../../frontend/components/admin/karaoke/karaoke-simple-upload-screen.tsx) tạo mã trước khi gửi. [Bộ phân loại âm thanh](../../frontend/lib/karaoke/audio-type-classifier.ts) hỗ trợ chọn loại bản thu. Kiểm tra lại lựa chọn khi kết quả phân loại chưa rõ. Nhạc chỉ có phần đệm không đi qua nhánh tự chép lời từ giọng hát.
+1. [Màn nhập nhanh](../../frontend/components/admin/karaoke/karaoke-simple-upload-screen.tsx) tạo mã trước khi gửi. [Bộ phân loại âm thanh](../../frontend/lib/karaoke/audio-type-classifier.ts) hỗ trợ chọn loại bản thu. Kiểm tra lại lựa chọn khi kết quả phân loại chưa rõ. Chỉ bỏ qua nhận dạng do loại nhạc khi quản trị viên chọn rõ nhạc không lời. Một phỏng đoán từ bộ phân loại chưa đủ để bỏ qua giọng hát.
 2. [Client nhập nhanh](../../frontend/lib/api/karaoke-simple-import-service.ts) gọi `POST /karaoke/admin/songs/simple-import`. [Route](../../backend/app/api/routes/karaoke_simple_import.py) chuyển tệp và thông tin xác nhận cho [KaraokeSimpleImportService.simple_import](../../backend/app/services/karaoke_simple_import_service.py). [Bộ đọc MP3](../../backend/app/services/karaoke_media_service.py) lấy thời lượng, thông tin nhúng, bìa và lời. Thời lượng và kích thước bản nhạc còn phải thỏa các giới hạn lưu trữ của phiên bản.
-3. Dịch vụ ưu tiên lời có mốc nhúng trong tệp, tiếp đến lời quản trị viên nhập, lời nhúng chưa có mốc, rồi lời hợp lệ từ bản thu trùng khớp. Nếu vẫn thiếu và có bật nhận dạng, dịch vụ có thể nhận dạng ngay hoặc chuyển xử lý nền. Một nháp thiếu lời vẫn cần được bổ sung trước khi phát hành.
+3. Dịch vụ ưu tiên lời đồng bộ trong MP3, sau đó là lời quản trị viên cung cấp, lời nhúng chưa có mốc và lời hợp lệ từ bản thu trùng khớp. Bộ đọc nhận SYLT, USLT và một số trường TXXX chứa lời hoặc LRC. Không coi bình luận hay liên kết là lời. Nếu đã có văn bản chưa căn thời gian, tự căn chỉ khi tiếng nhận được khớp với lời gốc theo đúng thứ tự, kể cả dấu tiếng Việt và phần lặp lại.
+   - Khi máy chủ được cấu hình nhận dạng, nó có thể chạy Whisper hoặc tiếp tục xử lý nền. Với lượt có biên nhận, trang theo dõi nháp đến khi có kết quả. Khả năng tách giọng và căn lời trong [bộ xử lý nghiên cứu](../../ai/karaoke_processing/README.md) có cấu hình riêng.
+   - Nếu vẫn thiếu mốc và máy chủ cho phép, [màn hình nhập](../../frontend/components/admin/karaoke/use-on-device-lyrics.ts) chạy [bộ nhận dạng tiếng Việt trong trình duyệt](../../frontend/lib/karaoke/local-lyrics.ts) cho nháp chưa bị chỉnh sửa. Lần đầu có thể cần tải khoảng 34 MB. Dừng nhận dạng không xóa nháp. Lời nhận dạng thưa hoặc thiếu chắc chắn không được dùng làm cả bài. Mốc ước tính được gắn `timing_basis: "estimated"` và không dùng để chấm nhịp.
+   - Với các câu máy nghe chưa rõ, [gợi ý nghe lại](../../frontend/lib/karaoke/local-review.ts) giữ mã câu của bản nháp gần nhất trong thẻ trình duyệt. Khi nghe hết một đoạn, cùng nút đó dẫn tới câu được đánh dấu tiếp theo. Mở lại đúng bài, bản nháp và revision mới dùng lại được gợi ý. Xem [kết quả đo với 30 đoạn hát và các giới hạn](../karaoke-auto-import/BROWSER-LYRICS-20261221.md).
+   - Kết quả trên thiết bị chỉ ghi vào đúng nháp và revision. Nếu mất phản hồi lưu, giao diện đọc lại rồi đối chiếu nội dung, tệp, mốc, thông tin bài và revision trước khi báo thành công. Không ghi đè bản đã thay đổi ở tab khác, không tự cấp quyền sử dụng hoặc xác nhận đã nghe.
 4. Mất phản hồi sau khi máy chủ đã nhận tệp thì dùng `POST /karaoke/admin/songs/simple-import/{key}/resume`. [Tiến trình phục hồi](../../backend/app/services/karaoke_import_recovery.py) tìm biên nhận còn dang dở. Nếu đã có kết quả, giao diện dùng lại đúng bài. Kiểm tra xung đột thay vì tự tạo mã mới sau mỗi lỗi mạng.
 5. `POST` và `GET` trên `/karaoke/admin/songs/{song_id}/simple-processing` lần lượt khởi động và xem tiến độ. `POST .../simple-processing/apply` chép kết quả vào nháp. Máy chủ cũng có thể tự áp dụng theo lựa chọn đã lưu ở bước nhập. [Yêu cầu xuất bản nhanh](../../backend/app/schemas/karaoke_simple_import.py) vẫn cần đủ các xác nhận cuối.
 
@@ -112,6 +130,6 @@ flowchart TD
 | Tình huống | Kiểm thử có thể mở ngay |
 | --- | --- |
 | Hai tab sửa, mất phản hồi, đang lưu thì chuyển bước | [Autosave](../../frontend/test/karaoke-autosave.test.tsx) · [Trình hướng dẫn](../../frontend/test/karaoke-wizard.test.tsx) |
-| Nhập nhanh, chuyển nguồn và sửa mốc | [Màn nhập](../../frontend/test/karaoke-simple-admin.test.tsx) · [Nhập MP3](../../backend/test_karaoke_simple_import.py) · [Hai bản thu](../../backend/test_karaoke_reference_review.py) |
+| Nhập nhanh, chuyển nguồn và sửa mốc | [Màn nhập](../../frontend/test/karaoke-simple-admin.test.tsx) · [Nhận dạng trên thiết bị](../../frontend/test/karaoke-local-lyrics.test.ts) · [Nhập MP3](../../backend/test_karaoke_simple_import.py) · [Hai bản thu](../../backend/test_karaoke_reference_review.py) |
 | Hủy, thử lại, đổi nháp giữa lúc chạy | [Phiên xử lý](../../frontend/test/karaoke-processing.test.tsx) · [Worker](../../backend/test_karaoke_processing_worker.py) · [Giao dịch PostgreSQL](../../backend/test_karaoke_processing_service_postgres.py) |
 | Duyệt và kiểm tra bản phát hành | [Dấu nội dung](../../backend/test_karaoke_processing_review.py) · [Trình duyệt quản trị](../../frontend/test/browser/karaoke-admin.pw.ts) · [Trình duyệt hướng dẫn](../../frontend/test/browser/karaoke-wizard.pw.ts) |

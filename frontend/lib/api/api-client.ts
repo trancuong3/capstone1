@@ -696,6 +696,9 @@ function isColdStartRetryableGetError(error: ServiceError): boolean {
 
 function invalidateReadCacheForMutationPath(path: string): void {
   const pathname = path.split("?")[0] ?? path;
+  // This private look-up uses POST to keep the child's word out of URLs.
+  // It cannot change learning progress, game state or practice recommendations.
+  if (pathname === "/games/word-illustrations") return;
   if (
     pathname === "/reading" ||
     pathname.startsWith("/reading/") ||

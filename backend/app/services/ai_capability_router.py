@@ -927,6 +927,8 @@ class ImageGenerationRequest:
     algorithm_version: str = "studio-v2"
     policy_version: str = "grade-1-5-safe"
     total_budget_seconds: float = 30.0
+    local_timeout_seconds: float | None = None
+    cache_raw_output: bool = True
 
 
 @dataclass(frozen=True)
@@ -1053,6 +1055,7 @@ class AiCapabilityRouter:
         *,
         total_budget_seconds: float = 18.0,
         per_attempt_timeout_seconds: float | None = None,
+        local_attempt_timeout_seconds: float | None = None,
         allow_cloud: bool = True,
         preferred_providers: Sequence[str] | None = None,
         cache_key: str | None = None,
@@ -1209,6 +1212,8 @@ class AiCapabilityRouter:
                 if per_attempt_timeout_seconds is not None
                 else float(provider.max_attempt_timeout_seconds)
             )
+            if provider.is_local and local_attempt_timeout_seconds is not None:
+                cap_timeout = min(120.0, max(0.01, float(local_attempt_timeout_seconds)))
             if not provider.is_local and len(remaining_candidates) > 1:
                 if has_remaining_local:
                     # Reserve at least 35% of remaining budget for local fallback when available.
@@ -1402,8 +1407,9 @@ class AiCapabilityRouter:
             AiCapability.IMAGE_GENERATION,
             _dispatch,
             total_budget_seconds=request.total_budget_seconds,
+            local_attempt_timeout_seconds=request.local_timeout_seconds,
             allow_cloud=request.allow_cloud,
-            cache_key=cache_key,
+            cache_key=cache_key if request.cache_raw_output else None,
             tenant_scope=request.tenant_scope,
         )
         image_bytes, mime_type = routed.value

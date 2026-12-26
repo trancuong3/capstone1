@@ -185,10 +185,10 @@
 }
 
 .art {
+  position: relative;
   width: 100%;
   aspect-ratio: 1.68;
-  background: url("/images/play-learn/activities.webp") no-repeat;
-  background-size: 200% 200%;
+  background-color: #d9f4eb;
 }
 
 .activity h2 {
@@ -238,10 +238,10 @@
 }
 
 .memoryCover {
+  position: relative;
   margin-inline: -1.1rem;
   aspect-ratio: 2.8;
-  background: #a7e6ff url("/images/play-learn/activities.webp") left top / 200%
-    260% no-repeat;
+  background: #a7e6ff;
 }
 
 @media (width >= 48rem) {
@@ -255,7 +255,6 @@
   .memoryCover {
     grid-row: span 2;
     aspect-ratio: 1.56;
-    background-size: 200% 200%;
     border-radius: 1.15rem;
     margin: 0;
   }
@@ -277,6 +276,8 @@
 }
 
 .cue {
+  /* Keep the choices still if a picture arrives while a child is pointing. */
+  min-height: calc(clamp(5.5rem, 25cqi, 7.75rem) + 1.55rem + 1.3em);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -295,9 +296,19 @@
 
 .cluePicture {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   width: 100%;
   height: clamp(5.5rem, 25cqi, 7.75rem);
+  overflow: hidden;
+}
+
+.cluePicture > img {
+  width: auto;
+  height: 100%;
+  min-height: 0;
+  max-width: 100%;
+  object-fit: contain;
 }
 
 .cluePicture > svg {

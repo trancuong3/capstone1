@@ -1,4 +1,3 @@
-import EntertainmentPage from "@/app/(app)/entertainment/page";
 import {
   act,
   fireEvent,
@@ -8,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import EntertainmentPage from "@/app/(app)/entertainment/page";
 import {
   AuthRuntimeContext,
   AuthServiceContext,
@@ -316,6 +316,7 @@ describe("QA Live Regression Suite: Render Loops, Notebook, Karaoke Covers & Sil
   });
 
   afterEach(() => {
+    window.history.replaceState(null, "", "/");
     recorderQualityState.snapshot = null;
     resetAllApiCachesForTests();
     vi.unstubAllGlobals();

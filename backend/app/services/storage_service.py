@@ -454,6 +454,23 @@ def upload_object(
     ) from last_exc
 
 
+def delete_objects(object_paths: list[str], *, bucket_name: str) -> None:
+    """Best-effort private asset cleanup, in bounded Storage API batches."""
+    paths = list(dict.fromkeys(_validate_object_path(path) for path in object_paths))
+    for start in range(0, len(paths), 100):
+        batch = paths[start:start + 100]
+        try:
+            if _local_storage_path(batch[0], bucket_name) is not None:
+                for path in batch:
+                    delete_object(path, bucket_name=bucket_name)
+                continue
+            _storage_bucket(bucket_name).remove(batch)
+            for path in batch:
+                invalidate_signed_url_cache(path, bucket_name=bucket_name)
+        except Exception as exc:
+            logger.warning("storage batch cleanup incomplete (%s)", type(exc).__name__)
+
+
 def delete_object(object_path: str, *, bucket_name: str | None = None) -> None:
     object_path = _validate_object_path(object_path)
     try:

@@ -13,13 +13,22 @@ import {
   Play,
   Volume2,
 } from "lucide-react";
-import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
+import { ActivityArt } from "@/components/common/activity-art";
 import { Button, ButtonLink } from "@/components/common/button";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
-import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
 import { useEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
@@ -48,6 +57,11 @@ import {
   SAMPLE_PRACTICE_PICTURES,
   SAMPLE_PRACTICE_WORDS,
 } from "./sample-word-practice";
+
+const VocabularyNotebookDrawer = lazy(async () => ({
+  default: (await import("@/components/reading/vocabulary-notebook-drawer"))
+    .VocabularyNotebookDrawer,
+}));
 
 interface Props {
   readonly startPractice?: boolean;
@@ -153,6 +167,7 @@ function PlayHub({
   const t = useTranslations("entertainment");
   const tNavigation = useTranslations("navigation");
   const tDifficultWords = useTranslations("difficultWords");
+  const tCommon = useTranslations("common");
   const tGlossary = useWordGlossaryTranslations();
   const teacherPersona = useTeacherPersona();
   const resolvedVocabService = useMemo(
@@ -313,7 +328,6 @@ function PlayHub({
       title: t("hub.memoryTitle"),
       action: t("hub.memoryCta"),
       description: t("hub.memoryDesc"),
-      art: "0% 0%",
     },
     {
       game: "PICTURE_DESCRIPTION",
@@ -321,7 +335,6 @@ function PlayHub({
       title: t("hub.pictureTitle"),
       action: t("hub.pictureCta"),
       description: t("hub.pictureDesc"),
-      art: "100% 0%",
     },
     {
       game: "SENTENCE_SHOOTER",
@@ -329,7 +342,6 @@ function PlayHub({
       title: t("hub.shooterTitle"),
       action: t("hub.shooterCta"),
       description: t("hub.shooterDesc"),
-      art: "0% 100%",
     },
     {
       game: "KARAOKE",
@@ -337,7 +349,6 @@ function PlayHub({
       title: t("hub.karaokeTitle"),
       action: t("hub.karaokeCta"),
       description: t("hub.karaokeDesc"),
-      art: "100% 100%",
     },
   ] as const;
 
@@ -440,6 +451,7 @@ function PlayHub({
   ) {
     return (
       <WordPractice
+        childId={activeChildId}
         key={JSON.stringify([activeChildId, sampleMode, roundWords])}
         words={roundWords}
         sampleMode={sampleMode}
@@ -483,6 +495,7 @@ function PlayHub({
           width={480}
           height={480}
           src="/images/reading-owl.webp"
+          sizes="(max-width: 639px) 46vw, 272px"
           loading="eager"
         />
       </header>
@@ -606,11 +619,9 @@ function PlayHub({
                 aria-label={activity.title + " · " + activity.action}
                 title={activity.description}
               >
-                <span
-                  aria-hidden="true"
-                  className={styles.art}
-                  style={{ backgroundPosition: activity.art }}
-                />
+                <span aria-hidden="true" className={styles.art}>
+                  <ActivityArt game={activity.game} />
+                </span>
                 <h2>{activity.title}</h2>
               </Link>
             </article>
@@ -837,17 +848,19 @@ function PlayHub({
           })}
         </p>
       ) : null}
-      {activeChildId ? (
-        <VocabularyNotebookDrawer
-          childAlias={profileBadgeAlias}
-          childId={activeChildId}
-          initialNotebook={activeChildNotebook}
-          onClose={() => setNotebookDrawerOpen(false)}
-          onNotebookChange={setNotebookData}
-          open={notebookDrawerOpen}
-          service={resolvedVocabService}
-          speechPlayer={speechPlayer}
-        />
+      {activeChildId && notebookDrawerOpen ? (
+        <Suspense fallback={<p role="status">{tCommon("states.loading")}</p>}>
+          <VocabularyNotebookDrawer
+            childAlias={profileBadgeAlias}
+            childId={activeChildId}
+            initialNotebook={activeChildNotebook}
+            onClose={() => setNotebookDrawerOpen(false)}
+            onNotebookChange={setNotebookData}
+            open={notebookDrawerOpen}
+            service={resolvedVocabService}
+            speechPlayer={speechPlayer}
+          />
+        </Suspense>
       ) : null}
 
       {/* Healthy Natural Break Cue (Anti-Addiction, Zero Dark Patterns) */}

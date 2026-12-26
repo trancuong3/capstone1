@@ -116,6 +116,16 @@ test.describe("Group 1 authentication UI", () => {
       await expect(
         page.getByRole("heading", { name: route.heading }),
       ).toBeVisible();
+      const assistant = page
+        .getByRole("banner")
+        .getByTestId("viread-assistant-launcher");
+      await expect(assistant).toBeVisible();
+      await expect(page.getByTestId("viread-assistant-launcher")).toHaveCount(
+        1,
+      );
+      expect((await assistant.boundingBox())!.height).toBeGreaterThanOrEqual(
+        44,
+      );
       const widths = await page.evaluate(() => ({
         clientWidth: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth,
@@ -153,6 +163,47 @@ test.describe("Group 1 authentication UI", () => {
       }),
     ).toBeVisible();
   });
+
+  for (const provider of ["google", "facebook"] as const) {
+    test(`registration starts ${provider} OAuth without password signup`, async ({
+      page,
+    }) => {
+      await installApiFixture(page, { signedIn: false });
+      let passwordSignups = 0;
+      await page.route("**/auth/v1/signup**", (route) => {
+        passwordSignups++;
+        return route.abort();
+      });
+      // Terminate the SDK's provider navigation at the test fixture. No real
+      // OAuth provider or account is accessed by this browser test.
+      await page.route(
+        "https://example.supabase.co/auth/v1/authorize**",
+        (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: "<html><title>OAuth test fixture</title><body>Provider intercepted</body></html>",
+          }),
+      );
+      await page.goto("/register");
+      const authorize = page.waitForRequest(
+        "https://example.supabase.co/auth/v1/authorize**",
+      );
+      await page
+        .getByRole("button", {
+          name:
+            provider === "google"
+              ? "Tiếp tục với Google"
+              : "Tiếp tục với Facebook",
+        })
+        .click();
+      const url = new URL((await authorize).url());
+      expect(url.searchParams.get("provider")).toBe(provider);
+      expect(url.searchParams.get("redirect_to")).toBe(
+        PLAYWRIGHT_ORIGIN + "/auth/callback",
+      );
+      expect(passwordSignups).toBe(0);
+    });
+  }
 
   test("registration waits for email confirmation without a session", async ({
     page,

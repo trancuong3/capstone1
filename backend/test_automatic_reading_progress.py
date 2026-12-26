@@ -4,7 +4,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy.dialects import postgresql
 
 from app.api.routes import reading, system
@@ -120,6 +120,26 @@ class AutomaticProgressTests(IsolatedAsyncioTestCase):
             result = await system.get_owned_progress_periods(self.child, None, 20, self.parent, db)
         self.assertTrue(result.needs_sync)
         self.assertEqual(result.items, [])
+
+    async def test_finish_only_queues_art_after_the_owned_session_and_progress_are_saved(self):
+        summary = SessionSummaryRead(
+            id=uuid4(), child_id=self.child, book_id=uuid4(), state="FINISHED",
+            started_at=self.start, ended_at=self.end, duration_ms=240000,
+        )
+        jobs = BackgroundTasks()
+        with (
+            patch.object(reading.ReadingContentService, "finish_session", AsyncMock(return_value=summary)),
+            patch.object(reading.ReadingPresenceService, "cancel_for_session", AsyncMock()),
+            patch.object(reading, "update_saved_progress", AsyncMock()) as saved,
+            patch("app.services.games.word_illustration_service.prepare_after_reading", new_callable=AsyncMock) as prepare,
+        ):
+            db = MagicMock()
+            result = await reading.finish_session(summary.id, self.parent, db, jobs)
+            self.assertEqual(result, summary)
+            saved.assert_awaited_once_with(db, self.child, self.parent)
+            prepare.assert_not_awaited()
+            await jobs()
+            prepare.assert_awaited_once_with(self.parent, self.child, summary.id)
 
     async def test_offline_upload_refreshes_progress_after_persisting_the_session(self):
         payload = SimpleNamespace(child_id=self.child)

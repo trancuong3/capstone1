@@ -233,6 +233,7 @@ export function AppServicesProvider({
               "skipQuestion",
               "skipRemaining",
               "getQuestion",
+              "getClue",
               "submitAnswer",
             ],
           )
