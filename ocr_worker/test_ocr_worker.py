@@ -60,6 +60,24 @@ class OcrNoTextDetected(_DummyNoTextError):
 
 
 class TestOcrWorkerServiceAndClient(unittest.TestCase):
+    def test_windows_warmup_failure_is_visible_without_exposing_paths(self):
+        runtime = OcrRuntimeManager(worker_id="test-blocked-dll")
+        failure = OSError("Blocked dependency at C:/private/shm.dll")
+        failure.winerror = 4551
+
+        with (
+            patch.object(runtime, "sync_active_model", return_value={}),
+            patch("ocr_worker.service.import_ml_modules_safe_order", side_effect=failure),
+            self.assertRaises(OSError),
+        ):
+            runtime.initialize_and_verify_engines()
+
+        health = runtime.health_payload()
+        self.assertFalse(health["ready"])
+        self.assertEqual(health["worker_status"], "DEGRADED")
+        self.assertEqual(health["last_error"], "OSError:WINERROR_4551")
+        self.assertEqual(runtime.heartbeat_payload()["last_error"], health["last_error"])
+
     def test_cpu_thread_caps_and_zero_db_shim(self):
         threads = configure_cpu_thread_caps()
         self.assertEqual(threads, 2)

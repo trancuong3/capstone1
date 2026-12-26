@@ -1216,8 +1216,9 @@ def run_worker_forever(
         )
     except Exception as exc:
         logger.warning(
-            "Initial OCR warmup/sync failed (%s); will keep /health degraded and retry.",
+            "Initial OCR warmup/sync failed (%s, winerror=%s); will keep /health degraded and retry.",
             type(exc).__name__,
+            getattr(exc, "winerror", None),
         )
 
     def _handle_stop(_signum: int, _frame: Any) -> None:
@@ -1457,9 +1458,10 @@ def run_worker_forever(
                             runtime.clear_model_resync_needed()
                 except Exception as exc:
                     logger.warning(
-                        "Degraded OCR warmup retry #%s failed: %s",
+                        "Degraded OCR warmup retry #%s failed: %s (winerror=%s)",
                         degraded_retry_attempts,
                         type(exc).__name__,
+                        getattr(exc, "winerror", None),
                     )
 
                 if runtime.is_ready():
