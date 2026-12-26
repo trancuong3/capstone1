@@ -174,6 +174,34 @@ describe("Entertainment quick practice availability", () => {
     expect(screen.queryByTestId("word-practice")).not.toBeInTheDocument();
   });
 
+  it("bounds a stalled practice load and ignores its late response after retry", async () => {
+    vi.useFakeTimers();
+    try {
+      let finishOld!: (value: EntertainmentRecommendationsDTO) => void;
+      getRecommendations.mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve; }));
+      render(
+        <WithSelectedChild childId={TEST_CHILD_ID}>
+          <EntertainmentScreen startPractice vocabularyService={notebook} />
+        </WithSelectedChild>,
+      );
+      const signal = getRecommendations.mock.calls.at(-1)?.[2]?.signal;
+      expect(signal?.aborted).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(screen.getByText("Không thể tải gợi ý học tập lúc này.")).toBeVisible();
+      expect(signal.aborted).toBe(true);
+      expect(screen.queryByTestId("hub-start-practice")).toBeNull();
+      getRecommendations.mockResolvedValueOnce(empty);
+      await act(async () => {fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));});
+      const offer = screen.getByRole("button", { name: "Chơi 5 cụm mẫu" });
+      expect(offer).toBeVisible();
+      await act(async () => { finishOld({...empty,focus_difficult_words:["lượt trước"]}); });
+      expect(screen.queryByTestId("word-practice")).toBeNull();
+      expect(offer).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("has no sample offer without a selected child", () => {
     render(<EntertainmentScreen startPractice vocabularyService={notebook} />);
     expect(screen.queryByTestId("word-practice")).not.toBeInTheDocument();

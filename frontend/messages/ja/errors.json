@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "アップロードされたファイルが空か破損しており、読み取れません。",
     "uploadedDocumentNoText": "アップロードされたドキュメントからテキストが検出されませんでした。スキャンの品質またはファイルの内容を確認してください。",
     "uploadedDocumentNoPages": "この文書から読み取れるページを作成できませんでした。",
+    "docxEmojiRenderingUnavailable": "このDOCXには正確に描画できない絵文字が含まれています。PDFに書き出すか、ページ画像をアップロードしてください。",
     "serverDocxFontMissing": "文書ファイルの作成が一時的に利用できません。しばらくしてからお試しください。",
     "serverPdfEngineUnavailable": "PDF処理が一時的に利用できません。ページ画像をアップロードするか後でお試しください。",
     "difficultWordStorageUnavailable": "単語練習履歴の保存機能が一時的に利用できません。しばらくしてからお試しください。",

@@ -171,6 +171,7 @@ function readyResponse(url: string): Response {
         text_preview: "Nội dung OCR hiển thị cho Admin",
       },
     ]);
+  if (url.endsWith("/ocr-jobs")) return Response.json([]);
   if (url.endsWith(`/catalog/${bookId}`)) return Response.json(book);
   if (url.includes("/books/admin/catalog"))
     return Response.json([
@@ -534,7 +535,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     expect(
       await screen.findByText("Nội dung OCR hiển thị cho Admin"),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Xóa trang" }));
+    await user.click(await screen.findByRole("button", { name: "Xóa trang" }));
     const dialog = screen.getByRole("alertdialog");
     expect(dialog).toHaveTextContent("Xóa Trang 2?");
     await user.click(within(dialog).getByRole("button", { name: "Hủy" }));

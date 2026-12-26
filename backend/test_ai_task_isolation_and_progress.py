@@ -752,6 +752,8 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
             BookId=self.catalog_book.Id,
             InputHash="b" * 32,
             IdempotencyKey="batch-doc-live",
+            AttemptCount=7,  # legacy tracking polls were charged as retries
+            MaxAttempts=3,
             Stage="OCR",
             Status="QUEUED",
             Priority=60,
@@ -775,6 +777,34 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(batch_item.progress_total, 2)
         self.assertEqual(batch_item.progress_pct, 50.0)
         self.assertEqual(batch_item.progress_mode, "measured")
+        # The batch is an aggregation of child OCR jobs, not an OCR attempt.
+        self.assertEqual(batch_item.attempt_count, 0)
+
+        from unittest.mock import AsyncMock, patch
+        from app.services.global_tasks_service import _execute_batch_book_import_job
+
+        # Repeated successful polls must not consume the retry budget. Child OCR
+        # attempts are separate from the tracker's consecutive execution errors.
+        with patch.object(svc, "_resolve_worker_online", new=AsyncMock(return_value=True)):
+            for _ in range(8):
+                claimed = await svc.claim_next_job(worker_id="tracker")
+                self.assertIsNotNone(claimed)
+                await _execute_batch_book_import_job(
+                    self.db, svc, claimed, claimed.LeaseToken, None, None
+                )
+                self.assertEqual(claimed.AttemptCount, 0)
+                self.assertEqual(claimed.Status, "RETRY_SCHEDULED")
+                self.assertEqual(claimed.ProgressCompleted, 1)
+                self.assertEqual(claimed.ProgressTotal, 2)
+
+        ocr2.Status = "SUCCEEDED"
+        claimed = await svc.claim_next_job(worker_id="tracker")
+        await _execute_batch_book_import_job(
+            self.db, svc, claimed, claimed.LeaseToken, None, None
+        )
+        self.assertEqual(claimed.Status, "SUCCEEDED")
+        self.assertEqual(claimed.AttemptCount, 0)
+        self.assertEqual(claimed.ProgressCompleted, 2)
 
 
 class UniversalProgressContractTests(unittest.IsolatedAsyncioTestCase):

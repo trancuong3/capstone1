@@ -43,17 +43,47 @@ class AdminAiWorkflowRepository:
         """Wake the existing durable worker only once the upload is visible."""
         self.db.add(row)
 
-        def wake_after_commit(session):
-            if session.in_nested_transaction():
+        # A once-only after_commit listener is consumed by the first SAVEPOINT
+        # commit, even though the workflow is not yet visible to the worker.
+        # Track the transaction(s) that staged reviews and fold successful nested
+        # commits into their parent. Wake exactly once after a durable outer commit.
+        session = getattr(self.db, "sync_session", None)
+        if not isinstance(session, Session):
+            return
+        pending_key = "_admin_ai_review_wake_transactions"
+        hook_key = "_admin_ai_review_wake_hook_registered"
+        transaction = session.get_nested_transaction() or session.get_transaction()
+        if transaction is None:
+            return
+        session.info.setdefault(pending_key, set()).add(transaction)
+        if session.info.get(hook_key):
+            return
+
+        def wake_after_commit(sess: Session) -> None:
+            pending = sess.info.get(pending_key, set())
+            nested = sess.get_nested_transaction()
+            if nested is not None:
+                if nested in pending:
+                    pending.discard(nested)
+                    pending.add(nested.parent)
+                return
+            pending = sess.info.pop(pending_key, set())
+            if sess.get_transaction() not in pending:
                 return
             from app.jobs.admin_ai_workflow_worker import schedule_admin_ai_workflow
 
             schedule_admin_ai_workflow(source="post_ocr_enqueue")
 
-        # register only on the SQLAlchemy session that owns the transaction
-        session = getattr(self.db, "sync_session", None)
-        if isinstance(session, Session):
-            event.listen(session, "after_commit", wake_after_commit, once=True)
+        def discard_after_rollback(sess: Session) -> None:
+            nested = sess.get_nested_transaction()
+            if nested is not None:
+                sess.info.get(pending_key, set()).discard(nested)
+            else:
+                sess.info.pop(pending_key, None)
+
+        event.listen(session, "after_commit", wake_after_commit)
+        event.listen(session, "after_rollback", discard_after_rollback)
+        session.info[hook_key] = True
 
     async def get(
         self, workflow_id: UUID, *, page_id: UUID | None = None, lock: bool = False

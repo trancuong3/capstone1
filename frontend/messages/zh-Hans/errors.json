@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "上传的文件为空或已损坏，无法读取。",
     "uploadedDocumentNoText": "在上传的文档中未检测到文字。请检查扫描质量或文件内容。",
     "uploadedDocumentNoPages": "无法从此文档生成有效的可读书页。",
+    "docxEmojiRenderingUnavailable": "此 DOCX 包含无法忠实呈现的表情符号。请导出为 PDF 或上传页面图片。",
     "serverDocxFontMissing": "系统暂未准备好生成该文档，请稍后再试。",
     "serverPdfEngineUnavailable": "暂无法处理 PDF 文件，建议上传书页图片或稍后重试。",
     "difficultWordStorageUnavailable": "难词练习记录保存服务暂未就绪，请稍后再试。",

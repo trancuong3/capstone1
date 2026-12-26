@@ -26,7 +26,7 @@ const adminBookSoftDeleteSchema = z.object({
 
 export interface AdminBookService {
   list(query?: AdminBookQueryUI): Promise<readonly AdminBookListItemUI[]>;
-  get(bookId: string): Promise<AdminBookDTO>;
+  get(bookId: string, signal?: AbortSignal): Promise<AdminBookDTO>;
   create(request: AdminBookCreateDTO): Promise<AdminBookDTO>;
   update(bookId: string, request: AdminBookUpdateDTO): Promise<AdminBookDTO>;
   updateStatus(bookId: string, request: StatusPatchDTO): Promise<AdminBookDTO>;
@@ -49,13 +49,18 @@ export function createAdminBookService(): AdminBookService {
             parent_catalog_eligible: z.boolean(),
           }),
         ),
+        undefined,
+        // The current admin grant and catalog state must be checked again.
+        { bypassCache: true },
       ),
-    get: (bookId) =>
+    get: (bookId, signal) =>
       requestApi(
         `/books/admin/catalog/${encodeURIComponent(bookId)}`,
         adminBookDtoSchema
           .extend({ next_page_number: z.number().int().positive().optional() })
           .refine((book) => book.id === bookId),
+        signal,
+        { bypassCache: true },
       ),
     create: (request) =>
       requestApi("/books/admin/catalog", adminBookDtoSchema, undefined, {
