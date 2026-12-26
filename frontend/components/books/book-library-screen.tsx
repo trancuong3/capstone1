@@ -53,6 +53,23 @@ type CatalogState =
   | { status: "error" };
 
 const BOOKS_PAGE_SIZE = 9;
+const CATALOG_LOAD_DEADLINE_MS = 15_000;
+
+function foldVietnameseCatalogText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[đĐ]/gu, "d")
+    .toLocaleLowerCase("vi");
+}
+
+function matchesAccentlessCatalogSearch(book: BookListItemDTO, search: string) {
+  const query = foldVietnameseCatalogText(search.trim());
+  return [book.name, book.title, book.author].some(
+    (field) =>
+      field != null && foldVietnameseCatalogText(field).includes(query),
+  );
+}
 
 // Keep the expensive card grid as stable children while the dialog opens.
 // Keep the dialog mounted across search results, but key it to the current reader.
@@ -129,7 +146,7 @@ export function BookLibraryScreen() {
     state: childState,
     selectedChildId: appSelectedChildId,
     retry: retryChild,
-  } = useValidatedSelectedChild();
+  } = useValidatedSelectedChild(CATALOG_LOAD_DEADLINE_MS);
   const readingManagementService = useReadingManagementService();
   const [catalogState, setCatalogState] = useState<CatalogState>({
     status: "loading",
@@ -299,6 +316,13 @@ export function BookLibraryScreen() {
     }
 
     let isActive = true;
+    const controller = new AbortController();
+    // One deadline covers authentication, all list reads and their retries.
+    // Never keep stale granted books visible while a new read is timed out.
+    const deadline = globalThis.setTimeout(() => {
+      controller.abort();
+      if (isActive) setCatalogState({ status: "error" });
+    }, CATALOG_LOAD_DEADLINE_MS);
     const withdrawn = new Set<string>();
     const unsubscribe = watchCatalogAccess(currentUserId, null, (id) => {
       withdrawn.add(id);
@@ -323,23 +347,41 @@ export function BookLibraryScreen() {
       );
 
       try {
-        const result = await bookService.list({
-          search: effectiveSearch,
-          include_private: true,
-        });
-        if (!isActive) return;
-        const hasFilters = effectiveSearch.length > 0;
-        // A previous non-empty catalog is not evidence that a family still
-        // has access to a book. For an empty filtered response, ask for the
-        // current unfiltered catalog and exclude access withdrawals received
-        // while the request was pending. Never substitute an unapproved book.
+        const hasFilters = effectiveSearch.trim().length > 0;
+        const accentlessSearch =
+          hasFilters &&
+          Array.from(effectiveSearch).every(
+            (char) => char.charCodeAt(0) <= 127,
+          );
+        // ASCII queries use one fresh authorized catalog read, not a stale
+        // grant or an accent-sensitive search from an older backend. All
+        // returned books still pass the backend's current safety/owner gates.
+        const result = await bookService.list(
+          {
+            search: accentlessSearch ? undefined : effectiveSearch,
+            include_private: true,
+          },
+          controller.signal,
+        );
+        if (!isActive || controller.signal.aborted) return;
+        const matching = accentlessSearch
+          ? result.filter((book) =>
+              matchesAccentlessCatalogSearch(book, effectiveSearch),
+            )
+          : result;
+        // For an empty server-filtered response, ask for the current full
+        // catalog to distinguish an empty library from zero search results.
         const unfiltered =
-          hasFilters && result.every((book) => withdrawn.has(book.id))
-            ? await bookService.list({ include_private: true })
+          hasFilters &&
+          !accentlessSearch &&
+          matching.every((book) => withdrawn.has(book.id))
+            ? await bookService.list(
+                { include_private: true },
+                controller.signal,
+              )
             : result;
-
-        if (isActive) {
-          const books = result.filter((book) => !withdrawn.has(book.id));
+        if (isActive && !controller.signal.aborted) {
+          const books = matching.filter((book) => !withdrawn.has(book.id));
           const hasCatalog = hasFilters
             ? unfiltered.some((book) => !withdrawn.has(book.id))
             : books.length > 0;
@@ -354,12 +396,16 @@ export function BookLibraryScreen() {
         if (isActive) {
           setCatalogState({ status: "error" });
         }
+      } finally {
+        globalThis.clearTimeout(deadline);
       }
     }
 
     void loadCatalog();
     return () => {
       isActive = false;
+      globalThis.clearTimeout(deadline);
+      controller.abort();
       unsubscribe();
     };
   }, [
@@ -404,7 +450,10 @@ export function BookLibraryScreen() {
         </StatusMessage>
         <Button
           className="w-full sm:w-auto"
-          onClick={retryChild}
+          onClick={() => {
+            retryChild();
+            setRequestKey((key) => key + 1);
+          }}
           variant="secondary"
         >
           <RefreshCw aria-hidden="true" className="size-5" />

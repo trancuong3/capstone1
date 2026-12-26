@@ -22,7 +22,7 @@
     "loadErrorBody": "An error occurred. Please try again later.",
     "retry": "Retry",
     "updatingTitle": "Library updating",
-    "updatingDescription": "Ready stories will appear here once available.",
+    "updatingDescription": "Only books approved for your child appear here. Check the status of your uploads in “My books”.",
     "emptyFilteredTitle": "No matching books found",
     "emptyFilteredDescription": "Try a different title, author, or grade.",
     "clearFilter": "Clear filters",

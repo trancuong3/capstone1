@@ -50,6 +50,10 @@ class AdminAiWorkflowService:
         if (
             getattr(row, "ImageSafetyStatus", None) == "ADMIN_FLAGGED_UNSAFE"
             or getattr(row, "HasUnsafeImageFlag", None) is True
+            or (
+                getattr(row, "ErrorCode", None) == "PROVIDER_SAFETY_HOLD"
+                and (not candidate_hash or candidate_hash == getattr(row, "SafetyInputHash", None))
+            )
         ):
             return True
         candidate = candidate_hash or getattr(row, "CandidateHash", None)
@@ -76,6 +80,66 @@ class AdminAiWorkflowService:
                 continue
             return True
         return False
+
+    @staticmethod
+    def _legacy_print_only(meta: object, history: list) -> bool:
+        return bool(
+            isinstance(meta, dict)
+            and meta.get("page_review_status") == "REVIEW_REQUIRED"
+            and meta.get("page_review_reason") in {"READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT"}
+            and "readers_rechecked" not in meta
+            and not any(
+                not isinstance(event, dict) or event.get("findings")
+                or event.get("suitability") not in (None, "SUITABLE")
+                or not isinstance(event.get("metadata"), dict)
+                or event["metadata"].get("page_review_status") == "REVIEW_REQUIRED"
+                for event in history
+            )
+        )
+
+    @staticmethod
+    def can_recheck_legacy_print(row: AdminAiWorkflow) -> bool:
+        """Only migrate the former exact-print holds, once per stored snapshot."""
+        meta = getattr(row, "SafetyMetadata", None)
+        return bool(
+            AdminAiWorkflowService._legacy_print_only(meta, getattr(row, "SafetyHistory", None) or [])
+            and row.Status == row.Stage == "READY_FOR_ADMIN_REVIEW"
+            and row.SafetyStatus in {"PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED"}
+            and row.Suitability == "SUITABLE" and row.Findings == []
+            and getattr(row, "ErrorCode", "UNKNOWN") is None
+            and row.CandidateText and row.CandidateHash == row.SafetyInputHash == meta.get("content_hash")
+            and row.CandidateHash == AdminAiWorkflowService._hash(row.CandidateText)
+            and row.SourceImageSha256
+            and row.ImageSafetyStatus in {"UNASSESSED_NO_VISION_MODEL", "ADMIN_CONFIRMED_SAFE"}
+            and getattr(row, "HasUnsafeImageFlag", None) is not True
+            and row.UncertainWordIndices == []
+        )
+
+    @staticmethod
+    def _promotion_blocked(row: AdminAiWorkflow) -> bool:
+        """Only a completed, server-queued print recheck may supersede its own hold."""
+        if not AdminAiWorkflowService.has_review_hold(row):
+            return False
+        history = row.SafetyHistory or []
+        archived = history[-1] if history else None
+        if not isinstance(archived, dict) or not archived.get("archived_at"):
+            return True
+        meta = archived.get("metadata")
+        return not (
+            AdminAiWorkflowService._legacy_print_only(meta, history[:-1])
+            and archived.get("suitability") == "SUITABLE" and archived.get("findings") == []
+            and archived.get("content_hash") == meta.get("content_hash") == row.CandidateHash
+            and row.SafetyMetadata.get("page_review_status") == "APPROVED"
+            and row.ImageSafetyStatus != "ADMIN_FLAGGED_UNSAFE"
+            and getattr(row, "HasUnsafeImageFlag", None) is not True
+            and row.ErrorCode is None
+            and any(
+                isinstance(event, dict) and event.get("event") == "BOOK_LEVEL_SAFETY_RESCAN_QUEUED"
+                and event.get("reason") == "Review stored print with corrected text"
+                and event.get("created_at") == archived["archived_at"]
+                for event in (row.ReviewEvents or [])
+            )
+        )
 
     @staticmethod
     def _archive_safety_result(row: AdminAiWorkflow, now: datetime) -> None:
@@ -220,10 +284,20 @@ class AdminAiWorkflowService:
         if source is None:
             return False
         book, page, revision = source
+        if page.ImagePath != row.ImagePath:
+            # Until approval a replacement keeps its previous published image.
+            # The draft must describe a complete replacement raster. Its path,
+            # digest, spelling, text and imagery are verified by admin_page_review.
+            meta = revision.ProcessingMeta or {}
+            if (
+                revision.VerificationStatus != "NEEDS_REVIEW"
+                or not isinstance(meta, dict)
+                or not all(type(meta.get(key)) is int and meta[key] > 0
+                           for key in ("source_image_width", "source_image_height"))
+            ):
+                return False
         return bool(
-            page.ImagePath == row.ImagePath and admin_page_review(
-                row, revision, context=book_context(book.Title, book.Author),
-            )
+            admin_page_review(row, revision, context=book_context(book.Title, book.Author))
         )
 
     async def _response(self, row: AdminAiWorkflow) -> AdminAiWorkflowRead:
@@ -280,14 +354,51 @@ class AdminAiWorkflowService:
             page_id, revision.Id, input_hash, image_hash=source_image_sha256,
         )
         if existing_snapshot is not None and existing_snapshot.ImagePath == prepared.image_path:
+            if (
+                source_image_sha256 and existing_snapshot.SourceImageSha256 == source_image_sha256
+                and self.can_recheck_legacy_print(existing_snapshot)
+            ):
+                self.prepare_safety_rescan(
+                    existing_snapshot, actor_id, datetime.now(timezone.utc), "Review stored print with corrected text",
+                )
+                await self.db.commit()
+                await self.db.refresh(existing_snapshot)
+                from app.jobs.admin_ai_workflow_worker import schedule_admin_ai_workflow
+
+                schedule_admin_ai_workflow()
+                return await self._response(existing_snapshot)
             previous = await self._response(existing_snapshot)
             if (
                 previous.page_review_complete
                 or existing_snapshot.Status in {"QUEUED", "PROOFREADING", "CHILD_SAFETY_SCANNING"}
                 or existing_snapshot.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE"
+                or existing_snapshot.ErrorCode == "PROVIDER_SAFETY_HOLD"
                 or previous.safety_metadata.get("page_review_status") == "REVIEW_REQUIRED"
             ):
+                # The worker commits its receipt before promoting the page. If it
+                # was interrupted between those commits, reuse that exact receipt
+                # on the next explicit run. Never infer approval from a GET.
+                pending = revision.VerificationStatus == "NEEDS_REVIEW"
+                resume = (
+                    previous.page_review_complete
+                    and (
+                        previous.ocr_approved_at is None
+                        or (not pending and revision_meta.get("page_review") != previous.safety_metadata.get("page_review"))
+                    )
+                    and not self._promotion_blocked(existing_snapshot)
+                )
                 await self.db.rollback()
+                if resume:
+                    from app.services.admin_ocr_batch_service import AdminOcrBatchService
+
+                    # Release the draft locks first. The normal worker takes all
+                    # locks in book → page → revision order and rechecks each gate.
+                    await AdminOcrBatchService(self.db).verify_reviewed_page(
+                        book_id=previous.book_id, page_id=page_id,
+                        revision_id=previous.page_revision_id, workflow_id=previous.workflow_id,
+                        pending_only=pending,
+                    )
+                    return await self.get(actor_id, page_id, previous.workflow_id)
                 return previous
         words = [word.model_dump(mode="json") for word in payload.words]
         now = datetime.now(timezone.utc)

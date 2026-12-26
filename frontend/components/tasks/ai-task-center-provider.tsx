@@ -84,6 +84,7 @@ export interface AiTaskCenterContextValue {
   readonly actorId: string | null;
   readonly actorRole: GlobalTaskActorRole | null;
   readonly tasks: readonly GlobalTaskItem[];
+  readonly hasLoadedFeed: boolean;
   readonly activeCount: number;
   readonly waitingReviewCount: number;
   readonly failedCount: number;
@@ -561,6 +562,7 @@ export function AiTaskCenterProvider({
     scopeKey,
   ]);
 
+  const hasLoadedFeed = scopedData !== null;
   const activeCount = scopedData?.active_count ?? 0;
   const recommendedPollMs = scopedData?.recommended_poll_ms ?? null;
 
@@ -990,7 +992,8 @@ export function AiTaskCenterProvider({
     setFeedState((prev) => ({
       scopeKey,
       data: prev.scopeKey === scopeKey ? prev.data : scopedData,
-      loadFailed: false,
+      // A new request is not evidence that a previous failure has cleared.
+      loadFailed: prev.scopeKey === scopeKey && prev.loadFailed,
       isRefreshing: true,
     }));
     await fetchTasksForScope(scopeKey, effectiveActorId, actorRole);
@@ -1108,6 +1111,7 @@ export function AiTaskCenterProvider({
       actorId: effectiveActorId,
       actorRole,
       tasks: scopedTasks,
+      hasLoadedFeed,
       activeCount,
       waitingReviewCount: scopedData?.waiting_review_count ?? 0,
       failedCount: scopedData?.failed_count ?? 0,
@@ -1140,6 +1144,7 @@ export function AiTaskCenterProvider({
       closePanel,
       effectiveActorId,
       errorMessage,
+      hasLoadedFeed,
       isOpen,
       isRefreshing,
       markAllAlertsSeen,

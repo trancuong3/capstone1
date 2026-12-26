@@ -5,7 +5,10 @@ import { BookDetailScreen } from "@/components/books/book-detail-screen";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import * as runtime from "@/hooks/use-auth-runtime";
 import * as api from "@/lib/api/api-client";
-import { withholdEdition } from "@/lib/offline/reviewed-edition";
+import {
+  currentEdition,
+  withholdEdition,
+} from "@/lib/offline/reviewed-edition";
 import * as voice from "@/lib/reading/voice-preloader";
 import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
 import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
@@ -371,6 +374,40 @@ describe("BookDetailScreen with real API adapters", () => {
     ).not.toBeInTheDocument();
     expect(pushMock).not.toHaveBeenCalled();
   });
+
+  it.each(["metadata", "preview"] as const)(
+    "withdraws the offline edition immediately when %s denies access and the other read hangs",
+    async (endpoint) => {
+      const owner = "fc000000-0000-4000-8000-000000000007";
+      const initial = currentEdition(owner, TEST_BOOK_ID);
+      vi.spyOn(runtime, "useAuthRuntime").mockReturnValue({
+        status: "ready",
+        mode: "supabase",
+        initializationFailure: null,
+        isPasswordRecovery: false,
+        lastEvent: null,
+        session: {
+          user: { id: owner, email: null, display_name: null },
+          expires_at: null,
+        },
+      });
+      apiFetchFixture.mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path.startsWith("/profiles/children/")) return readyResponse(input);
+        if (path.endsWith("/preview") === (endpoint === "preview")) {
+          return Response.json({ detail: "Denied" }, { status: 403 });
+        }
+        return new Promise<Response>(() => {});
+      });
+      renderDetail();
+      await waitFor(() =>
+        expect(currentEdition(owner, TEST_BOOK_ID)).not.toBe(initial),
+      );
+      expect(currentEdition(owner, TEST_BOOK_ID)).toMatch(/^held:/);
+      expect(screen.queryByRole("button", { name: "Chuẩn bị đọc" })).toBeNull();
+      expect(pushMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["metadata", "preview"] as const)(
     "a valid printed URL cannot bypass household authorization when %s is denied",

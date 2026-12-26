@@ -12,7 +12,15 @@ import {
   ShieldCheck,
   XCircle,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { AdminFlow2CandidatesPanel } from "@/components/admin/admin-flow2-candidates-panel";
 import { AdminOcrHardSampleRadarPanel } from "@/components/admin/admin-ocr-hard-sample-radar-panel";
@@ -81,9 +89,34 @@ function getAdminErrorText(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function isApprovalBlocked(detail: AdminUserBookSubmissionDetailDTO): boolean {
+  // The API checks the exact snapshot and its review receipt. Never offer
+  // approval if the visible review evidence contradicts that decision.
+  const scope = detail.tool_check_scope;
+  return (
+    !detail.can_approve ||
+    detail.tool_check_policy_blocked ||
+    !detail.snapshot_hash ||
+    detail.book_moderation_status === "SUSPENDED" ||
+    !["PENDING_ADMIN", "NEEDS_ADMIN_REVIEW"].includes(detail.workflow_status) ||
+    detail.is_image_only ||
+    detail.ocr_status !== "COMPLETED" ||
+    detail.proofread_status !== "COMPLETED" ||
+    detail.uncertain_word_indices.length > 0 ||
+    !detail.candidate_text?.trim() ||
+    detail.tool_check_status !== "PASSED" ||
+    detail.tool_check_suitability !== "SUITABLE" ||
+    detail.tool_check_findings.length > 0 ||
+    !scope.covers_all_chunks ||
+    !scope.image_visual_safety_checked ||
+    scope.requires_admin_visual_review
+  );
+}
+
 interface UserBookDecisionPanelProps {
   detail: AdminUserBookSubmissionDetailDTO;
   busyAction: string | null;
+  actionFeedback?: ReactNode;
   onSubmitDecision: (
     decision: AdminUserBookDecisionType,
     decisionReason: string,
@@ -97,10 +130,20 @@ interface UserBookDecisionPanelProps {
 function UserBookDecisionPanel({
   detail,
   busyAction,
+  actionFeedback,
   onSubmitDecision,
   onSuspendBook,
 }: UserBookDecisionPanelProps) {
   const t = useTranslations("admin");
+  const blockReasonId = useId();
+  const approvalBlocked = isApprovalBlocked(detail);
+  const approvalBlockedReason =
+    detail.approve_blocked_reason?.trim() ||
+    (detail.tool_check_policy_blocked
+      ? t("userBooks.policyBlockBody")
+      : !detail.snapshot_hash
+        ? t("userBooks.errors.missingSnapshotHash")
+        : t("userBooks.approvalUnavailableBody"));
   const [decisionReason, setDecisionReason] = useState("");
   const [suspendReason, setSuspendReason] = useState("");
 
@@ -119,7 +162,26 @@ function UserBookDecisionPanel({
   }
 
   return (
-    <div className="rounded-xl border border-border bg-surface-subtle/60 p-4">
+    <div
+      className="rounded-xl border border-border bg-surface-subtle/60 p-4"
+      data-testid="user-book-decision-panel"
+    >
+      {approvalBlocked ? (
+        <StatusMessage
+          className="mb-3"
+          tone={detail.tool_check_policy_blocked ? "error" : "warning"}
+          title={t(
+            detail.tool_check_policy_blocked
+              ? "userBooks.policyBlockTitle"
+              : "userBooks.approvalUnavailableTitle",
+          )}
+        >
+          <p id={blockReasonId}>{approvalBlockedReason}</p>
+        </StatusMessage>
+      ) : null}
+      {actionFeedback ? (
+        <div className="mb-3 flex flex-col gap-2">{actionFeedback}</div>
+      ) : null}
       <label className="flex flex-col gap-1.5 text-xs font-bold text-ink">
         {t("userBooks.decisionReasonLabel")}
         <textarea
@@ -133,14 +195,19 @@ function UserBookDecisionPanel({
 
       <div className="mt-3 flex flex-wrap gap-2">
         <Button
-          disabled={!detail.can_approve || busyAction !== null}
+          aria-describedby={approvalBlocked ? blockReasonId : undefined}
+          disabled={approvalBlocked || busyAction !== null}
           isLoading={busyAction === "decide:APPROVE"}
           onClick={() => void handleDecisionClick("APPROVE")}
           size="admin"
           type="button"
           variant="primary"
         >
-          <ShieldCheck aria-hidden="true" className="size-4" />
+          {approvalBlocked ? (
+            <Lock aria-hidden="true" className="size-4" />
+          ) : (
+            <ShieldCheck aria-hidden="true" className="size-4" />
+          )}
           {t("userBooks.approveBtn")}
         </Button>
 
@@ -223,6 +290,8 @@ export const AdminUserBooksQualitySection = memo(
   }: AdminUserBooksQualitySectionProps) {
     const { bookContentQuality } = useAdminServices();
     const t = useTranslations("admin");
+    const tCommon = useTranslations("common");
+    const tBooks = useTranslations("books");
     const { formatDateTime, formatNumber } = useI18n();
     const [subTab, setSubTab] = useState<
       "moderation" | "flow2_candidates" | "ocr_hard_radar"
@@ -367,10 +436,10 @@ export const AdminUserBooksQualitySection = memo(
         setActionError(t("userBooks.errors.decisionReasonMin"));
         return false;
       }
-      if (decision === "APPROVE" && !detail.can_approve) {
+      if (decision === "APPROVE" && isApprovalBlocked(detail)) {
         setActionError(
           detail.approve_blocked_reason ??
-            t("userBooks.errors.policyBlockedApprove"),
+            t("userBooks.approvalUnavailableBody"),
         );
         return false;
       }
@@ -964,36 +1033,6 @@ export const AdminUserBooksQualitySection = memo(
                     ) : null}
                   </div>
 
-                  {conflictError ? (
-                    <StatusMessage
-                      title={t("userBooks.conflictTitle")}
-                      tone="warning"
-                    >
-                      <div className="flex flex-col gap-2">
-                        <p>{conflictError}</p>
-                        <Button
-                          className="self-start"
-                          onClick={() => void openDetail(detail.submission_id)}
-                          size="admin"
-                          type="button"
-                          variant="secondary"
-                        >
-                          <RotateCcw aria-hidden="true" className="size-3.5" />
-                          {t("userBooks.reloadLatestVersionBtn")}
-                        </Button>
-                      </div>
-                    </StatusMessage>
-                  ) : null}
-
-                  {actionError ? (
-                    <StatusMessage
-                      title={t("userBooks.actionIncompleteTitle")}
-                      tone="error"
-                    >
-                      {actionError}
-                    </StatusMessage>
-                  ) : null}
-
                   <div className="grid gap-4 lg:grid-cols-12">
                     {/* Left Column: Authenticated Page Image */}
                     <div className="lg:col-span-5">
@@ -1080,11 +1119,25 @@ export const AdminUserBooksQualitySection = memo(
                         <p className="font-bold text-ink">
                           {t("userBooks.toolCheckHeading", {
                             status:
-                              detail.tool_check_status === "COMPLETED"
-                                ? "Hoàn tất"
-                                : detail.tool_check_status === "FAILED"
-                                  ? "Gặp lỗi"
-                                  : "Đang xử lý",
+                              detail.tool_check_status === "PASSED"
+                                ? tBooks("privateManager.statusLabels.PASSED")
+                                : detail.tool_check_status === "FLAGGED"
+                                  ? tBooks(
+                                      "privateManager.statusLabels.FLAGGED",
+                                    )
+                                  : detail.tool_check_status ===
+                                      "NEEDS_MANUAL_REVIEW"
+                                    ? t("userBooks.toolCheckNeedsReview")
+                                    : detail.tool_check_status === "COMPLETED"
+                                      ? tCommon("states.completed")
+                                      : detail.tool_check_status === "FAILED"
+                                        ? tCommon("states.error")
+                                        : detail.tool_check_status === "PENDING"
+                                          ? tCommon("states.pending")
+                                          : detail.tool_check_status ===
+                                              "RUNNING"
+                                            ? tCommon("states.inProgress")
+                                            : tCommon("states.unavailable"),
                           })}
                           {detail.tool_check_suitability
                             ? ` (${
@@ -1099,7 +1152,16 @@ export const AdminUserBooksQualitySection = memo(
                         </p>
                         <p className="mt-1 text-muted">
                           {t("userBooks.toolCheckScope", {
-                            modality: "Văn bản & hình ảnh trang sách",
+                            modality:
+                              detail.tool_check_scope.modality ===
+                              "TEXT_AND_FULL_PAGE_IMAGE"
+                                ? tBooks("privateManager.toolScopeModality")
+                                : [
+                                      "TEXT_ONLY",
+                                      "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD",
+                                    ].includes(detail.tool_check_scope.modality)
+                                  ? tBooks("privateManager.toolScopeBase")
+                                  : tCommon("states.unavailable"),
                             checked: formatNumber(
                               detail.tool_check_scope.chunks_checked,
                             ),
@@ -1117,9 +1179,26 @@ export const AdminUserBooksQualitySection = memo(
                                 : detail.tool_check_scope
                                       .copyright_scanner_status === "FLAGGED"
                                   ? "Có cảnh báo bản quyền"
-                                  : "Cần kiểm tra",
+                                  : detail.tool_check_scope
+                                        .copyright_scanner_status ===
+                                      "NOT_CONFIGURED"
+                                    ? tBooks(
+                                        "privateManager.toolScopeNoCopyright",
+                                      )
+                                    : "Cần kiểm tra",
                           })}
                         </p>
+                        {!detail.tool_check_scope.covers_all_chunks ? (
+                          <p className="mt-1 font-semibold text-warning">
+                            {t("userBooks.toolScopeTextIncomplete")}
+                          </p>
+                        ) : null}
+                        {!detail.tool_check_scope.image_visual_safety_checked ||
+                        detail.tool_check_scope.requires_admin_visual_review ? (
+                          <p className="mt-1 font-semibold text-warning">
+                            {t("userBooks.toolScopeImageUnverified")}
+                          </p>
+                        ) : null}
                       </div>
 
                       {/* Findings — Sensitive Excerpts Collapsed by Default */}
@@ -1200,19 +1279,48 @@ export const AdminUserBooksQualitySection = memo(
                         </div>
                       ) : null}
 
-                      {/* Policy-Block Warning */}
-                      {detail.tool_check_policy_blocked ? (
-                        <StatusMessage
-                          title={t("userBooks.policyBlockTitle")}
-                          tone="error"
-                        >
-                          {detail.approve_blocked_reason ??
-                            t("userBooks.policyBlockBody")}
-                        </StatusMessage>
-                      ) : null}
-
-                      {/* Moderation Decision Form */}
+                      {/* Moderation Decision Form and local feedback */}
                       <UserBookDecisionPanel
+                        actionFeedback={
+                          conflictError || actionError ? (
+                            <>
+                              {conflictError ? (
+                                <StatusMessage
+                                  title={t("userBooks.conflictTitle")}
+                                  tone="warning"
+                                >
+                                  <div className="flex flex-col gap-2">
+                                    <p>{conflictError}</p>
+                                    <Button
+                                      className="self-start"
+                                      onClick={() =>
+                                        void openDetail(detail.submission_id)
+                                      }
+                                      size="admin"
+                                      type="button"
+                                      variant="secondary"
+                                    >
+                                      <RotateCcw
+                                        aria-hidden="true"
+                                        className="size-3.5"
+                                      />
+                                      {t("userBooks.reloadLatestVersionBtn")}
+                                    </Button>
+                                  </div>
+                                </StatusMessage>
+                              ) : null}
+
+                              {actionError ? (
+                                <StatusMessage
+                                  title={t("userBooks.actionIncompleteTitle")}
+                                  tone="error"
+                                >
+                                  {actionError}
+                                </StatusMessage>
+                              ) : null}
+                            </>
+                          ) : null
+                        }
                         busyAction={busyAction}
                         detail={detail}
                         key={detail.submission_id}

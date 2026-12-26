@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "上傳的檔案為空或已損毀，無法讀取。",
     "uploadedDocumentNoText": "上傳的文件中未偵測到文字。請檢查掃描品質或檔案內容。",
     "uploadedDocumentNoPages": "無法從此文件產生有效的可讀書頁。",
+    "docxEmojiRenderingUnavailable": "此 DOCX 包含無法忠實呈現的表情符號。請匯出為 PDF 或上傳頁面圖片。",
     "serverDocxFontMissing": "系統暫未準備好產生該文件，請稍後重試。",
     "serverPdfEngineUnavailable": "暫無法處理 PDF 檔案，建議上傳書頁圖片或稍後重試。",
     "difficultWordStorageUnavailable": "難詞練習記錄儲存服務暫未就緒，請稍後再試。",

@@ -15,7 +15,9 @@ from sqlalchemy import select
 from app.database.session import AsyncSessionLocal
 from app.diagnostic_logging import log_diagnostic
 from app.models import AdminAiWorkflow, Book, BookPage
-from app.services.ocr_ai.page_review import PageDecision, book_context, complete_text_report, review_page
+from app.services.ocr_ai.page_review import (
+    PageDecision, book_context, complete_text_report, original_ocr_warning, review_page,
+)
 from app.services.storage_service import download_object
 from app.repositories.admin_ai_workflow_repository import (
     DEFAULT_ADMIN_WORKFLOW_MAX_ATTEMPTS as MAX_ATTEMPTS,
@@ -135,6 +137,7 @@ async def _load(workflow_id: UUID) -> dict[str, object] | None:
             "attempts": row.Attempts,
             "provider_events": list(row.ProviderEvents or []),
             "review_events": list(row.ReviewEvents or []),
+            "legacy_review_reason": (row.SafetyMetadata or {}).get("page_review_reason"),
         }
 
 
@@ -157,10 +160,16 @@ async def _review_snapshot(
         image = await asyncio.to_thread(download_object, str(path))
     except Exception as exc:
         raise ChildSafetyError("PAGE_IMAGE_UNAVAILABLE", []) from exc
-    decision = await review_page(
-        image_bytes=image, expected_sha256=str(sha), text=text, context=str(context),
-        text_report=report, private=False,
-    )
+    request = dict(image_bytes=image, expected_sha256=str(sha), text=text, context=str(context),
+                   text_report=report, private=False, admin_correction=True)
+    decision = await review_page(**request)
+    # Re-read only an unresolved OCR disagreement, never an unsafe judgement
+    # or a substantive difference. The image and all checks stay identical.
+    if (decision.status == "REVIEW_REQUIRED" and decision.reason == "READERS_DISAGREE"
+            and not snapshot.get("legacy_review_reason")):
+        repeated = await review_page(**request)
+        if repeated.status != "UNAVAILABLE":
+            decision = repeated
     if decision.status == "UNAVAILABLE":
         raise ChildSafetyError(decision.reason, [])
     return decision
@@ -181,6 +190,8 @@ def _review_metadata(
         return {"page_review_status": "REVIEW_REQUIRED", "page_review_reason": "CHECK_SOURCE"}
     if not decision.approved:
         held = {"page_review_status": decision.status, "page_review_reason": decision.reason}
+        if decision.reason in {"READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT"}:
+            held["readers_rechecked"] = True
         context = snapshot.get("book_context")
         if isinstance(context, str) and context:
             held["page_review_context_sha256"] = content_hash(context)
@@ -431,6 +442,26 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
                 "status": "FAILED",
                 "error_code": getattr(proofread_error, "code", None) or type(proofread_error).__name__.upper(),
             }
+            if safety_result is not None and (
+                safety_result.get("suitability") != "SUITABLE" or safety_result.get("findings") != []
+            ):
+                # Persist the veto and release the lease in the same commit.
+                # A proofreading timeout must not requeue and overwrite it.
+                row.Stage = "CHILD_SAFETY_SCANNING"
+                row.Status = row.SafetyStatus = "FAILED"
+                row.ErrorCode = "PROVIDER_SAFETY_HOLD"
+                row.SafetyMetadata = {
+                    **row.SafetyMetadata, "status": "FAILED",
+                    "page_review_status": "REVIEW_REQUIRED", "page_review_reason": "CHECK_CONTENT",
+                }
+                row.WorkerId = row.LeaseExpiresAt = row.RetryAfter = None
+                row.ReviewEvents = list(row.ReviewEvents or []) + [{
+                    "event": "WORKFLOW_STAGE_FAILED", "actor_id": "SYSTEM",
+                    "stage": row.Stage, "error_code": row.ErrorCode,
+                    "attempt": row.Attempts, "created_at": now.isoformat(),
+                }]
+                await session.commit()
+                return
             row.Stage = "CHILD_SAFETY_SCANNING" if terminal_safety else "PROOFREADING"
             row.Status = row.Stage
             await session.commit()
@@ -556,6 +587,10 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
         chunks_total = int(result["chunks_total"])
         chunks_completed = int(result["chunks_completed"])
         all_chunks_completed = result["all_chunks_completed"] is True
+        # Preserve the original determination even when the corrected text
+        # and the image passed. Never attach the clean receipt in this case.
+        if original_ocr_warning(row) and decision.reason != "CHECK_IMAGE":
+            decision = PageDecision("REVIEW_REQUIRED", "CHECK_CONTENT")
         row.SafetyInputHash = expected_hash
         row.Suitability = result["suitability"]
         row.Findings = result["findings"]

@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "El archivo subido está vacío o dañado y no se puede leer.",
     "uploadedDocumentNoText": "No se detectó texto en el documento subido. Por favor, verifique la calidad del escaneo o el contenido del archivo.",
     "uploadedDocumentNoPages": "No se pudieron obtener páginas legibles de este documento.",
+    "docxEmojiRenderingUnavailable": "Este DOCX contiene emojis que no se pueden reproducir fielmente. Exporta a PDF o sube imágenes de las páginas.",
     "serverDocxFontMissing": "La exportación del documento no está disponible ahora. Inténtalo más tarde.",
     "serverPdfEngineUnavailable": "El procesamiento de PDF no está disponible ahora. Prueba subiendo fotos de páginas o inténtalo más tarde.",
     "difficultWordStorageUnavailable": "El guardado del historial de práctica de palabras no está disponible ahora. Inténtalo más tarde.",

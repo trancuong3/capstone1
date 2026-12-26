@@ -56,6 +56,8 @@ const NON_CACHEABLE_PATH_PATTERNS = [
   /\/studio\/(?:(?:admin|parent)\/)?tasks(?:\/|\?|$)/,
   /\/workflows(?:\/|\?|$)/,
   /\/ai-workflows(?:\/|\?|$)/,
+  // A worker may have created a draft or approved it since the last read.
+  /^\/books\/admin\/pages\/[^/?]+\/revisions(?:\/|\?|$)/,
   /\/user-books(?:\/|\?|$)/,
   /\/processing(?:\/|\?|$)/,
   /\/image(?:\?|$)/,

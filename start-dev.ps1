@@ -1,4 +1,11 @@
 ﻿$root = $PSScriptRoot
+# Use the same local runner as F5 when this workspace has one. Sending
+# keystrokes can trigger another VS Code window or a different build task.
+$workspaceRunner = Join-Path $root ".vscode\Run-ViRead.ps1"
+if ($env:TERM_PROGRAM -eq "vscode" -and (Test-Path -LiteralPath $workspaceRunner -PathType Leaf)) {
+    & $workspaceRunner
+    exit $LASTEXITCODE
+}
 $workspaceParent = Split-Path -Parent $root
 $voiceWorkerScript = Join-Path $root "scripts\windows\Start-ViReadVoiceWorker.ps1"
 $voiceRuntimeDir = if ($env:VIREAD_VOICE_RUNTIME_DIR) { $env:VIREAD_VOICE_RUNTIME_DIR } elseif ($env:VIREAD_VOICE_RUNTIME_ROOT) { $env:VIREAD_VOICE_RUNTIME_ROOT } else { Join-Path $workspaceParent "tools\voice-runtime" }

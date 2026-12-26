@@ -74,7 +74,9 @@ describe("Admin async cleanup", () => {
         services,
       ),
     );
+    fireEvent.click(await screen.findByTestId("review-advanced-toggle"));
     await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
+    fireEvent.click(screen.getByRole("tab", { name: /Lịch sử phiên bản/ }));
     let settle: (revision: AdminPageRevisionDetailDTO) => void = () =>
       undefined;
     services.ocr.getRevision.mockImplementationOnce(

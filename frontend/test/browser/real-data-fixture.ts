@@ -683,8 +683,11 @@ export async function installApiFixture(
       return respond(route, latestWorkflow);
     if (
       request.method() === "GET" &&
-      path ===
-        `/books/admin/pages/${ids.page}/revisions/${ids.revision}/ai-workflows/latest`
+      [ids.revision, ids.oldRevision].some(
+        (revision) =>
+          path ===
+          `/books/admin/pages/${ids.page}/revisions/${revision}/ai-workflows/latest`,
+      )
     )
       return respond(route, null);
     // The AI progress card is a separate feature with its own tests; here it

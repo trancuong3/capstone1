@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "Le fichier téléchargé est vide ou corrompu et ne peut pas être lu.",
     "uploadedDocumentNoText": "Aucun texte détecté dans le document téléchargé. Veuillez vérifier la qualité de la numérisation ou le contenu du fichier.",
     "uploadedDocumentNoPages": "Impossible d'extraire des pages lisibles de ce document.",
+    "docxEmojiRenderingUnavailable": "Ce DOCX contient des émojis qui ne peuvent pas être reproduits fidèlement. Exportez-le en PDF ou importez les images des pages.",
     "serverDocxFontMissing": "L'export du document est temporairement indisponible. Réessayez plus tard.",
     "serverPdfEngineUnavailable": "Le traitement des PDF est temporairement indisponible. Importez des photos ou réessayez plus tard.",
     "difficultWordStorageUnavailable": "L'enregistrement de l'historique des mots est temporairement indisponible. Réessayez plus tard.",

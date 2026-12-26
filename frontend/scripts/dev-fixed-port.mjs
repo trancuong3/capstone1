@@ -32,11 +32,20 @@ vision.once("exit", (code) => {
     );
 });
 
+// Browsers share localhost cookies across ports. Give next dev room for
+// those cookies without changing production or overriding a user's limit.
+const nodeOptions = process.env.NODE_OPTIONS ?? "";
+const hasHeaderLimit = /(?:^|\s)--max[-_]http[-_]header[-_]size(?:=|\s)/.test(
+  nodeOptions,
+);
 const child = spawn(process.execPath, [nextCli, "dev", ...forwardedArgs], {
   cwd: frontendDirectory,
   stdio: "inherit",
   env: {
     ...process.env,
+    NODE_OPTIONS: hasHeaderLimit
+      ? nodeOptions
+      : `${nodeOptions} --max-http-header-size=65536`.trim(),
     ...(!hasExplicitPort ? { PORT: "3000" } : {}),
   },
 });

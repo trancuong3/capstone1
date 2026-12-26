@@ -54,6 +54,8 @@ export type ContentQualitySection = "all" | "reports" | "approval";
 
 export interface AdminBookContentQualityScreenProps {
   readonly embedded?: boolean;
+  readonly initialBookId?: string;
+  readonly onDismissLinkedBook?: () => void;
   readonly refreshSignal?: number;
   readonly section?: ContentQualitySection;
 }
@@ -516,6 +518,8 @@ function WorkflowInlineProgressBar({
 
 export function AdminBookContentQualityScreen({
   embedded = false,
+  initialBookId,
+  onDismissLinkedBook,
   refreshSignal = 0,
   section = "all",
 }: AdminBookContentQualityScreenProps = {}) {
@@ -564,6 +568,7 @@ export function AdminBookContentQualityScreen({
     useState<BookQualityScanDetailDTO | null>(null);
   const [resolutionNote, setResolutionNote] = useState("");
   const [bookDecisionReason, setBookDecisionReason] = useState("");
+  const decisionInput = useRef<HTMLTextAreaElement>(null);
   const [falsePositiveCategory, setFalsePositiveCategory] = useState("");
   const [rightsStatus, setRightsStatus] =
     useState<BookRightsStatus>("UNASSESSED");
@@ -587,6 +592,7 @@ export function AdminBookContentQualityScreen({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const reportRequestId = useRef(0);
   const bookRequestId = useRef(0);
+  const detailRequestId = useRef(0);
   const reportLimit = 10;
   const bookLimit = 10;
 
@@ -725,7 +731,10 @@ export function AdminBookContentQualityScreen({
 
   const refreshSelectedBook = useCallback(
     async (bookId: string) => {
+      const requestId = detailRequestId.current;
       const detail = await bookContentQuality.getBook(bookId);
+      if (requestId !== detailRequestId.current || detail.book_id !== bookId)
+        return;
       setSelectedBook(detail);
       setSelectedScan(detail.latest_scan_detail);
     },
@@ -756,8 +765,11 @@ export function AdminBookContentQualityScreen({
   }, []);
 
   const closeBookDrawer = useCallback(() => {
+    detailRequestId.current += 1;
     setSelectedBook(null);
-  }, []);
+    setSelectedScan(null);
+    if (initialBookId) onDismissLinkedBook?.();
+  }, [initialBookId, onDismissLinkedBook]);
 
   async function openReport(reportId: string) {
     setBusyKey(`report:${reportId}`);
@@ -806,28 +818,54 @@ export function AdminBookContentQualityScreen({
     setRightsNotes(r?.notes ?? "");
   }, []);
 
-  async function openBook(bookId: string) {
-    setBusyKey(`book:${bookId}`);
-    setActionError(null);
-    setRightsSavedNotice(null);
-    try {
-      const detail = await bookContentQuality.getBook(bookId);
-      setSelectedBook(detail);
-      setSelectedScan(detail.latest_scan_detail);
-      setPageDiagnosticFilter("ALL");
-      setPageDiagnosticsPage(1);
-      setFindingGroupsPage(1);
-      setAiWorkflowsPage(1);
-      setScanPagesPage(1);
-      syncRightsForm(detail);
-      setBookDecisionReason("");
-      setFalsePositiveCategory("");
-    } catch (error) {
-      setActionError(errorMessage(error, t));
-    } finally {
-      setBusyKey(null);
+  const openBook = useCallback(
+    async (bookId: string) => {
+      const requestId = ++detailRequestId.current;
+      setBusyKey(`book:${bookId}`);
+      setActionError(null);
+      setRightsSavedNotice(null);
+      try {
+        const detail = await bookContentQuality.getBook(bookId);
+        if (requestId !== detailRequestId.current) return;
+        if (detail.book_id !== bookId) {
+          setActionError(t("contentQuality.errors.genericAction"));
+          return;
+        }
+        setSelectedBook(detail);
+        setSelectedScan(detail.latest_scan_detail);
+        setPageDiagnosticFilter("ALL");
+        setPageDiagnosticsPage(1);
+        setFindingGroupsPage(1);
+        setAiWorkflowsPage(1);
+        setScanPagesPage(1);
+        syncRightsForm(detail);
+        setBookDecisionReason("");
+        setFalsePositiveCategory("");
+      } catch (error) {
+        if (requestId === detailRequestId.current)
+          setActionError(errorMessage(error, t));
+      } finally {
+        if (requestId === detailRequestId.current) setBusyKey(null);
+      }
+    },
+    [bookContentQuality, syncRightsForm, t],
+  );
+
+  // A link can target any catalog page. Fetch the assessment directly and
+  // ignore an older read if the admin navigates away or selects another book.
+  useEffect(() => {
+    const generation = detailRequestId;
+    let cancelled = false;
+    if (initialBookId && section === "approval") {
+      void Promise.resolve().then(() => {
+        if (!cancelled) void openBook(initialBookId);
+      });
     }
-  }
+    return () => {
+      cancelled = true;
+      generation.current += 1;
+    };
+  }, [initialBookId, section, openBook]);
 
   async function saveBookRights() {
     if (!selectedBook || !bookContentQuality.upsertBookRights) return;
@@ -971,6 +1009,35 @@ export function AdminBookContentQualityScreen({
   }
 
   const reportSummary = reports?.summary;
+  const rescanAction = selectedBook && (
+    <Button
+      disabled={
+        busyKey === `scan:${selectedBook.book_id}` ||
+        selectedBook.scans.some(
+          (run) => run.status === "QUEUED" || run.status === "RUNNING",
+        )
+      }
+      onClick={() => void enqueueBookScan(selectedBook.book_id)}
+      size="admin"
+      variant="outline"
+    >
+      <RefreshCw aria-hidden="true" className="size-4" />
+      {t("contentQuality.bookDetail.rescanBook")}
+    </Button>
+  );
+  const fromBookReview =
+    !!initialBookId && initialBookId === selectedBook?.book_id;
+  const needsDecision =
+    fromBookReview &&
+    selectedBook?.assessment.status === "REJECTED_FOR_CHILDREN";
+  const optionalRights =
+    fromBookReview &&
+    !selectedBook?.rights_evidence?.is_stale &&
+    !["CONCERN_FLAGGED", "INSUFFICIENT_EVIDENCE"].includes(
+      selectedBook?.rights_evidence?.effective_status ??
+        selectedBook?.assessment.copyright_status ??
+        "",
+    );
   const aiAttentionCount =
     selectedBook?.ai_workflows.filter(
       (workflow) =>
@@ -1888,6 +1955,15 @@ export function AdminBookContentQualityScreen({
           tone="error"
         >
           {actionError}
+          {initialBookId && !selectedBook && section === "approval" && (
+            <Button
+              size="admin"
+              variant="outline"
+              onClick={() => void openBook(initialBookId)}
+            >
+              {t("ocrReview.quick.checkAgain")}
+            </Button>
+          )}
         </StatusMessage>
       ) : null}
 
@@ -2226,21 +2302,20 @@ export function AdminBookContentQualityScreen({
         footer={
           selectedBook ? (
             <>
-              <Button
-                disabled={
-                  busyKey === `scan:${selectedBook.book_id}` ||
-                  selectedBook.scans.some(
-                    (run) =>
-                      run.status === "QUEUED" || run.status === "RUNNING",
-                  )
-                }
-                onClick={() => void enqueueBookScan(selectedBook.book_id)}
-                size="admin"
-                variant="outline"
-              >
-                <RefreshCw aria-hidden="true" className="size-4" />
-                {t("contentQuality.bookDetail.rescanBook")}
-              </Button>
+              {needsDecision ? (
+                <Button
+                  size="admin"
+                  variant="primary"
+                  onClick={() => {
+                    decisionInput.current?.focus({ preventScroll: true });
+                    decisionInput.current?.scrollIntoView({ block: "center" });
+                  }}
+                >
+                  {t("contentQuality.bookDetail.decisionJump")}
+                </Button>
+              ) : (
+                rescanAction
+              )}
               <Button
                 onClick={closeBookDrawer}
                 size="admin"
@@ -2281,6 +2356,14 @@ export function AdminBookContentQualityScreen({
                 </AdminBadge>
               </div>
 
+              {selectedBook.assessment.status === "REJECTED_FOR_CHILDREN" &&
+              selectedBook.assessment.admin_reason?.trim() ? (
+                <p className="rounded-control border border-red-200 bg-red-50 p-3 text-sm font-semibold whitespace-pre-wrap text-red-950 wrap-anywhere">
+                  {t("contentQuality.bookDetail.reasonPrefix", {
+                    reason: selectedBook.assessment.admin_reason.trim(),
+                  })}
+                </p>
+              ) : null}
               <QualityScanProgressBar
                 enqueuing={busyKey === `scan:${selectedBook.book_id}`}
                 scan={selectedBook.latest_scan_detail}
@@ -2448,16 +2531,18 @@ export function AdminBookContentQualityScreen({
               </div>
 
               {/* Rights Evidence Panel */}
-              <section
+              <details
+                key={selectedBook.book_id}
+                open={!optionalRights}
                 aria-label={t("contentQuality.bookDetail.rightsSectionAria")}
                 className="rounded-xl border border-border bg-white p-4"
                 data-testid="book-rights-panel"
               >
+                <summary className="cursor-pointer text-sm font-bold text-ink">
+                  {t("contentQuality.bookDetail.rightsHeading")}
+                </summary>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <h4 className="text-sm font-extrabold text-ink">
-                      {t("contentQuality.bookDetail.rightsHeading")}
-                    </h4>
                     <p className="mt-0.5 text-xs text-muted">
                       {t("contentQuality.bookDetail.rightsDesc")}
                     </p>
@@ -2667,7 +2752,7 @@ export function AdminBookContentQualityScreen({
                     </ul>
                   </details>
                 ) : null}
-              </section>
+              </details>
 
               {/* Page Diagnostics Panel */}
               {selectedBook.page_diagnostics?.length ? (
@@ -2835,7 +2920,8 @@ export function AdminBookContentQualityScreen({
                 </p>
               ) : null}
 
-              {selectedBook.assessment.admin_approved_at ? (
+              {selectedBook.assessment.status !== "REJECTED_FOR_CHILDREN" &&
+              selectedBook.assessment.admin_approved_at ? (
                 <p className="rounded-control border border-emerald-200 bg-success-surface p-2.5 text-xs font-semibold text-success-ink">
                   {selectedBook.assessment.publication_source ===
                   "AUTO_APPROVAL"
@@ -2853,9 +2939,18 @@ export function AdminBookContentQualityScreen({
 
               {/* Decision Controls */}
               <div className="grid gap-3 border-t border-border pt-4">
+                {needsDecision && (
+                  <p id="book-decision-guide" className="text-sm text-ink">
+                    {t("contentQuality.bookDetail.decisionHelp")}
+                  </p>
+                )}
                 <label className="text-xs font-bold text-ink">
                   {t("contentQuality.bookDetail.decisionReasonLabel")}
                   <textarea
+                    ref={decisionInput}
+                    aria-describedby={
+                      needsDecision ? "book-decision-guide" : undefined
+                    }
                     className="mt-1.5 min-h-20 w-full rounded-control border border-border bg-white p-3 text-sm font-normal text-ink focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
                     maxLength={2000}
                     onChange={(event) =>
@@ -2914,54 +3009,72 @@ export function AdminBookContentQualityScreen({
                   >
                     {t("contentQuality.bookDetail.approveBookBtn")}
                   </Button>
-                  <Button
-                    disabled={
-                      !bookDecisionReason.trim() ||
-                      busyKey === `book-decision:${selectedBook.book_id}`
-                    }
-                    onClick={() => void decideBook("REJECT")}
-                    size="admin"
-                    variant="destructive-outline"
-                  >
-                    {t("contentQuality.bookDetail.rejectBookBtn")}
-                  </Button>
-                  <Button
-                    disabled={
-                      !bookDecisionReason.trim() ||
-                      busyKey === `book-decision:${selectedBook.book_id}`
-                    }
-                    onClick={() => void decideBook("REQUEST_RESCAN")}
-                    size="admin"
-                    variant="outline"
-                  >
-                    {t("contentQuality.bookDetail.requestRescanBtn")}
-                  </Button>
                 </div>
-
-                <div className="flex flex-wrap items-end gap-2">
-                  <label className="min-w-48 flex-1 text-xs font-bold text-ink">
-                    {t("contentQuality.bookDetail.falsePositiveCategoryLabel")}
-                    <input
-                      className="mt-1 h-10 min-h-10 w-full rounded-control border border-border bg-white px-3 text-sm font-normal text-ink focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                      onChange={(event) =>
-                        setFalsePositiveCategory(event.target.value)
+                <details
+                  key={selectedBook.book_id}
+                  open={
+                    !fromBookReview ||
+                    selectedBook.assessment.finding_count > 0 ||
+                    selectedBook.assessment.failed_or_unscanned_page_count > 0
+                  }
+                  className="rounded-control border border-border bg-white p-3"
+                >
+                  <summary className="cursor-pointer text-sm font-bold text-ink">
+                    {t("ocrReview.quick.advanced")}
+                  </summary>
+                  <div className="my-3 flex flex-wrap gap-2">
+                    {needsDecision && rescanAction}
+                    <Button
+                      disabled={
+                        !bookDecisionReason.trim() ||
+                        busyKey === `book-decision:${selectedBook.book_id}`
                       }
-                      value={falsePositiveCategory}
-                    />
-                  </label>
-                  <Button
-                    disabled={
-                      !bookDecisionReason.trim() ||
-                      !falsePositiveCategory.trim() ||
-                      busyKey === `book-decision:${selectedBook.book_id}`
-                    }
-                    onClick={() => void decideBook("FALSE_POSITIVE")}
-                    size="admin"
-                    variant="outline"
-                  >
-                    {t("contentQuality.bookDetail.falsePositiveBtn")}
-                  </Button>
-                </div>
+                      onClick={() => void decideBook("REJECT")}
+                      size="admin"
+                      variant="destructive-outline"
+                    >
+                      {t("contentQuality.bookDetail.rejectBookBtn")}
+                    </Button>
+                    <Button
+                      disabled={
+                        !bookDecisionReason.trim() ||
+                        busyKey === `book-decision:${selectedBook.book_id}`
+                      }
+                      onClick={() => void decideBook("REQUEST_RESCAN")}
+                      size="admin"
+                      variant="outline"
+                    >
+                      {t("contentQuality.bookDetail.requestRescanBtn")}
+                    </Button>
+                  </div>
+
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className="min-w-48 flex-1 text-xs font-bold text-ink">
+                      {t(
+                        "contentQuality.bookDetail.falsePositiveCategoryLabel",
+                      )}
+                      <input
+                        className="mt-1 h-10 min-h-10 w-full rounded-control border border-border bg-white px-3 text-sm font-normal text-ink focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        onChange={(event) =>
+                          setFalsePositiveCategory(event.target.value)
+                        }
+                        value={falsePositiveCategory}
+                      />
+                    </label>
+                    <Button
+                      disabled={
+                        !bookDecisionReason.trim() ||
+                        !falsePositiveCategory.trim() ||
+                        busyKey === `book-decision:${selectedBook.book_id}`
+                      }
+                      onClick={() => void decideBook("FALSE_POSITIVE")}
+                      size="admin"
+                      variant="outline"
+                    >
+                      {t("contentQuality.bookDetail.falsePositiveBtn")}
+                    </Button>
+                  </div>
+                </details>
 
                 {selectedBook.decision_history.length ? (
                   <details className="rounded-control border border-border bg-white p-3">

@@ -152,3 +152,68 @@ export function syncWordsToPageText(
 
   return { status: "synchronized", text };
 }
+
+export type PageWordRemovalResult =
+  | {
+      readonly status: "synchronized";
+      readonly text: string;
+      readonly words: readonly AdminRevisionWordDTO[];
+    }
+  | { readonly status: "alignment-mismatch" };
+
+/**
+ * Explicitly remove one OCR region selected by the reviewer. If they already
+ * deleted the token in the draft, preserve that draft. Only when the remaining
+ * text matches every surviving region may those regions be reindexed. Never
+ * shift a legitimate word into another bbox merely because counts match.
+ */
+export function removePageWord(
+  draftText: string,
+  words: readonly AdminRevisionWordDTO[],
+  wordIndex: number,
+): PageWordRemovalResult {
+  const removedOrdinal = words.findIndex(
+    (word) => word.word_index === wordIndex,
+  );
+  if (removedOrdinal < 0) return { status: "alignment-mismatch" };
+  const nextWords = words
+    .filter((_, index) => index !== removedOrdinal)
+    .map((word, index) => ({ ...word, word_index: index }));
+  const text = draftText.normalize("NFC");
+  const matches = [...text.matchAll(/\S+/gu)].filter(
+    (match) => normalizeVietnameseWord(match[0]).length > 0,
+  );
+  function matchesSurvivors(tokens: readonly string[]) {
+    return (
+      tokens.length === nextWords.length &&
+      tokens.every(
+        (token, index) =>
+          token === nextWords[index]?.text.trim().normalize("NFC"),
+      )
+    );
+  }
+
+  let nextText = text;
+  if (!matchesSurvivors(matches.map((match) => match[0]))) {
+    const removed = matches[removedOrdinal];
+    if (
+      matches.length !== words.length ||
+      !removed ||
+      !matchesSurvivors(
+        matches
+          .filter((_, index) => index !== removedOrdinal)
+          .map((match) => match[0]),
+      )
+    ) {
+      return { status: "alignment-mismatch" };
+    }
+    let start = removed.index;
+    let end = start + removed[0].length;
+    // Remove at most one horizontal separator. Preserve line breaks so that
+    // deleting a region never joins two unrelated lines of the source page.
+    if (/[^\S\r\n]/u.test(text[end] ?? "")) end += 1;
+    else if (start > 0 && /[^\S\r\n]/u.test(text[start - 1] ?? "")) start -= 1;
+    nextText = text.slice(0, start) + text.slice(end);
+  }
+  return { status: "synchronized", text: nextText, words: nextWords };
+}

@@ -1407,6 +1407,11 @@ class BookContentQualityService:
             if workflow is not None and workflow.PageRevisionId == revision.Id:
                 if workflow.Status in {"QUEUED", "PROOFREADING", "CHILD_SAFETY_SCANNING"}:
                     continue
+                if AdminAiWorkflowService.can_recheck_legacy_print(workflow):
+                    AdminAiWorkflowService.prepare_safety_rescan(
+                        workflow, actor_id, now, "Review stored print with corrected text",
+                    )
+                    continue
                 if AdminAiWorkflowService.has_review_hold(workflow, context=context):
                     continue
                 if workflow.Status == "FAILED":
@@ -1460,6 +1465,8 @@ class BookContentQualityService:
                 page.Id, revision.Id, input_hash
             )
             if existing_for_input is not None and existing_for_input.Status == "FAILED":
+                if AdminAiWorkflowService.has_review_hold(existing_for_input, context=context):
+                    continue
                 AdminAiWorkflowService.prepare_retry(existing_for_input, actor_id, now)
                 continue
             pending_starts.append((page.Id, payload))

@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import {
+  book,
   ids,
   installApiFixture,
   PLAYWRIGHT_ORIGIN,
@@ -42,22 +43,49 @@ function snapshot(row: (typeof rows)[number]) {
   };
 }
 
-async function installReview(page: Page, issue?: "finding" | "missing-review") {
+type ReviewCase =
+  | "finding"
+  | "missing-review"
+  | "conflict"
+  | "timeout"
+  | "legacy-verified"
+  | "rights-pending";
+
+async function installReview(page: Page, issue?: ReviewCase) {
   const api = await installApiFixture(page);
   await setRole(page, "admin");
   const scans: number[] = [];
   const decisions: unknown[] = [];
+  // Old catalog responses can mark every text VERIFIED without telling the
+  // UI which pages have passed all three checks for this exact revision.
+  const legacy = issue === "legacy-verified";
+  const verified = new Set<number>(legacy ? [1, 2] : []);
+  const receipts = new Set<number>(legacy ? [1] : []);
+  const detailReads: number[] = [];
+  let rightsReady = issue !== "rights-pending";
   const respond = (route: Route, json: unknown) =>
     route.fulfill({ headers, json });
   const processing = (row: (typeof rows)[number]) => ({
     page_id: row.page,
     page_revision_id: row.revision,
     revision_no: 1,
-    verification_status: decisions.length ? "VERIFIED" : "NEEDS_REVIEW",
+    verification_status: verified.has(row.number) ? "VERIFIED" : "NEEDS_REVIEW",
     lifecycle_status: "ACTIVE",
-    ocr_preview_metadata: {},
-    verified_at: decisions.length ? stamp : null,
-    current_verified_revision_id: decisions.length ? row.revision : null,
+    ocr_preview_metadata: legacy
+      ? row.number === 1
+        ? { ai_review_required: true, ai_review_mode: "AI_AUTO_VERIFIED" }
+        : {}
+      : {
+          ai_review_missing: false,
+          ai_review_warning:
+            issue === "finding" &&
+            scans.includes(row.number) &&
+            row.number === 2,
+        },
+    verified_at: verified.has(row.number) ? stamp : null,
+    current_verified_revision_id: verified.has(row.number)
+      ? row.revision
+      : null,
   });
 
   await page.route("http://127.0.0.1:8000/books/admin/**", async (route) => {
@@ -65,6 +93,18 @@ async function installReview(page: Page, issue?: "finding" | "missing-review") {
     if (request.method() === "OPTIONS")
       return route.fulfill({ status: 204, headers });
     const url = new URL(request.url());
+    if (url.pathname === "/books/admin/catalog") {
+      return respond(route, [
+        {
+          book,
+          processing_count: 0,
+          page_count: rows.length,
+          verified_count: verified.size,
+          needs_review_count: rows.length - verified.size,
+          parent_catalog_eligible: rightsReady && receipts.size === rows.length,
+        },
+      ]);
+    }
     if (url.pathname === catalog + "/pages") {
       return respond(
         route,
@@ -72,7 +112,7 @@ async function installReview(page: Page, issue?: "finding" | "missing-review") {
           book_id: ids.book,
           page_number: row.number,
           processing: processing(row),
-          text_preview: decisions.length ? row.text : row.draft,
+          text_preview: verified.has(row.number) ? row.text : row.draft,
         })),
       );
     }
@@ -90,11 +130,28 @@ async function installReview(page: Page, issue?: "finding" | "missing-review") {
     if (!row) return route.fallback();
     const expected = snapshot(row);
     const base = "/books/admin/pages/" + row.page;
+    if (
+      url.pathname ===
+      base + "/revisions/" + row.revision + "/ai-workflows/latest"
+    ) {
+      return respond(route, null);
+    }
+    if (request.method() !== "GET" && url.pathname !== base + "/ai-workflows") {
+      decisions.push(url.pathname);
+      return route.fulfill({
+        headers,
+        status: 409,
+        json: { detail: "No manual review expected" },
+      });
+    }
     if (url.pathname === base + "/revisions/" + row.revision) {
+      detailReads.push(row.number);
+      const approved = receipts.has(row.number);
+      const text = verified.has(row.number) ? row.text : row.draft;
       return respond(route, {
         ...processing(row),
-        draft_text: row.draft,
-        words: row.draft.split(" ").map((text, index) => ({
+        draft_text: text,
+        words: text.split(" ").map((text, index) => ({
           word_index: index,
           line_index: 0,
           text,
@@ -102,28 +159,58 @@ async function installReview(page: Page, issue?: "finding" | "missing-review") {
           bbox: [0.1 + index * 0.18, 0.2, 0.15, 0.05],
           ocr_confidence: 0.91,
         })),
-        ocr_metadata: {},
+        ocr_metadata: approved
+          ? {
+              page_review: {
+                status: "APPROVED",
+                spelling: "CORRECT",
+                text_safety: "SUITABLE",
+                image_safety: "SAFE",
+                text_sha256: expected.expected_candidate_hash,
+                image_sha256: expected.expected_image_sha256,
+              },
+              admin_ai_workflow: {
+                workflow_id: expected.workflow_id,
+                candidate_hash: expected.expected_candidate_hash,
+                source_image_sha256: expected.expected_image_sha256,
+                safety_input_hash: expected.expected_candidate_hash,
+                safety_status: "AUTO_CONFIRMED",
+                image_safety_status: "AI_CONFIRMED_SAFE",
+              },
+            }
+          : {},
         created_at: stamp,
         verified_by: null,
       });
     }
     if (url.pathname === base + "/ai-workflows") {
+      expect(request.method()).toBe("POST");
+      expect(request.headers().authorization).toMatch(/^Bearer /);
       expect(request.postDataJSON()).toMatchObject({
         page_revision_id: row.revision,
-        draft_text: row.draft,
+        draft_text: legacy ? row.text : row.draft,
       });
       scans.push(row.number);
       const hash = expected.expected_candidate_hash;
+      const flagged = issue === "finding" && row.number === 2;
+      const conflict = issue === "conflict" && row.number === 2;
+      const timeout = issue === "timeout" && row.number === 2;
+      const approved =
+        !issue || legacy || issue === "rights-pending" || row.number === 1;
+      if (approved) {
+        verified.add(row.number);
+        receipts.add(row.number);
+      }
       return respond(route, {
         workflow_id: expected.workflow_id,
         page_id: row.page,
         book_id: ids.book,
         page_revision_id: row.revision,
-        status: "READY_FOR_ADMIN_REVIEW",
-        stage: "READY_FOR_ADMIN_REVIEW",
+        status: timeout ? "FAILED" : "READY_FOR_ADMIN_REVIEW",
+        stage: timeout ? "FAILED" : "READY_FOR_ADMIN_REVIEW",
         progress: { completed_chunks: 1, total_chunks: 1 },
         attempts: 1,
-        error_code: null,
+        error_code: timeout ? "PAGE_IMAGE_UNAVAILABLE" : null,
         original_ocr_hash: "e".repeat(64),
         admin_input_hash: "e".repeat(64),
         proofread_text: row.text,
@@ -136,6 +223,19 @@ async function installReview(page: Page, issue?: "finding" | "missing-review") {
           chunks_total: 1,
           chunks_completed: 1,
           content_hash: hash,
+          ...(approved
+            ? {
+                page_review_status: "APPROVED",
+                image_safety_status: "AI_CONFIRMED_SAFE",
+              }
+            : flagged || conflict
+              ? {
+                  page_review_status: "REVIEW_REQUIRED",
+                  page_review_reason: flagged
+                    ? "CHECK_CONTENT"
+                    : "PRINT_DIFFERS",
+                }
+              : {}),
         },
         candidate_history: [],
         safety_history: [],
@@ -145,19 +245,21 @@ async function installReview(page: Page, issue?: "finding" | "missing-review") {
         candidate_version: 1,
         safety_input_hash: hash,
         hash_match: true,
-        suitability: "SUITABLE",
-        safety_status: "PROVISIONAL",
+        suitability: flagged ? "NOT_RECOMMENDED" : "SUITABLE",
+        safety_status: approved
+          ? "AUTO_CONFIRMED"
+          : timeout
+            ? "FAILED"
+            : "PROVISIONAL",
         all_chunks_completed: true,
-        ...(issue === "missing-review" && row.number === 2
-          ? {}
-          : { page_review_complete: true }),
+        page_review_complete: approved,
         image_safety_status: "UNASSESSED_NO_VISION_MODEL",
         source_image_sha256: expected.expected_image_sha256,
         findings:
           issue === "finding" && row.number === 2 ? [{ severity: "HIGH" }] : [],
         provider_events: [],
-        ocr_approved_at: null,
-        final_approved_text_hash: null,
+        ocr_approved_at: approved ? stamp : null,
+        final_approved_text_hash: approved ? hash : null,
         created_at: stamp,
         updated_at: stamp,
       });
@@ -191,29 +293,190 @@ async function installReview(page: Page, issue?: "finding" | "missing-review") {
     });
   });
   await page.goto("/admin/books/" + ids.book);
-  const start = page.getByRole("button", { name: /Chạy AI duyệt hàng loạt/ });
+  const start = page.getByRole("button", { name: /AI rà soát hàng loạt/ });
+  await expect(start).toBeEnabled();
+  expect(scans).toEqual([]);
+  if (legacy) {
+    await page.getByText("Nếu sách chưa được duyệt", { exact: true }).click();
+    await expect(
+      page.getByText(/kiểm tra tiếp bằng ảnh đã lưu/i),
+    ).toBeVisible();
+    await expect(page.getByText(/xem quyết định duyệt sách/i)).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Kiểm tra riêng" }),
+    ).toHaveCount(0);
+    await page.getByText("Nếu sách chưa được duyệt", { exact: true }).click();
+  }
   await start.click();
-  return { api, scans, decisions, start };
+  return {
+    api,
+    scans,
+    decisions,
+    start,
+    detailReads,
+    allowPublication: () => {
+      rightsReady = true;
+    },
+  };
 }
 
-test("Admin reviews text and images, then confirms the whole book once", async ({
+test("One click opens the held book and its decision without another scan or approval", async ({
+  page,
+}, testInfo) => {
+  const { api, scans, decisions } = await installReview(page, "rights-pending");
+  const reason = "Tạm ẩn sách trong khi kiểm tra bản phát hành.";
+  const requests: string[] = [];
+  await page.route(
+    "http://127.0.0.1:8000/books/admin/quality/books/" + ids.book,
+    async (route) => {
+      if (route.request().method() === "OPTIONS")
+        return route.fulfill({ status: 204, headers });
+      requests.push(route.request().method());
+      await route.fulfill({
+        headers,
+        json: {
+          book_id: ids.book,
+          book_title: book.title,
+          reports: [],
+          scans: [],
+          latest_scan_detail: null,
+          decision_history: [],
+          assessment: {
+            status: "REJECTED_FOR_CHILDREN",
+            page_count: 2,
+            ocr_completed_pages: 2,
+            ocr_approval_valid_pages: 2,
+            proofreading_status: "COMPLETED",
+            proofreading_completed_pages: 2,
+            proofreading_suggestion_count: 0,
+            child_safety_status: "COMPLETED",
+            child_safety_completed_pages: 2,
+            processing_pages: 0,
+            failed_pages: 0,
+            stale_pages: 0,
+            copyright_status: "UNASSESSED",
+            copyright_finding_count: 0,
+            finding_count: 0,
+            high_finding_count: 0,
+            medium_finding_count: 0,
+            warning_page_count: 0,
+            failed_or_unscanned_page_count: 0,
+            finding_groups: [],
+            assessment_hash: "a".repeat(64),
+            assessed_at: stamp,
+            admin_approved_at: null,
+            admin_approved_by: null,
+            admin_approved_by_name: null,
+            admin_reason: reason,
+            rights_confirmed: false,
+            blockers: [],
+          },
+        },
+      });
+    },
+  );
+  await page
+    .getByRole("dialog")
+    .getByRole("link", { name: "Xem lý do" })
+    .click();
+  await expect(page).toHaveURL(
+    new RegExp("/admin/metadata-quality\\?tab=approval&bookId=" + ids.book),
+  );
+  const assessment = page.getByRole("dialog", { name: book.title });
+  await expect(assessment).toBeVisible();
+  await expect(
+    assessment
+      .getByText("Không được phép cho trẻ đọc", { exact: true })
+      .first(),
+  ).toBeVisible();
+  await expect(assessment.getByText(reason)).toBeInViewport();
+  await expect(
+    assessment.getByRole("button", { name: "Từ chối sách" }),
+  ).toHaveCount(0);
+  await expect(
+    assessment.getByRole("button", { name: "Quét lại sách" }),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("library-assessment.png"),
+    animations: "disabled",
+  });
+  await expect(assessment.getByTestId("book-rights-panel")).not.toHaveAttribute(
+    "open",
+  );
+  await assessment.getByRole("button", { name: "Xem xét lại" }).click();
+  await expect(
+    assessment.getByLabel("Lý do / ghi chú quyết định"),
+  ).toBeFocused();
+  await expect(
+    assessment.getByLabel("Lý do / ghi chú quyết định"),
+  ).toBeInViewport();
+  await expect(
+    assessment.getByRole("button", { name: "Phê duyệt toàn bộ sách" }),
+  ).toBeDisabled();
+  await assessment.getByText("Công cụ nâng cao", { exact: true }).click();
+  await expect(
+    assessment.getByRole("button", { name: "Từ chối sách" }),
+  ).toBeVisible();
+  await expect(
+    assessment.getByRole("button", { name: "Quét lại sách" }),
+  ).toBeVisible();
+  expect(requests).toEqual(["GET"]);
+  expect(scans).toEqual([1, 2]);
+  expect(decisions).toEqual([]);
+  expect(api.unexpected).toEqual([]);
+});
+
+test("One click can check a later library grant after closing the results without resubmitting AI", async ({
+  page,
+}, testInfo) => {
+  const { api, scans, decisions, allowPublication } = await installReview(
+    page,
+    "rights-pending",
+  );
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/Sách chưa hiển thị cho trẻ/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText(/Sách chưa hiển thị cho trẻ/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Xem lý do" })).toHaveAttribute(
+    "href",
+    `/admin/metadata-quality?tab=approval&bookId=${ids.book}`,
+  );
+  const refresh = page.getByRole("button", { name: "Tải lại kết quả" });
+  await expect(refresh).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Tải lại", exact: true }),
+  ).toHaveCount(0);
+  await page.screenshot({
+    path: testInfo.outputPath("library-waiting.png"),
+    animations: "disabled",
+  });
+  allowPublication();
+  await refresh.click();
+  await expect(
+    page.getByText("Sách đã có trong thư viện phụ huynh."),
+  ).toBeVisible();
+  await expect(refresh).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Xem lý do" })).toHaveCount(0);
+  expect(scans).toEqual([1, 2]);
+  expect(decisions).toEqual([]);
+  expect(api.unexpected).toEqual([]);
+});
+
+test("One click checks all pages and shows publication only after the worker approves each page", async ({
   page,
 }, testInfo) => {
   const { api, scans, decisions, start } = await installReview(page);
   const dialog = page.getByRole("dialog", {
-    name: "Xác nhận nội dung an toàn",
+    name: "Duyệt sách hàng loạt",
   });
-  await expect(dialog.getByText("Đã tải 2/2 ảnh")).toBeVisible();
+  await expect(
+    dialog.getByText("Sách đã có trong thư viện phụ huynh."),
+  ).toBeVisible();
+  await expect(dialog.getByText("Đã duyệt 2/2 trang")).toBeVisible();
   expect(scans).toEqual([1, 2]);
-  for (const row of rows) {
-    await expect(dialog.getByText(row.text, { exact: true })).toBeVisible();
-    await expect(
-      dialog.getByRole("img", { name: "Ảnh trang " + row.number }),
-    ).toBeVisible();
-  }
-  const approve = dialog.getByRole("button", { name: "Duyệt cả 2 trang" });
-  await expect(approve).toBeDisabled();
   expect(decisions).toEqual([]);
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
   await expect
     .poll(() => dialog.evaluate((node) => node.scrollWidth - node.clientWidth))
     .toBeLessThanOrEqual(1);
@@ -223,50 +486,100 @@ test("Admin reviews text and images, then confirms the whole book once", async (
   });
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
-  await expect(
-    start.or(page.getByRole("button", { name: /Xác nhận nội dung an toàn/ })),
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  const checkbox = dialog.getByRole("checkbox");
-  await expect(checkbox).toBeEnabled();
-  await expect(checkbox).not.toBeChecked();
-  await checkbox.focus();
-  await page.keyboard.press("Space");
-  await expect(approve).toBeEnabled();
-  expect(decisions).toEqual([]);
-  await approve.scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: testInfo.outputPath("batch-confirm.png"),
-    animations: "disabled",
-  });
-  await approve.click();
-  await expect(
-    page.getByText("Sách đã có trong thư viện phụ huynh."),
-  ).toBeVisible();
-  expect(decisions).toEqual([
-    { safety_confirmed: true, pages: rows.map(snapshot) },
-  ]);
-  await page.keyboard.press("Escape");
   await expect(start).toBeDisabled();
   await expect(page.getByText("Bé An đi chơi.", { exact: true })).toBeVisible();
   expect(api.unexpected).toEqual([]);
 });
 
-for (const issue of ["finding", "missing-review"] as const) {
+test("One click handles an all-VERIFIED old catalog and only submits the page missing its full review", async ({
+  page,
+}, testInfo) => {
+  const { api, scans, decisions, detailReads } = await installReview(
+    page,
+    "legacy-verified",
+  );
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByText("Sách đã có trong thư viện phụ huynh."),
+  ).toBeVisible();
+  expect(detailReads).toContain(1);
+  expect(
+    detailReads.filter((number) => number === 2).length,
+  ).toBeGreaterThanOrEqual(2);
+  expect(scans).toEqual([2]);
+  expect(decisions).toEqual([]);
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await expect(
+    dialog.getByRole("link", { name: "Kiểm tra riêng" }),
+  ).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp("/admin/books/" + ids.book + "$"));
+  await expect(
+    page.getByText("Đã duyệt trang", { exact: true }).locator(".."),
+  ).toHaveText(/Đã duyệt trang\s*2/);
+  await expect(
+    page.getByText("Chờ AI rà soát", { exact: true }).locator(".."),
+  ).toHaveText(/Chờ AI rà soát\s*0/);
+  await page.screenshot({
+    path: testInfo.outputPath("legacy-reviewed.png"),
+    animations: "disabled",
+  });
+  expect(api.unexpected).toEqual([]);
+});
+
+for (const issue of [
+  "finding",
+  "conflict",
+  "missing-review",
+  "timeout",
+] as const) {
   test(`Admin cannot approve a book with a page safety issue (${issue})`, async ({
     page,
   }) => {
-    const { scans, decisions } = await installReview(page, issue);
+    const { api, scans, decisions } = await installReview(page, issue);
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByText("Chưa thể duyệt hàng loạt")).toBeVisible();
+    await expect(dialog.getByText("Đã duyệt 1/2 trang")).toBeVisible();
+    const manual = dialog.getByRole("link", { name: "Kiểm tra riêng" });
+    if (issue === "finding" || issue === "conflict") {
+      await expect(
+        dialog.getByText(
+          issue === "finding"
+            ? "Cảnh báo nội dung hoặc hình ảnh"
+            : "Xung đột nội dung",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(manual).toHaveAttribute(
+        "href",
+        `/admin/books/${ids.book}/pages/${rows[1].page}`,
+      );
+    } else {
+      await expect(
+        dialog.getByText(/Cảnh báo nội dung hoặc hình ảnh|Xung đột nội dung/),
+      ).toHaveCount(0);
+      await expect(manual).toHaveCount(0);
+      await expect(
+        dialog.getByRole("button", { name: /Rà soát lại/ }),
+      ).toBeEnabled();
+    }
     await expect(
-      dialog.getByRole("link", { name: "Kiểm tra riêng" }),
-    ).toHaveAttribute("href", `/admin/books/${ids.book}/pages/${rows[1].page}`);
+      dialog.getByText("Sách đã có trong thư viện phụ huynh."),
+    ).toHaveCount(0);
     await expect(dialog.getByRole("checkbox")).toHaveCount(0);
     await expect(dialog.getByRole("button", { name: /Duyệt cả/ })).toHaveCount(
       0,
     );
+    if (issue === "timeout" || issue === "missing-review") {
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "Chưa đủ kết quả", exact: true })
+        .click();
+      await expect(
+        dialog.getByRole("button", { name: /Rà soát lại/ }),
+      ).toBeEnabled();
+    }
     expect(scans).toEqual([1, 2]);
     expect(decisions).toEqual([]);
+    expect(api.unexpected).toEqual([]);
   });
 }
