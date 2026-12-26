@@ -516,6 +516,7 @@ class TestAsyncScanPageOcrJobsAndMatchPageCache(unittest.TestCase):
 
 
 class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
     def test_parent_post_ocr_uses_private_book_config_and_canonical_shapes(self):
         from app.models import ParentBookPageSubmission
         from app.services.ocr_ai.config import OcrCorrectionConfig
@@ -641,7 +642,9 @@ class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
             # Has suggestions -> SpellingAcceptedAt MUST remain None
             self.assertIsNone(sub.SpellingAcceptedAt)
             # Full ToolCheckScopeJson fields present
-            self.assertEqual(sub.ToolCheckScopeJson["modality"], "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD")
+            self.assertEqual(sub.ToolCheckScopeJson["modality"], "TEXT_ONLY")
+            self.assertIs(sub.ToolCheckScopeJson["image_visual_safety_checked"], False)
+            self.assertIs(sub.ToolCheckScopeJson["requires_admin_visual_review"], False)
             self.assertTrue(sub.ToolCheckScopeJson["covers_all_chunks"])
             self.assertEqual(sub.ToolCheckScopeJson["copyright_scanner_status"], "NOT_CONFIGURED")
             # Duplicate page & OTHER rights declaration findings present
