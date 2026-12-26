@@ -86,7 +86,10 @@ import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { delayWithSignal } from "@/lib/api/cold-start-retry";
 import { isServiceError } from "@/lib/api/service-error";
-import { createAdaptiveLearningService } from "@/lib/api/adaptive-learning-service";
+import {
+  StoryWordIcon,
+  useStoryPractice,
+} from "@/components/entertainment/story-practice";
 import {
   createSpeechService,
   type SpeechService,
@@ -655,37 +658,14 @@ export function PictureDescriptionScreen({
 
   const activeNotebook =
     notebookData && notebookData.child_id === childId ? notebookData : null;
-  const [fetchedDueFocusWords, setFetchedDueFocusWords] = useState<string[]>(
-    [],
-  );
   const [ephemeralFocusCleared, setEphemeralFocusCleared] = useState(false);
 
-  useEffect(() => {
-    if (!childId || urlFocusWords.length > 0) return;
-    const controller = new AbortController();
-    void createAdaptiveLearningService()
-      .getRecommendations(childId, teacherPersona.gender, {
-        signal: controller.signal,
-      })
-      .then((recs) => {
-        if (!controller.signal.aborted) {
-          setFetchedDueFocusWords(
-            (recs.focus_difficult_words ?? []).slice(0, 5),
-          );
-        }
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [childId, teacherPersona.gender, urlFocusWords.length]);
-
-  const effectiveDueFocusWords = useMemo(
-    () =>
-      (urlFocusWords.length > 0 ? urlFocusWords : fetchedDueFocusWords).slice(
-        0,
-        5,
-      ),
-    [fetchedDueFocusWords, urlFocusWords],
+  const storyPractice = useStoryPractice(
+    childId,
+    teacherPersona.gender,
+    urlFocusWords,
   );
+  const effectiveDueFocusWords = storyPractice.words;
   const notebookBonusWords = useMemo(() => {
     if (!activeNotebook) return [];
     const raw = activeNotebook.storytelling_words?.length
@@ -3813,7 +3793,7 @@ export function PictureDescriptionScreen({
                     <div className="mt-2.5 flex flex-wrap items-center gap-2">
                       {effectiveDueFocusWords.map((word) => (
                         <button
-                          className="viread-learning-content inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3.5 py-1 text-xs font-extrabold text-amber-950 shadow-2xs transition hover:border-primary hover:bg-amber-100"
+                          className="viread-learning-content inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3.5 py-1 text-sm font-extrabold text-amber-950 shadow-2xs transition hover:border-primary hover:bg-amber-100"
                           data-testid={`picture-ephemeral-word-${word}`}
                           dir="ltr"
                           key={word}
@@ -3836,7 +3816,8 @@ export function PictureDescriptionScreen({
                             aria-hidden="true"
                             className="size-3.5 text-amber-700"
                           />
-                          ⭐ {word}
+                          <StoryWordIcon practice={storyPractice} word={word} />{" "}
+                          {word}
                         </button>
                       ))}
                     </div>

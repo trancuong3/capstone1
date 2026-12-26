@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type BrowserContext } from "@playwright/test";
 import { stringToBase64URL } from "@supabase/ssr";
@@ -132,45 +133,10 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
     }
   });
 
-  test("navigates Hub -> Picture Description 0ms instant mic -> Karaoke reference pitch stage without overflow", async ({
-    page,
-  }) => {
-    await page.addInitScript(() => {
-      const win = window as unknown as { __vireadE2eMicStartCount?: number };
-      win.__vireadE2eMicStartCount = 0;
-      const fakeGetUserMedia = async () => {
-        win.__vireadE2eMicStartCount = (win.__vireadE2eMicStartCount ?? 0) + 1;
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext })
-            .webkitAudioContext;
-        if (typeof AudioCtx === "function") {
-          const ctx = new AudioCtx();
-          const dest = ctx.createMediaStreamDestination();
-          return dest.stream;
-        }
-        return new MediaStream();
-      };
-      if (navigator.mediaDevices) {
-        Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
-          configurable: true,
-          value: fakeGetUserMedia,
-        });
-      }
-    });
-    const pageErrors: string[] = [];
-    const schemaErrors: string[] = [];
-    page.on("pageerror", (error) => {
-      pageErrors.push(error.message);
-    });
-    page.on("console", (msg) => {
-      if (msg.text().includes("[API schema validation failed]")) {
-        schemaErrors.push(msg.text());
-      }
-    });
-    const context = page.context();
-    await seedParentContext(context);
-
+  async function mockActivityApi(
+    context: BrowserContext,
+    words = ["lung linh", "hoa hướng dương"],
+  ) {
     await context.route(
       /^http:\/\/127\.0\.0\.1:(8000|18080)\/.*/,
       async (route) => {
@@ -196,6 +162,15 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
             body: JSON.stringify(body),
           });
 
+        if (path === "/games/word-illustrations" && req.method() === "POST") {
+          const selector = req.postDataJSON();
+          expect(selector).toEqual({
+            child_id: CHILD_ID,
+            word: expect.any(String),
+          });
+          expect(words).toContain(selector.word);
+          return json({ status: "unavailable" });
+        }
         if (path === "/profiles/children") {
           return json([
             {
@@ -230,7 +205,7 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
             natural_break_reminder_vi:
               "Mỗi phiên chơi 10–15 phút giúp mắt bé luôn khỏe mạnh.",
             today_activities_count: 1,
-            focus_difficult_words: ["lung linh", "hoa hướng dương"],
+            focus_difficult_words: words,
             primary_recommendation: {
               game_key: "PICTURE_DESCRIPTION",
               zone_title_vi: "Thế giới kể chuyện",
@@ -239,7 +214,7 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
                 "Lồng ghép từ lung linh tự nhiên vào câu chuyện tranh.",
               suggested_mode: "OBSERVE",
               suggested_difficulty: 2,
-              target_words: ["lung linh", "hoa hướng dương"],
+              target_words: words,
               href: "/entertainment/picture-description",
               priority: 1,
             },
@@ -252,7 +227,7 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
                   "Lồng ghép từ lung linh tự nhiên vào câu chuyện tranh.",
                 suggested_mode: "OBSERVE",
                 suggested_difficulty: 2,
-                target_words: ["lung linh", "hoa hướng dương"],
+                target_words: words,
                 href: "/entertainment/picture-description",
                 priority: 1,
               },
@@ -313,7 +288,7 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
               best_stars: 0,
               best_score: 0,
               attempts_count: 0,
-              target_words: ["lung linh", "hoa hướng dương"],
+              target_words: words,
               guide: {
                 is_child_safe: true,
                 scene_title: "Chú mèo ngủ trưa trong vườn nắng",
@@ -323,7 +298,7 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
                   { word: "lung linh", hint: "⭐ Từ bé đang luyện phát âm" },
                 ],
                 model_sample_sentences: ["Nắng sớm lung linh trên vườn hoa."],
-                target_words: ["lung linh", "hoa hướng dương"],
+                target_words: words,
               },
               attempts: [],
               created_at: "2026-11-28T08:00:00Z",
@@ -479,16 +454,172 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
         return json({});
       },
     );
+  }
+
+  test("a reviewed picture joins the active question without moving any answers", async ({
+    page,
+  }, testInfo) => {
+    const context = page.context();
+    await seedParentContext(context);
+    await mockActivityApi(context, ["nai", "bãi cỏ"]);
+    const requests: unknown[] = [];
+    let allowPicture!: () => void;
+    const reviewed = new Promise<void>((resolve) => {
+      allowPicture = resolve;
+    });
+    const pixels = await readFile(
+      path.resolve("tests/e2e/fixtures/deer-approved.webp"),
+    );
+    const fixture = "data:image/webp;base64," + pixels.toString("base64");
+    await page.route("**/games/word-illustrations", async (route) => {
+      const request = route.request();
+      const headers = {
+        ...CORS_HEADERS,
+        "Access-Control-Allow-Headers":
+          request.headers()["access-control-request-headers"] ??
+          CORS_HEADERS["Access-Control-Allow-Headers"],
+      };
+      if (request.method() === "OPTIONS")
+        return route.fulfill({ status: 204, headers });
+      requests.push(request.postDataJSON());
+      if (requests.length === 1) {
+        return route.fulfill({
+          headers,
+          json: { status: "pending", retry_after_seconds: 2 },
+        });
+      }
+      await reviewed;
+      return route.fulfill({
+        headers,
+        json: { status: "ready", image_data_url: fixture },
+      });
+    });
+    await page.goto("/entertainment");
+    await page.getByTestId("hub-start-practice").click();
+    const choices = page.getByTestId("practice-choices");
+    const cue = page.getByTestId("practice-cue");
+    const picture = cue.locator("img");
+    await expect(choices.getByRole("button")).toHaveCount(3);
+    await expect(
+      choices.getByRole("button", { name: "nai", exact: true }),
+    ).toBeEnabled();
+    await expect.poll(() => requests.length).toBe(2);
+    expect(requests).toEqual(
+      Array(2).fill({ child_id: CHILD_ID, word: "nai" }),
+    );
+    await expect(picture).toHaveCount(0);
+    await expect(cue).not.toHaveText("nai");
+    await page.evaluate(() => document.fonts.ready);
+    const before = await choices.boundingBox();
+    allowPicture();
+    await expect(picture).toBeVisible();
+    await picture.evaluate((element) => (element as HTMLImageElement).decode());
+    const bounds = await picture.evaluate((image) => {
+      const box = image.getBoundingClientRect();
+      const frame = image.parentElement!.getBoundingClientRect();
+      return {
+        clipped:
+          box.top < frame.top - 1 ||
+          box.bottom > frame.bottom + 1 ||
+          box.left < frame.left - 1 ||
+          box.right > frame.right + 1,
+        size: Math.min(box.width, box.height),
+      };
+    });
+    expect(bounds.clipped).toBe(false);
+    expect(bounds.size).toBeGreaterThanOrEqual(80);
+    const after = await choices.boundingBox();
+    expect(before).not.toBeNull();
+    expect(after).not.toBeNull();
+    expect(Math.abs(before!.y - after!.y)).toBeLessThanOrEqual(1);
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(1);
+    const shots = process.env.CAPTURE_WALKTHROUGH_SCREENSHOTS_DIR?.trim();
+    if (shots)
+      await page.screenshot({
+        path: path.join(shots, testInfo.project.name, "practice-reviewed.png"),
+      });
+    await page.getByRole("button", { name: "Chọn trò khác" }).click();
+    await expect(page.getByTestId("hub-start-practice")).toBeFocused();
+    await expect(picture).toHaveCount(0);
+    expect(page.url()).not.toContain(encodeURIComponent("nai"));
+  });
+
+  test("navigates Hub -> Picture Description 0ms instant mic -> Karaoke reference pitch stage without overflow", async ({
+    page,
+  }, testInfo) => {
+    await page.addInitScript(() => {
+      const win = window as unknown as { __vireadE2eMicStartCount?: number };
+      win.__vireadE2eMicStartCount = 0;
+      const fakeGetUserMedia = async () => {
+        win.__vireadE2eMicStartCount = (win.__vireadE2eMicStartCount ?? 0) + 1;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (typeof AudioCtx === "function") {
+          const ctx = new AudioCtx();
+          const dest = ctx.createMediaStreamDestination();
+          return dest.stream;
+        }
+        return new MediaStream();
+      };
+      if (navigator.mediaDevices) {
+        Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+          configurable: true,
+          value: fakeGetUserMedia,
+        });
+      }
+    });
+    const pageErrors: string[] = [];
+    const schemaErrors: string[] = [];
+    page.on("pageerror", (error) => {
+      pageErrors.push(error.message);
+    });
+    page.on("console", (msg) => {
+      if (msg.text().includes("[API schema validation failed]")) {
+        schemaErrors.push(msg.text());
+      }
+    });
+    const context = page.context();
+    await seedParentContext(context);
+
+    await mockActivityApi(context);
 
     // 1. Entertainment Hub: one suggested launch, focus words and no overflow
     const shotsDir = process.env.CAPTURE_WALKTHROUGH_SCREENSHOTS_DIR?.trim();
     await page.goto("/entertainment");
     await expect(page.getByTestId("hub-autopilot-toggle")).toHaveCount(0);
-    await expect(page.getByTestId("hub-owl-quick-play")).toBeVisible();
+    await expect(page.getByTestId("hub-start-practice")).toBeVisible();
+    await expect(page.getByTestId("hub-owl-quick-play")).toBeHidden();
     await expect(page.getByTestId("hub-focus-word-lung linh")).toBeVisible();
+    // Four tiles share one responsive sheet. Never fetch the 1254px source
+    // for each small card or wait on the picture before enabling the CTA.
+    const drawings = page.locator("[data-activity] img");
+    await expect(drawings).toHaveCount(4);
+    const sources = await drawings.evaluateAll(async (images) => {
+      const tiles = images as HTMLImageElement[];
+      await Promise.all(tiles.map((tile) => tile.decode()));
+      return tiles.map((tile) => tile.currentSrc);
+    });
+    expect(new Set(sources).size).toBe(1);
+    const source = new URL(sources[0]);
+    expect(source.searchParams.get("url")).toBe(
+      "/images/play-learn/activities.webp",
+    );
+    expect(Number(source.searchParams.get("w"))).toBeLessThan(1254);
     if (shotsDir) {
       await page.screenshot({
-        path: path.join(shotsDir, "e2e_entertainment_hub.png"),
+        path: path.join(
+          shotsDir,
+          testInfo.project.name,
+          "e2e_entertainment_hub.png",
+        ),
       });
     }
 
@@ -500,6 +631,7 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
     expect(hubOverflow).toBe(false);
 
     // 2. Launch Hands-Free Autopilot into Picture Description -> verify 0ms immediate mic start (zero 3s countdown!)
+    await page.getByText("Vào nhanh", { exact: true }).click();
     await page.getByTestId("hub-owl-quick-play").click();
     await expect(page).toHaveURL(/\/entertainment\/picture-description/, {
       timeout: 30_000,
@@ -527,7 +659,11 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
     );
     if (shotsDir) {
       await page.screenshot({
-        path: path.join(shotsDir, "e2e_picture_instant_mic.png"),
+        path: path.join(
+          shotsDir,
+          testInfo.project.name,
+          "e2e_picture_instant_mic.png",
+        ),
       });
     }
 
@@ -543,7 +679,11 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
     await expect(page.getByText(/Vần ang \/ an & thanh hỏi/)).toBeVisible();
     if (shotsDir) {
       await page.screenshot({
-        path: path.join(shotsDir, "e2e_karaoke_library.png"),
+        path: path.join(
+          shotsDir,
+          testInfo.project.name,
+          "e2e_karaoke_library.png",
+        ),
       });
     }
     await page.getByRole("link", { name: /Hát bài Bắc kim thang/ }).click();
@@ -568,7 +708,11 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
     await expect(page.getByTestId("pitch-highway-canvas")).toBeVisible();
     if (shotsDir) {
       await page.screenshot({
-        path: path.join(shotsDir, "e2e_karaoke_pitch_guide.png"),
+        path: path.join(
+          shotsDir,
+          testInfo.project.name,
+          "e2e_karaoke_pitch_guide.png",
+        ),
       });
     }
 

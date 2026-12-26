@@ -7,6 +7,7 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
+import { OAuthProviderButtons } from "@/components/auth/oauth-provider-buttons";
 import { Button, ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { TextField } from "@/components/common/text-field";
@@ -14,7 +15,8 @@ import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { useI18n } from "@/hooks/use-i18n";
-import { AuthServiceError } from "@/lib/api/auth-service";
+import { AuthServiceError, type OAuthProvider } from "@/lib/api/auth-service";
+import { clearOAuthNextCookie } from "@/lib/auth/oauth-next-cookie";
 import type { AuthMockScenario, ParentRegistrationInput } from "@/types/auth";
 
 export type RegistrationDetails = Pick<
@@ -30,7 +32,7 @@ interface RegisterFormProps {
 
 type RegisterValues = ParentRegistrationInput & { confirmPassword: string };
 
-type RegisterErrorKind = "validation" | "safe";
+type RegisterErrorKind = "validation" | "safe" | "oauth_start_failed";
 
 /** Biểu mẫu tạo tài khoản phụ huynh, kiểm tra dữ liệu bằng Zod trước khi gọi AuthService. */
 export function RegisterForm({
@@ -44,6 +46,9 @@ export function RegisterForm({
   const isHydrated = useHydrated();
   const router = useRouter();
   const [showPassword, setShowPassword] = useState(false);
+  const [socialLoading, setSocialLoading] = useState<OAuthProvider | null>(
+    null,
+  );
   const [errorKind, setErrorKind] = useState<RegisterErrorKind | null>(() => {
     if (scenario === "validation-error") return "validation";
     if (scenario === "safe-error") return "safe";
@@ -94,6 +99,31 @@ export function RegisterForm({
     resolver: zodResolver(registerSchema),
   });
   const registrationPending = useRef(false);
+  const registrationDisabled =
+    !isHydrated ||
+    authRuntime.status === "initializing" ||
+    isSubmitting ||
+    socialLoading !== null;
+
+  // A provider signup is an OAuth sign-in. The existing callback validates
+  // the account email and role. Stale redirect hints from login must not
+  // change where a fresh registration lands.
+  const handleSocialSignIn = async (provider: OAuthProvider) => {
+    if (registrationDisabled || registrationPending.current) return;
+    registrationPending.current = true;
+    setErrorKind(null);
+    setSocialLoading(provider);
+    try {
+      clearOAuthNextCookie();
+      await authService.signInWithOAuth(provider);
+    } catch {
+      clearOAuthNextCookie();
+      setErrorKind("oauth_start_failed");
+    } finally {
+      registrationPending.current = false;
+      setSocialLoading(null);
+    }
+  };
   const prevLocaleRef = useRef(locale);
   const errorsRef = useRef(errors);
 
@@ -178,12 +208,7 @@ export function RegisterForm({
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     // Khóa ngay trước validation để hai lần submit cùng nhịp không khởi chạy hai luồng.
-    if (
-      !isHydrated ||
-      authRuntime.status === "initializing" ||
-      registrationPending.current
-    )
-      return;
+    if (registrationDisabled || registrationPending.current) return;
     registrationPending.current = true;
     try {
       await submitRegistration(event);
@@ -197,7 +222,9 @@ export function RegisterForm({
       ? t("auth.register.errors.validation")
       : errorKind === "safe"
         ? t("auth.register.errors.safe")
-        : null;
+        : errorKind === "oauth_start_failed"
+          ? t("auth.login.errors.oauthStartFailed")
+          : null;
 
   return (
     <form
@@ -258,9 +285,7 @@ export function RegisterForm({
         {...register("confirmPassword")}
       />
       <Button
-        disabled={
-          !isHydrated || authRuntime.status === "initializing" || isSubmitting
-        }
+        disabled={registrationDisabled}
         isLoading={isSubmitting}
         type="submit"
       >
@@ -271,6 +296,11 @@ export function RegisterForm({
           <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
         ) : null}
       </Button>
+      <OAuthProviderButtons
+        disabled={registrationDisabled}
+        socialLoading={socialLoading}
+        onProvider={handleSocialSignIn}
+      />
       <ButtonLink href="/login" variant="secondary">
         {t("auth.register.haveAccountSignIn")}
       </ButtonLink>

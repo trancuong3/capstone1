@@ -1,13 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Drum, Music2, Sparkles } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { ArrowLeft, Drum, Music2, Search, Sparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { KaraokeChildBoundary } from "@/components/karaoke/karaoke-child-boundary";
 import { useKaraokeService } from "@/components/karaoke/karaoke-services-provider";
-import { MagicRhythmChantPanel } from "@/components/karaoke/magic-rhythm-chant-panel";
+import styles from "./sing.module.css";
 import { SongCard } from "@/components/karaoke/song-card";
-import { SelectedChildIdentity } from "@/components/children/selected-child-identity";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { PaginationBar } from "@/components/common/pagination-bar";
@@ -21,6 +20,12 @@ import {
 } from "@/lib/api/karaoke-service";
 import { resolveAutoPlayFlag } from "@/lib/entertainment/autopilot";
 import type { ChildProfileDTO } from "@/types/child";
+
+const MagicRhythmChantPanel = lazy(() =>
+  import("@/components/karaoke/magic-rhythm-chant-panel").then(
+    ({ MagicRhythmChantPanel }) => ({ default: MagicRhythmChantPanel }),
+  ),
+);
 
 export interface KaraokeLibraryScreenProps {
   readonly autoPlay?: boolean;
@@ -111,60 +116,86 @@ function Library({
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState({ search: "", offset: 0, refresh: 0 });
 
+  const [exploring, setExploring] = useState(false);
+  useEffect(() => {
+    const text = search.trim();
+    if (isMagicChantOpen || text === query.search) return;
+    const timer = setTimeout(() => {
+      setQuery((previous) =>
+        previous.search === text
+          ? previous
+          : {
+              search: text,
+              offset: 0,
+              refresh: previous.refresh + 1,
+            },
+      );
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [isMagicChantOpen, query.search, search]);
+
   if (isMagicChantOpen) {
     return (
-      <MagicRhythmChantPanel
-        autopilotEnabled={autopilotEnabled}
-        calmSound={calmSound}
-        child={child}
-        focusWords={urlFocusWords}
-        onExitToLibrary={() => setIsMagicChantOpen(false)}
-        onToggleCalmSound={() => setCalmSound(!calmSound)}
-        reducedMotion={reducedMotion}
-      />
+      <Suspense
+        fallback={<p role="status">{t("karaoke.magicChant.loadingTitle")}</p>}
+      >
+        <MagicRhythmChantPanel
+          autopilotEnabled={autopilotEnabled}
+          calmSound={calmSound}
+          child={child}
+          focusWords={urlFocusWords}
+          onExitToLibrary={() => setIsMagicChantOpen(false)}
+          onToggleCalmSound={() => setCalmSound(!calmSound)}
+          reducedMotion={reducedMotion}
+        />
+      </Suspense>
     );
   }
 
   return (
-    <section className="mx-auto grid w-full max-w-[1120px] gap-4 pb-4 sm:gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-2.5 border-b border-border pb-3.5 sm:gap-4">
+    <section
+      className={
+        styles.library +
+        " mx-auto grid w-full max-w-[1120px] gap-4 pb-4 sm:gap-5"
+      }
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
         <div className="min-w-0 flex-1">
           <h1 className="book-title text-2xl text-ink sm:text-[34px]">
             {t("karaoke.library.heading", { alias: child.alias })}
           </h1>
-          <p className="mt-1 text-sm text-muted sm:text-base">
+          <p className="mt-1 text-sm text-muted max-sm:sr-only sm:text-base">
             {t("karaoke.library.subtitle")}
           </p>
         </div>
         <ButtonLink
-          className="shrink-0 sm:w-auto"
+          className="shrink-0 max-sm:size-11 max-sm:p-0 sm:w-auto"
           fullWidth={false}
           href="/dashboard"
           size={isMobile ? "touch" : "compact"}
           variant="secondary"
         >
-          {t("karaoke.library.backToDashboard")}
+          <ArrowLeft
+            aria-hidden="true"
+            className="viread-rtl-flip size-5 sm:hidden"
+          />
+          <span className="max-sm:sr-only">
+            {t("karaoke.library.backToDashboard")}
+          </span>
         </ButtonLink>
       </div>
-      <SelectedChildIdentity child={child} />
 
-      <div
-        className="flex flex-col justify-between gap-4 rounded-card border-2 border-rose-200 bg-gradient-to-r from-rose-50 via-white to-amber-50/80 p-5 shadow-2xs sm:flex-row sm:items-center"
-        data-testid="karaoke-magic-chant-card"
-      >
+      <div className={styles.chant} data-testid="karaoke-magic-chant-card">
         <div className="flex items-start gap-3.5">
-          <span
-            aria-hidden="true"
-            className="grid size-14 shrink-0 place-items-center rounded-2xl bg-rose-100 text-rose-900 shadow-2xs"
-          >
+          <span aria-hidden="true" className={styles.drum}>
             <Drum className="size-7" />
           </span>
           <div className="min-w-0">
-            <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-extrabold text-rose-950">
+            <span className="inline-flex items-center gap-1 text-sm font-extrabold text-rose-800">
               <Sparkles aria-hidden="true" className="size-3.5" />
               {t("karaoke.magicChant.libraryBadge")}
             </span>
-            <h2 className="mt-1 text-base font-extrabold text-ink sm:text-lg">
+            <h2 className="text-xl font-extrabold text-ink sm:text-2xl">
               {t("karaoke.magicChant.libraryCardTitle")}
             </h2>
             <p className="mt-0.5 text-sm font-semibold text-muted">
@@ -199,9 +230,10 @@ function Library({
       </div>
 
       <form
-        className="flex flex-col gap-2.5 rounded-card border border-border bg-white p-3.5 shadow-xs sm:flex-row sm:items-end sm:gap-2.5 sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none"
+        className={styles.search}
         onSubmit={(event) => {
           event.preventDefault();
+          setExploring(true);
           setQuery({
             search: search.trim(),
             offset: 0,
@@ -210,32 +242,43 @@ function Library({
         }}
       >
         <label className="grid min-w-0 flex-1 gap-1.5 text-sm font-bold text-ink">
-          {t("karaoke.library.searchLabel")}
+          <span className="sr-only">{t("karaoke.library.searchLabel")}</span>
           <input
             className="h-12 min-h-12 w-full rounded-control border border-border bg-white px-3.5 text-sm focus-visible:outline-3 focus-visible:outline-primary"
+            type="search"
+            placeholder={t("karaoke.library.searchLabel")}
             maxLength={120}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setExploring(true);
+              setSearch(e.target.value);
+            }}
           />
         </label>
         <Button
           className="sm:w-auto"
-          fullWidth={isMobile}
+          fullWidth={false}
           size={isMobile ? "touch" : "compact"}
           type="submit"
           variant="secondary"
         >
-          {t("karaoke.library.searchAction")}
+          <Search aria-hidden="true" className="size-5" />
+          <span className="max-sm:sr-only">
+            {t("karaoke.library.searchAction")}
+          </span>
         </Button>
       </form>
       <Catalog
         key={`${query.search}:${query.offset}:${query.refresh}`}
-        autoPlay={autoPlay}
+        autoPlay={autoPlay && !exploring}
         childId={child.id}
         query={query}
         onOpenMagicChant={() => setIsMagicChantOpen(true)}
         onRetry={() => setQuery({ ...query, refresh: query.refresh + 1 })}
-        onPage={(offset) => setQuery({ ...query, offset })}
+        onPage={(offset) => {
+          setExploring(true);
+          setQuery({ ...query, offset });
+        }}
       />
     </section>
   );

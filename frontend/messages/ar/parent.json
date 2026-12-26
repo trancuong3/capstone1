@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "متابعة القراءة",
     "familyBookshelfLabel": "مكتبة العائلة",
-    "defaultHeading": "ماذا سيقرا طفلك اليوم؟",
+    "defaultHeading": "ماذا نقرأ اليوم؟",
     "resumePrompt": "تابع جلسة القراءة السابقة مع {alias}.",
     "chooseForChild": "افتح المكتبة واختر كتاباً لـ {alias}.",
     "loadingProfiles": "جارٍ تحميل الملفات الشخصية للعائلة تجهيزاً لمكتبة طفلك…",
@@ -41,7 +41,15 @@
     "resumeButton": "استئناف",
     "chooseBookButton": "اختيار الكتاب",
     "createFirstChildButton": "إنشاء الملف الشخصي الأول",
-    "latestReadPrefix": "آخر قراءة · {title}"
+    "latestReadPrefix": "آخر قراءة · {title}",
+    "hearGuide": "استمع إلى البومة",
+    "showGuide": "نصائح البومة",
+    "stopGuide": "إيقاف الصوت",
+    "openGuide": "اضغط على «{action}» لفتح مكتبتك.",
+    "resumeGuide": "اضغط على «{action}» لتكمل القراءة من حيث توقفت.",
+    "selectGuide": "اضغط على اسمك لنبدأ.",
+    "createGuide": "اطلب من أحد والديك الضغط على «{action}» لإنشاء ركن القراءة الخاص بك.",
+    "greeting": "مرحبًا يا {alias}!"
   },
   "profile": {
     "pageTitle": "ملف تعريف ولي الأمر",

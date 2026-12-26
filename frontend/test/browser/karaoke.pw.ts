@@ -55,6 +55,7 @@ async function fixture(
     requests: [] as string[],
     unexpected: [] as string[],
     lyrics: previewDetail().lyrics,
+    vocalGuide: false,
     author: "Tác giả",
   };
   await page.context().route("https://media.example.test/**", (route) => {
@@ -140,6 +141,7 @@ async function fixture(
           author: state.author,
           duration_ms: media.durationMs,
           version_id: state.conflict ? lineId : versionId,
+          ...(state.vocalGuide ? { audio_role: "VOCAL_GUIDE" } : {}),
           lyrics: state.lyrics,
         });
       }
@@ -222,18 +224,16 @@ async function enter(page: Page) {
     .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
     .click();
   await expect(page).toHaveURL(/\/entertainment$/);
-  await page.getByRole("link", { name: "Mở thư viện bài hát" }).click();
+  await page.getByRole("link", { name: /Mở thư viện bài hát/ }).click();
   await expect(page).toHaveURL(/\/karaoke(?:\?|$)/);
   const mobileBottomNav = page.getByTestId("mobile-bottom-nav");
   if (await mobileBottomNav.isVisible()) {
-    await mobileBottomNav.getByRole("button", { name: /Thêm/ }).click();
-    const sheet = page.getByRole("dialog", { name: "Tính năng khác" });
-    await expect(sheet).toBeVisible();
-    await expect(sheet.getByRole("link", { name: /Giải trí/ })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    await sheet.getByRole("button", { name: /Đóng/ }).click();
+    const play = mobileBottomNav.getByRole("link", {
+      name: "Chơi",
+      exact: true,
+    });
+    await expect(play).toHaveAttribute("href", "/entertainment");
+    await expect(play).toHaveAttribute("aria-current", "page");
   } else {
     await expect(
       page.getByRole("link", { name: "Giải trí", exact: true }),
@@ -373,6 +373,115 @@ test("a maximum-length title keeps the singing action readable on mobile", async
   ).toBe(true);
   await noOverflow(page);
 });
+test("a child hears a line for their reading word in one tap without microphone or scoring", async ({
+  page,
+}, info) => {
+  const { state } = await fixture(page);
+  state.vocalGuide = true;
+  state.lyrics = {
+    format_version: 1,
+    lines: [
+      { id: lineId, text: "Chú mèo đi học", start_ms: 1000, end_ms: 3500 },
+      {
+        id: "55555555-5555-4555-8555-555555555555",
+        text: "Mèo API vui đến trường",
+        start_ms: 6000,
+        end_ms: 8900,
+      },
+    ],
+  };
+  await page.addInitScript(() => {
+    const NativeAudio = window.Audio;
+    Object.defineProperty(window, "__reviewAudios", { value: [] });
+    window.Audio = new Proxy(NativeAudio, {
+      construct(target, args) {
+        const audio = Reflect.construct(target, args) as HTMLAudioElement;
+        (
+          window as unknown as { __reviewAudios: HTMLAudioElement[] }
+        ).__reviewAudios.push(audio);
+        return audio;
+      },
+    });
+    Object.defineProperty(window, "__attemptedMic", {
+      value: 0,
+      writable: true,
+    });
+    Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+      configurable: true,
+      value: async () => {
+        (window as unknown as { __attemptedMic: number }).__attemptedMic++;
+        throw new Error("Unexpected microphone use");
+      },
+    });
+  });
+  await enter(page);
+  await page
+    .getByRole("link", { name: "Hát bài Bài hát do admin xuất bản" })
+    .click();
+  const hint = page.getByRole("button", { name: "Nghe câu có từ Mèo API" });
+  await expect(hint).toBeEnabled();
+  const box = await hint.boundingBox();
+  expect(box!.height).toBeGreaterThanOrEqual(44);
+  if (info.project.name === "mobile") {
+    const helper = page.getByTestId("viread-assistant-launcher");
+    await expect(helper).toBeVisible();
+    expect((await helper.boundingBox())!.y).toBeLessThan(box!.y);
+    const identity = page.locator(
+      'a[href="/dashboard?focus=child-selection"]:visible',
+    );
+    await expect(identity).toHaveAccessibleName(
+      `${child.alias} · Lớp ${child.grade}`,
+    );
+    await expect(identity).toHaveText(child.alias);
+    expect(
+      await identity
+        .locator("bdi")
+        .evaluate((name) => name.scrollWidth <= name.clientWidth),
+    ).toBe(true);
+  }
+  await hint.click();
+  const current = () =>
+    page.evaluate(() => {
+      const probe = window as unknown as {
+        __attemptedMic: number;
+        __reviewAudios: HTMLAudioElement[];
+      };
+      const audio = probe.__reviewAudios.find((item) =>
+        item.src.includes("media.example.test/track.mp3"),
+      );
+      return {
+        time: audio?.currentTime,
+        rate: audio?.playbackRate,
+        mic: probe.__attemptedMic,
+        paused: audio?.paused,
+      };
+    });
+  await expect.poll(async () => (await current()).rate).toBe(0.85);
+  expect((await current()).time).toBeGreaterThanOrEqual(6);
+  expect((await current()).time).toBeLessThan(8.9);
+  await expect(page.getByTestId("karaoke-countdown")).toHaveCount(0);
+  await noOverflow(page);
+  await page.screenshot({
+    path: info.outputPath("reading-word-karaoke.png"),
+    fullPage: true,
+  });
+  await expect.poll(async () => (await current()).paused).toBe(true);
+  expect((await current()).mic).toBe(0);
+  await expect(page.getByTestId("karaoke-active-line")).toHaveText(
+    "Mèo API vui đến trường",
+  );
+  await expect(
+    page.getByRole("button", { name: "Nghe lại câu" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Lặp câu" })).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Trở về hát cả bài" })
+    .click({ timeout: 8000 });
+  await expect.poll(async () => (await current()).rate).toBe(1);
+  expect((await current()).time).toBeLessThan(1);
+  expect(state.unexpected).toEqual([]);
+});
+
 test("dashboard → selected child → library → native player → leave stops audio", async ({
   page,
 }, info) => {
@@ -406,7 +515,7 @@ test("dashboard → selected child → library → native player → leave stops
   await page
     .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
     .click();
-  await page.getByRole("link", { name: "Mở thư viện bài hát" }).click();
+  await page.getByRole("link", { name: /Mở thư viện bài hát/ }).click();
   await expect(
     page.getByRole("heading", { name: "Bài hát do admin xuất bản" }),
   ).toBeVisible();

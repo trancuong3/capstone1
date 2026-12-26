@@ -41,6 +41,7 @@ from app.api.routes import ocr_extraction
 from app.api.routes import offline_reading_pack
 from app.api.routes import regional_phonetics
 from app.api.routes import vocabulary_notebook
+from app.api.routes import word_illustration
 
 api_router = APIRouter()
 # Các nhóm karaoke tách nhập nhanh, luyện tập, quản lý và job nền.
@@ -114,6 +115,11 @@ api_router.include_router(
     vocabulary_notebook.router,
     prefix="/vocabulary",
     tags=["Vocabulary Notebook"],
+)
+api_router.include_router(
+    word_illustration.router,
+    prefix="/games/word-illustrations",
+    tags=["Word Illustrations"],
 )
 api_router.include_router(
     offline_reading_pack.router,

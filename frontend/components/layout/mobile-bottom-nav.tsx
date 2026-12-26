@@ -81,6 +81,18 @@ export const PARENT_MOBILE_PRIMARY_TABS: readonly MobileNavTabItem[] = [
     isPrimaryAction: true,
   },
   {
+    href: "/entertainment",
+    label: "Chơi",
+    labelKey: "navigation.parent.playShort",
+    icon: Gamepad2,
+    isActive: (pathname) =>
+      routeMatches(pathname, "/entertainment") ||
+      routeMatches(pathname, "/karaoke"),
+  },
+] as const;
+
+export const PARENT_MOBILE_MORE_ITEMS: readonly MobileMoreSheetItem[] = [
+  {
     href: "/reports",
     label: "Tiến bộ",
     labelKey: "navigation.parent.reports",
@@ -90,9 +102,6 @@ export const PARENT_MOBILE_PRIMARY_TABS: readonly MobileNavTabItem[] = [
       (pathname.startsWith("/reports/") &&
         !routeMatches(pathname, "/reports/difficult-words")),
   },
-] as const;
-
-export const PARENT_MOBILE_MORE_ITEMS: readonly MobileMoreSheetItem[] = [
   {
     href: "/my-books",
     label: "Sách của tôi",
@@ -112,17 +121,6 @@ export const PARENT_MOBILE_MORE_ITEMS: readonly MobileMoreSheetItem[] = [
     label: "Lịch sử",
     labelKey: "navigation.parent.sessions",
     icon: History,
-  },
-  {
-    href: "/entertainment",
-    label: "Giải trí",
-    labelKey: "navigation.parent.entertainment",
-    description: "Trò chơi ngôn ngữ, kể chuyện và karaoke",
-    descriptionKey: "navigation.parent.moreDescriptions.entertainment",
-    icon: Gamepad2,
-    isActive: (pathname) =>
-      routeMatches(pathname, "/entertainment") ||
-      routeMatches(pathname, "/karaoke"),
   },
   {
     href: "/reports/difficult-words",
@@ -215,7 +213,12 @@ export function MobileBottomNav({
     item.isActive ? item.isActive(pathname) : routeMatches(pathname, item.href),
   );
 
-  const columnCountClass = tabs.length === 3 ? "grid-cols-4" : "grid-cols-5";
+  const columnCountClass =
+    tabs === PARENT_MOBILE_PRIMARY_TABS
+      ? "grid-cols-[1.22fr_repeat(4,minmax(0,1fr))]"
+      : tabs.length === 3
+        ? "grid-cols-4"
+        : "grid-cols-5";
 
   return (
     <>
@@ -257,6 +260,7 @@ export function MobileBottomNav({
                       active ? "text-primary-hover" : "text-primary",
                     )}
                     href={href}
+                    prefetch={false}
                     key={href}
                     onClick={() => setOpenForPathname(null)}
                   >
@@ -286,6 +290,7 @@ export function MobileBottomNav({
                     active ? "text-primary-hover" : "text-muted hover:text-ink",
                   )}
                   href={href}
+                  prefetch={false}
                   key={href}
                   onClick={() => setOpenForPathname(null)}
                 >

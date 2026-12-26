@@ -1844,6 +1844,9 @@ class ParentPrivateBookService:
         await self.repo.commit()
         await invalidate_tts_cache_best_effort(self.db, book_id=book_id, commit=True)
 
+        from app.services.games.word_illustration_service import discard_private_book_art
+        await discard_private_book_art(self.db, actor_id, book_id)
+
         # Best-effort cleanup of staging objects not referenced by moderation history
         preserved_paths = await self.repo.list_moderation_storage_paths_for_book(book_id)
         await self.repo.rollback()
@@ -2331,6 +2334,8 @@ class ParentPrivateBookService:
             readable_for_children=readable,
         )
         await invalidate_tts_cache_best_effort(self.db, page_id=page_id, commit=True)
+        from app.services.games.word_illustration_service import discard_private_book_art
+        await discard_private_book_art(self.db, actor_id, book_id, page_id=page_id)
         return resp
 
     # ------------------------------------------------------------------

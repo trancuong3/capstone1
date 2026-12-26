@@ -656,6 +656,30 @@ class KaraokeStorageTests(unittest.TestCase):
                     storage.verify(path, song_id, 10)
                 self.assertEqual(caught.exception.status_code, 503)
 
+    def test_batch_cover_signing_binds_exact_path_and_ignores_bad_or_foreign_results(self):
+        storage, bucket, song_id = KaraokeStorage(), MagicMock(), uuid4()
+        prefix = f"songs/{song_id}/versions/{uuid4()}/"
+        a, b, c = [f"{prefix}covers/{uuid4()}.webp" for _ in range(3)]
+        audio = f"{prefix}audio/{uuid4()}.mp3"
+        def signed(path):
+            return f"/object/sign/viread-karaoke/{path}?token=fixture"
+        with patch.object(storage, "_bucket", return_value=bucket), patch(
+            "app.services.karaoke_storage_service.SUPABASE_URL", "https://example.supabase.co"
+        ):
+            bucket.create_signed_urls.return_value = [
+                {"path": c, "signedURL": signed(a)},
+                {"path": b, "signedURL": "https://invalid.test/storage/v1" + signed(b)},
+                {"path": a, "signedURL": signed(a)},
+                {"path": audio, "signedURL": signed(audio)},
+            ]
+            results = storage.sign_covers([(a, song_id), (b, song_id), (c, song_id),
+                                          (audio, song_id), (b, uuid4()), (None, song_id)])
+            self.assertEqual(results, ["https://example.supabase.co/storage/v1" + signed(a)] + [None] * 5)
+            self.assertEqual(bucket.create_signed_urls.call_args.args[0], [a, b, c])
+            bucket.create_signed_url.assert_not_called()
+            bucket.create_signed_urls.side_effect = TimeoutError()
+            self.assertEqual(storage.sign_covers([(a, song_id), (c, song_id)]), [None, None])
+
     def test_signed_url_must_identify_the_same_object(self):
         storage, bucket, song_id = KaraokeStorage(), MagicMock(), uuid4()
         path = f"songs/{song_id}/versions/{uuid4()}/audio/{uuid4()}.mp3"
@@ -813,6 +837,27 @@ class KaraokeRepositoryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class KaraokeDifficultWordCatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_child_catalog_requests_all_visible_covers_in_one_call_after_releasing_db(self):
+        repo = MemoryRepository()
+        states = [
+            SongState(SimpleNamespace(id=uuid4()), None, SimpleNamespace(
+                id=uuid4(), title=str(i), author="", min_grade=1, max_grade=5,
+                lyrics=lyrics(), duration_ms=2000, cover_path=str(i),
+            )) for i in range(12)
+        ]
+        repo.list_states = AsyncMock(return_value=(states, len(states)))
+        storage = MemoryStorage(repo)
+        calls = []
+        def batch(pairs):
+            self.assertFalse(repo.in_transaction)
+            calls.append(pairs)
+            return [f"https://example.test/{path}" for path, _ in pairs]
+        storage.sign_covers = batch
+        result = await KaraokeService(repo, storage).catalog(PARENT, CHILD)
+        self.assertEqual(calls, [[(s.published.cover_path, s.song.id) for s in states]])
+        self.assertEqual([item.cover_url for item in result.items],
+                         [f"https://example.test/{i}" for i in range(12)])
+
     async def test_child_covers_are_bounded_parallel_and_in_order(self):
         repo = MemoryRepository()
         states = [

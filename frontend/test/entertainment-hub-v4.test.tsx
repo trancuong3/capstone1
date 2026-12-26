@@ -126,30 +126,24 @@ describe("Entertainment Hub V4.0 & Parent Learning Analytics", () => {
     render(<EntertainmentScreen initialRecommendations={MOCK_RECS} />);
 
     expect(
-      screen.getByRole("heading", { name: "Kể chuyện qua tranh" }),
+      screen.getByRole("heading", { name: "Kể chuyện" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Xạ thủ ghép câu" }),
+      screen.getByRole("heading", { name: "Ghép câu" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Hát vui cùng bé" }),
+      screen.getByRole("heading", { name: "Hát vui" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Bé nhớ được gì?" }),
+      screen.getByRole("heading", { name: "Nhớ tranh" }),
     ).toBeInTheDocument();
 
     expect(
-      screen.getByRole("link", { name: "Khám phá trí nhớ" }),
-    ).toHaveAttribute(
-      "href",
-      "/entertainment/memory-game?focus=kh%E1%BB%A7ng%20long%2Cb%C3%B4ng%20hoa",
-    );
+      screen.getByRole("link", { name: /Khám phá trí nhớ/ }),
+    ).toHaveAttribute("href", "/entertainment/memory-game");
     expect(
-      screen.getByRole("link", { name: "Mở thư viện bài hát" }),
-    ).toHaveAttribute(
-      "href",
-      "/karaoke?focus=kh%E1%BB%A7ng%20long%2Cb%C3%B4ng%20hoa",
-    );
+      screen.getByRole("link", { name: /Mở thư viện bài hát/ }),
+    ).toHaveAttribute("href", "/karaoke");
 
     // Focus difficult words & mascot greeting
     expect(screen.getByText("khủng long")).toBeInTheDocument();

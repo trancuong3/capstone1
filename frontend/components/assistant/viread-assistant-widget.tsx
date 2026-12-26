@@ -15,7 +15,9 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 
+import { useAssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
 import { Skeleton } from "@/components/common/skeleton";
 import { useI18n } from "@/hooks/use-i18n";
 import {
@@ -680,6 +682,9 @@ function AssistantForRoute({ pathname }: { pathname: string }) {
     () => "minimized", // mặc định chatbot thu nhỏ khi loadtrang khi nào bấm vào mới phóng to
   );
 
+  const headerSlot = useAssistantHeaderSlot();
+  const restoreHeaderFocus = useRef(false);
+  const headerButton = useRef<HTMLButtonElement>(null);
   const [isOpen, setIsOpen] = useState(false);
   const [openTrigger, setOpenTrigger] = useState(0);
   const [isImmersiveEvent, setIsImmersiveEvent] = useState(false);
@@ -933,6 +938,57 @@ function AssistantForRoute({ pathname }: { pathname: string }) {
       panelPositionClass,
     ],
   );
+
+  useEffect(() => {
+    if (visibility === "open" || !restoreHeaderFocus.current) return;
+    restoreHeaderFocus.current = false;
+    headerButton.current?.focus({ preventScroll: true });
+  }, [visibility]);
+
+  // Keep the launch button off the reading and game cards. The panel itself
+  // remains outside the header so it can use the whole available viewport.
+  if (headerSlot && visibility !== "open") {
+    const hidden = visibility === "hidden";
+    const label = t(
+      hidden ? "common.assistant.restoreAria" : "common.assistant.openAria",
+    );
+    return createPortal(
+      <span
+        data-testid={
+          hidden
+            ? "viread-assistant-hidden-tab"
+            : "viread-assistant-launcher-wrap"
+        }
+      >
+        <button
+          aria-label={label}
+          className={cn(
+            "grid size-[44px] place-items-center rounded-full border focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+            hidden
+              ? "border-border bg-white text-muted hover:bg-canvas"
+              : "border-primary/15 bg-sky text-primary-hover hover:border-primary/40",
+          )}
+          data-testid={hidden ? undefined : "viread-assistant-launcher"}
+          onClick={() => {
+            restoreHeaderFocus.current = true;
+            updateVisibility(hidden ? "minimized" : "open");
+          }}
+          onFocus={preloadAssistantPanel}
+          onPointerEnter={preloadAssistantPanel}
+          ref={headerButton}
+          title={label}
+          type="button"
+        >
+          {hidden ? (
+            <EyeOff aria-hidden="true" className="size-[18px]" />
+          ) : (
+            <Bot aria-hidden="true" className="size-[20px]" />
+          )}
+        </button>
+      </span>,
+      headerSlot,
+    );
+  }
 
   // Positioning keeps clear of MobileBottomNav and active /reading/* header, topBar, and dock.
   const launcherPositionClass = isReadingRoute

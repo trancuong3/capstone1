@@ -732,8 +732,6 @@ class KaraokeService:
         async with self.repository.read():
             grade = await self._grade(actor_id, child_id)
             difficult_words = await self._load_child_difficult_words(actor_id, child_id)
-            # Chỉ ưu tiên các bài chứa từ khó trong một khoảng cố định đầu danh sách. Xếp
-            # hạng trước khi cắt trang giúp bé không gặp lại cùng bài ở trang kế tiếp.
             # Chỉ ưu tiên các bài chứa từ cần ôn trong vùng đầu danh sách. Xếp hạng trước khi
             # cắt trang để kết quả không xáo trộn khi bé bấm xem thêm.
             rank_window = bool(difficult_words) and offset < RECOMMENDATION_WINDOW
@@ -748,15 +746,20 @@ class KaraokeService:
             # Rank a fixed prefix so a song just beyond it cannot displace one already seen.
             sliced[:RECOMMENDATION_WINDOW] = sorted(sliced[:RECOMMENDATION_WINDOW], key=lambda pair: -len(pair[1]))
             sliced = sliced[offset:offset + limit]
-        # Sign only the visible page, outside the DB transaction. gather()
-        # preserves recommendation order even when storage replies out of order.
-        slots = asyncio.Semaphore(COVER_SIGNING_CONCURRENCY)
+        # Sign the visible covers in one HTTP request after releasing the DB session.
+        batch = getattr(self.storage, "sign_covers", None)
+        if callable(batch):
+            pairs = [(state.published.cover_path, state.song.id) for state, _ in sliced]
+            urls = await run_in_threadpool(batch, pairs)
+        else:
+            # Alternate storage adapters may only implement per-object signing.
+            slots = asyncio.Semaphore(COVER_SIGNING_CONCURRENCY)
 
-        async def sign_cover(state):
-            async with slots:
-                return await self._cover_url(state.song.id, state.published.cover_path)
+            async def sign_cover(state):
+                async with slots:
+                    return await self._cover_url(state.song.id, state.published.cover_path)
 
-        urls = await asyncio.gather(*(sign_cover(state) for state, _ in sliced))
+            urls = await asyncio.gather(*(sign_cover(state) for state, _ in sliced))
         items = []
         for (state, matched_words), cover_url in zip(sliced, urls):
             version = state.published

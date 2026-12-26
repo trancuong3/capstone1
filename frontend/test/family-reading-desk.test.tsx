@@ -1,6 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { setEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FamilyReadingDesk } from "@/components/dashboard/family-reading-desk";
+import { I18nContext } from "@/components/i18n/i18n-provider";
+import { useI18n } from "@/hooks/use-i18n";
+import { getLocaleMetadata } from "@/lib/i18n/locales";
+import { translateMessage } from "@/lib/i18n/formatter";
+import enParent from "@/messages/en/parent.json";
 
 const sessionService = vi.hoisted(() => ({ list: vi.fn(), getBook: vi.fn() }));
 vi.mock("@/hooks/use-report-services", () => ({
@@ -42,7 +48,227 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.localStorage.clear();
   vi.unstubAllGlobals();
+});
+
+function installOwlVoice() {
+  const speak = vi.fn<(output: SpeechSynthesisUtterance) => void>();
+  const cancel = vi.fn();
+  vi.stubGlobal(
+    "SpeechSynthesisUtterance",
+    class {
+      constructor(public text: string) {}
+    },
+  );
+  vi.stubGlobal("speechSynthesis", {
+    getVoices: () => [{ lang: "vi-VN", localService: true }],
+    speak,
+    cancel,
+  });
+  return { speak, cancel };
+}
+
+it("renders exactly one interactive owl on desktop", () => {
+  const { container } = render(
+    <FamilyReadingDesk
+      child={child}
+      hasProfiles
+      summarySource="dashboard-summary"
+      onChooseBook={() => {}}
+    />,
+  );
+  const owl = container.querySelectorAll('img[src="/images/reading-owl.webp"]');
+  expect(owl).toHaveLength(1);
+  expect(owl[0]?.closest("button")).toHaveAccessibleName("Cú chỉ đường");
+});
+
+it("uses the interface language and never falls back to an unrelated voice", () => {
+  const { speak } = installOwlVoice();
+  function EnglishHome() {
+    const context = useI18n();
+    const messages = { parent: enParent };
+    return (
+      <I18nContext.Provider
+        value={{
+          ...context,
+          locale: "en",
+          metadata: getLocaleMetadata("en"),
+          t: (key, params) =>
+            translateMessage(messages, messages, "en", key, params),
+        }}
+      >
+        <FamilyReadingDesk
+          child={child}
+          hasProfiles
+          summarySource="dashboard-summary"
+          onChooseBook={() => {}}
+        />
+      </I18nContext.Provider>
+    );
+  }
+  render(<EnglishHome />);
+  fireEvent.click(
+    screen.getByRole("button", { name: enParent.desk.showGuide }),
+  );
+  expect(screen.getByText(/Tap .*Select book.*library/)).toBeVisible();
+  expect(speak).not.toHaveBeenCalled();
+});
+
+it("displays mute-safe help with no remote voice and returns keyboard focus on dismissal", () => {
+  const { speak } = installOwlVoice();
+  vi.spyOn(window.speechSynthesis, "getVoices").mockReturnValue([
+    { lang: "vi-VN", localService: false } as SpeechSynthesisVoice,
+  ]);
+  render(
+    <FamilyReadingDesk
+      child={child}
+      hasProfiles
+      summarySource="dashboard-summary"
+      onChooseBook={() => {}}
+    />,
+  );
+  const guide = screen.getByRole("button", { name: "Cú chỉ đường" });
+  fireEvent.click(guide);
+  expect(screen.getByText(/Chạm vào “Chọn sách”/)).toBeVisible();
+  expect(speak).not.toHaveBeenCalled();
+  const close = screen.getByRole("button", { name: "Đóng" });
+  close.focus();
+  fireEvent.keyDown(close, { key: "Escape" });
+  expect(guide).toHaveFocus();
+  expect(screen.queryByText(/Chạm vào “Chọn sách”/)).toBeNull();
+});
+
+it("provides a silent visual cue after inactivity, resets it on input and never starts the voice", () => {
+  const { speak } = installOwlVoice();
+  vi.useFakeTimers();
+  try {
+    render(
+      <FamilyReadingDesk
+        child={child}
+        hasProfiles
+        summarySource="dashboard-summary"
+        onChooseBook={() => {}}
+      />,
+    );
+    const guide = screen.getByRole("button", { name: "Nghe Cú chỉ đường" });
+    act(() => {
+      vi.advanceTimersByTime(15000);
+    });
+    expect(guide).toHaveAttribute("data-cue", "true");
+    fireEvent.keyDown(guide, { key: "Tab" });
+    expect(guide).not.toHaveAttribute("data-cue");
+    expect(speak).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("gives a real next step for a family with no profiles instead of asking them to pick a name", () => {
+  render(
+    <FamilyReadingDesk
+      hasProfiles={false}
+      summarySource="dashboard-summary"
+      onChooseBook={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Cú chỉ đường/ }));
+  expect(screen.getByText(/Nhờ ba mẹ chạm vào/)).toHaveTextContent(
+    "Tạo hồ sơ đầu tiên",
+  );
+  expect(screen.queryByText(/Chạm vào tên của mình/)).toBeNull();
+});
+
+it("gives a visible, spoken next step only on a tap and cancels it on stop or child change", () => {
+  const { speak, cancel } = installOwlVoice();
+  const { rerender } = render(
+    <FamilyReadingDesk
+      child={child}
+      hasProfiles
+      summarySource="dashboard-summary"
+      onChooseBook={() => {}}
+    />,
+  );
+  expect(speak).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Nghe Cú chỉ đường" }));
+  expect(speak).toHaveBeenCalledTimes(1);
+  const instruction = speak.mock.calls[0]![0];
+  expect(instruction.text).toMatch(/Chọn sách/);
+  expect(instruction.text).not.toContain(child.alias);
+  expect(screen.getByText(instruction.text)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Dừng nghe" }));
+  expect(cancel).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Nghe Cú chỉ đường" }));
+  rerender(
+    <FamilyReadingDesk
+      child={{ id: "other", alias: "Bé Bông" }}
+      hasProfiles
+      summarySource="dashboard-summary"
+      onChooseBook={() => {}}
+    />,
+  );
+  expect(cancel).toHaveBeenCalledTimes(2);
+  expect(speak).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(instruction.text)).toBeNull();
+});
+
+it("offers text guidance while muted and stops the current guide as soon as the family mutes", () => {
+  const { speak, cancel } = installOwlVoice();
+  render(
+    <FamilyReadingDesk
+      child={child}
+      hasProfiles
+      summarySource="dashboard-summary"
+      onChooseBook={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Nghe Cú chỉ đường" }));
+  act(() => {
+    setEntertainmentPreferences({ calmSound: false });
+  });
+  expect(cancel).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Cú chỉ đường" }));
+  expect(screen.getByText(/Chạm vào “Chọn sách”/)).toBeVisible();
+  expect(speak).toHaveBeenCalledTimes(1);
+});
+
+it("shows a readable instruction without requesting a microphone when local speech is unavailable", () => {
+  const getUserMedia = vi.fn();
+  vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia } });
+  render(
+    <FamilyReadingDesk
+      hasProfiles
+      summarySource="dashboard-summary"
+      onChooseBook={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Cú chỉ đường/ }));
+  expect(screen.getByText(/Chạm vào tên của mình/)).toBeVisible();
+  expect(getUserMedia).not.toHaveBeenCalled();
+});
+
+it("speaks the resume action without including a book title and stops on the passport tab", () => {
+  const { speak, cancel } = installOwlVoice();
+  render(
+    <FamilyReadingDesk
+      child={child}
+      hasProfiles
+      summarySource="dashboard-summary"
+      latestSession={{
+        ...session,
+        state: "PAUSED",
+        resumable: true,
+        started_at: null,
+        book_title: "Tên sách riêng",
+      }}
+      onChooseBook={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Nghe Cú chỉ đường" }));
+  expect(speak.mock.calls[0]![0].text).toMatch(/Đọc tiếp/);
+  expect(speak.mock.calls[0]![0].text).not.toContain("Tên sách riêng");
+  fireEvent.click(screen.getByTestId("desk-tab-passport"));
+  expect(cancel).toHaveBeenCalledTimes(1);
 });
 
 it("opens the selected child's unfinished session", async () => {
@@ -55,6 +281,50 @@ it("opens the selected child's unfinished session", async () => {
     "/reading/reading-a",
   );
 });
+
+it("drops a previously loaded resume link immediately when changing children", async () => {
+  sessionService.list.mockResolvedValueOnce({
+    sessions: [{ ...session, state: "PAUSED" }],
+  });
+  const { rerender } = openDesk();
+  expect(await screen.findByRole("link", { name: "Đọc tiếp" })).toBeVisible();
+  sessionService.list.mockImplementation(() => new Promise(() => {}));
+  rerender(
+    <FamilyReadingDesk
+      child={{ id: "child-b", alias: "Bé Bông" }}
+      hasProfiles
+      onChooseBook={() => {}}
+    />,
+  );
+  expect(screen.queryByRole("link", { name: "Đọc tiếp" })).toBeNull();
+  expect(screen.queryByText("Chú Mèo Nhỏ")).toBeNull();
+});
+
+it.each(["FINISHED", "ABORTED"])(
+  "does not resume a %s session if a stale summary still marks it resumable",
+  (state) => {
+    render(
+      <FamilyReadingDesk
+        child={child}
+        hasProfiles
+        onChooseBook={() => {}}
+        summarySource="dashboard-summary"
+        latestSession={{
+          ...session,
+          state,
+          resumable: true,
+          started_at: null,
+          book_title: "Sách cũ",
+        }}
+      />,
+    );
+    expect(screen.queryByRole("link", { name: "Đọc tiếp" })).toBeNull();
+    expect(screen.getByRole("link", { name: /Sách cũ/ })).toHaveAttribute(
+      "href",
+      "/sessions/reading-a?childId=child-a",
+    );
+  },
+);
 
 it.each(["ABORTED", "FINISHED"])(
   "opens history for a %s session",
@@ -99,6 +369,9 @@ describe("mobile viewport (< 768px)", () => {
     });
     expect(recentLink.className).toContain("min-h-11");
     expect(container.querySelector(".desk-illustration")).toBeNull();
+    expect(
+      container.querySelectorAll('img[src="/images/reading-owl.webp"]'),
+    ).toHaveLength(1);
 
     sessionService.list.mockResolvedValue({
       sessions: [{ ...session, state: "PAUSED" }],

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { wordArtworkSchema } from "./word-artwork-schema";
 
 import { requestApi } from "@/lib/api/api-client";
 import { ServiceError } from "@/lib/api/service-error";
@@ -56,6 +57,9 @@ export const entertainmentRecommendationsSchema = z.object({
   natural_break_reminder_vi: z.string(),
   today_activities_count: z.number().int().default(0),
   focus_difficult_words: z.array(z.string()).default([]),
+  practice_pictures: z
+    .array(wordArtworkSchema.extend({ word: z.string() }))
+    .optional(),
   primary_recommendation: crossGameRecommendationSchema,
   recommendations: z.array(crossGameRecommendationSchema),
 });

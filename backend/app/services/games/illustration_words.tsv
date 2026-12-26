@@ -1,0 +1,374 @@
+# Theme, semantic group, Noto symbol, reviewed Vietnamese name and aliases (CLDR 46.1, see notices).
+sunny_garden	animals	🐒	khỉ
+sunny_garden	animals	🦍	khỉ đột
+sunny_garden	animals	🦧	đười ươi
+sunny_garden	animals	🐕	chó|cún|cún con|chó con
+sunny_garden	animals	🐩	chó xù
+sunny_garden	animals	🐺	chó sói|sói
+sunny_garden	animals	🦊	cáo
+sunny_garden	animals	🦝	gấu mèo
+sunny_garden	animals	🐈	mèo
+sunny_garden	animals	🦁	sư tử
+sunny_garden	animals	🐅	hổ|cọp
+sunny_garden	animals	🐆	báo hoa mai|báo đốm
+sunny_garden	animals	🫏	lừa
+sunny_garden	animals	🐎	ngựa
+sunny_garden	animals	🦄	kỳ lân|kì lân
+sunny_garden	animals	🦓	ngựa vằn
+sunny_garden	animals	🦌	hươu|hươu sao
+sunny_garden	animals	🐗	lợn rừng|heo rừng
+sunny_garden	animals	🐫	lạc đà|lạc đà hai bướu
+sunny_garden	animals	🦙	lạc đà không bướu
+sunny_garden	animals	🦒	hươu cao cổ
+sunny_garden	animals	🐘	voi|voi con
+sunny_garden	animals	🦣	voi ma mút
+sunny_garden	animals	🦏	tê giác
+sunny_garden	animals	🦛	hà mã
+sunny_garden	animals	🐁	chuột
+sunny_garden	animals	🐹	chuột hamster
+sunny_garden	animals	🐇	thỏ|thỏ con
+sunny_garden	animals	🐿	sóc|sóc chuột
+sunny_garden	animals	🦫	hải ly
+sunny_garden	animals	🦔	nhím
+sunny_garden	animals	🦇	dơi
+sunny_garden	animals	🐻	gấu
+sunny_garden	animals	🐨	gấu túi
+sunny_garden	animals	🐼	gấu trúc
+sunny_garden	animals	🦥	con lười
+sunny_garden	animals	🦦	rái cá
+sunny_garden	animals	🦨	chồn hôi
+sunny_garden	animals	🦘	chuột túi
+sunny_garden	animals	🦡	con lửng
+sunny_garden	animals	🐾	dấu chân thú|dấu chân
+sunny_garden	animals	🦎	thằn lằn
+sunny_garden	animals	🐍	rắn
+sunny_garden	animals	🦕	khủng long cổ dài|khủng long
+sunny_garden	animals	🦖	khủng long bạo chúa
+sunny_garden	birds	🐦	chim|chim nhỏ|chim non
+sunny_garden	birds	🕊	chim bồ câu|bồ câu
+sunny_garden	birds	🦅	đại bàng|chim đại bàng
+sunny_garden	birds	🦉	cú mèo|chim cú|cú
+sunny_garden	birds	🦚	chim công|con công
+sunny_garden	birds	🦜	vẹt|chim vẹt
+sunny_garden	birds	🪶	lông chim
+sunny_garden	bugs	🐌	ốc sên
+sunny_garden	bugs	🦋	bướm
+sunny_garden	bugs	🐛	sâu|sâu bướm
+sunny_garden	bugs	🐜	kiến
+sunny_garden	bugs	🐝	ong|ong mật|ong vàng
+sunny_garden	bugs	🪲	bọ cánh cứng
+sunny_garden	bugs	🐞	bọ rùa|bọ cánh cam
+sunny_garden	bugs	🦗	dế
+sunny_garden	bugs	🕷	nhện
+sunny_garden	bugs	🕸	mạng nhện
+sunny_garden	bugs	🦟	muỗi
+sunny_garden	bugs	🪰	ruồi
+sunny_garden	bugs	🪱	giun|giun đất|trùn đất
+sunny_garden	flowers	💐	bó hoa
+sunny_garden	flowers	🌸	hoa anh đào
+sunny_garden	flowers	🌹	hoa hồng
+sunny_garden	flowers	🌺	hoa dâm bụt|hoa râm bụt
+sunny_garden	flowers	🌻	hoa hướng dương
+sunny_garden	flowers	🌼	bông hoa|hoa
+sunny_garden	flowers	🌷	hoa tulip|tulip
+sunny_garden	flowers	🪻	hoa dạ lan hương
+sunny_garden	plants	🌱	mầm cây|chồi non|cây non|mầm non
+sunny_garden	plants	🪴	chậu cây|cây trong chậu
+sunny_garden	plants	🌲	cây thông
+sunny_garden	plants	🌳	cây xanh|cây|cây cổ thụ
+sunny_garden	plants	🌵	xương rồng|cây xương rồng
+sunny_garden	plants	🌿	cành lá|nhành lá
+sunny_garden	plants	🍀	cỏ bốn lá
+sunny_garden	plants	🍁	lá phong
+sunny_garden	plants	🍂	lá rụng|lá khô
+sunny_garden	plants	🍃	lá cây|chiếc lá|lá
+sunny_garden	plants	🪹	tổ chim
+sunny_garden	plants	🪺	tổ chim có trứng
+sunny_garden	plants	🍄	nấm|cây nấm
+countryside_pond	animals	🐂	bò đực
+countryside_pond	animals	🐃	trâu|trâu nước
+countryside_pond	animals	🐄	bò sữa|bò
+countryside_pond	animals	🐖	lợn|heo
+countryside_pond	animals	🐑	cừu
+countryside_pond	animals	🐐	dê
+countryside_pond	animals	🐊	cá sấu
+countryside_pond	animals	🐢	rùa|rùa con
+countryside_pond	animals	🐸	ếch
+countryside_pond	birds	🐔	gà
+countryside_pond	birds	🐓	gà trống
+countryside_pond	birds	🐣	gà mới nở|gà con mới nở
+countryside_pond	birds	🐤	gà con
+countryside_pond	birds	🦆	vịt
+countryside_pond	birds	🦢	thiên nga
+countryside_pond	birds	🦩	hồng hạc
+countryside_pond	birds	🪿	ngỗng
+countryside_pond	plants	🪷	hoa sen
+countryside_pond	plants	🌾	bông lúa|lúa|lúa chín
+countryside_pond	landscape	⛰	núi|ngọn núi|đỉnh núi
+countryside_pond	landscape	🌋	núi lửa
+countryside_pond	landscape	🏕	lều trại|cắm trại
+countryside_pond	landscape	🏞	công viên|công viên quốc gia
+countryside_pond	landscape	🪨	tảng đá|hòn đá
+countryside_pond	landscape	🪵	khúc gỗ|gỗ
+countryside_pond	landscape	🛖	túp lều
+countryside_pond	landscape	🏠	ngôi nhà|nhà|mái nhà
+countryside_pond	landscape	🏡	nhà có vườn
+countryside_pond	landscape	🌉	cây cầu|cầu về đêm
+countryside_pond	landscape	⛺	lều
+countryside_pond	transport	🚲	xe đạp|xe đạp nhỏ
+countryside_pond	transport	🛵	xe máy|xe tay ga
+countryside_pond	transport	🚜	máy kéo|máy cày
+countryside_pond	transport	🚂	đầu tàu|đầu máy xe lửa
+countryside_pond	transport	🚆	tàu hỏa|tàu hoả|xe lửa|tàu lửa
+countryside_pond	transport	🚗	ô tô|ô tô con|xe hơi|xe ô tô
+countryside_pond	transport	🚕	xe taxi|taxi
+countryside_pond	transport	🚌	xe buýt
+countryside_pond	transport	🚑	xe cứu thương
+countryside_pond	transport	🚒	xe cứu hỏa|xe cứu hoả|xe chữa cháy
+countryside_pond	transport	🚚	xe tải
+countryside_pond	transport	🛴	xe trượt
+countryside_pond	transport	🛶	xuồng
+countryside_pond	transport	🚦	đèn giao thông|đèn tín hiệu
+seaside_morning	animals	🐧	chim cánh cụt
+seaside_morning	animals	🐋	cá voi
+seaside_morning	animals	🐬	cá heo
+seaside_morning	animals	🦭	hải cẩu
+seaside_morning	animals	🐟	cá
+seaside_morning	animals	🐠	cá cảnh|cá nhiệt đới
+seaside_morning	animals	🐡	cá nóc
+seaside_morning	animals	🦈	cá mập
+seaside_morning	animals	🐙	bạch tuộc
+seaside_morning	animals	🐚	vỏ ốc|vỏ ốc biển
+seaside_morning	animals	🪸	san hô
+seaside_morning	animals	🪼	sứa
+seaside_morning	animals	🦀	cua
+seaside_morning	animals	🦞	tôm hùm
+seaside_morning	animals	🦐	tôm
+seaside_morning	animals	🦑	mực ống|mực
+seaside_morning	animals	🦪	hàu
+seaside_morning	landscape	🌴	cây cọ
+seaside_morning	landscape	🏖	bãi biển|bờ biển
+seaside_morning	landscape	🏝	hòn đảo|đảo|đảo hoang
+seaside_morning	landscape	🌅	bình minh|mặt trời mọc
+seaside_morning	landscape	⛱	ô che nắng|dù che nắng
+seaside_morning	landscape	🏰	lâu đài
+seaside_morning	transport	⚓	mỏ neo
+seaside_morning	transport	🛟	phao cứu sinh|phao tròn
+seaside_morning	transport	⛵	thuyền buồm
+seaside_morning	transport	🚤	ca nô|xuồng cao tốc
+seaside_morning	transport	🚢	tàu thủy|tàu thuỷ|tàu biển
+seaside_morning	transport	✈	máy bay|phi cơ
+seaside_morning	transport	🚁	trực thăng|máy bay trực thăng
+seaside_morning	transport	🪂	dù bay|nhảy dù
+seaside_morning	weather	☀	mặt trời|ông mặt trời|vầng thái dương
+seaside_morning	weather	☁	đám mây|mây|mây trắng
+seaside_morning	weather	⛅	trời nhiều mây|nắng nhẹ
+seaside_morning	weather	⛈	mưa giông|dông bão|giông bão|mưa dông
+seaside_morning	weather	🌦	mưa bóng mây
+seaside_morning	weather	🌧	mưa|mưa rào|trời mưa|cơn mưa|mưa phùn
+seaside_morning	weather	🌨	tuyết rơi|tuyết
+seaside_morning	weather	🌩	sấm chớp|tia chớp
+seaside_morning	weather	🌪	lốc xoáy
+seaside_morning	weather	🌈	cầu vồng
+seaside_morning	weather	☔	ô đi mưa|dù đi mưa
+seaside_morning	weather	⚡	tia sét|sét
+seaside_morning	weather	❄	bông tuyết
+seaside_morning	weather	⛄	người tuyết
+seaside_morning	weather	💧	giọt nước|giọt mưa|giọt sương
+seaside_morning	weather	🌊	sóng biển|sóng|ngọn sóng
+friendly_market	fruit	🍇	chùm nho|nho
+friendly_market	fruit	🍈	dưa lưới
+friendly_market	fruit	🍉	dưa hấu
+friendly_market	fruit	🍊	quýt|cam
+friendly_market	fruit	🍋	chanh vàng|chanh
+friendly_market	fruit	🍌	chuối
+friendly_market	fruit	🍍	dứa|thơm|khóm
+friendly_market	fruit	🥭	xoài
+friendly_market	fruit	🍎	táo đỏ|táo|táo màu đỏ
+friendly_market	fruit	🍏	táo xanh|táo xanh lá|táo màu xanh lá
+friendly_market	fruit	🍐	lê
+friendly_market	fruit	🍑	đào
+friendly_market	fruit	🍒	anh đào|cherry
+friendly_market	fruit	🍓	dâu tây
+friendly_market	fruit	🫐	việt quất
+friendly_market	fruit	🥝	kiwi
+friendly_market	fruit	🍅	cà chua
+friendly_market	fruit	🥥	dừa
+friendly_market	fruit	🥑	bơ
+friendly_market	vegetables	🍆	cà tím
+friendly_market	vegetables	🥔	khoai tây
+friendly_market	vegetables	🥕	cà rốt
+friendly_market	vegetables	🌽	bắp ngô|ngô|bắp
+friendly_market	vegetables	🌶	ớt|ớt đỏ
+friendly_market	vegetables	🫑	ớt chuông
+friendly_market	vegetables	🥒	dưa chuột|dưa leo
+friendly_market	vegetables	🥬	rau cải|cải xanh|rau xanh
+friendly_market	vegetables	🥦	súp lơ xanh|bông cải xanh|súp lơ
+friendly_market	vegetables	🧄	tỏi
+friendly_market	vegetables	🧅	hành tây
+friendly_market	vegetables	🥜	đậu phộng|lạc
+friendly_market	vegetables	🫘	hạt đậu
+friendly_market	vegetables	🌰	hạt dẻ
+friendly_market	vegetables	🫚	gừng
+friendly_market	vegetables	🫛	đậu Hà Lan
+friendly_market	vegetables	🍠	khoai lang|khoai lang nướng
+friendly_market	food	🍞	bánh mì|bánh mỳ
+friendly_market	food	🥖	bánh mì que
+friendly_market	food	🥐	bánh sừng bò
+friendly_market	food	🥨	bánh quy xoắn
+friendly_market	food	🧀	phô mai|pho mát
+friendly_market	food	🍗	đùi gà
+friendly_market	food	🍔	bánh hamburger
+friendly_market	food	🍟	khoai tây chiên
+friendly_market	food	🍕	bánh pizza
+friendly_market	food	🥪	bánh mì kẹp
+friendly_market	food	🥚	trứng|trứng gà
+friendly_market	food	🍳	trứng ốp la
+friendly_market	food	🍲	nồi thức ăn
+friendly_market	food	🥗	rau trộn|salad
+friendly_market	food	🍿	bỏng ngô|bắp rang
+friendly_market	food	🍚	bát cơm|cơm|chén cơm
+friendly_market	food	🍜	bát mì|tô mì
+friendly_market	food	🍦	kem|kem ốc quế
+friendly_market	food	🍪	bánh quy|bánh qui
+friendly_market	food	🎂	bánh sinh nhật|bánh kem
+friendly_market	food	🍰	bánh ngọt
+friendly_market	food	🧁	bánh nướng nhỏ
+friendly_market	food	🍫	sô cô la|sôcôla
+friendly_market	food	🍬	kẹo
+friendly_market	food	🍭	kẹo mút
+friendly_market	food	🍯	mật ong|hũ mật ong
+friendly_market	food	🥛	sữa|cốc sữa|ly sữa
+friendly_market	food	🫖	ấm trà
+friendly_market	food	🍵	tách trà|trà
+friendly_market	food	🧃	hộp nước trái cây
+friendly_market	food	🥢	đũa
+friendly_market	food	🥄	thìa|muỗng
+friendly_market	home	🪞	gương|tấm gương
+friendly_market	home	🪟	cửa sổ
+friendly_market	home	🛏	giường
+friendly_market	home	🪑	ghế
+friendly_market	home	🧹	chổi|cây chổi
+friendly_market	home	🧺	giỏ|cái giỏ
+friendly_market	home	🪣	xô|xô nước
+friendly_market	home	🧼	xà phòng
+friendly_market	home	🫧	bong bóng xà phòng
+friendly_market	home	🪥	bàn chải đánh răng|bàn chải
+friendly_market	home	🛒	xe đẩy hàng
+friendly_market	home	🚪	cửa
+friendly_market	home	🔑	chìa khóa|chìa khoá
+friendly_market	home	🥣	bát|chén
+friendly_market	home	🧽	miếng bọt biển
+friendly_market	clothes	👓	kính mắt|mắt kính
+friendly_market	clothes	👕	áo thun|áo phông
+friendly_market	clothes	👖	quần bò|quần dài
+friendly_market	clothes	🧣	khăn quàng
+friendly_market	clothes	🧤	găng tay
+friendly_market	clothes	🧥	áo khoác
+friendly_market	clothes	🧦	bít tất|tất|vớ
+friendly_market	clothes	👗	váy
+friendly_market	clothes	🪭	quạt giấy
+friendly_market	clothes	👜	túi xách
+friendly_market	clothes	👟	giày thể thao|giày
+friendly_market	clothes	👢	ủng
+friendly_market	clothes	👑	vương miện
+friendly_market	clothes	👒	mũ rộng vành
+friendly_market	clothes	🧢	mũ lưỡi trai|nón lưỡi trai
+mid_autumn_yard	sky	🌕	trăng tròn|mặt trăng|trăng|vầng trăng
+mid_autumn_yard	sky	🌙	trăng khuyết|trăng lưỡi liềm
+mid_autumn_yard	sky	🪐	sao Thổ|hành tinh
+mid_autumn_yard	sky	⭐	ngôi sao|sao
+mid_autumn_yard	sky	🌟	ngôi sao lấp lánh
+mid_autumn_yard	sky	🌠	sao băng
+mid_autumn_yard	sky	🌌	dải Ngân Hà|ngân hà
+mid_autumn_yard	sky	🚀	tên lửa
+mid_autumn_yard	sky	🛰	vệ tinh
+mid_autumn_yard	sky	🌃	đêm sao|bầu trời đêm
+mid_autumn_yard	sky	✨	ánh sao|tia sáng
+mid_autumn_yard	party	🎄	cây thông Noel
+mid_autumn_yard	party	🎆	pháo hoa
+mid_autumn_yard	party	🎈	bóng bay|bong bóng
+mid_autumn_yard	party	🎉	pháo giấy
+mid_autumn_yard	party	🎏	cờ cá chép
+mid_autumn_yard	party	🎐	chuông gió
+mid_autumn_yard	party	🧧	bao lì xì|lì xì
+mid_autumn_yard	party	🎀	nơ|ruy băng
+mid_autumn_yard	party	🎁	hộp quà|món quà|quà
+mid_autumn_yard	party	🏮	đèn lồng|lồng đèn
+mid_autumn_yard	party	🎠	ngựa đu quay
+mid_autumn_yard	party	🎡	vòng đu quay
+mid_autumn_yard	party	🎪	rạp xiếc
+mid_autumn_yard	party	🐉	rồng
+mid_autumn_yard	party	🥮	bánh trung thu
+mid_autumn_yard	music	🔔	chuông|quả chuông
+mid_autumn_yard	music	🎵	nốt nhạc
+mid_autumn_yard	music	🎶	những nốt nhạc
+mid_autumn_yard	music	🎤	micro|micrô|mi crô
+mid_autumn_yard	music	🎧	tai nghe
+mid_autumn_yard	music	📻	đài phát thanh|radio
+mid_autumn_yard	music	🎷	kèn saxophone
+mid_autumn_yard	music	🎸	đàn ghi ta|ghi ta|đàn guitar
+mid_autumn_yard	music	🎹	phím đàn|đàn piano
+mid_autumn_yard	music	🎺	kèn đồng|kèn
+mid_autumn_yard	music	🎻	đàn vi ô lông|đàn violin
+mid_autumn_yard	music	🥁	trống|cái trống
+mid_autumn_yard	music	🪈	sáo trúc|ống sáo
+happy_classroom	school	🏫	trường học|ngôi trường|trường
+happy_classroom	school	🧮	bàn tính
+happy_classroom	school	🎒	ba lô|ba lô đi học|cặp sách
+happy_classroom	school	📖	quyển sách|cuốn sách|sách mở
+happy_classroom	school	📚	chồng sách|sách
+happy_classroom	school	📓	quyển vở|vở|sổ tay
+happy_classroom	school	📄	tờ giấy|giấy
+happy_classroom	school	📰	tờ báo|báo
+happy_classroom	school	🔖	thẻ đánh dấu sách
+happy_classroom	school	✏	bút chì
+happy_classroom	school	🖊	bút bi|bút mực
+happy_classroom	school	🖌	cọ vẽ|bút lông
+happy_classroom	school	🖍	bút sáp|sáp màu
+happy_classroom	school	📅	lịch
+happy_classroom	school	📎	kẹp giấy
+happy_classroom	school	📏	thước kẻ|thước thẳng
+happy_classroom	school	📐	ê ke|thước tam giác
+happy_classroom	school	✂	kéo
+happy_classroom	school	🗑	thùng rác|sọt rác
+happy_classroom	school	🔬	kính hiển vi
+happy_classroom	school	🔭	kính viễn vọng
+happy_classroom	school	📱	điện thoại|điện thoại di động
+happy_classroom	school	💻	máy tính|máy tính xách tay
+happy_classroom	school	🖨	máy in
+happy_classroom	school	⌨	bàn phím
+happy_classroom	school	🖱	chuột máy tính
+happy_classroom	school	📺	ti vi|tivi
+happy_classroom	school	📷	máy ảnh
+happy_classroom	school	🔍	kính lúp
+happy_classroom	school	🕯	nến|ngọn nến
+happy_classroom	school	💡	bóng đèn|đèn điện
+happy_classroom	school	🔦	đèn pin
+happy_classroom	school	⌛	đồng hồ cát
+happy_classroom	school	⌚	đồng hồ đeo tay
+happy_classroom	school	⏰	đồng hồ báo thức
+happy_classroom	play	🏆	cúp
+happy_classroom	play	🏅	huy chương
+happy_classroom	play	⚽	quả bóng|bóng đá|trái bóng
+happy_classroom	play	🏀	bóng rổ
+happy_classroom	play	🏐	bóng chuyền
+happy_classroom	play	🎾	bóng tennis
+happy_classroom	play	🏓	vợt bóng bàn|bóng bàn
+happy_classroom	play	🏸	vợt cầu lông|cầu lông
+happy_classroom	play	🪀	yo yo
+happy_classroom	play	🪁	diều|cánh diều
+happy_classroom	play	🧩	mảnh ghép|ghép hình
+happy_classroom	play	🧸	gấu bông
+happy_classroom	play	🎨	bảng màu|bảng pha màu
+happy_classroom	play	🖼	bức tranh|khung tranh
+happy_classroom	play	🧶	cuộn len|len
+happy_classroom	play	🛝	cầu trượt
+happy_classroom	play	🛹	ván trượt
+happy_classroom	body	🦵	chân
+happy_classroom	body	🦶	bàn chân
+happy_classroom	body	👂	tai
+happy_classroom	body	👃	mũi
+happy_classroom	body	🦷	răng
+happy_classroom	body	👀	đôi mắt|mắt
+happy_classroom	body	👄	miệng

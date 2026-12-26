@@ -53,3 +53,4 @@ from .family_pedagogy import (
     ParentEncouragementNote,
     ParentSecurityPin,
 )
+from .word_illustration import WordIllustration

@@ -19,7 +19,7 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from mutagen.id3 import APIC, ID3, SYLT, TBPM, TCOM, TIT2, TPE1, USLT
+from mutagen.id3 import APIC, ID3, SYLT, TBPM, TCOM, TIT2, TPE1, TXXX, USLT
 from PIL import Image
 
 from app.api.deps import require_admin_id
@@ -68,6 +68,7 @@ def _mp3_with_id3(
     cover_bytes: bytes | None = None,
     cover_mime: str = "image/png",
     uslt_text: str | None = None,
+    custom_text: dict[str, str] | None = None,
     sylt_entries: list[tuple[str, int]] | None = None,
 ) -> bytes:
     raw_mp3 = mp3_fixture(frames=frames)
@@ -90,6 +91,8 @@ def _mp3_with_id3(
                 data=cover_bytes,
             )
         )
+    for field, value in (custom_text or {}).items():
+        tags.add(TXXX(encoding=3, desc=field, text=[value]))
     if uslt_text is not None:
         tags.add(USLT(encoding=3, lang="vie", desc="", text=uslt_text))
     if sylt_entries is not None:
@@ -109,6 +112,35 @@ def _mp3_with_id3(
 
 
 class Mp3MetadataAndLrcTests(unittest.TestCase):
+    def test_single_mp3_recovers_custom_lyrics_tags_without_copying_file_notes(self):
+        for field in ("LYRICS", "UNSYNCEDLYRICS", "Synced Lyrics", "LRC"):
+            with self.subTest(field=field):
+                lyrics = "[ti:Chiếc lá]\n[ar:ViRead]\n[00:00.50]Một chiếc lá\n[00:02.25]Bay trong gió"
+                data = _mp3_with_id3(custom_text={field: lyrics, "COMMENT": "Do not show me"})
+                meta = extract_mp3_metadata(data, "track.mp3")
+                self.assertEqual(meta["title"], "Chiếc lá")
+                self.assertEqual(meta["author"], "ViRead")
+                self.assertEqual(meta["synced_lyrics_source"], "TXXX_LRC")
+                self.assertEqual([line["start_ms"] for line in meta["synced_lyrics"]["lines"]], [500, 2250])
+                self.assertEqual([line["text"] for line in meta["synced_lyrics"]["lines"]],
+                                 ["Một chiếc lá", "Bay trong gió"])
+        plain = extract_mp3_metadata(_mp3_with_id3(custom_text={"LYRICS": "Mùa thu\nLá rơi"}))
+        self.assertEqual(plain["unsynced_lyrics"], "Mùa thu\nLá rơi")
+        unknown = extract_mp3_metadata(_mp3_with_id3(custom_text={
+            "COMMENT": "[00:01]Ghi chú", "Lyrics URL": "https://example.invalid/lyrics",
+            "LYRICS": "https://example.invalid/lyrics",
+        }))
+        self.assertIsNone(unknown["unsynced_lyrics"])
+        self.assertIsNone(unknown["synced_lyrics"])
+
+    def test_standard_tags_take_precedence_over_unrelated_custom_lyrics(self):
+        result = extract_mp3_metadata(_mp3_with_id3(
+            uslt_text="[00:00.50]Mưa rơi", custom_text={"LRC": "[00:01.50]Chữ khác"},
+        ))
+        self.assertEqual(result["synced_lyrics_source"], "USLT_LRC")
+        self.assertEqual(result["synced_lyrics"]["lines"][0]["text"], "Mưa rơi")
+        self.assertEqual(result["synced_lyrics"]["lines"][0]["start_ms"], 500)
+
     def test_clean_filename_strips_extension_track_prefix_and_noise(self):
         self.assertEqual(
             clean_filename_title("01_Chau_Len_Ba_(Official_Audio)_[320kbps].mp3"),
@@ -936,6 +968,65 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
             all(f["flag"] == "NEEDS_TIMING_CHECK" for f in body["flagged_lines"])
         )
 
+    def test_one_mp3_aligns_embedded_plain_lyrics_without_retyping_or_manual_taps(self):
+        # The singer repeats the same line. Each occurrence needs its own evidence,
+        # even when the transcription engine returns both in one segment.
+        heard = map_whisper_verbose_json({"segments": [{
+            "text": "bé đi học bé đi học", "start": 0.3, "end": 4.1,
+            "words": [{"word": word, "start": start, "end": start + 0.3}
+                      for word, start in zip("bé đi học bé đi học".split(), (0.3, 0.8, 1.3, 2.8, 3.3, 3.8))],
+        }]}, 5000)
+        for deferred in (True, False):
+            with self.subTest(deferred=deferred):
+                client, _, _, service = self._build_client(
+                    transcriber=AsyncMock(return_value=heard), worker_online_probe=lambda: False,
+                )
+                key = uuid4()
+                url = "/api/v1/karaoke/admin/songs/simple-import"
+                mp3 = _mp3_with_id3(uslt_text="Bé đi học!\nBé đi học.")
+                with patch("app.api.routes.karaoke_simple_import.finish_karaoke_import", new_callable=AsyncMock):
+                    response = client.post(url, files={"audio": ("song.mp3", mp3, "audio/mpeg")},
+                                           data={"creation_request_id": str(key)} if deferred else {})
+                    self.assertEqual(response.status_code, 201, response.text)
+                    result = response.json()
+                    if deferred:
+                        original = result["song"]["draft"]["lyrics"]["lines"]
+                        asyncio.run(service.imports.finish(ADMIN, key))
+                        result = client.post(f"{url}/{key}/resume").json()
+                        self.assertEqual([line["id"] for line in result["song"]["draft"]["lyrics"]["lines"]],
+                                         [line["id"] for line in original])
+                self.assertEqual(result["lyrics_source"], "EMBEDDED_UNSYNCED")
+                lyrics = result["song"]["draft"]["lyrics"]
+                self.assertEqual([(line["text"], line["start_ms"], line["end_ms"]) for line in lyrics["lines"]],
+                                 [("Bé đi học!", 300, 1600), ("Bé đi học.", 2800, 4100)])
+                self.assertEqual(lyrics["format_version"], 2)
+                self.assertEqual(lyrics["lines"][1]["syllables"][1]["start_ms"], 3300)
+                self.assertEqual(timing_issues(Lyrics.model_validate(lyrics), result["duration_ms"]), [])
+                self.assertEqual(result["flagged_lines"], [])
+                self.assertFalse(result["published"])
+                service.transcriber.assert_awaited_once()
+
+    def test_auto_alignment_requires_complete_reliable_timing_in_original_order(self):
+        from app.services.karaoke_simple_import_service import align_untimed_lyrics, untimed_lyrics
+        original, _ = untimed_lyrics("Bé cười\nChim hót")
+        heard = {"format_version": 1, "lines": [
+            {"id": str(uuid4()), "text": "bé cười", "start_ms": 200, "end_ms": 1000},
+            {"id": str(uuid4()), "text": "chim hót", "start_ms": 1900, "end_ms": 3200},
+        ]}
+        aligned = align_untimed_lyrics(original, heard, 4000)
+        self.assertEqual([(line["start_ms"], line["end_ms"]) for line in aligned["lines"]],
+                         [(200, 1000), (1900, 3200)])
+        self.assertTrue(all(line["timing_basis"] == "line" for line in aligned["lines"]))
+        self.assertIsNone(align_untimed_lyrics(original, heard, 2500))
+        self.assertIsNone(align_untimed_lyrics(original, heard, 4000, frozenset([heard["lines"][0]["id"]])))
+        self.assertIsNone(align_untimed_lyrics(aligned, heard, 4000))
+        for changed in ("Bé cười", "Chim hót\nBé cười", "Be cười\nChim hót", "Bé cười\nBé cười"):
+            other, _ = untimed_lyrics(changed)
+            self.assertIsNone(align_untimed_lyrics(other, heard, 4000))
+        heard["lines"][1]["start_ms"] = 900
+        self.assertIsNone(align_untimed_lyrics(original, heard, 4000))
+        self.assertTrue(all(line["start_ms"] is None for line in original["lines"]))
+
     def test_single_vocal_mp3_without_lyrics_is_queued_without_waiting_for_cloud_asr(self):
         transcribe = AsyncMock(side_effect=AssertionError("Must run after draft creation"))
         client, repo, _, service = self._build_client(
@@ -990,6 +1081,26 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
             self.assertEqual(data["lyrics_source"], "GROQ_WHISPER")
             self.assertEqual(data["song"]["draft"]["lyrics"]["lines"][0]["text"], "Bé đi học")
             self.assertEqual(data["revision"], first.json()["revision"] + 1)
+
+    def test_receipt_only_allows_device_transcription_on_unchanged_opted_in_uploads(self):
+        for enabled, audio_type, allowed in [(True, "UNKNOWN", True), (False, "VOCAL_FULL", False),
+                                             (True, "INSTRUMENTAL_ONLY", False)]:
+            with self.subTest(enabled=enabled, audio_type=audio_type):
+                client, repo, _, service = self._build_client(
+                    transcriber=AsyncMock(return_value=None), worker_online_probe=lambda: False,
+                )
+                key = uuid4()
+                with patch("app.api.routes.karaoke_simple_import.finish_karaoke_import", new_callable=AsyncMock):
+                    result = client.post("/api/v1/karaoke/admin/songs/simple-import",
+                        files={"audio": ("sample.mp3", mp3_fixture(frames=200), "audio/mpeg")},
+                        data={"creation_request_id": str(key), "auto_transcribe": str(enabled),
+                              "audio_type": audio_type}).json()
+                if result["pending_analysis"]:
+                    self.assertFalse(result["browser_transcription_allowed"])
+                    asyncio.run(service.imports.finish(ADMIN, key))
+                self.assertEqual(asyncio.run(service.imports.read(ADMIN, key)).browser_transcription_allowed, allowed)
+                next(iter(repo.songs.values())).revision += 1
+                self.assertFalse(asyncio.run(service.imports.read(ADMIN, key)).browser_transcription_allowed)
 
     def test_edited_draft_fences_late_cloud_transcription(self):
         client, repo, _, service = self._build_client(worker_online_probe=lambda: False)

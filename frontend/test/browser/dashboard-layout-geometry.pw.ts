@@ -119,26 +119,41 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
     page.getByRole("heading", { name: "Góc đọc gia đình" }),
   ).toBeVisible();
 
-  const childButton = page.getByRole("button", {
-    name: `${child.alias}, lớp ${child.grade}`,
-  });
-  await expect(childButton).toBeVisible();
-  if ((await childButton.getAttribute("aria-pressed")) !== "true") {
-    await childButton.click();
-  }
+  // Only one profile is available. A family can start reading without clicking a picker.
+  const childButton = page.getByTestId("header-child-switcher");
+  await expect(childButton).toHaveAccessibleName(
+    `Bé đang chọn: ${child.alias}, bấm để đổi`,
+  );
+  await expect(childButton).toHaveAttribute("aria-expanded", "false");
 
+  await expect(page.getByRole("region", { name: "Chọn bé" })).toHaveCount(0);
+  await expect(
+    page.getByRole("link", { name: "Quản lý hồ sơ", exact: true }),
+  ).toHaveAttribute("href", "/children");
+  await expect(
+    page.getByRole("link", { name: "Tạo hồ sơ bé", exact: true }),
+  ).toHaveAttribute("href", "/children/new");
   const desk = page.getByTestId("family-reading-desk");
   const deskIllustration = page.locator(".desk-illustration");
   const trainCard = page.getByTestId("five-minute-train-cta-card");
   const trainLaunchBtn = page.getByTestId("five-minute-train-launch-btn");
 
   await expect(desk).toBeVisible();
+  await expect(desk.getByRole("button", { name: /Cú/ })).toHaveCount(1);
+  const practice = desk.getByRole("link", { name: "Ôn từ nhanh" });
+  await expect(practice).toHaveAttribute("href", `/entertainment?practice=1&childId=${ids.child}`);
+  await expect(practice).toBeVisible();
+  expect((await practice.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expect(page.getByTestId("header-child-switcher")).toBeVisible();
   if (isDesktopProject) {
     await expect(deskIllustration).toBeVisible();
   } else {
     await expect(deskIllustration).toHaveCount(0);
   }
   await expect(trainCard).toBeVisible();
+  await expect(
+    page.getByRole("banner").getByTestId("viread-assistant-launcher"),
+  ).toBeVisible();
   await expect(trainLaunchBtn).toHaveAttribute(
     "href",
     `/learning-train?childId=${ids.child}&from=dashboard`,
@@ -196,6 +211,19 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
     expect(trainBtnBox!.width).toBeGreaterThanOrEqual(280);
   }
 
+  const tiles = page.locator(
+    '[data-testid="family-reading-desk"] img[data-activity-art]',
+  );
+  await expect(tiles).toHaveCount(3);
+  const sheets = await tiles.evaluateAll(async (nodes) => {
+    const images = nodes as HTMLImageElement[];
+    await Promise.all(images.map((img) => img.decode()));
+    return images.map((img) => img.currentSrc);
+  });
+  expect(new Set(sheets).size).toBe(1);
+  expect(Number(new URL(sheets[0]).searchParams.get("w"))).toBeLessThanOrEqual(
+    384,
+  );
   await maybeCapture(page, `dashboard-bookshelf-${testInfo.project.name}.png`);
 
   // Switch to Reading Passport tab and verify full-width expansion
@@ -227,4 +255,176 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
   if (isDesktopProject) {
     await expect(deskIllustration).toBeVisible();
   }
+});
+
+test("keeps the child switcher, reading and play usable on small phones, tablets and desktop with enlarged text", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "Uses explicit viewport sizes",
+  );
+  await installApiFixture(page, { childAlias: "Bé Minh Anh" });
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto("/dashboard");
+  const picker = page.getByTestId("header-child-switcher");
+  await picker.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("option", { name: /Bé Minh Anh/ })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(picker).toBeFocused();
+  const practice = page.getByTestId("quick-practice-link");
+  await expect(practice).toHaveAttribute("href", `/entertainment?practice=1&childId=${ids.child}`);
+
+  for (const [width, height, scale] of [
+    [320, 568, 100],
+    [375, 667, 100],
+    [768, 1024, 100],
+    [1440, 900, 100],
+    [375, 667, 150],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate((value) => {
+      document.documentElement.style.fontSize = value + "%";
+    }, scale);
+    await expect(picker).toBeVisible();
+    await expect(practice).toBeVisible();
+    if (width === 320 && scale === 100) {
+      await page.evaluate(() =>
+        window.scrollTo({ top: 0, behavior: "instant" }),
+      );
+      const choose = page
+        .getByTestId("family-reading-desk")
+        .getByRole("button", { name: "Chọn sách" });
+      const cta = await choose.boundingBox();
+      const nav = await page.getByTestId("mobile-bottom-nav").boundingBox();
+      expect(cta).not.toBeNull();
+      expect(nav).not.toBeNull();
+      expect(cta!.y + cta!.height).toBeLessThanOrEqual(nav!.y);
+    }
+    await practice.scrollIntoViewIfNeeded();
+    await practice.click({ trial: true });
+    const pageWidth = await page.evaluate(() => ({
+      layout: document.documentElement.clientWidth,
+      content: document.documentElement.scrollWidth,
+    }));
+    expect(
+      pageWidth.content,
+      String(width) + "px at " + String(scale) + "%",
+    ).toBeLessThanOrEqual(pageWidth.layout + 1);
+    if (width < 1280) {
+      const launcher = page
+        .getByRole("banner")
+        .getByTestId("viread-assistant-launcher");
+      await expect(launcher).toBeVisible({ timeout: 4000 });
+      const headerControls = await page
+        .getByRole("banner")
+        .locator("button:visible, a:visible")
+        .evaluateAll((items) =>
+          items.map((item) => {
+            const rect = item.getBoundingClientRect();
+            return {
+              label: item.getAttribute("aria-label"),
+              width: rect.width,
+              height: rect.height,
+              start: rect.left,
+              end: rect.right,
+            };
+          }),
+        );
+      for (const area of headerControls) {
+        expect(
+          Math.min(area.width, area.height),
+          area.label ?? "header control",
+        ).toBeGreaterThanOrEqual(44);
+        expect(area.start).toBeGreaterThanOrEqual(0);
+        expect(area.end).toBeLessThanOrEqual(width + 1);
+      }
+      const sorted = headerControls.sort(
+        (left, right) => left.start - right.start,
+      );
+      for (let index = 1; index < sorted.length; index++) {
+        expect(sorted[index].start).toBeGreaterThanOrEqual(
+          sorted[index - 1].end - 1,
+        );
+      }
+      const mobile = page.getByTestId("mobile-bottom-nav");
+      await expect(
+        mobile.getByRole("link", { name: "Chơi", exact: true }),
+      ).toHaveAttribute("href", "/entertainment");
+      await mobile.getByRole("button", { name: "Thêm" }).click();
+      await expect(
+        page.getByRole("dialog").getByRole("link", { name: "Tiến bộ" }),
+      ).toHaveAttribute("href", "/reports");
+      await page.keyboard.press("Escape");
+      await expect(mobile.getByRole("button", { name: "Thêm" })).toBeFocused();
+    } else {
+      for (const href of ["/books", "/book-scanner", "/entertainment"]) {
+        await expect(
+          page.locator('.parent-nav-links a[href="' + href + '"]'),
+        ).toBeVisible();
+      }
+    }
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await maybeCapture(page, "dashboard-" + width + "-" + scale + ".png");
+  }
+});
+
+test("Arabic mobile navigation preserves the direction and keeps all five controls accessible", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "Uses a mobile browser");
+  await installApiFixture(page);
+  await page
+    .context()
+    .addCookies([
+      { name: "viread_locale", value: "ar", url: PLAYWRIGHT_ORIGIN },
+    ]);
+  await page.addInitScript((id) => {
+    localStorage.setItem("viread:locale:guest", "ar");
+    localStorage.setItem("viread:locale:user:" + id, "ar");
+  }, ids.parent);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/dashboard");
+  await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+  await page.getByTestId("header-child-switcher").click();
+  await page.getByRole("option", { name: /Bé API/ }).click();
+  await expect(
+    page.getByRole("link", { name: "مراجعة سريعة للكلمات" }),
+  ).toHaveAttribute("href", `/entertainment?practice=1&childId=${ids.child}`);
+  const nav = page.getByTestId("mobile-bottom-nav");
+  await expect(nav.getByRole("link", { name: "العب" })).toHaveAttribute(
+    "href",
+    "/entertainment",
+  );
+  const touchSizes = await nav.locator("button, a").evaluateAll((items) =>
+    items.map((item) => {
+      const box = item.getBoundingClientRect();
+      return Math.min(box.width, box.height);
+    }),
+  );
+  expect(touchSizes).toHaveLength(5);
+  expect(Math.min(...touchSizes)).toBeGreaterThanOrEqual(44);
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
+  const launcher = page
+    .getByRole("banner")
+    .getByTestId("viread-assistant-launcher");
+  await expect(launcher).toBeVisible();
+  await maybeCapture(page, "dashboard-ar-375.png");
+  await launcher.click();
+  await expect(page.getByTestId("viread-assistant-panel")).toBeVisible();
+  await page.getByTestId("viread-assistant-hide").click();
+  const restore = page
+    .getByRole("banner")
+    .getByTestId("viread-assistant-hidden-tab")
+    .getByRole("button");
+  await expect(restore).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(launcher).toBeFocused();
 });

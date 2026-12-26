@@ -79,7 +79,9 @@ async function selectChildAndOpenBooks(page: Page) {
     name: `${child.alias}, lớp ${child.grade}`,
   });
   await childButton.click();
-  await expect(childButton).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("header-child-switcher")).toHaveAccessibleName(
+    new RegExp(child.alias),
+  );
   await page.getByRole("button", { name: "Chọn sách" }).click();
   await expect(page).toHaveURL(/\/books$/);
 }
@@ -510,11 +512,13 @@ test("Visual QA: book, scanner and reading preparation at requested widths", asy
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
     await setRole(page, "parent");
     await page.goto("/dashboard");
-    const childButton = page.getByRole("button", {
-      name: `${child.alias}, lớp ${child.grade}`,
-    });
-    await childButton.click();
-    await expect(childButton).toHaveAttribute("aria-pressed", "true");
+    const picker = page.getByTestId("header-child-switcher");
+    await expect(picker).toBeVisible();
+    if (!(await picker.getAttribute("aria-label"))?.includes(child.alias)) {
+      await picker.click();
+      await page.getByRole("option", { name: new RegExp(child.alias) }).click();
+    }
+    await expect(picker).toHaveAccessibleName(new RegExp(child.alias));
 
     await page.getByRole("button", { name: "Quét sách" }).click();
     await expect(

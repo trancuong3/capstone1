@@ -288,6 +288,11 @@ class LocalDiffusersRuntime:
             lora_kwargs: dict[str, Any] = {}
             if Path(self._lora_model).is_dir():
                 lora_kwargs["local_files_only"] = True
+                # Offline Diffusers cannot query the Hub to infer the filename,
+                # even when the complete LCM adapter already exists on disk.
+                adapter = Path(self._lora_model) / "pytorch_lora_weights.safetensors"
+                if adapter.is_file():
+                    lora_kwargs["weight_name"] = adapter.name
             pipe.load_lora_weights(self._lora_model, **lora_kwargs)
             if hasattr(pipe, "fuse_lora"):
                 pipe.fuse_lora()

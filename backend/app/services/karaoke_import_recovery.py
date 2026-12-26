@@ -99,6 +99,12 @@ class KaraokeImportRecovery:
             missing_checks=list(dict.fromkeys(checks)), lifecycle_state=lifecycle,
             worker_online=status.worker_online, processing_queued=running,
             processing_job_id=status.job_id, pending_analysis=bool(action), song=detail,
+            browser_transcription_allowed=bool(
+                data.get("auto_transcribe") and data["audio_type"] != "INSTRUMENTAL_ONLY"
+                and current and detail.revision == snapshot.song.revision and not active
+                and not is_published and not status.can_apply and not status.review_required
+                and all(line.start_ms is None and line.end_ms is None for line in version.lyrics.lines)
+            ),
             rights_confirmed=data["rights"], child_safe_confirmed=data["child_safe"],
         )
 
@@ -153,9 +159,10 @@ class KaraokeImportRecovery:
                 else:
                     data["guidance"] = "Chưa nghe đủ rõ lời. Bạn có thể dùng bản có giọng hát hoặc thêm LRC."
             else:
-                from app.services.karaoke_simple_import_service import verify_imported_lyrics
-                flags = verify_imported_lyrics(draft.lyrics, heard[0] if heard else None,
-                    frozenset(str(f.line_id) for f in heard[1]) if heard else frozenset())
+                from app.services.karaoke_simple_import_service import review_supplied_lyrics
+                new_lyrics, flags = review_supplied_lyrics(draft.lyrics, heard, draft.duration_ms)
+                if new_lyrics:
+                    data.update(flags=[], guidance="Đã giữ nguyên lời và tự căn thời gian theo giọng hát.")
                 flagged = {str(f["line_id"]): f for f in data["flags"]}
                 flagged.update({str(f.line_id): f.model_dump(mode="json") for f in flags})
                 data["flags"] = list(flagged.values())

@@ -413,6 +413,85 @@ def _groq_transcribe_enabled() -> bool:
     return bool((os.getenv("GROQ_API_KEY") or "").strip())
 
 
+def align_untimed_lyrics(
+    expected: dict, recognized: dict | None, duration_ms: int,
+    unreliable_line_ids: frozenset[str] = frozenset(),
+) -> dict | None:
+    """Transfer only verified audio boundaries to the original, entirely untimed text."""
+    lines = expected.get("lines", [])
+    if (not lines or not recognized or expected.get("format_version") != 1
+            or any(line.get("start_ms") is not None or line.get("end_ms") is not None for line in lines)):
+        return None
+    try:
+        heard = Lyrics.model_validate(recognized)
+    except ValueError:
+        return None
+    if (not heard.lines or timing_issues(heard, duration_ms)
+            or any(str(line.id) in unreliable_line_ids for line in heard.lines)):
+        return None
+
+    # Dùng từng mốc tiếng khi được nhận diện thật. Nếu chỉ biết mốc câu, chỉ
+    # ghép nguyên đoạn. Không cắt đôi đoạn dựa trên độ dài chữ hoặc thời lượng bài.
+    units = []
+    for line in heard.lines:
+        if line.syllables and not line.timing_basis:
+            units.extend(line.syllables)
+        else:
+            units.append(line)
+    aligned = []
+    cursor = 0
+    for line in lines:
+        words = canonical_lyric_text(line["text"]).split()
+        tokens = [_normalize_match_token(word) for word in words]
+        if not tokens or not all(tokens):
+            return None
+        matched = []
+        offset = 0
+        while offset < len(tokens):
+            if cursor == len(units):
+                return None
+            unit = units[cursor]
+            observed = [_normalize_match_token(word) for word in unit.text.split()]
+            if not observed or tokens[offset:offset + len(observed)] != observed:
+                return None
+            matched.append(unit)
+            offset += len(observed)
+            cursor += 1
+        start, end = matched[0].start_ms, matched[-1].end_ms
+        entry = {**line, "start_ms": start, "end_ms": end}
+        if len(matched) == len(words):
+            entry["syllables"] = [
+                {"id": str(uuid4()), "text": word, "start_ms": unit.start_ms, "end_ms": unit.end_ms}
+                for word, unit in zip(words, matched)
+            ]
+        else:
+            entry["timing_basis"] = "line"
+            entry["syllables"] = distribute_syllables_for_line(line["text"], start, end)
+        aligned.append(entry)
+    if cursor != len(units):
+        return None
+    try:
+        result = Lyrics.model_validate({"format_version": 2, "lines": aligned})
+    except ValueError:
+        return None
+    return None if timing_issues(result, duration_ms) else result.model_dump(mode="json")
+
+
+def review_supplied_lyrics(expected: dict, comparison, duration_ms: int):
+    """Use the same evidence in the immediate import and the resumable background task."""
+    heard, warnings = comparison or (None, [])
+    weak = frozenset(str(flag.line_id) for flag in warnings if flag.flag == "NEEDS_REVIEW")
+    aligned = align_untimed_lyrics(expected, heard, duration_ms, weak)
+    if aligned:
+        flags = [
+            FlaggedLyricLine(line_id=UUID(line["id"]), line_index=index, text=line["text"],
+                             flag="NEEDS_TIMING_CHECK", reason="Đã căn theo câu. Hãy nghe lại nhịp từng tiếng.")
+            for index, line in enumerate(aligned["lines"]) if line.get("timing_basis")
+        ]
+        return aligned, flags
+    return None, verify_imported_lyrics(expected, heard, frozenset(str(flag.line_id) for flag in warnings))
+
+
 # Đối chiếu lời nhập với kết quả nhận diện khi có nguồn kiểm chứng, trả các câu cần nghe lại.
 def verify_imported_lyrics(
     expected: dict, recognized: dict | None, unreliable_line_ids: frozenset[str] = frozenset(),
@@ -1062,7 +1141,7 @@ class KaraokeSimpleImportService:
             resolved_lyrics, flagged_lines = untimed_lyrics(meta["unsynced_lyrics"])
             lyrics_source = "EMBEDDED_UNSYNCED"
             guidance_vi = (
-                "Đã đọc lời nhúng (USLT) từ MP3. Các câu cần căn thời gian. "
+                "Đã đọc lời nhúng trong MP3. Các câu cần căn thời gian. "
                 "Nên nghe thử hoặc căn nhịp nhanh bằng phím Space."
             )
         elif matched_recording:
@@ -1112,13 +1191,13 @@ class KaraokeSimpleImportService:
         if (auto_transcribe and not background and not defer_cloud and audio_type != "INSTRUMENTAL_ONLY"
                 and lyrics_source in {"EMBEDDED_SYNCED", "EMBEDDED_UNSYNCED", "ADMIN_TEXT"}):
             comparison = await self.transcriber(audio_bytes, filename, duration_ms)
-            verification_flags = verify_imported_lyrics(
-                resolved_lyrics, comparison[0] if comparison is not None else None,
-                frozenset(str(flag.line_id) for flag in comparison[1]) if comparison else frozenset(),
-            )
-            existing_flag_ids = {flag.line_id for flag in flagged_lines}
-            flagged_lines.extend(flag for flag in verification_flags if flag.line_id not in existing_flag_ids)
-            if verification_flags:
+            aligned, verification_flags = review_supplied_lyrics(resolved_lyrics, comparison, duration_ms)
+            if aligned:
+                resolved_lyrics, flagged_lines = aligned, verification_flags
+                guidance_vi = "Đã giữ nguyên lời và tự căn thời gian theo giọng hát."
+            elif verification_flags:
+                existing_flag_ids = {flag.line_id for flag in flagged_lines}
+                flagged_lines.extend(flag for flag in verification_flags if flag.line_id not in existing_flag_ids)
                 guidance_vi = "Đã giữ lời bài hát và đánh dấu các câu cần nghe đối chiếu với bản thu."
 
         if adjusted_lines:
@@ -1223,6 +1302,7 @@ class KaraokeSimpleImportService:
                             flags=[flag.model_dump(mode="json") for flag in flagged_lines],
                             rights=rights_confirmed, child_safe=child_safe_confirmed, auto_publish=False,
                             trusted_timing=trusted_timing, background=background,
+                            auto_transcribe=auto_transcribe,
                         ),
                     )
                 draft_snapshot = state.snapshot().draft
@@ -1361,6 +1441,11 @@ class KaraokeSimpleImportService:
             lifecycle_state=lifecycle_state,
             worker_online=worker_online,
             processing_queued=processing_queued,
+            browser_transcription_allowed=bool(
+                auto_transcribe and audio_type != "INSTRUMENTAL_ONLY" and not processing_queued
+                and all(line.get("start_ms") is None and line.get("end_ms") is None
+                        for line in resolved_lyrics["lines"])
+            ),
             processing_job_id=processing_job_id,
             processing_notice=processing_notice,
             song=detail,

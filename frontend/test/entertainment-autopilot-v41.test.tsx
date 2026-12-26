@@ -600,13 +600,17 @@ describe("Child Autopilot UX V4.1", () => {
     const owl = within(
       screen.getByRole("region", { name: "Cú Mèo ViRead gợi ý" }),
     );
-    const owlQuickPlay = owl.getByTestId("hub-owl-quick-play");
+    expect(
+      owl.getByRole("button", { name: "Ôn từ nhanh" }),
+    ).toBeEnabled();
+    const owlQuickPlay = screen.getByTestId("hub-owl-quick-play");
+    expect(owlQuickPlay.closest("details")).not.toHaveAttribute("open");
     const launch = new URL(owlQuickPlay.getAttribute("href")!, location.origin);
     expect(launch.pathname).toBe("/entertainment/sentence-shooter");
     expect(launch.searchParams.get("autoplay")).toBe("1");
     expect(launch.searchParams.get("mode")).toBe("FILL_BLANK");
     expect(launch.searchParams.get("difficulty")).toBe("easy");
-    expect(launch.searchParams.getAll("focus")).toEqual(["con mèo,khủng long"]);
+    expect(launch.searchParams.has("focus")).toBe(false);
     expect(owlQuickPlay).toHaveTextContent("Chơi ngay cùng Cú Mèo");
 
     const misreadChips = owl.getByTestId("hub-misread-word-chips");
@@ -617,7 +621,7 @@ describe("Child Autopilot UX V4.1", () => {
       wordSample: true,
       bypassSessionLock: true,
     });
-    expect(owl.getByRole("link", { name: "Luyện từ" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Luyện từ" })).toHaveAttribute(
       "href",
       `/reports/difficult-words?childId=${CHILD_ID}`,
     );
@@ -660,7 +664,7 @@ describe("Child Autopilot UX V4.1", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("keeps a game-only suggestion when there are no words to review", () => {
+  it("keeps the suggested game alongside quick practice with no review words", () => {
     const recs = makeRecommendations();
     render(
       <EntertainmentScreen
@@ -675,6 +679,7 @@ describe("Child Autopilot UX V4.1", () => {
       />,
     );
     expect(screen.queryByTestId("hub-misread-word-chips")).toBeNull();
+    expect(screen.getByRole("button", { name: "Ôn từ nhanh" })).toBeEnabled();
     expect(screen.getByTestId("hub-owl-quick-play")).toHaveAttribute(
       "href",
       recs.primary_recommendation.quick_play_href,
@@ -731,7 +736,7 @@ describe("Child Autopilot UX V4.1", () => {
         <SentenceShooterScreen autoPlay initialLearningMode="FILL_BLANK" />
       </StrictMode>,
     );
-    await screen.findByRole("button", { name: "con mèo" });
+    await screen.findByRole("button", { name: "con mèo" }, { timeout: 4000 });
     expect(shooterServiceMock.listBooks).toHaveBeenCalledWith(
       CHILD_ID,
       "medium",

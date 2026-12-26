@@ -1,0 +1,19 @@
+ViRead word illustrations
+
+The words-*.webp artwork uses Google Noto Emoji PNGs (v2.047, png/128),
+resampled and packed into sheets by frontend/scripts/build-memory-art.mjs.
+Copyright 2013 Google LLC. No fonts or flags are embedded.
+https://github.com/googlefonts/noto-emoji/tree/v2.047
+https://github.com/googlefonts/noto-emoji/blob/v2.047/README.md#license
+Image resources are described there under Apache License 2.0. See
+APACHE-2.0.txt and the original distribution's NOTO-LICENSE.txt.
+
+Some Vietnamese labels in illustration_words.tsv were adapted, shortened
+or supplemented for young readers from Unicode CLDR release 46.1.0,
+cldr-annotations-full/annotations/vi/annotations.json.
+Copyright © 2015-2024 Unicode, Inc. See UNICODE-LICENSE.txt.
+https://github.com/unicode-org/cldr-json/tree/46.1.0
+
+The original meadow and activity panel illustrations were made with
+OpenAI image generation for this ViRead interface. No child data or photos
+were used to make these assets.

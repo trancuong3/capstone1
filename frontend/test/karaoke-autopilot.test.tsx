@@ -248,14 +248,44 @@ function Harness({ children }: { children: ReactNode }) {
 function mockKaraokeApi({
   items = [songCardWithWords],
   playback = twoLinePlayback(),
+  focusWords = [],
+  recommendationChild = childProfile.id,
+  onRecommendations,
 }: {
   items?: KaraokeSongCard[];
   playback?: KaraokePlayback;
+  focusWords?: string[];
+  recommendationChild?: string;
+  onRecommendations?: () => void;
 } = {}) {
   const fetchByPath: typeof fetch = async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname === `/profiles/children/${childProfile.id}`) {
       return Response.json(childProfile);
+    }
+    if (
+      url.pathname === `/learning/children/${childProfile.id}/recommendations`
+    ) {
+      onRecommendations?.();
+      return Response.json({
+        child_id: recommendationChild,
+        child_alias: childProfile.alias,
+        child_grade: 2,
+        mascot_greeting_vi: "",
+        natural_break_reminder_vi: "",
+        focus_difficult_words: focusWords,
+        recommendations: [],
+        primary_recommendation: {
+          game_key: "KARAOKE",
+          zone_title_vi: "Hát",
+          game_title_vi: "Hát",
+          reason_vi: "",
+          suggested_mode: "SING",
+          suggested_difficulty: 1,
+          href: "/karaoke",
+          priority: 1,
+        },
+      });
     }
     if (url.pathname === "/karaoke/songs") {
       return Response.json({
@@ -443,6 +473,107 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     } finally {
       window.history.replaceState({}, "", "/");
     }
+  });
+
+  it("plays the actual line for a reading word at 0.85x without arming the microphone or a countdown", async () => {
+    const recognizers = installRecognition();
+    mockKaraokeApi({
+      playback: { ...twoLinePlayback(), audio_role: "VOCAL_GUIDE" },
+      focusWords: ["Cùng vui", "CÙNG VUI", "vui cùng", "cung", "hát"],
+    });
+    render(
+      <Harness>
+        <KaraokePlayerScreen songId={songId} expectedVersionId={versionId} />
+      </Harness>,
+    );
+    const audio = await waitForPlayerAudio();
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
+    const shortcut = await screen.findByRole("button", {
+      name: "Nghe câu có từ Cùng vui",
+    });
+    expect(
+      screen.getAllByRole("button", { name: /Nghe câu có từ/ }),
+    ).toHaveLength(2);
+    expect(
+      screen.getByTestId("karaoke-focus-words-banner"),
+    ).not.toHaveTextContent("vui cùng");
+    audio.currentTime = 2.25;
+    fireEvent.click(shortcut);
+    await waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
+    expect(audio.currentTime).toBe(6);
+    expect(audio.playbackRate).toBe(0.85);
+    expect(screen.queryByTestId("karaoke-countdown")).toBeNull();
+    expect(recognizers).toHaveLength(0);
+    act(() => {
+      audio.currentTime = 9.52;
+      audio.dispatchEvent(new Event("timeupdate"));
+    });
+    await waitFor(() => expect(audio.paused).toBe(true));
+    expect(screen.getByTestId("karaoke-active-line")).toHaveTextContent(
+      "Cùng vui hát",
+    );
+    expect(screen.getByTestId("karaoke-cue")).toHaveTextContent(
+      "Con thử đọc câu này nhé",
+    );
+    expect(screen.queryByRole("button", { name: "Lặp câu" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Hát lại câu này" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Nghe lại câu" }));
+    await waitFor(() => expect(audio.play).toHaveBeenCalledTimes(2));
+    expect(audio.currentTime).toBeCloseTo(6);
+    expect(screen.queryByTestId("karaoke-countdown")).toBeNull();
+    const back = screen.getByRole("button", { name: "Trở về hát cả bài" });
+    expect(back.closest("details")).toBeNull();
+    fireEvent.click(back);
+    expect(audio.playbackRate).toBe(1);
+    expect(audio.currentTime).toBeCloseTo(2.25);
+    expect(recognizers).toHaveLength(0);
+  });
+
+  it("never exposes another child's recommended words or joins a phrase across lyric lines", async () => {
+    const fetched = vi.fn();
+    mockKaraokeApi({
+      focusWords: ["Bé", "Cùng vui"],
+      recommendationChild: songId,
+      onRecommendations: fetched,
+    });
+    render(
+      <Harness>
+        <KaraokePlayerScreen songId={songId} expectedVersionId={versionId} />
+      </Harness>,
+    );
+    const audio = await waitForPlayerAudio();
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
+    await waitFor(() => expect(fetched).toHaveBeenCalled());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(screen.queryByTestId("karaoke-focus-words-banner")).toBeNull();
+  });
+
+  it("keeps the reading hint passive for backing tracks and honors a single Vietnamese letter", async () => {
+    const recording = twoLinePlayback();
+    recording.lyrics = {
+      format_version: 1,
+      lines: [{ id: lineId, text: "Ở trường", start_ms: 500, end_ms: 3000 }],
+    };
+    mockKaraokeApi({
+      focusWords: ["ở", "trường"],
+      playback: { ...recording, audio_role: "INSTRUMENTAL" },
+    });
+    render(
+      <Harness>
+        <KaraokePlayerScreen songId={songId} expectedVersionId={versionId} />
+      </Harness>,
+    );
+    const audio = await waitForPlayerAudio();
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
+    expect(
+      await screen.findByTestId("karaoke-focus-words-banner"),
+    ).toHaveTextContent("ở");
+    expect(screen.queryByRole("button", { name: /Nghe câu có từ/ })).toBeNull();
+    expect(audio.play).not.toHaveBeenCalled();
   });
 
   it("never auto-starts countdown when ?autoplay=1 is missing from URL", async () => {

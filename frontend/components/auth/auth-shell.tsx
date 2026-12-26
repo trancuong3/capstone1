@@ -24,8 +24,8 @@ export function AuthShell({ children }: AuthShellProps) {
       <main className="flex w-full min-w-0 flex-1 items-start justify-center px-5 pt-6 pb-8 sm:min-h-[640px] sm:items-center sm:px-12 sm:py-12">
         <ButtonSizeProvider size="compact">
           <div className="account-spread-inner grid w-full max-w-[560px] items-stretch sm:overflow-hidden sm:rounded-card sm:border sm:border-border sm:bg-white lg:max-w-[1088px] lg:grid-cols-[1.1fr_1fr]">
-            <div className="hidden items-center justify-center bg-gradient-to-br from-[#e0f8ee] via-[#cff3e9] to-[#e6fbef] lg:flex">
-              <ReadingOwl className="w-[65%] max-w-[360px]" />
+            <div className="account-illustration hidden items-center justify-center lg:flex">
+              <ReadingOwl account className="w-[65%] max-w-[360px]" />
             </div>
             <div className="mx-auto flex w-full max-w-[560px] flex-col justify-center">
               {children}

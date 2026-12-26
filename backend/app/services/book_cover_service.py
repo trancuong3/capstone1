@@ -552,6 +552,8 @@ async def generate_image_via_router_and_scheduler(
     workload_id: str | None = None,
     estimated_vram_mb: int = 2200,
     provider_hint: ImageProviderAvailability | None = None,
+    local_timeout_seconds: float | None = None,
+    cache_raw_output: bool = True,
     image_transport: ImageGenerateTransport | None = None,
     ai_router: AiCapabilityRouter | None = None,
     gpu_scheduler: GpuWorkloadScheduler | None = None,
@@ -602,6 +604,11 @@ async def generate_image_via_router_and_scheduler(
             allow_cloud=allow_cloud,
             source_hash=source_hash,
             revision=revision,
+            # Only background work opts into extra CPU warm-up time. Cloud
+            # attempts keep their provider-specific limits.
+            total_budget_seconds=30.0 + min(120.0, max(0.0, local_timeout_seconds or 0.0)),
+            local_timeout_seconds=local_timeout_seconds,
+            cache_raw_output=cache_raw_output,
         )
         try:
             result = await router.generate_image(req)

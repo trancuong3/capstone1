@@ -32,7 +32,7 @@
   "desk": {
     "continueReadingLabel": "読書を続ける",
     "familyBookshelfLabel": "ファミリー本棚",
-    "defaultHeading": "今日のお子様の読書は？",
+    "defaultHeading": "今日は何を読もう？",
     "resumePrompt": "{alias} と一緒に読書を続けましょう。",
     "chooseForChild": "本棚を開いて {alias} の本を選びましょう。",
     "loadingProfiles": "お子様の本棚を準備するためにファミリープロフィールを読み込み中…",
@@ -41,7 +41,15 @@
     "resumeButton": "再開",
     "chooseBookButton": "本を選択",
     "createFirstChildButton": "最初のプロフィールを作成",
-    "latestReadPrefix": "前回の読書 · {title}"
+    "latestReadPrefix": "前回の読書 · {title}",
+    "hearGuide": "フクロウの声を聞く",
+    "showGuide": "フクロウのヒント",
+    "stopGuide": "音声を止める",
+    "openGuide": "「{action}」をタップすると、本だながひらくよ。",
+    "resumeGuide": "「{action}」をタップすると、つづきから読めるよ。",
+    "selectGuide": "じぶんの名前をタップして、はじめよう。",
+    "createGuide": "おうちの人に「{action}」をタップして、読書コーナーを作ってもらおう。",
+    "greeting": "こんにちは、{alias}！"
   },
   "profile": {
     "pageTitle": "保護者のプロフィール",
