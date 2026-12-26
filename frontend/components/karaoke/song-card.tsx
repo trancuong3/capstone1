@@ -192,9 +192,9 @@ export function SongCard({
             title: song.title,
           })}
           prefetch={false}
-          className="flex min-h-12 items-center rounded-lg py-1 hover:underline focus-visible:outline-3 focus-visible:outline-primary"
+          className="flex min-h-12 items-center rounded-lg py-1 break-words hover:underline focus-visible:outline-3 focus-visible:outline-primary"
         >
-          <span className="min-w-0 break-words leading-snug">{song.title}</span>
+          <span className="min-w-0 leading-snug">{song.title}</span>
         </Link>
       </h2>
       {phonicsBadge && (

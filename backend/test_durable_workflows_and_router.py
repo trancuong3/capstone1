@@ -1614,6 +1614,9 @@ class R01PrivacyAndOrphanReconcileTests(unittest.IsolatedAsyncioTestCase):
                 os.environ,
                 {
                     "OCR_CLOUD_CORRECTION_ENABLED": "true",
+                    # The optional transcription pass must also respect the
+                    # private-book restriction when it is enabled.
+                    "VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true",
                     "GEMINI_API_KEY": "must-not-be-used-for-private-book",
                     "GROQ_API_KEY": "must-not-be-used-for-private-book",
                     "PRIVATE_BOOK_ALLOW_CLOUD_AI": "false",

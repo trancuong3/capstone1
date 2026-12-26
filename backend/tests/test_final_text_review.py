@@ -32,6 +32,26 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
     async def check(self, **changes):
         return await page.review_page(**{**self.request, **changes})
 
+    async def test_default_private_review_keeps_both_text_checks_local_even_if_cloud_is_available(self):
+        from app.services.ocr_ai.child_safety import build_private_book_child_safety_orchestrator
+
+        with patch.dict(os.environ, {
+            "LOCAL_OCR_ENABLED": "true", "OCR_CLOUD_CORRECTION_ENABLED": "true",
+            "PRIVATE_BOOK_ALLOW_CLOUD_AI": "false", "GEMINI_API_KEY": "fixture-only",
+            "GROQ_API_KEY": "fixture-only",
+        }, clear=True), patch.object(page, "PageVision", return_value=self.vision) as create:
+            config = build_private_book_child_safety_orchestrator().config
+            result = await self.check(private=True, config=None, vision=None)
+            self.assertTrue(result.approved, result.reason)
+            self.vision.proofread.assert_awaited_once_with(TEXT, "Đêm trăng")
+            for selected in (config, create.call_args.args[0]):
+                self.assertTrue(selected.local_enabled)
+                self.assertFalse(selected.cloud_enabled)
+                self.assertFalse(selected.gemini_enabled)
+                self.assertFalse(selected.groq_enabled)
+                self.assertIsNone(selected.gemini_api_key)
+                self.assertIsNone(selected.groq_api_key)
+
     async def test_complete_admin_parent_and_scan_text_can_pass_without_visual_tools(self):
         for private, correction, title in [(False, True, "Đêm trăng"), (True, False, "Truyện"), (True, False, "")]:
             with self.subTest(private=private, title=title):
