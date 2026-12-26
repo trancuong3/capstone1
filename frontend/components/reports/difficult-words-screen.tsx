@@ -187,6 +187,14 @@ export function DifficultWordsScreen({
   const readPendingPeriodChildId = useEffectEvent(() =>
     periodPending && state.status === "ready" ? state.child.id : null,
   );
+  const readValidatedChildId = useEffectEvent(() => {
+    const child = appStore?.validatedSelectedChild;
+    return userId &&
+      child?.parent_id === userId &&
+      child.id === preferredChildId
+      ? child.id
+      : undefined;
+  });
   const activeChild =
     wordDataReady && state.status === "ready" ? state.child : null;
 
@@ -297,7 +305,24 @@ export function DifficultWordsScreen({
       }
 
       try {
-        const children = await childService.list();
+        const window = createCalendarWindow(
+          currentDateInReportTimezone(),
+          periodDays,
+        );
+        const childrenRequest = childService.list();
+        // Only overlap a read for a child already validated for this account.
+        // The new profile list still gates use of the response and selection.
+        const knownChildId = readValidatedChildId();
+        const prefetchedWords = knownChildId
+          ? difficultWordService.list(knownChildId, window)
+          : undefined;
+        void prefetchedWords?.catch(() => {});
+        const children = await childrenRequest;
+        if (!active || requestId !== loadRequestIdRef.current) return;
+        if (userId && children.some((entry) => entry.parent_id !== userId)) {
+          setState({ status: "not-found" });
+          return;
+        }
         if (children.length === 0) {
           if (active && requestId === loadRequestIdRef.current)
             setState({ status: "no-children" });
@@ -311,10 +336,18 @@ export function DifficultWordsScreen({
           : requestedChildId
             ? await childService.get(requestedChildId)
             : children[0];
-        const words = await difficultWordService.list(
-          child.id,
-          createCalendarWindow(currentDateInReportTimezone(), periodDays),
-        );
+        if (!active || requestId !== loadRequestIdRef.current) return;
+        if (
+          (userId && child.parent_id !== userId) ||
+          (requestedChildId && child.id !== requestedChildId)
+        ) {
+          setState({ status: "not-found" });
+          return;
+        }
+        const words =
+          matchedChild && child.id === knownChildId && prefetchedWords
+            ? await prefetchedWords
+            : await difficultWordService.list(child.id, window);
         if (active && requestId === loadRequestIdRef.current) {
           lastLoadedContextRef.current = {
             childId: child.id,

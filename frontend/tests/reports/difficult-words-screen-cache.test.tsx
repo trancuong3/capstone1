@@ -7,6 +7,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  AppStoreContext,
+  type AppStore,
+} from "@/components/providers/app-store-provider";
 import { DifficultWordsScreen } from "@/components/reports/difficult-words-screen";
 import { ServiceError } from "@/lib/api/service-error";
 import {
@@ -99,7 +103,7 @@ describe("Difficult words session progress", () => {
   beforeEach(() => {
     vi.stubEnv("NODE_ENV", "production");
     auth.initialUserId = owner;
-    services.childService.list.mockResolvedValue([childFixture]);
+    services.childService.list.mockReset().mockResolvedValue([childFixture]);
     list.mockReset().mockResolvedValue([pending]);
   });
   afterEach(() => {
@@ -107,6 +111,141 @@ describe("Difficult words session progress", () => {
     vi.unstubAllGlobals();
     clearUserCache(owner);
     clearUserCache("other-parent");
+  });
+
+  function selectedStore(child = childFixture): AppStore {
+    return {
+      selectedChildId: child.id,
+      validatedSelectedChild: child,
+      selectChild: vi.fn(),
+      clearSelectedChild: vi.fn(),
+      setValidatedSelectedChild: vi.fn(),
+    };
+  }
+
+  it("starts the known child's word read alongside profile refresh, but does not display it before validation", async () => {
+    let finishChildren!: (children: (typeof childFixture)[]) => void;
+    services.childService.list.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishChildren = resolve;
+      }),
+    );
+    const store = selectedStore();
+    render(
+      <AppStoreContext.Provider value={store}>
+        <DifficultWordsScreen />
+      </AppStoreContext.Provider>,
+    );
+    await waitFor(() =>
+      expect(list).toHaveBeenCalledWith(
+        TEST_CHILD_ID,
+        expect.objectContaining({ days: 90 }),
+      ),
+    );
+    expect(services.childService.list).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-book-group]")).toBeNull();
+    expect(store.setValidatedSelectedChild).not.toHaveBeenCalled();
+    await act(async () => finishChildren([childFixture]));
+    await waitFor(() =>
+      expect(document.querySelector("[data-book-group]")).toBeInTheDocument(),
+    );
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(store.setValidatedSelectedChild).toHaveBeenCalledWith(childFixture);
+  });
+
+  it("does not start a word read from a previous parent's validated selection", async () => {
+    let finishChildren!: (children: (typeof childFixture)[]) => void;
+    services.childService.list.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishChildren = resolve;
+      }),
+    );
+    const store = selectedStore({ ...childFixture, parent_id: "other-parent" });
+    render(
+      <AppStoreContext.Provider value={store}>
+        <DifficultWordsScreen />
+      </AppStoreContext.Provider>,
+    );
+    await act(async () => {});
+    expect(list).not.toHaveBeenCalled();
+    await act(async () => finishChildren([childFixture]));
+    await waitFor(() =>
+      expect(document.querySelector("[data-book-group]")).toBeInTheDocument(),
+    );
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledWith(
+      TEST_CHILD_ID,
+      expect.objectContaining({ days: 90 }),
+    );
+  });
+
+  it("discards a prefetched word response when the validated child was removed", async () => {
+    let finishChildren!: (children: (typeof childFixture)[]) => void;
+    services.childService.list.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishChildren = resolve;
+      }),
+    );
+    const store = selectedStore();
+    render(
+      <AppStoreContext.Provider value={store}>
+        <DifficultWordsScreen />
+      </AppStoreContext.Provider>,
+    );
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    await act(async () => finishChildren([]));
+    expect(document.querySelector("[data-book-group]")).toBeNull();
+    expect(store.setValidatedSelectedChild).not.toHaveBeenCalled();
+    expect(cachedWords()).toBeUndefined();
+  });
+
+  it("uses the new child rather than prefetched words if the previously selected child is gone", async () => {
+    let finishChildren!: (children: (typeof childFixture)[]) => void;
+    services.childService.list.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishChildren = resolve;
+      }),
+    );
+    const replacement = {
+      ...childFixture,
+      id: TEST_FOREIGN_CHILD_ID,
+      alias: "Bé mới",
+    };
+    list.mockImplementation((childId) =>
+      Promise.resolve(childId === TEST_CHILD_ID ? [pending] : []),
+    );
+    const store = selectedStore();
+    const view = render(
+      <AppStoreContext.Provider value={store}>
+        <DifficultWordsScreen />
+      </AppStoreContext.Provider>,
+    );
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    await act(async () => finishChildren([replacement]));
+    await waitFor(() =>
+      expect(store.setValidatedSelectedChild).toHaveBeenCalledWith(replacement),
+    );
+    // The real AppStore provider updates its selected ID after the fallback.
+    view.rerender(
+      <AppStoreContext.Provider
+        value={{
+          ...store,
+          selectedChildId: replacement.id,
+          validatedSelectedChild: replacement,
+        }}
+      >
+        <DifficultWordsScreen />
+      </AppStoreContext.Provider>,
+    );
+    expect(await screen.findByText("Chưa có từ cần luyện")).toBeVisible();
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith(
+      replacement.id,
+      expect.objectContaining({ days: 90 }),
+    );
+    expect(document.querySelector("[data-book-group]")).toBeNull();
+    expect(store.setValidatedSelectedChild).toHaveBeenCalledWith(replacement);
+    expect(cachedWords()).toBeUndefined();
   });
 
   it.each([false, true])(
