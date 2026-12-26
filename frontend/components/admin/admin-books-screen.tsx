@@ -37,6 +37,25 @@ import type { BookLifecycleStatus } from "@/types/book";
 import type { AssetSourceType } from "@/types/book-assets";
 import type { PageRevisionVerificationStatus } from "@/types/reading";
 
+function foldVietnameseCatalogText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[đĐ]/gu, "d")
+    .toLocaleLowerCase("vi");
+}
+
+function matchesAccentlessSearch(
+  item: AdminBookListItemUI,
+  search: string,
+): boolean {
+  const query = foldVietnameseCatalogText(search.trim());
+  return [item.book.name, item.book.title, item.book.author].some(
+    (value) =>
+      value != null && foldVietnameseCatalogText(value).includes(query),
+  );
+}
+
 interface ActionNotice {
   tone: "error" | "info";
   title: string;
@@ -141,12 +160,21 @@ export function AdminBooksScreen() {
       const isUnfilteredServerQuery =
         !search.trim() && !lifecycle && !verification;
       try {
-        const nextItems = await books.list({
-          search,
+        const accentlessSearch =
+          Boolean(search.trim()) &&
+          Array.from(search).every((char) => char.charCodeAt(0) <= 127);
+        // Older deployed APIs can omit accented names for ASCII searches.
+        // Always filter a fresh admin-authorized list, keeping lifecycle and
+        // OCR filters server-side; then paginate the matched records as before.
+        const result = await books.list({
+          search: accentlessSearch ? undefined : search,
           lifecycle_status: lifecycle || undefined,
           verification_status: verification || undefined,
         });
         if (requestId !== requestIdRef.current) return false;
+        const nextItems = accentlessSearch
+          ? result.filter((item) => matchesAccentlessSearch(item, search))
+          : result;
         const maxPage = Math.max(1, Math.ceil(nextItems.length / pageSize));
         setPageNumber((current) => Math.min(current, maxPage));
         loadedCatalogRef.current = { requestId, items: nextItems };

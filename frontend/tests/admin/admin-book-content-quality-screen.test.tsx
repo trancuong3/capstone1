@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { AdminBookContentQualityScreen } from "@/components/admin/admin-book-content-quality-screen";
+import MetadataQualityPage from "@/app/admin/(protected)/metadata-quality/page";
 import {
   ADMIN_BOOK_ID,
   ADMIN_PAGE_ID,
@@ -118,6 +119,123 @@ function makeBookDetail(
     ...overrides,
   };
 }
+
+describe("Book approval links from the batch review", () => {
+  function linkedServices() {
+    const services = createAdminServiceFixture();
+    services.bookContentQuality.listBooks.mockResolvedValue({
+      items: [],
+      total: 0,
+      summary: {},
+      alert_summary: { CHILD_SAFETY: 0, COPYRIGHT: 0, BOTH: 0 },
+      limit: 10,
+      offset: 0,
+    });
+    return services;
+  }
+  const route = (bookId: string | string[], tab = "approval") =>
+    MetadataQualityPage({ searchParams: Promise.resolve({ tab, bookId }) });
+
+  it("opens the requested assessment even outside the first page and makes no decisions", async () => {
+    const services = linkedServices();
+    const quality = services.bookContentQuality;
+    quality.getBook.mockResolvedValue(makeBookDetail());
+    const user = userEvent.setup();
+    window.history.replaceState(
+      null,
+      "",
+      "/admin/metadata-quality?tab=approval&bookId=" + ADMIN_BOOK_ID,
+    );
+    render(withAdminFixture(await route(ADMIN_BOOK_ID), services));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Chú Mèo Nhỏ Đi Học",
+    });
+    expect(within(dialog).getByTestId("book-page-diagnostics")).toBeVisible();
+    expect(quality.getBook).toHaveBeenCalledExactlyOnceWith(ADMIN_BOOK_ID);
+    expect(quality.decideBook).not.toHaveBeenCalled();
+    expect(quality.enqueueScan).not.toHaveBeenCalled();
+    expect(quality.upsertBookRights).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(new URLSearchParams(window.location.search).has("bookId")).toBe(
+      false,
+    );
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("surfaces the rejection reason as text above the assessment metrics", async () => {
+    const services = linkedServices();
+    const detail = makeBookDetail();
+    const reason = "Cần kiểm tra <b>tranh trang 2</b>";
+    services.bookContentQuality.getBook.mockResolvedValue({
+      ...detail,
+      assessment: {
+        ...detail.assessment,
+        status: "REJECTED_FOR_CHILDREN",
+        admin_reason: reason,
+      },
+    });
+    render(withAdminFixture(await route(ADMIN_BOOK_ID), services));
+    const dialog = await screen.findByRole("dialog");
+    const message = within(dialog).getByText("Lý do: " + reason);
+    expect(message).toBeVisible();
+    expect(message.querySelector("b")).toBeNull();
+    expect(message.previousElementSibling).toHaveTextContent(
+      "Không được phép cho trẻ đọc",
+    );
+    expect(services.bookContentQuality.decideBook).not.toHaveBeenCalled();
+  });
+
+  it("ignores invalid, repeated and out-of-tab targets", async () => {
+    const services = linkedServices();
+    const view = render(withAdminFixture(await route("../bad"), services));
+    await waitFor(() =>
+      expect(services.bookContentQuality.listBooks).toHaveBeenCalled(),
+    );
+    view.rerender(
+      withAdminFixture(await route([ADMIN_BOOK_ID, ADMIN_BOOK_ID]), services),
+    );
+    view.rerender(
+      withAdminFixture(await route(ADMIN_BOOK_ID, "reports"), services),
+    );
+    await waitFor(() =>
+      expect(services.bookContentQuality.listReports).toHaveBeenCalled(),
+    );
+    expect(services.bookContentQuality.getBook).not.toHaveBeenCalled();
+  });
+
+  it("ignores a late assessment and does not open a mismatched response", async () => {
+    const services = linkedServices();
+    const pending = Promise.withResolvers<BookQualityBookDetailDTO>();
+    const secondId = ADMIN_BOOK_ID.slice(0, -1) + "8";
+    services.bookContentQuality.getBook
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(
+        makeBookDetail({ book_id: secondId, book_title: "Sách thứ hai" }),
+      )
+      .mockResolvedValueOnce(
+        makeBookDetail({ book_id: secondId, book_title: "Sách không đúng" }),
+      );
+    const view = render(withAdminFixture(await route(ADMIN_BOOK_ID), services));
+    await waitFor(() =>
+      expect(services.bookContentQuality.getBook).toHaveBeenCalledWith(
+        ADMIN_BOOK_ID,
+      ),
+    );
+    view.rerender(withAdminFixture(await route(secondId), services));
+    expect(
+      await screen.findByRole("dialog", { name: "Sách thứ hai" }),
+    ).toBeVisible();
+    await act(async () => pending.resolve(makeBookDetail()));
+    expect(screen.getByRole("dialog", { name: "Sách thứ hai" })).toBeVisible();
+    view.rerender(withAdminFixture(await route(ADMIN_BOOK_ID), services));
+    await waitFor(() =>
+      expect(services.bookContentQuality.getBook).toHaveBeenCalledTimes(3),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(services.bookContentQuality.decideBook).not.toHaveBeenCalled();
+  });
+});
 
 describe("AdminBookContentQualityScreen rights evidence, diagnostics, and reports", () => {
   it("locks book approval until rights evidence is RIGHTS_REVIEWED and saves versioned rights evidence", async () => {

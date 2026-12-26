@@ -128,8 +128,17 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("AUTO_CONFIRMED", query.params.values())
         self.assertIn("adminaiworkflows.suitability =", sql)
         self.assertIn("SUITABLE", query.params.values())
+        # The outer query now also looks for *vetoes* on replacement pages.
+        # Check the positive gate separately so a veto cannot count as a pass.
+        positive = CatalogRepository.current_page_safety_approved(
+            require_verified=True,
+        ).compile(dialect=postgresql.dialect())
         for held in ("SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED", "NOT_RECOMMENDED"):
-            self.assertNotIn(held, str(query.params))
+            self.assertNotIn(held, str(positive.params))
+        self.assertIn("SUITABLE", positive.params.values())
+        self.assertIn("REVIEW_REQUIRED", query.params.values())
+        self.assertIn(["NOT_RECOMMENDED", "SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED"], query.params.values())
+        self.assertIn("PROOFREADING_CHANGED_CONTENT_HASH", str(query.params))
         self.assertIn("page_review", query.params.values())
         self.assertIn("transcription_matches", query.params.values())
         self.assertIn("%mèo\\_\\%%", query.params.values())

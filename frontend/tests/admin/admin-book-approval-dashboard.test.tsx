@@ -109,7 +109,7 @@ describe("book-level approval dashboard", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Xem kết quả" }));
     expect(
-      await screen.findByText(/Hệ thống không tự động xác minh trang/),
+      await screen.findByText(/Sách đang hoạt động sẽ tự hiện trong thư viện/),
     ).toBeInTheDocument();
 
     await user.type(

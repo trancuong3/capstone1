@@ -4,7 +4,11 @@ import { createAdminPageService } from "@/lib/api/admin-page-service";
 import { createRevisionService } from "@/lib/api/revision-service";
 import { createOcrReviewService } from "@/lib/api/ocr-review-service";
 import { createAuditService } from "@/lib/api/audit-service";
-import { setApiReadCacheActorScope } from "@/lib/api/read-cache";
+import {
+  resetAllApiCachesForTests,
+  setApiReadCacheActorScope,
+  setApiReadCacheEnabled,
+} from "@/lib/api/read-cache";
 import { createHealthService } from "@/lib/api/health-service";
 import { createVireadTrainingService } from "@/lib/api/viread-training-service";
 
@@ -137,6 +141,30 @@ describe("real Admin adapters", () => {
     await expect(createAdminBookService().list()).rejects.toMatchObject({
       code: "NETWORK_ERROR",
     });
+  });
+  it("rechecks admin catalog access and does not replay a previously authorized list", async () => {
+    resetAllApiCachesForTests();
+    setApiReadCacheEnabled(true);
+    setApiReadCacheActorScope("qa-admin");
+    try {
+      const row = {
+        book,
+        page_count: 1,
+        processing_count: 0,
+        needs_review_count: 0,
+        verified_count: 1,
+        parent_catalog_eligible: false,
+      };
+      fetchMock
+        .mockResolvedValueOnce(Response.json([row]))
+        .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+      const service = createAdminBookService();
+      expect(await service.list()).toEqual([row]);
+      await expect(service.list()).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      resetAllApiCachesForTests();
+    }
   });
   it("reads retired admin books and encodes exact filters", async () => {
     const row = {

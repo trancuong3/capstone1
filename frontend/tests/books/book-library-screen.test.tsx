@@ -318,6 +318,11 @@ describe("BookLibraryScreen with real API adapters", () => {
       "href",
       "/book-scanner",
     );
+    expect(screen.getByText(/sách đã được duyệt/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Sách của tôi" })).toHaveAttribute(
+      "href",
+      "/my-books",
+    );
   });
 
   it("lets parents refresh an empty catalog without leaving the library", async () => {

@@ -22,7 +22,7 @@
     "loadErrorBody": "Une erreur s'est produite. Veuillez réessayer plus tard.",
     "retry": "Réessayer",
     "updatingTitle": "Mise à jour de la bibliothèque",
-    "updatingDescription": "Les histoires prêtes apparaîtront ici dès qu'elles seront disponibles.",
+    "updatingDescription": "Seuls les livres approuvés pour votre enfant apparaissent ici. Consultez le suivi de vos envois dans « Mes livres ».",
     "emptyFilteredTitle": "Aucun livre correspondant trouvé",
     "emptyFilteredDescription": "Essayez un autre titre, auteur ou niveau.",
     "clearFilter": "Effacer les filtres",

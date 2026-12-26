@@ -22,7 +22,7 @@
     "loadErrorBody": "Ein Fehler ist aufgetreten. Bitte versuchen Sie es später erneut.",
     "retry": "Erneut versuchen",
     "updatingTitle": "Bibliothek wird aktualisiert",
-    "updatingDescription": "Verfügbare Geschichten erscheinen hier, sobald sie bereit sind.",
+    "updatingDescription": "Hier erscheinen nur für Ihr Kind freigegebene Bücher. Den Status Ihrer Uploads finden Sie unter „Meine Bücher“.",
     "emptyFilteredTitle": "Keine passenden Bücher gefunden",
     "emptyFilteredDescription": "Versuchen Sie es mit einem anderen Titel, Autor oder einer anderen Klasse.",
     "clearFilter": "Filter löschen",

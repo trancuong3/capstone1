@@ -19,6 +19,7 @@ export { parseQualityHubTab, type QualityHubTab };
 
 export interface AdminQualityHubScreenProps {
   readonly initialTab?: QualityHubTab;
+  readonly initialBookId?: string;
 }
 
 const TAB_ITEMS: readonly {
@@ -55,11 +56,13 @@ const TAB_ITEMS: readonly {
 
 export function AdminQualityHubScreen({
   initialTab = "metadata",
+  initialBookId,
 }: AdminQualityHubScreenProps) {
   const t = useTranslations("admin");
   const [prevInitialTab, setPrevInitialTab] =
     useState<QualityHubTab>(initialTab);
   const [activeTab, setActiveTab] = useState<QualityHubTab>(initialTab);
+  const [linkedBookId, setLinkedBookId] = useState(initialBookId);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const tabRefs = useRef<
     Partial<Record<QualityHubTab, HTMLButtonElement | null>>
@@ -72,10 +75,12 @@ export function AdminQualityHubScreen({
 
   const selectTab = useCallback((nextTab: QualityHubTab) => {
     setActiveTab(nextTab);
+    if (nextTab !== "approval") setLinkedBookId(undefined);
     if (typeof window !== "undefined") {
       try {
         const url = new URL(window.location.href);
         url.searchParams.set("tab", nextTab);
+        if (nextTab !== "approval") url.searchParams.delete("bookId");
         window.history.replaceState(
           null,
           "",
@@ -85,6 +90,14 @@ export function AdminQualityHubScreen({
         // Ignore history sync errors in non-browser test environments.
       }
     }
+  }, []);
+
+  const dismissLinkedBook = useCallback(() => {
+    setLinkedBookId(undefined);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("bookId")) return;
+    url.searchParams.delete("bookId");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
   }, []);
 
   const handleTabKeyDown = useCallback(
@@ -193,7 +206,10 @@ export function AdminQualityHubScreen({
           />
         ) : activeTab === "approval" ? (
           <AdminBookContentQualityScreen
+            key="approval"
             embedded
+            initialBookId={linkedBookId}
+            onDismissLinkedBook={dismissLinkedBook}
             refreshSignal={refreshSignal}
             section="approval"
           />

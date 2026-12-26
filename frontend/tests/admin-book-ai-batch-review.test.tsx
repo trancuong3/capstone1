@@ -16,6 +16,7 @@ import {
   ADMIN_BOOK_ID,
   ADMIN_PAGE_ID,
   ADMIN_R2_ID,
+  adminBookListItemFixture,
   adminR2Fixture,
   createAdminServiceFixture,
   withAdminFixture,
@@ -42,85 +43,124 @@ function page(number: number): AdminPageListItemUI {
 
 const hash = "c".repeat(64);
 const imageSha = "d".repeat(64);
-function setup(count = 1, overrides: Partial<AdminAiWorkflowDTO> = {}) {
+function setup(
+  count = 1,
+  overrides: Partial<AdminAiWorkflowDTO> = {},
+  transform = (item: AdminPageListItemUI) => item,
+) {
   const services = createAdminServiceFixture();
   const items = Array.from({ length: count }, (_, index) =>
-    page(index + 1),
+    transform(page(index + 1)),
   ).reverse();
-  services.ocr.getRevision.mockImplementation(async (pageId, revisionId) => ({
-    ...adminR2Fixture,
-    page_id: pageId,
-    page_revision_id: revisionId,
-    draft_text: "Be",
-    verification_status: "NEEDS_REVIEW",
-    words: [{ ...adminR2Fixture.words[0], text: "Be", normalized_text: "be" }],
-  }));
-  services.ocr.runCombinedWorkflow.mockImplementation(
-    async (pageId, revisionId) => ({
-      ...workflowFixture,
-      workflow_id: workflowFixture.workflow_id.slice(0, -1) + pageId.slice(-1),
+  const reviewed = new Set<string>();
+  services.ocr.getRevision.mockImplementation(async (pageId, revisionId) => {
+    const verified = reviewed.has(pageId);
+    const text = verified ? "Bé" : "Be";
+    return {
+      ...adminR2Fixture,
       page_id: pageId,
       page_revision_id: revisionId,
-      proofread_text: "Bé",
-      candidate_text: "Bé",
-      image_safety_status: "UNASSESSED_NO_VISION_MODEL",
-      source_image_sha256: imageSha,
-      all_chunks_completed: true,
-      page_review_complete: true,
-      safety_metadata: {
-        chunks_completed: 1,
-        chunks_total: 1,
-        all_chunks_completed: true,
-        content_hash: hash,
-      },
-      ...overrides,
-    }),
-  );
-  services.pages.getImage.mockImplementation(async (pageId, revisionId) => ({
-    page_id: pageId,
-    page_revision_id: revisionId,
-    page_number: Number(pageId.slice(-1)),
-    width: 600,
-    height: 800,
-    preview_url: "https://example.com/" + pageId + ".png",
-  }));
-  services.revisions.verifyBatch.mockResolvedValue({
-    book_id: ADMIN_BOOK_ID,
-    verified_count: count,
-    parent_catalog_eligible: true,
+      verification_status: verified ? "VERIFIED" : "NEEDS_REVIEW",
+      verified_at: verified ? workflowFixture.updated_at : null,
+      draft_text: text,
+      words: [
+        {
+          ...adminR2Fixture.words[0],
+          text,
+          normalized_text: text.toLowerCase(),
+        },
+      ],
+      ocr_metadata: verified
+        ? {
+            page_review: {
+              status: "APPROVED",
+              spelling: "CORRECT",
+              text_safety: "SUITABLE",
+              image_safety: "SAFE",
+              image_sha256: imageSha,
+              text_sha256: hash,
+            },
+            admin_ai_workflow: {
+              candidate_hash: hash,
+              safety_input_hash: hash,
+              safety_status: "AUTO_CONFIRMED",
+              image_safety_status: "AI_CONFIRMED_SAFE",
+              source_image_sha256: imageSha,
+              workflow_id:
+                workflowFixture.workflow_id.slice(0, -1) + pageId.slice(-1),
+            },
+          }
+        : {},
+    };
   });
+  services.ocr.runCombinedWorkflow.mockImplementation(
+    async (pageId, revisionId) => {
+      reviewed.add(pageId);
+      return {
+        ...workflowFixture,
+        workflow_id:
+          workflowFixture.workflow_id.slice(0, -1) + pageId.slice(-1),
+        page_id: pageId,
+        page_revision_id: revisionId,
+        proofread_text: "Bé",
+        candidate_text: "Bé",
+        image_safety_status: "UNASSESSED_NO_VISION_MODEL",
+        source_image_sha256: imageSha,
+        all_chunks_completed: true,
+        page_review_complete: true,
+        safety_status: "AUTO_CONFIRMED",
+        ocr_approved_at: workflowFixture.updated_at,
+        final_approved_text_hash: hash,
+        safety_metadata: {
+          chunks_completed: 1,
+          chunks_total: 1,
+          all_chunks_completed: true,
+          content_hash: hash,
+          page_review_status: "APPROVED",
+          image_safety_status: "AI_CONFIRMED_SAFE",
+        },
+        ...overrides,
+      };
+    },
+  );
+  services.books.list.mockResolvedValue([
+    {
+      ...adminBookListItemFixture,
+      page_count: count,
+      needs_review_count: 0,
+      processing_count: 0,
+      verified_count: count,
+    },
+  ]);
   const onCompleted = vi.fn();
-  render(
+  const onReloadPages = vi.fn();
+  const view = render(
     withAdminFixture(
       <AdminBookAiBatchReview
         bookId={ADMIN_BOOK_ID}
         items={items}
+        onReloadPages={onReloadPages}
         onCompleted={onCompleted}
       />,
       services,
     ),
   );
   const start = screen.getByRole("button", {
-    name: /Chạy AI duyệt hàng loạt/i,
+    name: /AI rà soát hàng loạt/i,
   });
-  return { services, start, onCompleted };
-}
-
-async function loadPreview(number: number) {
-  const image = await screen.findByRole("img", {
-    name: new RegExp("Ảnh trang " + number, "i"),
-  });
-  Object.defineProperty(image, "naturalWidth", {
-    configurable: true,
-    value: 600,
-  });
-  Object.defineProperty(image, "naturalHeight", {
-    configurable: true,
-    value: 800,
-  });
-  await act(async () => {
-    fireEvent.load(image);
-  });
+  const showPages = (next: AdminPageListItemUI[]) =>
+    view.rerender(
+      withAdminFixture(
+        <AdminBookAiBatchReview
+          bookId={ADMIN_BOOK_ID}
+          items={next}
+          onReloadPages={onReloadPages}
+          onCompleted={onCompleted}
+        />,
+        services,
+      ),
+    );
+  return { services, start, onCompleted, onReloadPages, reviewed, showPages };
 }
 
 afterEach(() => {
@@ -129,48 +169,220 @@ afterEach(() => {
 });
 
 describe("Admin book batch safety review", () => {
-  it("scans all pending pages in order, ignores old skip flags, and waits for explicit safety confirmation", async () => {
+  function verifiedPage(
+    item: AdminPageListItemUI,
+    metadata: Record<string, unknown>,
+  ) {
+    return {
+      ...item,
+      processing: {
+        ...item.processing,
+        verification_status: "VERIFIED" as const,
+        current_verified_revision_id: item.processing.page_revision_id,
+        ocr_preview_metadata: metadata,
+      },
+    };
+  }
+
+  it("rechecks only the exact legacy verified page explicitly missing a review, without editing its text", async () => {
+    const { services, start } = setup(2, {}, (item) =>
+      verifiedPage(item, { ai_review_missing: item.page_number === 2 }),
+    );
+    services.ocr.getRevision.mockResolvedValueOnce({
+      ...adminR2Fixture,
+      page_id: page(2).processing.page_id,
+      page_revision_id: page(2).processing.page_revision_id,
+      draft_text: "Bé",
+      words: [
+        { ...adminR2Fixture.words[0], text: "Bé", normalized_text: "bé" },
+      ],
+      ocr_metadata: {},
+    });
+    expect(start).toBeEnabled();
+    fireEvent.click(start);
+    expect(await screen.findByText(/Đã duyệt 1\/1 trang/i)).toBeVisible();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    expect(services.ocr.runCombinedWorkflow.mock.calls[0].slice(0, 3)).toEqual([
+      page(2).processing.page_id,
+      page(2).processing.page_revision_id,
+      "Bé",
+    ]);
+    expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+    expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
+  });
+
+  it("checks the current receipts of an all-VERIFIED legacy book before sending only missing pages", async () => {
+    const { services, start, reviewed } = setup(3, {}, (item) =>
+      verifiedPage(
+        item,
+        item.page_number === 2
+          ? { ai_review_required: true, ai_review_mode: "AI_AUTO_VERIFIED" }
+          : {},
+      ),
+    );
+    reviewed.add(page(1).processing.page_id);
+    reviewed.add(page(3).processing.page_id);
+    const read = services.ocr.getRevision.getMockImplementation()!;
+    services.ocr.getRevision.mockImplementation(async (...args) => ({
+      ...(await read(...args)),
+      verification_status: "VERIFIED" as const,
+    }));
+    expect(start).toBeEnabled();
+    fireEvent.click(start);
+    expect(await screen.findByText(/Đã duyệt 3\/3 trang/i)).toBeVisible();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    expect(services.ocr.runCombinedWorkflow.mock.calls[0][0]).toBe(
+      page(2).processing.page_id,
+    );
+    expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+    expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(await screen.findByText(/Sách đã có trong thư viện/i)).toBeVisible();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+  });
+
+  it("preserves an old verified edition and checks a new draft automatically if the corrected text changed", async () => {
+    const { services, start, onCompleted } = setup(1, {}, (item) =>
+      verifiedPage(item, {}),
+    );
+    const { page_id, page_revision_id } = page(1).processing;
+    const old = {
+      ...adminR2Fixture,
+      page_id,
+      page_revision_id,
+      draft_text: "Be",
+      ocr_metadata: {},
+      words: [
+        { ...adminR2Fixture.words[0], text: "Be", normalized_text: "be" },
+      ],
+    };
+    services.ocr.getRevision.mockResolvedValueOnce(old);
+    const run = services.ocr.runCombinedWorkflow.getMockImplementation()!;
+    services.ocr.runCombinedWorkflow.mockImplementationOnce(
+      async (...args) => ({
+        ...(await run(...args)),
+        ocr_approved_at: null,
+        final_approved_text_hash: null,
+        safety_status: "PROVISIONAL" as const,
+      }),
+    );
+    const next = page(2).processing.page_revision_id;
+    services.revisions.createDraft.mockResolvedValueOnce({
+      ...old,
+      page_revision_id: next,
+      revision_no: 3,
+      verification_status: "NEEDS_REVIEW",
+      verified_at: null,
+      verified_by: null,
+    });
+    fireEvent.click(start);
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce(), {
+      timeout: 8000,
+    });
+    expect(services.revisions.createDraft).toHaveBeenCalledWith(
+      page_id,
+      page_revision_id,
+    );
+    expect(
+      services.ocr.runCombinedWorkflow.mock.calls.map((args) => args[1]),
+    ).toEqual([page_revision_id, next]);
+    expect(screen.getByText(/Đã duyệt 1\/1 trang/i)).toBeVisible();
+    expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  }, 10000);
+
+  it("does not submit verified pages with complete, ambiguous, flagged or outdated eligibility", () => {
+    const { services, start } = setup(4, {}, (item) => {
+      const n = item.page_number;
+      const current = verifiedPage(
+        item,
+        n === 1
+          ? { ai_review_missing: false }
+          : {
+              ai_review_missing: n === 2 ? "true" : true,
+              ai_review_warning: n === 3,
+            },
+      );
+      return n === 4
+        ? {
+            ...current,
+            processing: {
+              ...current.processing,
+              current_verified_revision_id: null,
+            },
+          }
+        : current;
+    });
+    expect(start).toBeDisabled();
+    fireEvent.click(start);
+    expect(services.ocr.getRevision).not.toHaveBeenCalled();
+  });
+
+  it("recognizes a matching completed worker approval while scanning previous pages", async () => {
+    const { services, start, reviewed } = setup(2);
+    reviewed.add(page(2).processing.page_id);
+    fireEvent.click(start);
+    expect(await screen.findByText(/Đã duyệt 2\/2 trang/i)).toBeVisible();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
+  });
+
+  it("lets the server recheck a replacement draft without clearing the prior warning on the client", async () => {
+    const { services, start } = setup(
+      1,
+      { image_safety_status: "ADMIN_FLAGGED_UNSAFE" },
+      (item) => ({
+        ...item,
+        processing: {
+          ...item.processing,
+          ocr_preview_metadata: { ai_review_warning: true },
+        },
+      }),
+    );
+    fireEvent.click(start);
+    expect(
+      await screen.findByText("Cảnh báo nội dung hoặc hình ảnh"),
+    ).toBeVisible();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
+    expect(services.revisions.createDraft).not.toHaveBeenCalled();
+    expect(services.books.list).not.toHaveBeenCalled();
+  });
+
+  it("does not count a legacy verification without all checks as a new approval", async () => {
+    const { services, start } = setup();
+    services.ocr.getRevision.mockResolvedValueOnce({
+      ...adminR2Fixture,
+      page_id: page(1).processing.page_id,
+      page_revision_id: page(1).processing.page_revision_id,
+      verification_status: "VERIFIED",
+      ocr_metadata: {},
+    });
+    fireEvent.click(start);
+    expect(await screen.findByText(/Đã duyệt 0\/1 trang/i)).toBeVisible();
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+    expect(services.books.list).not.toHaveBeenCalled();
+  });
+
+  it("reviews every pending page with one click and never impersonates a human reviewer", async () => {
     window.localStorage.setItem(
       "viread:ai-batch-skipped:anon:" + ADMIN_BOOK_ID,
       JSON.stringify([page(1).processing.page_revision_id]),
     );
-    const { services, start } = setup(2);
+    const { services, start, onCompleted } = setup(2);
     fireEvent.click(start);
-    await loadPreview(1);
+    fireEvent.click(start);
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
     expect(
-      services.ocr.getRevision.mock.calls.map(([pageId]) => pageId),
+      services.ocr.runCombinedWorkflow.mock.calls.map(([pageId]) => pageId),
     ).toEqual([page(1).processing.page_id, page(2).processing.page_id]);
     expect(services.ocr.saveDraft).not.toHaveBeenCalled();
     expect(services.ocr.decideWorkflowSafety).not.toHaveBeenCalled();
     expect(services.revisions.verify).not.toHaveBeenCalled();
     expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
-    const confirm = screen.getByRole("button", { name: /Duyệt cả 2 trang/i });
-    expect(confirm).toBeDisabled();
-    await loadPreview(2);
-    expect(screen.getAllByText("Bé").length).toBeGreaterThanOrEqual(2);
-    expect(confirm).toBeDisabled();
-    fireEvent.click(screen.getByRole("checkbox", { name: /đã xem.*an toàn/i }));
-    fireEvent.click(confirm);
-    fireEvent.click(confirm);
-    expect(services.revisions.verifyBatch).toHaveBeenCalledTimes(1);
-    expect(services.revisions.verifyBatch).toHaveBeenCalledWith(
-      ADMIN_BOOK_ID,
-      {
-        safety_confirmed: true,
-        pages: [1, 2].map((number) => ({
-          page_id: page(number).processing.page_id,
-          page_revision_id: page(number).processing.page_revision_id,
-          workflow_id: workflowFixture.workflow_id.slice(0, -1) + number,
-          expected_candidate_hash: hash,
-          expected_candidate_version: 1,
-          expected_image_sha256: imageSha,
-          expected_workflow_updated_at: workflowFixture.updated_at,
-        })),
-      },
-      expect.any(AbortSignal),
-    );
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(
-      await screen.findByText(/Sách đã có trong thư viện phụ huynh/i),
+      screen.getByText(/Sách đã có trong thư viện phụ huynh/i),
     ).toBeVisible();
   });
 
@@ -185,49 +397,218 @@ describe("Admin book batch safety review", () => {
     ["partial scan", { all_chunks_completed: false }],
     ["wrong revision", { page_revision_id: ADMIN_R2_ID }],
     ["different candidate", { candidate_text: "Bố" }],
-  ])("blocks the whole batch for %s", async (_, overrides) => {
+    ["incomplete image review", { page_review_complete: false }],
+    ["foreign book", { book_id: ADMIN_PAGE_ID }],
+  ])("blocks the whole batch for %s", async (reason, overrides) => {
     const { services, start, onCompleted } = setup(1, overrides);
     fireEvent.click(start);
     await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
-    expect(screen.getByRole("link", { name: /Kiểm tra riêng/i })).toBeVisible();
+    const link = screen.queryByRole("link", { name: /Kiểm tra riêng/i });
+    if (
+      [
+        "findings",
+        "needs guidance",
+        "uncertain words",
+        "unsafe image",
+      ].includes(reason)
+    )
+      expect(link).toBeVisible();
+    else expect(link).toBeNull();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
     expect(services.ocr.saveDraft).not.toHaveBeenCalled();
   });
 
-  it("requires a real image load and drops the confirmation after dismissing the review", async () => {
-    const { services, start } = setup();
-    fireEvent.click(start);
-    fireEvent.error(await screen.findByRole("img", { name: /Ảnh trang 1/i }));
-    expect(screen.getByRole("checkbox")).toBeDisabled();
-    fireEvent.click(
-      await screen.findByRole("button", { name: /Tải lại ảnh/i }),
+  it("keeps valid approvals and flags only the page with a safety concern", async () => {
+    const { services, start, onCompleted } = setup(2);
+    services.ocr.runCombinedWorkflow.mockImplementationOnce(
+      async (pageId, revisionId) => ({
+        ...workflowFixture,
+        page_id: pageId,
+        page_revision_id: revisionId,
+        findings: [{ severity: "HIGH" }],
+        suitability: "NOT_RECOMMENDED",
+        safety_metadata: {
+          page_review_reason: "CHECK_CONTENT",
+          page_review_status: "REVIEW_REQUIRED",
+        },
+      }),
     );
-    await loadPreview(1);
-    fireEvent.click(screen.getByRole("checkbox"));
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     fireEvent.click(start);
-    await loadPreview(1);
-    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+    expect(screen.getByText(/Đã duyệt 1\/2 trang/i)).toBeVisible();
+    expect(screen.getByText(/Cảnh báo nội dung hoặc hình ảnh/i)).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: /Kiểm tra riêng/i }),
+    ).toHaveAttribute(
+      "href",
+      "/admin/books/" + ADMIN_BOOK_ID + "/pages/" + page(1).processing.page_id,
+    );
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledTimes(2);
+    expect(services.books.list).not.toHaveBeenCalled();
     expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
   });
 
-  it("does not report a book as published if the catalog gate is still closed", async () => {
+  it("links to the book decision if all reviews pass but the catalog is still closed", async () => {
     const { services, start } = setup();
-    services.revisions.verifyBatch.mockResolvedValue({
-      book_id: ADMIN_BOOK_ID,
-      verified_count: 1,
-      parent_catalog_eligible: false,
-    });
+    services.books.list.mockResolvedValue([
+      {
+        ...adminBookListItemFixture,
+        parent_catalog_eligible: false,
+        page_count: 1,
+        verified_count: 1,
+        needs_review_count: 0,
+        processing_count: 0,
+      },
+    ]);
     fireEvent.click(start);
-    await loadPreview(1);
-    fireEvent.click(screen.getByRole("checkbox"));
-    fireEvent.click(screen.getByRole("button", { name: /Duyệt cả 1 trang/i }));
     expect(await screen.findByText(/Sách chưa hiển thị/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Xem lý do" })).toHaveAttribute(
+      "href",
+      `/admin/metadata-quality?tab=approval&bookId=${ADMIN_BOOK_ID}`,
+    );
     expect(
       screen.queryByText(/Sách đã có trong thư viện phụ huynh/i),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps a lost catalog response distinct from a warning or a successful publication", async () => {
+    const { services, start } = setup();
+    services.books.list.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(start);
+    expect(await screen.findByText(/Chưa xác nhận được sách/i)).toBeVisible();
+    expect(
+      screen.queryByText(/Cảnh báo nội dung hoặc hình ảnh/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Sách đã có trong thư viện/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps a missed catalog result available after closing and checks the library without another AI run", async () => {
+    const { services, start, onCompleted, showPages } = setup();
+    services.books.list.mockRejectedValue(new Error("offline"));
+    fireEvent.click(start);
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+    showPages([verifiedPage(page(1), { ai_review_missing: false })]);
+    expect(await screen.findByText(/Chưa xác nhận được sách/i)).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    services.books.list.mockResolvedValue([
+      {
+        ...adminBookListItemFixture,
+        page_count: 1,
+        verified_count: 1,
+        needs_review_count: 0,
+        processing_count: 0,
+      },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Tải lại kết quả" }));
+    expect(await screen.findByText(/Sách đã có trong thư viện/i)).toBeVisible();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    showPages([page(2)]);
+    expect(screen.queryByText(/Sách đã có trong thư viện/i)).toBeNull();
+  });
+
+  it("links directly to the assessment of a reopened book that is still hidden", async () => {
+    const { services, showPages } = setup();
+    services.books.list.mockResolvedValue([
+      {
+        ...adminBookListItemFixture,
+        page_count: 1,
+        verified_count: 1,
+        needs_review_count: 0,
+        processing_count: 0,
+        parent_catalog_eligible: false,
+      },
+    ]);
+    showPages([verifiedPage(page(1), { ai_review_missing: false })]);
+    expect(
+      await screen.findByText(/Sách chưa hiển thị cho trẻ/i),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "Xem lý do" })).toHaveAttribute(
+      "href",
+      `/admin/metadata-quality?tab=approval&bookId=${ADMIN_BOOK_ID}`,
+    );
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("asks for a fresh result when a new page was added during approval", async () => {
+    const { services, showPages, onReloadPages } = setup();
+    services.books.list.mockResolvedValue([
+      {
+        ...adminBookListItemFixture,
+        page_count: 2,
+        verified_count: 1,
+        needs_review_count: 1,
+        processing_count: 0,
+        parent_catalog_eligible: false,
+      },
+    ]);
+    showPages([verifiedPage(page(1), { ai_review_missing: false })]);
+    expect(await screen.findByText(/Chưa xác nhận được sách/i)).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Xem lý do" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Tải lại kết quả" }));
+    expect(onReloadPages).toHaveBeenCalledOnce();
+    showPages([verifiedPage(page(1), { ai_review_missing: false }), page(2)]);
+    expect(
+      screen.getByRole("button", { name: /AI rà soát hàng loạt/ }),
+    ).toBeEnabled();
+    expect(screen.queryByText(/Chưa xác nhận được sách/i)).toBeNull();
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("can inspect pending results after dismissing without a new submission", async () => {
+    const { services, start } = setup();
+    services.ocr.runCombinedWorkflow.mockRejectedValueOnce(
+      new Error("network"),
+    );
+    fireEvent.click(start);
+    await screen.findByText(/1 trang chưa có đủ kết quả/i);
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: /Chưa đủ kết quả/i }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /1 trang chưa có đủ kết quả/i,
+    );
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("link", { name: /Kiểm tra riêng/ })).toBeNull();
+  });
+
+  it("removes resolved and replaced warnings from a reopened batch report", async () => {
+    const { services, start, onCompleted, showPages } = setup(3, {
+      suitability: "NOT_RECOMMENDED",
+    });
+    fireEvent.click(start);
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+    fireEvent.keyDown(document, { key: "Escape" });
+    const replacement = page(2);
+    showPages([
+      verifiedPage(page(1), { ai_review_missing: false }),
+      {
+        ...replacement,
+        processing: {
+          ...replacement.processing,
+          page_revision_id: page(4).processing.page_revision_id,
+        },
+      },
+      page(3),
+    ]);
+    fireEvent.click(
+      screen.getByRole("button", { name: /Cảnh báo nội dung hoặc hình ảnh/ }),
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /Còn 1 trang cần kiểm tra/i,
+    );
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(
+      /Đã duyệt 0\/3 trang/,
+    );
+    expect(
+      screen.getByRole("link", { name: /Kiểm tra riêng/ }),
+    ).toHaveAttribute(
+      "href",
+      "/admin/books/" + ADMIN_BOOK_ID + "/pages/" + page(3).processing.page_id,
+    );
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledTimes(3);
   });
 
   it("ignores a late workflow after stopping, even if the provider returns a result", async () => {
@@ -252,37 +633,37 @@ describe("Admin book batch safety review", () => {
     expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
   });
 
-  it("does not reuse consent after the server rejects an obsolete snapshot", async () => {
+  it("retries a network failure without labelling the book unsafe", async () => {
     const { services, start } = setup();
-    services.revisions.verifyBatch.mockRejectedValueOnce(
-      new Error("obsolete snapshot"),
+    services.ocr.runCombinedWorkflow.mockRejectedValueOnce(
+      new Error("offline"),
     );
     fireEvent.click(start);
-    await loadPreview(1);
-    fireEvent.click(screen.getByRole("checkbox"));
-    fireEvent.click(screen.getByRole("button", { name: /Duyệt cả 1 trang/i }));
-    expect(await screen.findByText(/Chưa thể duyệt hàng loạt/i)).toBeVisible();
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(
-      screen.queryByText(/Sách đã có trong thư viện/i),
+      await screen.findByText(/1 trang chưa có đủ kết quả/i),
+    ).toBeVisible();
+    expect(screen.queryByRole("link", { name: /Kiểm tra riêng/i })).toBeNull();
+    expect(
+      screen.queryByText(/Cảnh báo nội dung hoặc hình ảnh/i),
     ).not.toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: /Rà soát lại 1 trang/i }),
     );
-    await loadPreview(1);
-    expect(screen.getByRole("checkbox")).not.toBeChecked();
-    expect(services.revisions.verifyBatch).toHaveBeenCalledOnce();
+    expect(
+      await screen.findByText(/Sách đã có trong thư viện phụ huynh/i),
+    ).toBeVisible();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledTimes(2);
+    expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
   });
 
-  it("requires images from every group and never submits an unseen page", async () => {
-    const { services, start } = setup(5);
+  it("keeps the same run active after the dialog closes and reopens", async () => {
+    const { services, start, onCompleted } = setup(5);
     fireEvent.click(start);
-    for (const number of [1, 2, 3, 4]) await loadPreview(number);
-    expect(screen.getByRole("checkbox")).toBeDisabled();
-    expect(services.pages.getImage).toHaveBeenCalledTimes(4);
-    fireEvent.click(screen.getByRole("button", { name: /Sau|Tiếp/i }));
-    await loadPreview(5);
-    expect(screen.getByRole("checkbox")).toBeEnabled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(start);
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledTimes(5);
     expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
   });
 

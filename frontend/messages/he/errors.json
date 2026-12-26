@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "הקובץ שהועלה ריק או פגום ולא ניתן לקרוא.",
     "uploadedDocumentNoText": "אין טקסט זוהה במסמך שהועלה. בדוק את איכות הסריקה או תוכן הקובץ.",
     "uploadedDocumentNoPages": "לא ניתן להפיק עמודים קריאים ממסמך זה.",
+    "docxEmojiRenderingUnavailable": "קובץ DOCX זה כולל אימוג׳י שלא ניתן להציג באופן נאמן למקור. יש לייצא ל-PDF או להעלות תמונות של העמודים.",
     "serverDocxFontMissing": "ייצוא המסמך אינו זמין כרגע. נסו שוב מאוחר יותר.",
     "serverPdfEngineUnavailable": "עיבוד קבצי PDF אינו זמין כרגע. העלו תמונות עמוד או נסו מאוחר יותר.",
     "difficultWordStorageUnavailable": "שמירת היסטוריית תרגול המילים אינה זמינה כרגע. נסו שוב מאוחר יותר.",

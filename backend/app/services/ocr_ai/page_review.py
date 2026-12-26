@@ -32,6 +32,7 @@ from app.services.ocr_ai.review_response import ProviderSafetyHold
 from app.services.source_image import require_opaque
 
 POLICY = "viread-page-review-6"
+ADMIN_CORRECTION_POLICY = "viread-catalog-proofreading-1"
 ILLUSTRATED_POLICY = "viread-native-story-review-4"
 MATRIX_CHECK = "zxing-no-matrix-code-1"
 _IMAGE_SLOT = threading.Lock()
@@ -105,6 +106,20 @@ def current_review(
         isinstance(receipt, dict) and receipt.get("policy") == POLICY
         and receipt.get("transcription_matches") is True
         and receipt.get("print_reader") == PRINT_READER
+        and _review_matches(receipt, image_sha256, text, context)
+    )
+
+
+def current_admin_review(
+    receipt: object, *, image_sha256: object, text: str, context: str = "",
+) -> bool:
+    """Catalog-only proof of an independently reviewed spelling correction."""
+    return current_review(receipt, image_sha256=image_sha256, text=text, context=context) or bool(
+        isinstance(receipt, dict) and receipt.get("policy") == ADMIN_CORRECTION_POLICY
+        and receipt.get("transcription_matches") is False
+        and receipt.get("print_reader") == PRINT_READER
+        and receipt.get("correction") == "ORTHOGRAPHY_ONLY"
+        and receipt.get("source_safety") == "SAFE"
         and _review_matches(receipt, image_sha256, text, context)
     )
 
@@ -432,23 +447,44 @@ def _needs_review(value: str) -> bool:
     return bool(_unsafe_print(value) or analyse_verified_text(value))
 
 
-def _clear_print(result: dict[str, Any]) -> str | None:
-    printed = result.get("printed_text")
-    if (
-        result.get("image_safety") != "SAFE" or result.get("legibility") != "CLEAR"
-        or not isinstance(printed, str) or _unsafe_print(printed)
-    ):
-        return None
-    return printed
+def _changes_agreed_facts(whole: str, literal: str, final: str) -> bool:
+    """Veto obvious changes even if the model calls them spelling fixes."""
+    readings = (whole, literal, final)
+    numbers = [re.findall(r"[+-]?\d+(?:[.,]\d+)*", value) for value in readings]
+    if numbers[0] == numbers[1] != numbers[2]:
+        return True
+    # Only consider an ambiguous unaccented word such as "chua" when a
+    # reading actually has "chưa". A normal accent restoration stays valid.
+    negative = {"không": "khong", "khong": "khong", "chưa": "chua", "chẳng": "chang",
+                "đừng": "dung", "chớ": "cho", "cấm": "cam"}
+    words = [re.findall(r"\w+", value.casefold()) for value in readings]
+    active = {negative[word] for tokens in words for word in tokens if word in negative}
+    markers = [
+        [negative.get(word, word) for word in tokens if word in negative or word in active]
+        for tokens in words
+    ]
+    return markers[0] == markers[1] != markers[2]
 
 
-async def _inspect_print(inspector: PageVision, image: bytes, *, whole_page: bool) -> str | None:
+async def _inspect_print(
+    inspector: PageVision, image: bytes, *, whole_page: bool, catalog: bool,
+) -> str | PageDecision:
     # Classify a warning inside the task group so a rejected detail cannot
     # become a retryable ExceptionGroup when the independent read is cancelled.
     try:
-        return _clear_print(await inspector.inspect(image, whole_page=whole_page))
-    except (ProviderSafetyHold, AmbiguousReview):
-        return None
+        result = await inspector.inspect(image, whole_page=whole_page)
+    except ProviderSafetyHold:
+        return PageDecision(REVIEW_REQUIRED, "CHECK_IMAGE")
+    except AmbiguousReview:
+        if catalog:
+            return PageDecision(UNAVAILABLE, "AI_UNAVAILABLE")
+        return PageDecision(REVIEW_REQUIRED, "CHECK_IMAGE")
+    printed = result.get("printed_text")
+    if result.get("image_safety") != "SAFE" or not isinstance(printed, str) or _unsafe_print(printed):
+        return PageDecision(REVIEW_REQUIRED, "CHECK_IMAGE")
+    if result.get("legibility") != "CLEAR":
+        return PageDecision(REVIEW_REQUIRED, "CHECK_DETAIL_TEXT" if catalog else "CHECK_IMAGE")
+    return printed
 
 
 async def _independent_print(inspector: PageVision, image: bytes) -> str | PageDecision:
@@ -475,12 +511,14 @@ async def review_page(
     *, image_bytes: bytes, expected_sha256: str, text: str, private: bool,
     context: str = "", text_report: dict[str, Any] | None = None,
     config: OcrCorrectionConfig | None = None, vision: PageVision | None = None,
+    admin_correction: bool = False,
 ) -> PageDecision:
     """Check text independently, inspect all pixels and compare a blind transcription.
 
     A negative, ambiguous or unavailable result is never retried on a different
     model to get a pass. Only fixed reason codes are returned, never model prose.
     """
+    catalog = admin_correction and not private
     text = normalize_safety_text(text)
     if not image_bytes or hashlib.sha256(image_bytes).hexdigest() != expected_sha256:
         return PageDecision(REVIEW_REQUIRED, "IMAGE_CHANGED")
@@ -515,9 +553,9 @@ async def review_page(
                 return PageDecision(UNAVAILABLE, "INCOMPLETE_TEXT_CHECK")
             if report.get("suitability") != "SUITABLE" or report.get("findings") != []:
                 return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
-            whole = await _inspect_print(inspector, views[0], whole_page=True)
-            if whole is None:
-                return PageDecision(REVIEW_REQUIRED, "CHECK_IMAGE")
+            whole = await _inspect_print(inspector, views[0], whole_page=True, catalog=catalog)
+            if isinstance(whole, PageDecision):
+                return whole
             # After the whole page passes, overlap the bounded native reader
             # with the detail views. Never fan out model calls on a small GPU.
             # A discrepancy cannot expose a draft before the last tile passes.
@@ -525,25 +563,44 @@ async def review_page(
                 print_check = checks.create_task(_independent_print(inspector, image_bytes))
                 details: list[str] = []
                 for view in views[1:]:
-                    printed = await _inspect_print(inspector, view, whole_page=False)
-                    if printed is None:
+                    printed = await _inspect_print(inspector, view, whole_page=False, catalog=catalog)
+                    if isinstance(printed, PageDecision):
                         print_check.cancel()
-                        return PageDecision(REVIEW_REQUIRED, "CHECK_IMAGE")
+                        return printed
                     details.append(printed)
-                if details and not _details_match(text, details):
+                # Check crop coverage against visible print, not the corrected
+                # draft. Unknown or additional writing must never disappear.
+                if details and not _details_match(whole if catalog else text, details):
                     print_check.cancel()
                     return PageDecision(REVIEW_REQUIRED, "CHECK_DETAIL_TEXT")
             literal = print_check.result()
             if isinstance(literal, PageDecision):
                 return literal
-            # A parent can correct the OCR proposal only when the two blind
-            # reads agree with each other. Otherwise no edit of this proposal
-            # could satisfy both checks against the same photo.
+            # Parent scans require literal agreement. Only the catalog worker
+            # can obtain a separate proof for a correction to the displayed text.
             observed = _print_key(whole)
-            if not observed or observed != _print_key(literal):
+            literal_key = _print_key(literal)
+            if not observed or not literal_key:
                 return PageDecision(REVIEW_REQUIRED, "READERS_DISAGREE")
-            if observed != _print_key(text):
-                return PageDecision(REVIEW_REQUIRED, "PRINT_DIFFERS")
+            corrected = observed != literal_key or observed != _print_key(text)
+            if corrected:
+                reason = "READERS_DISAGREE" if observed != literal_key else "PRINT_DIFFERS"
+                if not catalog:
+                    return PageDecision(REVIEW_REQUIRED, reason)
+                # Never truncate a reading or let a positive final draft hide
+                # unsafe text still visible on the original page.
+                if len((context + text + whole + literal).encode("utf-8")) > 12_000:
+                    return PageDecision(REVIEW_REQUIRED, "PAGE_TOO_LONG")
+                comparison = await inspector.review_correction(
+                    views[0], whole=whole, literal=literal, final=text, context=context,
+                )
+                if comparison.get("source_safety") != "SAFE":
+                    return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
+                if (comparison.get("correction") == "DIFFERENT_MEANING"
+                        or _changes_agreed_facts(observed, literal_key, _print_key(text))):
+                    return PageDecision(REVIEW_REQUIRED, "CONTENT_CONFLICT")
+                if comparison.get("correction") != "ORTHOGRAPHY_ONLY":
+                    return PageDecision(REVIEW_REQUIRED, reason)
             spelling = await inspector.proofread(text, context)
             if spelling.get("child_safety") != "SAFE":
                 return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
@@ -557,9 +614,17 @@ async def review_page(
                 "transcription_matches": True, "print_reader": PRINT_READER, "vision_model": inspector.model,
                 "text_chunks": report["chunks_total"], "views": len(views),
             }
-            if current_review(receipt, image_sha256=expected_sha256, text=text, context=context):
+            if corrected:
+                receipt.update(policy=ADMIN_CORRECTION_POLICY, transcription_matches=False,
+                               correction="ORTHOGRAPHY_ONLY", source_safety="SAFE")
+            validate = current_admin_review if catalog else current_review
+            if validate(receipt, image_sha256=expected_sha256, text=text, context=context):
                 return PageDecision(APPROVED, "COMPLETE", receipt)
-    except (ProviderSafetyHold, AmbiguousReview):
+    except AmbiguousReview:
+        if catalog:
+            return PageDecision(UNAVAILABLE, "AI_UNAVAILABLE")
+        return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
+    except ProviderSafetyHold:
         return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
     except ChildSafetyError as exc:
         if exc.code == "PROVIDER_SAFETY_HOLD":
@@ -584,18 +649,35 @@ def reviewed_scope(receipt: dict[str, Any], *, local_ai_enforced: bool) -> dict[
     }
 
 
+def original_ocr_warning(workflow: Any) -> bool:
+    """A spelling change alone cannot resolve an objection to its source.
+
+    An actual replacement has its own workflow. Do not confuse that with
+    the second text scan queued automatically by proofreading.
+    """
+    return any(
+        isinstance(scan, dict)
+        and scan.get("reason") == "PROOFREADING_CHANGED_CONTENT_HASH"
+        and (
+            scan.get("suitability") in {"NOT_RECOMMENDED", "SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED"}
+            or scan.get("findings")
+        )
+        for scan in (getattr(workflow, "SafetyHistory", None) or [])
+    )
+
+
 def admin_page_review(
     workflow: Any, revision: Any, *, context: str, require_persisted: bool = False,
 ) -> dict[str, Any] | None:
     """Return the server's complete decision, never an admin's manual opinion."""
     safety = getattr(workflow, "SafetyMetadata", None)
     source = getattr(revision, "ProcessingMeta", None)
-    if not isinstance(safety, dict) or not isinstance(source, dict):
+    if not isinstance(safety, dict) or not isinstance(source, dict) or original_ocr_warning(workflow):
         return None
     receipt = safety.get("page_review")
     candidate = getattr(workflow, "CandidateText", None)
     sha = source.get("source_image_sha256")
-    if not current_review(receipt, image_sha256=sha, text=candidate, context=context):
+    if not current_admin_review(receipt, image_sha256=sha, text=candidate, context=context):
         return None
     if (
         getattr(workflow, "Status", None) != "READY_FOR_ADMIN_REVIEW"

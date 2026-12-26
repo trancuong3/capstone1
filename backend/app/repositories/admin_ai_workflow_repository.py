@@ -106,12 +106,13 @@ class AdminAiWorkflowRepository:
                 Book.Id == row.BookId, Book.VisibilityScope == "CATALOG",
                 Book.LifecycleStatus == "ACTIVE", Book.IsDeleted.is_(False),
                 BookPage.Id == row.PageId, BookPage.LifecycleStatus == "ACTIVE",
-                BookPage.ImagePath == row.ImagePath,
                 PageRevision.Id == row.PageRevisionId,
                 ~unsafe_image_flag(PageRevision.Id, row.SourceImageSha256),
                 or_(
-                    PageRevision.VerificationStatus == "NEEDS_REVIEW",
+                    and_(PageRevision.VerificationStatus == "NEEDS_REVIEW",
+                         PageRevision.ProcessingMeta["source_image_path"].as_string() == row.ImagePath),
                     and_(PageRevision.VerificationStatus == "VERIFIED",
+                         BookPage.ImagePath == row.ImagePath,
                          BookPage.CurrentVerifiedRevisionId == PageRevision.Id),
                 ),
             )
@@ -149,7 +150,8 @@ class AdminAiWorkflowRepository:
             .options(
                 defer(AdminAiWorkflow.OriginalText),
                 defer(AdminAiWorkflow.CandidateHistory),
-                defer(AdminAiWorkflow.SafetyHistory),
+                # Promotion must inspect the first OCR scan as well as the
+                # corrected-text scan, without triggering async lazy loads.
                 defer(AdminAiWorkflow.ProviderEvents),
                 defer(AdminAiWorkflow.ProofreadMetadata),
                 defer(AdminAiWorkflow.CorrectionSuggestions),
@@ -183,7 +185,12 @@ class AdminAiWorkflowRepository:
                 AdminAiWorkflow.PageId == page_id,
                 AdminAiWorkflow.PageRevisionId == revision_id,
                 AdminAiWorkflow.AdminInputHash == input_hash,
-                AdminAiWorkflow.Status != "FAILED",
+                # A provider safety veto is a decision on the exact input.
+                # Re-clicking the action may retry outages, never a veto.
+                or_(
+                    AdminAiWorkflow.Status != "FAILED",
+                    AdminAiWorkflow.ErrorCode == "PROVIDER_SAFETY_HOLD",
+                ),
             )
             .order_by(AdminAiWorkflow.CreatedAt.desc(), AdminAiWorkflow.Id.desc())
             .limit(1)

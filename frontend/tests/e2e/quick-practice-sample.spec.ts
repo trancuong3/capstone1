@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Response } from "@playwright/test";
 import {
   ids,
   installApiFixture,
@@ -15,7 +15,7 @@ const WORDS = [
 
 test("a direct child link offers five local sample phrases without scoring or generating art", async ({
   page,
-}) => {
+}, testInfo) => {
   test.setTimeout(120_000);
   await installApiFixture(page);
   await page.addInitScript(() => {
@@ -29,6 +29,30 @@ test("a direct child link offers five local sample phrases without scoring or ge
     );
   });
   const requests: { path: string; method: string }[] = [];
+  const recPath = `/learning/children/${ids.child}/recommendations`;
+  const ownershipResponses: Response[] = [];
+  const hydrationErrors: string[] = [];
+  page.on("pageerror", (error) => {
+    if (/hydration failed|didn't match the client/i.test(error.message)) {
+      hydrationErrors.push(error.message.split("\n")[0]);
+    }
+  });
+  // A fresh, actor-scoped dashboard summary can legitimately avoid a second profile read.
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (
+      url.origin === "http://127.0.0.1:8000" &&
+      response.request().method() === "GET" &&
+      response.ok() &&
+      [
+        `/profiles/children/${ids.child}`,
+        "/profiles/children",
+        "/profiles/dashboard-summary",
+      ].includes(url.pathname) &&
+      !requests.some((r) => r.method === "GET" && r.path === recPath)
+    )
+      ownershipResponses.push(response);
+  });
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (url.origin === "http://127.0.0.1:8000")
@@ -86,6 +110,11 @@ test("a direct child link offers five local sample phrases without scoring or ge
     await expect(
       round.locator("[data-subject][data-effect]").first(),
     ).toBeVisible();
+    if (i === 0)
+      await page.screenshot({
+        path: testInfo.outputPath("quick-practice.png"),
+        fullPage: true,
+      });
     await round
       .getByTestId("practice-choices")
       .getByRole("button", { name: word, exact: true })
@@ -102,16 +131,17 @@ test("a direct child link offers five local sample phrases without scoring or ge
     page.getByRole("button", { name: "Chơi 5 cụm mẫu" }),
   ).toBeFocused();
   expect(new URL(page.url()).search).toBe("?from=desk");
-  const profilePath = `/profiles/children/${ids.child}`;
-  const recPath = `/learning/children/${ids.child}/recommendations`;
-  const profileIndex = requests.findIndex(
-    (r) => r.method === "GET" && r.path === profilePath,
+  expect(requests.some((r) => r.method === "GET" && r.path === recPath)).toBe(
+    true,
   );
-  const recIndex = requests.findIndex(
-    (r) => r.method === "GET" && r.path === recPath,
+  const records = await Promise.all(
+    ownershipResponses.map((response) => response.json()),
   );
-  expect(profileIndex).toBeGreaterThanOrEqual(0);
-  expect(recIndex).toBeGreaterThan(profileIndex);
+  const profiles = records.flatMap((body) => body.children ?? body);
+  expect(profiles).toContainEqual(
+    expect.objectContaining({ id: ids.child, parent_id: ids.parent }),
+  );
+  expect(hydrationErrors).toEqual([]);
   expect(
     requests.filter(
       (r) =>
@@ -120,6 +150,43 @@ test("a direct child link offers five local sample phrases without scoring or ge
           /^\/(games|learning|voice|reading)/.test(r.path)),
     ),
   ).toEqual([]);
+});
+
+test("an inaccessible child link never starts practice or looks up that child's words", async ({
+  page,
+}) => {
+  await installApiFixture(page);
+  const unavailableId = "99999999-9999-4999-8999-999999999999";
+  const requested: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (
+      url.origin === "http://127.0.0.1:8000" &&
+      request.method() !== "OPTIONS"
+    )
+      requested.push(url.pathname);
+  });
+  await page.goto(`/entertainment?practice=1&childId=${unavailableId}`);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === "/dashboard" &&
+      url.searchParams.get("reason") === "invalid",
+    { timeout: 45_000 },
+  );
+  await expect(
+    page.getByText("Hồ sơ đã thay đổi. Hãy chọn lại.", { exact: true }),
+  ).toBeVisible({ timeout: 45_000 });
+  expect(requested).toContain(`/profiles/children/${unavailableId}`);
+  expect(
+    requested.filter(
+      (path) =>
+        path.includes(unavailableId) && !path.startsWith("/profiles/children/"),
+    ),
+  ).toEqual([]);
+  await expect(page.getByTestId("word-practice")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Chơi 5 cụm mẫu" }),
+  ).toHaveCount(0);
 });
 
 test("the selected child's dashboard opens actual review words before local examples", async ({

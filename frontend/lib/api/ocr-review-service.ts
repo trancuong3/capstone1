@@ -173,7 +173,10 @@ function isTransientWorkflowPollError(error: unknown): boolean {
   return error instanceof TypeError;
 }
 
-function waitForJobPoll(signal?: AbortSignal, delayMs = 3_000): Promise<void> {
+export function waitForJobPoll(
+  signal?: AbortSignal,
+  delayMs = 3_000,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const timeout = globalThis.setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
@@ -249,6 +252,7 @@ export interface OcrReviewService {
   getLatestWorkflow(
     pageId: string,
     revisionId: string,
+    signal?: AbortSignal,
   ): Promise<AdminAiWorkflowDTO | null>;
   updateWorkflowCandidate(
     pageId: string,
@@ -649,7 +653,7 @@ export function createOcrReviewService(): OcrReviewService {
       }
       return current;
     },
-    getLatestWorkflow: (pageId, revisionId) =>
+    getLatestWorkflow: (pageId, revisionId, signal) =>
       requestApi(
         "/books/admin/pages/" +
           encodeURIComponent(pageId) +
@@ -657,6 +661,8 @@ export function createOcrReviewService(): OcrReviewService {
           encodeURIComponent(revisionId) +
           "/ai-workflows/latest",
         adminAiWorkflowSchema.nullable(),
+        signal,
+        { bypassCache: true },
       ),
     updateWorkflowCandidate: (
       pageId,

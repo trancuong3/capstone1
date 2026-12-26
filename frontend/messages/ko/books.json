@@ -22,7 +22,7 @@
     "loadErrorBody": "오류가 발생했습니다. 나중에 다시 시도해 주세요.",
     "retry": "재시도",
     "updatingTitle": "라이브러리 업데이트 중",
-    "updatingDescription": "준비된 이야기가 여기에 표시됩니다.",
+    "updatingDescription": "아이에게 승인된 책만 여기에 표시됩니다. 올린 책의 상태는 ‘내 책’에서 확인하세요.",
     "emptyFilteredTitle": "일치하는 도서를 찾지 못했습니다",
     "emptyFilteredDescription": "다른 도서명, 저자 또는 학년으로 검색해 보세요.",
     "clearFilter": "필터 지우기",
