@@ -13,7 +13,7 @@ os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 from sqlalchemy import func, select, text
 
-from app.models import OfflineSyncEvent, PageRevision, PageRevisionWord, ProgressReport, ReadingSession
+from app.models import BookPage, OfflineSyncEvent, PageRevision, PageRevisionWord, ProgressReport, ReadingComparisonReport, ReadingSession
 from app.models.reading import ReadingSessionPage
 from app.repositories.local_ocr_scan_repository import LocalOcrScanRepository
 from app.repositories.reading_content_repository import ReadingContentRepository
@@ -343,6 +343,103 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
         async with self.fixture.sessions() as db:
             self.assertEqual(await db.scalar(select(func.count()).select_from(ReadingSession).where(
                 ReadingSession.ChildId == CHILD_A,
+            )), 1)
+
+    async def test_legacy_offline_start_rehydration_does_not_rewind_canonical_session(self):
+        async with self.fixture.engine.begin() as conn:
+            await conn.run_sync(OfflineSyncEvent.__table__.create, checkfirst=True)
+        page2, rev2 = uuid4(), uuid4()
+        word_ids = [uuid4(), uuid4()]
+        async with self.fixture.sessions() as db:
+            page = BookPage(
+                Id=page2, BookId=BOOK, PageNumber=2, ImagePath="catalog/fixture-p2.png",
+                Width=600, Height=800, LifecycleStatus="ACTIVE",
+            )
+            db.add(page)
+            await db.flush()
+            db.add(PageRevision(
+                Id=rev2, PageId=page2, RevisionNo="1", VerificationStatus="VERIFIED",
+                VerifiedText="Bé đọc", ContentHash="2" * 64,
+            ))
+            await db.flush()
+            page.CurrentVerifiedRevisionId = rev2
+            db.add_all([
+                PageRevisionWord(
+                    Id=word_id, PageRevisionId=rev2, WordIndex=index, LineIndex=0,
+                    Text=word, NormalizedText=word.lower(), BoundingBox=[0.1 + 0.3 * index, 0.1, 0.2, 0.05],
+                )
+                for index, (word_id, word) in enumerate(zip(word_ids, ["Bé", "đọc"]))
+            ])
+            await db.commit()
+        client_id = uuid4()
+        scope = {"client_session_id": str(client_id), "book_id": str(BOOK)}
+        original_start = {
+            **scope, "client_event_id": str(uuid4()), "event_kind": "SESSION_START",
+            "page_id": str(PAGE), "page_revision_id": str(REVISION),
+        }
+        second_page = {
+            **scope, "client_event_id": str(uuid4()), "event_kind": "PAGE_READ",
+            "page_id": str(page2), "page_revision_id": str(rev2), "transcript": "Bé đọc",
+            "initial_assessment": [{"word_id": str(word), "status": "CORRECT"} for word in word_ids],
+        }
+        stable_start = {**original_start, "client_event_id": str(uuid4())}
+        finish = {
+            **scope, "client_event_id": str(uuid4()), "event_kind": "SESSION_FINISH",
+            "page_id": str(page2), "page_revision_id": str(rev2),
+        }
+        endpoint = f"/offline/children/{CHILD_A}/sync-outbox"
+        async with self.fixture.client(self.app, "token-parent-a") as parent:
+            start = await parent.post(endpoint, json={"events": [original_start]})
+            self.assertEqual(start.status_code, 200, start.text)
+            session_id = UUID(start.json()["session_ids"][0])
+            read = await parent.post(endpoint, json={"events": [second_page]})
+            self.assertEqual(read.status_code, 200, read.text)
+            self.assertEqual(read.json()["session_ids"], [str(session_id)])
+            async with self.fixture.sessions() as db:
+                current = await db.get(ReadingSession, session_id)
+                self.assertEqual(current.CurrentPageId, page2)
+            # A legacy device has an acknowledged random-ID start, but the
+            # updated client rehydrates that same session with a stable ID.
+            for index in range(2):
+                replay = await parent.post(endpoint, json={"events": [stable_start]})
+                self.assertEqual(replay.status_code, 200, replay.text)
+                self.assertEqual(replay.json()["session_ids"], [str(session_id)])
+                self.assertEqual(replay.json()["deduplicated_count"], index)
+            async with self.fixture.sessions() as db:
+                current = await db.get(ReadingSession, session_id)
+                self.assertEqual(current.CurrentPageId, page2)
+                reports = (await db.scalars(select(ReadingComparisonReport).where(
+                    ReadingComparisonReport.SessionId == session_id,
+                ))).all()
+                self.assertEqual(len(reports), 1)
+                self.assertEqual((reports[0].PageId, reports[0].PageRevisionId), (page2, rev2))
+            # Real navigation still moves both backward and forward; only a
+            # repeated START must be unable to reset the resume cursor.
+            for target_page, target_revision in ((PAGE, REVISION), (page2, rev2)):
+                navigation = {
+                    **scope, "client_event_id": str(uuid4()), "event_kind": "PAGE_READ",
+                    "page_id": str(target_page), "page_revision_id": str(target_revision),
+                }
+                response = await parent.post(endpoint, json={"events": [navigation]})
+                self.assertEqual(response.status_code, 200, response.text)
+                async with self.fixture.sessions() as db:
+                    self.assertEqual((await db.get(ReadingSession, session_id)).CurrentPageId, target_page)
+            for event in (finish, finish):
+                response = await parent.post(endpoint, json={"events": [event]})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["session_ids"], [str(session_id)])
+        async with self.fixture.sessions() as db:
+            saved = await db.get(ReadingSession, session_id)
+            reports = (await db.scalars(select(ReadingComparisonReport).where(
+                ReadingComparisonReport.SessionId == session_id,
+            ))).all()
+            self.assertEqual(len(reports), 1)
+            self.assertEqual((reports[0].PageId, reports[0].PageRevisionId), (page2, rev2))
+            self.assertEqual(reports[0].Transcript, "Bé đọc")
+            self.assertEqual(saved.CurrentPageId, page2)
+            self.assertEqual(saved.State, "COMPLETED")
+            self.assertEqual(await db.scalar(select(func.count()).select_from(ReadingSession).where(
+                ReadingSession.ChildId == CHILD_A
             )), 1)
 
     async def test_device_outbox_preserves_only_final_word_evidence_across_batches(self):
