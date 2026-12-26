@@ -840,8 +840,9 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
       screen.getByText(/Chưa xác minh đầy đủ hình ảnh trang/),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Cần đối chiếu chất lượng chữ/),
+      screen.getByText(/Hãy kiểm tra chính tả và các dòng bị thiếu hoặc trùng/),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/Cần đối chiếu chất lượng chữ/)).toBeNull();
     expect(screen.queryByText(/Nội dung vi phạm mức chặn/)).toBeNull();
     expect(
       screen
