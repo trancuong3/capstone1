@@ -524,6 +524,10 @@ class AdaptiveLearningService:
 
     async def _require_child(self, child_id: UUID, parent_id: UUID):
         child = await self.repository.get_owned_child(child_id, parent_id)
+        return self._ensure_owned_child(child)
+
+    @staticmethod
+    def _ensure_owned_child(child):
         if child is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -901,13 +905,25 @@ class AdaptiveLearningService:
         return profile
 
     async def _profile_snapshot(
-        self, child_id: UUID, parent_id: UUID, *, window_days: int, teacher_gender: str | None
+        self, child_id: UUID, parent_id: UUID, *, window_days: int, teacher_gender: str | None,
+        use_word_source_shortcut: bool = False,
     ) -> tuple[AdaptiveProfileRead, str | None, int]:
-        child = await self._require_child(child_id, parent_id)
+        source_reader = getattr(self.repository, "get_owned_child_with_word_sources", None)
+        has_word_sources = True
+        if use_word_source_shortcut and callable(source_reader):
+            child, has_word_sources = await source_reader(child_id, parent_id)
+            child = self._ensure_owned_child(child)
+        else:
+            child = await self._require_child(child_id, parent_id)
         resolved_gender = self._resolve_teacher_gender(child, teacher_gender)
         explicit_rows = await self.repository.list_skill_evidence(child_id, window_days=90)
-        word_attempts = await self.repository.list_difficult_word_attempts(child_id, window_days=90)
-        feed_targets = await self._load_feed_targets(child_id, parent_id, limit=12)
+        if has_word_sources is False:
+            # Fresh children have no reading/practice evidence. Avoid eight
+            # sequential source lookups without hiding incomplete or failed reads.
+            word_attempts, feed_targets = [], []
+        else:
+            word_attempts = await self.repository.list_difficult_word_attempts(child_id, window_days=90)
+            feed_targets = await self._load_feed_targets(child_id, parent_id, limit=12)
         picture_sessions, shooter_sessions, karaoke_sessions, memory_sessions = (
             await self.repository.list_game_sessions(child_id, window_days=window_days)
         )
@@ -972,7 +988,8 @@ class AdaptiveLearningService:
         teacher_gender: str | None = None,
     ) -> EntertainmentRecommendationsRead:
         profile, resolved_gender, today_count = await self._profile_snapshot(
-            child_id, parent_id, window_days=7, teacher_gender=teacher_gender
+            child_id, parent_id, window_days=7, teacher_gender=teacher_gender,
+            use_word_source_shortcut=True,
         )
 
         if today_count >= 4:

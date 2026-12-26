@@ -1036,7 +1036,7 @@ def _wrap_text(
     return wrapped
 
 
-def _try_libreoffice_docx_to_pdf(data: bytes) -> bytes | None:
+def _try_libreoffice_docx_to_pdf(data: bytes | BinaryIO) -> bytes | None:
     soffice = shutil.which("soffice")
     if not soffice:
         return None
@@ -1051,7 +1051,12 @@ def _try_libreoffice_docx_to_pdf(data: bytes) -> bytes | None:
     work_dir = Path(tempfile.mkdtemp(prefix="viread_docx_"))
     try:
         input_path = work_dir / "source.docx"
-        input_path.write_bytes(data)
+        if isinstance(data, (bytes, bytearray)):
+            input_path.write_bytes(data)
+        else:
+            data.seek(0)
+            with input_path.open("wb") as out:
+                shutil.copyfileobj(data, out, length=_UPLOAD_SPOOL_CHUNK_BYTES)
         lo_profile_dir = work_dir / "lo_profile"
         lo_profile_dir.mkdir(parents=True, exist_ok=True)
         lo_profile_uri = lo_profile_dir.resolve().as_uri()
@@ -1085,11 +1090,56 @@ def _try_libreoffice_docx_to_pdf(data: bytes) -> bytes | None:
 
 def _iter_docx_pages(source: bytes | BinaryIO) -> Iterator[RasterizedDocumentPage]:
     """Stream DOCX rendering holding at most ONE uncompressed A4 canvas in RAM at a time."""
+    # The upload path passes a spooled stream, not bytes. Give the full
+    # renderer the same opportunity without loading the complete DOCX in RAM.
+    converted_pdf = _try_libreoffice_docx_to_pdf(source)
+    if converted_pdf is not None:
+        # LibreOffice represents an empty DOCX as a pure-white PDF page. Do
+        # not emit any pages until at least one rendered page is nonwhite.
+        # Preserve genuine blank pages in mixed documents, including their
+        # original source numbers. Only leading compressed blank pages are
+        # retained, bounded by the PDF page limit and the existing spool RAM
+        # threshold; never retain multiple decoded page canvases.
+        leading: list[tuple[int, str, str, int, int, int]] = []
+        visible = False
+        converted_pages = _iter_pdf_pages(converted_pdf)
+        try:
+            with tempfile.SpooledTemporaryFile(
+                max_size=_UPLOAD_SPOOL_RAM_THRESHOLD_BYTES, mode="w+b"
+            ) as blank_spool:
+                for page in converted_pages:
+                    if not visible:
+                        with Image.open(BytesIO(page.image_bytes)) as rendered:
+                            white = rendered.mode == "RGB" and rendered.getextrema() == ((255, 255),) * 3
+                        if white:
+                            blank_spool.write(page.image_bytes)
+                            leading.append((
+                                page.source_page, page.content_type, page.extension,
+                                page.width, page.height, len(page.image_bytes),
+                            ))
+                            continue
+                        visible = True
+                        blank_spool.seek(0)
+                        for number, mime, extension, width, height, size in leading:
+                            yield RasterizedDocumentPage(
+                                source_page=number,
+                                image_bytes=blank_spool.read(size),
+                                content_type=mime,
+                                extension=extension,
+                                width=width,
+                                height=height,
+                            )
+                        leading.clear()
+                    yield page
+                if not visible:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="No usable text was detected in the uploaded document",
+                    )
+        finally:
+            converted_pages.close()
+        return
     if isinstance(source, (bytes, bytearray)):
-        converted_pdf = _try_libreoffice_docx_to_pdf(bytes(source))
-        if converted_pdf is not None:
-            yield from _iter_pdf_pages(converted_pdf)
-            return
         doc_stream: BinaryIO = BytesIO(source)
     else:
         source.seek(0)
@@ -1118,6 +1168,21 @@ def _iter_docx_pages(source: bytes | BinaryIO) -> Iterator[RasterizedDocumentPag
             status_code=422,
             detail="The uploaded document is empty or corrupted",
         ) from exc
+
+    # Single-font fallback cannot preserve Word's color-emoji presentation,
+    # emoji sequences or supplementary pictographs. The QA import silently lost
+    # sprout/leaf symbols and converted a sun into a stray OCR token. Preflight
+    # all body text before emitting *any* page; never analyze a silently changed
+    # visual source. A full renderer above can still accept these documents.
+    emoji_re = re.compile(r"[\uFE0F\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF]")
+    if any(
+        emoji_re.search(node.text or "")
+        for node in doc.element.body.iter(qn("w:t"))
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="DOCX emoji rendering is not available. Export to PDF or upload page images.",
+        )
 
     content_width = _A4_WIDTH - (2 * _MARGIN_X)
     max_y = _A4_HEIGHT - _MARGIN_Y

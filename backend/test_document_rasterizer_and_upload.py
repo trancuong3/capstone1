@@ -285,6 +285,114 @@ class DocumentRasterizerTests(unittest.TestCase):
             )
         self.assertEqual(raised_spoof.exception.status_code, 415)
 
+    def test_docx_spooled_stream_tries_full_renderer_before_font_fallback(self):
+        from app.services.document_rasterizer_service import _iter_docx_pages
+
+        source = BytesIO(_make_docx_bytes(paragraphs=["\U0001f331 Toi doc sach."]))
+        converted = _make_pdf_bytes(["Rendered PDF page"])
+        with patch(
+            "app.services.document_rasterizer_service._try_libreoffice_docx_to_pdf",
+            return_value=converted,
+        ) as convert:
+            pages = list(_iter_docx_pages(source))
+        self.assertEqual(len(pages), 1)
+        convert.assert_called_once_with(source)
+
+    def test_full_renderer_rejects_all_white_docx_before_emitting_any_page(self):
+        from app.services.document_rasterizer_service import _iter_docx_pages
+
+        raw = _make_docx_bytes(paragraphs=[])
+        converted = _make_pdf_bytes(["", ""])
+        for source in (raw, BytesIO(raw)):
+            with self.subTest(stream=isinstance(source, BytesIO)), patch(
+                "app.services.document_rasterizer_service._try_libreoffice_docx_to_pdf",
+                return_value=converted,
+            ):
+                pages = _iter_docx_pages(source)
+                with self.assertRaises(HTTPException) as raised:
+                    next(pages)
+                self.assertEqual(raised.exception.status_code, 422)
+
+    def test_full_renderer_preserves_mixed_blank_and_nonblank_docx_pages(self):
+        from app.services.document_rasterizer_service import _iter_docx_pages
+
+        raw = _make_docx_bytes(paragraphs=["Chú mèo nhỏ đọc sách."])
+        converted = _make_pdf_bytes(["", "Reading page", ""])
+        with patch(
+            "app.services.document_rasterizer_service._try_libreoffice_docx_to_pdf",
+            return_value=converted,
+        ):
+            pages = list(_iter_docx_pages(BytesIO(raw)))
+        self.assertEqual([page.source_page for page in pages], [1, 2, 3])
+        for index, page in enumerate(pages):
+            with Image.open(BytesIO(page.image_bytes)) as image:
+                self.assertEqual(image.getextrema() == ((255, 255),) * 3, index != 1)
+
+    def test_actual_full_renderer_rejects_empty_docx_bytes_and_stream(self):
+        import shutil
+        from app.services.document_rasterizer_service import _iter_docx_pages
+
+        if shutil.which("soffice") is None:
+            self.skipTest("LibreOffice unavailable")
+        raw = _make_docx_bytes(paragraphs=[])
+        for source in (raw, BytesIO(raw)):
+            with self.subTest(stream=isinstance(source, BytesIO)):
+                with self.assertRaises(HTTPException) as raised:
+                    next(_iter_docx_pages(source))
+                self.assertEqual(raised.exception.status_code, 422)
+
+    def test_actual_full_renderer_retains_vietnamese_diacritics_and_visible_page(self):
+        import shutil
+        from app.services.document_rasterizer_service import (
+            _iter_docx_pages, _try_libreoffice_docx_to_pdf,
+        )
+
+        if shutil.which("soffice") is None:
+            self.skipTest("LibreOffice unavailable")
+        text = "Chú mèo nhỏ đọc sách: á à ả ã ạ ă â đ ê ô ơ ư."
+        raw = _make_docx_bytes(paragraphs=[text])
+        for source in (raw, BytesIO(raw)):
+            with self.subTest(stream=isinstance(source, BytesIO)):
+                pdf = _try_libreoffice_docx_to_pdf(source)
+                self.assertIsNotNone(pdf)
+                with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+                    self.assertEqual(len(doc), 1)
+                    # This one-line fixture uses glyph positions, not PDF draw
+                    # order: LibreOffice may emit fallback-font accented glyphs
+                    # in separate spans, even though their x positions are correct.
+                    chars = [
+                        char for block in doc[0].get_text("rawdict")["blocks"]
+                        if block["type"] == 0 for line in block["lines"]
+                        for span in line["spans"] for char in span["chars"]
+                        if char["c"].strip()
+                    ]
+                    extracted = "".join(
+                        char["c"] for char in sorted(chars, key=lambda item: item["origin"][0])
+                    )
+                self.assertEqual(
+                    unicodedata.normalize("NFC", extracted),
+                    "".join(unicodedata.normalize("NFC", text).split()),
+                )
+                pages = list(_iter_docx_pages(source))
+                self.assertEqual([page.source_page for page in pages], [1])
+                with Image.open(BytesIO(pages[0].image_bytes)) as image:
+                    self.assertNotEqual(image.getextrema(), ((255, 255),) * 3)
+
+    def test_docx_fallback_refuses_emoji_it_cannot_faithfully_render(self):
+        # Symbols are visible in the original Word document but may be lost or
+        # misread after single-font fallback rasterization. Never send such a
+        # changed source to OCR or content safety checks as though it were exact.
+        for symbol in ("\U0001f331", "\u2600\ufe0f", "\U0001f33f"):
+            with self.subTest(symbol=symbol), patch(
+                "app.services.document_rasterizer_service._try_libreoffice_docx_to_pdf",
+                return_value=None,
+            ):
+                source = _make_docx_bytes(paragraphs=[f"{symbol} Toi doc sach."])
+                with self.assertRaises(HTTPException) as raised:
+                    rasterize_uploaded_document(filename="emoji.docx", content_type="", data=source)
+                self.assertEqual(raised.exception.status_code, 422)
+                self.assertIn("Export to PDF", str(raised.exception.detail))
+
     def test_rasterizes_vietnamese_nfc_docx_and_enforces_security_checks(self):
         raw_docx = _make_docx_bytes(
             paragraphs=[

@@ -494,6 +494,7 @@ class GlobalTasksService:
         error_code: str | None = None,
         error_message_vi: str | None = None,
         now: datetime | None = None,
+        tracking_poll_completed: bool = False,
     ) -> dict[str, Any]:
         """Durably commit stage checkpoint or final result with strict lease & revision fencing."""
         current = now or datetime.now(timezone.utc)
@@ -576,6 +577,16 @@ class GlobalTasksService:
             stage_outputs[stage] = checkpoint_data
             merged_checkpoints["stage_outputs"] = stage_outputs
         job.CheckpointsJson = merged_checkpoints
+        # Remote batch tracking only reads child OCR job state. A successful poll
+        # is not an inference retry; release the tracker with a fresh consecutive
+        # execution-error budget. Real tracker exceptions still count on claim.
+        if (
+            tracking_poll_completed
+            and job.JobType == "BATCH_BOOK_IMPORT"
+            and merged_checkpoints.get("tracking_mode") == "remote_ocr_batch"
+            and error_code is None
+        ):
+            job.AttemptCount = 0
 
         # 5. Honest progress update (enforcing DB check constraint invariants).
         if progress_completed is not None and progress_total is not None:
@@ -1212,9 +1223,12 @@ class GlobalTasksService:
         checkpoints = dict(job.CheckpointsJson or {}) if isinstance(job.CheckpointsJson, dict) else {}
 
         # Live page-level rollup for remote-OCR BATCH_BOOK_IMPORT tracking jobs.
-        if (
+        is_remote_batch_tracker = (
             job.JobType == "BATCH_BOOK_IMPORT"
             and checkpoints.get("tracking_mode") == "remote_ocr_batch"
+        )
+        if (
+            is_remote_batch_tracker
             and isinstance(checkpoints.get("ocr_job_ids"), list)
             and ocr_jobs_by_id
         ):
@@ -1287,7 +1301,10 @@ class GlobalTasksService:
                 else _stage_label(stage_val)
             ),
             priority=int(job.Priority or 50),
-            attempt_count=int(job.AttemptCount or 0),
+            # The aggregate has no page OCR attempt of its own. Older rows
+            # counted every health poll; neither those polls nor status reads
+            # should be presented as OCR retries. Child tasks keep their counts.
+            attempt_count=0 if is_remote_batch_tracker else int(job.AttemptCount or 0),
             max_attempts=int(job.MaxAttempts or 3),
             progress_completed=completed,
             progress_total=total,
@@ -2006,6 +2023,7 @@ async def _execute_batch_book_import_job(
                 progress_completed=done_n,
                 progress_total=total_tracked,
                 progress_unit="trang",
+                tracking_poll_completed=True,
             )
         else:
             worker_online = await svc._resolve_worker_online(was_in_tx=True)
@@ -2018,6 +2036,7 @@ async def _execute_batch_book_import_job(
                 progress_completed=done_n,
                 progress_total=total_tracked,
                 progress_unit="trang",
+                tracking_poll_completed=True,
             )
         return
 

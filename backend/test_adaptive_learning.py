@@ -92,6 +92,161 @@ class AdaptiveLearningEngineTests(unittest.IsolatedAsyncioTestCase):
         for name in methods:
             getattr(repo, name).assert_awaited_once()
 
+    async def test_recommendations_mt11_proven_empty_history_skips_only_weak_word_queries(self):
+        now = datetime.now(timezone.utc)
+        child = SimpleNamespace(Id=uuid4(), ParentId=uuid4(), Alias="An", Grade=2)
+        # Explicit entertainment evidence must still contribute to recommendations;
+        # PracticeWords here reinforce existing targets, never create a target alone.
+        evidence = [SimpleNamespace(
+            Id=uuid4(), ChildId=child.Id, ParentId=child.ParentId,
+            SkillKey="difficult_word_mastery", SourceModule="SENTENCE_SHOOTER",
+            SourceRecordId=str(uuid4()), EvidenceType="OBSERVED", ScoreNormalized=0.9,
+            Confidence=0.85, DifficultyLevel=2, PracticeWords=["cham chi"],
+            CreatedAt=now,
+        )]
+        games = [SimpleNamespace(CreatedAt=now, AttemptsCount=0)]
+        baseline_repo = _FakeAdaptiveRepo(child=child, evidence=evidence, picture_sessions=games)
+        baseline_repo.list_difficult_word_targets = AsyncMock(return_value=[])
+        expected = await AdaptiveLearningService(baseline_repo).get_entertainment_recommendations(
+            child.Id, child.ParentId,
+        )
+        repo = _FakeAdaptiveRepo(child=child, evidence=evidence, picture_sessions=games)
+        repo.get_owned_child_with_word_sources = AsyncMock(return_value=(child, False))
+        repo.list_difficult_word_attempts = AsyncMock(return_value=[])
+        repo.list_difficult_word_targets = AsyncMock(return_value=[])
+        repo.list_skill_evidence = AsyncMock(wraps=repo.list_skill_evidence)
+        repo.list_game_sessions = AsyncMock(wraps=repo.list_game_sessions)
+        actual = await AdaptiveLearningService(repo).get_entertainment_recommendations(child.Id, child.ParentId)
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual.focus_difficult_words, [])
+        self.assertEqual(actual.today_activities_count, 1)
+        repo.get_owned_child_with_word_sources.assert_awaited_once_with(child.Id, child.ParentId)
+        repo.list_difficult_word_attempts.assert_not_awaited()
+        repo.list_difficult_word_targets.assert_not_awaited()
+        repo.list_skill_evidence.assert_awaited_once()
+        repo.list_game_sessions.assert_awaited_once()
+
+    async def test_recommendations_mt11_nonempty_or_unknown_sources_preserve_full_feed(self):
+        from app.services.child_difficult_word_feed import DifficultWordTarget
+
+        now = datetime.now(timezone.utc)
+        child = SimpleNamespace(Id=uuid4(), ParentId=uuid4(), Alias="An", Grade=2)
+        attempts = [SimpleNamespace(
+            Id=uuid4(), NormalizedWord="meo", DisplayText="meo", AssessmentStatus="INCORRECT",
+            AssessmentVersion=1, CreatedAt=now - timedelta(days=2), CompletedAt=now - timedelta(days=2),
+        )]
+        # A reading-error target can exist without any explicit practice attempt.
+        targets = [DifficultWordTarget(
+            word="con voi", normalized_word="con voi", error_count=2,
+            reading_error_count=2, priority_score=8.5, last_seen_at=now - timedelta(hours=2),
+        )]
+        old = _FakeAdaptiveRepo(child=child, word_attempts=attempts)
+        old.list_difficult_word_targets = AsyncMock(return_value=targets)
+        expected = await AdaptiveLearningService(old).get_entertainment_recommendations(child.Id, child.ParentId)
+        for presence in (True, None):
+            with self.subTest(presence=presence):
+                repo = _FakeAdaptiveRepo(child=child, word_attempts=attempts)
+                repo.get_owned_child_with_word_sources = AsyncMock(return_value=(child, presence))
+                repo.list_difficult_word_attempts = AsyncMock(return_value=attempts)
+                repo.list_difficult_word_targets = AsyncMock(return_value=targets)
+                actual = await AdaptiveLearningService(repo).get_entertainment_recommendations(child.Id, child.ParentId)
+                self.assertEqual(actual, expected)
+                self.assertTrue({"meo", "con voi"}.issubset(set(actual.focus_difficult_words)))
+                repo.list_difficult_word_attempts.assert_awaited_once()
+                repo.list_difficult_word_targets.assert_awaited_once()
+
+    async def test_recommendations_mt11_owner_check_precedes_all_evidence_queries(self):
+        repo = _FakeAdaptiveRepo()
+        repo.get_owned_child_with_word_sources = AsyncMock(return_value=(None, True))
+        for name in ("list_difficult_word_attempts", "list_difficult_word_targets", "list_skill_evidence", "list_game_sessions"):
+            setattr(repo, name, AsyncMock())
+        child_id, parent_id = uuid4(), uuid4()
+        with self.assertRaises(HTTPException) as err:
+            await AdaptiveLearningService(repo).get_entertainment_recommendations(child_id, parent_id)
+        self.assertEqual(err.exception.status_code, 404)
+        repo.get_owned_child_with_word_sources.assert_awaited_once_with(child_id, parent_id)
+        for name in ("list_difficult_word_attempts", "list_difficult_word_targets", "list_skill_evidence", "list_game_sessions"):
+            getattr(repo, name).assert_not_awaited()
+
+    async def test_mt11_repository_presence_is_one_owned_child_query_with_both_sources(self):
+        from sqlalchemy.dialects import postgresql
+        from sqlalchemy.ext.asyncio import AsyncSession
+        from unittest.mock import MagicMock
+        from app.repositories.adaptive_learning_repository import AdaptiveLearningRepository
+
+        child = SimpleNamespace(Id=uuid4(), ParentId=uuid4(), Alias="An", Grade=2)
+        db = MagicMock(spec=AsyncSession)
+        db.execute.return_value = SimpleNamespace(one_or_none=lambda: (child, False))
+        actual = await AdaptiveLearningRepository(db).get_owned_child_with_word_sources(child.Id, child.ParentId)
+        self.assertEqual(actual, (child, False))
+        db.execute.assert_awaited_once()
+        statement = db.execute.await_args.args[0]
+        compiled = statement.compile(dialect=postgresql.dialect())
+        sql = str(compiled).lower()
+        self.assertIn("where childprofiles.id =", sql)
+        self.assertIn("childprofiles.parentid =", sql)
+        self.assertIn("readingsessions.childid = childprofiles.id", sql)
+        self.assertIn("difficult_word_practice_attempts.childid = childprofiles.id", sql)
+        self.assertIn("exists", sql)
+        self.assertEqual(set(compiled.params.values()), {child.Id, child.ParentId})
+        db.begin_nested.assert_called_once()
+
+    async def test_mt11_missing_optional_table_or_unknown_presence_falls_back_not_empty(self):
+        from sqlalchemy.exc import ProgrammingError
+        from sqlalchemy.ext.asyncio import AsyncSession
+        from unittest.mock import MagicMock
+        from app.repositories.adaptive_learning_repository import AdaptiveLearningRepository
+
+        child = SimpleNamespace(Id=uuid4(), ParentId=uuid4(), Alias="An", Grade=2)
+        db = MagicMock(spec=AsyncSession)
+        repo = AdaptiveLearningRepository(db)
+        db.execute.side_effect = ProgrammingError("SELECT", {}, Exception("relation difficult_word_practice_attempts does not exist"))
+        repo.get_owned_child = AsyncMock(return_value=child)
+        self.assertEqual(await repo.get_owned_child_with_word_sources(child.Id, child.ParentId), (child, True))
+        repo.get_owned_child.assert_awaited_once_with(child.Id, child.ParentId)
+        # A non-schema database error propagates; it is not evidence of no history.
+        db.execute.side_effect = ProgrammingError("SELECT", {}, Exception("connection interrupted"))
+        with self.assertRaises(ProgrammingError):
+            await repo.get_owned_child_with_word_sources(child.Id, child.ParentId)
+        db.execute.side_effect = None
+        db.execute.return_value = SimpleNamespace(one_or_none=lambda: (child, None))
+        self.assertEqual(await repo.get_owned_child_with_word_sources(child.Id, child.ParentId), (child, True))
+
+    async def test_mt11_empty_history_reduces_repository_select_count_without_payload_change(self):
+        from sqlalchemy.ext.asyncio import AsyncSession
+        from unittest.mock import MagicMock
+        from app.repositories.adaptive_learning_repository import AdaptiveLearningRepository
+
+        child = SimpleNamespace(Id=uuid4(), ParentId=uuid4(), Alias="An", Grade=2)
+
+        async def read(use_shortcut):
+            db = MagicMock(spec=AsyncSession)
+            db._supports_weak_word_queries = True
+            queries = []
+            async def execute(stmt):
+                queries.append(str(stmt))
+                if len(queries) == 1:
+                    return SimpleNamespace(
+                        scalar_one_or_none=lambda: child,
+                        one_or_none=lambda: (child, False),
+                    )
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []), all=lambda: [])
+            db.execute.side_effect = execute
+            repo = AdaptiveLearningRepository(db)
+            if not use_shortcut:
+                repo.get_owned_child_with_word_sources = None
+            recs = await AdaptiveLearningService(repo).get_entertainment_recommendations(child.Id, child.ParentId)
+            return recs, queries, db.begin_nested.call_count
+
+        old_payload, old_queries, old_savepoints = await read(False)
+        new_payload, new_queries, new_savepoints = await read(True)
+        self.assertEqual(old_payload, new_payload)
+        self.assertEqual(len(old_queries), 14)
+        self.assertEqual(len(new_queries), 6)
+        self.assertEqual((old_savepoints, new_savepoints), (7, 3))
+        self.assertNotIn("readingevents", " ".join(new_queries))
+        self.assertNotIn("readingcomparisonreports", " ".join(new_queries))
+
     def test_taxonomy_has_16_unique_skills(self) -> None:
         self.assertEqual(len(SKILL_TAXONOMY), 16)
         keys = {item.skill_key for item in SKILL_TAXONOMY}

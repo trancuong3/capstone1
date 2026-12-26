@@ -180,6 +180,32 @@ class DeletedBookVisibilityTests(unittest.IsolatedAsyncioTestCase):
         sql = str(statement.compile(dialect=postgresql.dialect())).lower()
         self.assertIn("books.is_deleted is false", sql)
 
+    async def test_admin_ascii_search_normalizes_vietnamese_both_catalog_queries(self):
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = []
+        result.all.return_value = []
+        db = MagicMock()
+        db.execute = AsyncMock(return_value=result)
+        repo = AdminCatalogRepository(db)
+
+        for query_method in (repo.books, lambda search, lifecycle: repo.catalog_rows(search, lifecycle, "VERIFIED")):
+            with self.subTest(method=query_method):
+                await query_method("hat_dau%", "RETIRED")
+                compiled = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+                sql = str(compiled).lower()
+                for column in ("name", "title", "author"):
+                    self.assertIn(f"translate(normalize(books.{column})", sql)
+                self.assertIn("books.is_deleted is false", sql)
+                self.assertIn("books.visibility_scope", sql)
+                self.assertIn("books.lifecyclestatus", sql)
+                self.assertIn(r"%hat\_dau\%%", compiled.params.values())
+                self.assertIn("RETIRED", compiled.params.values())
+                await query_method("Hạt đậu", None)
+                accented = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+                self.assertIn("normalize(books.title)", str(accented).lower())
+                self.assertNotIn("translate(normalize(books.title)", str(accented).lower())
+                self.assertIn("%Hạt đậu%", accented.params.values())
+
     async def test_admin_catalog_rows_exclude_deleted_books(self):
         result = MagicMock()
         result.all.return_value = []
