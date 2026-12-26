@@ -266,7 +266,11 @@ def _admin_task_approved(wf: AdminAiWorkflow) -> bool:
         and (wf.CandidateVersion or 0) > 0
         and wf.CandidateHash and wf.CandidateHash == wf.SafetyInputHash == wf.FinalApprovedTextHash
         and wf.Suitability == "SUITABLE" and wf.Findings == [] and wf.UncertainWordIndices == []
-        and not original_ocr_warning(wf)
+        and (
+            not original_ocr_warning(wf)
+            if "SafetyHistory" in vars(wf)
+            else vars(wf).get("OriginalOcrClear") is True
+        )
         and (
             (wf.SafetyStatus == "AUTO_CONFIRMED" and wf.SafetyConfirmedBy is None)
             or (wf.SafetyStatus == "CONFIRMED" and wf.SafetyConfirmedBy is not None)

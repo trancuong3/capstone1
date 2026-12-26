@@ -661,6 +661,10 @@ def original_ocr_warning(workflow: Any) -> bool:
         and (
             scan.get("suitability") in {"NOT_RECOMMENDED", "SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED"}
             or scan.get("findings")
+            or (
+                isinstance(scan.get("metadata"), dict)
+                and scan["metadata"].get("page_review_reason") in ("CHECK_IMAGE", "CHECK_CONTENT")
+            )
         )
         for scan in (getattr(workflow, "SafetyHistory", None) or [])
     )

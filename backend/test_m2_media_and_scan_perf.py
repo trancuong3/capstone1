@@ -717,6 +717,7 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                     imagepath TEXT,
                     uncertainwordindices JSON DEFAULT '[]',
                     safetymetadata JSON,
+                    safetyhistory JSON NOT NULL DEFAULT '[]',
                     imagesafetysummary TEXT,
                     imagesafetycheckedat TEXT,
                     imagesafetyflaggedby TEXT,

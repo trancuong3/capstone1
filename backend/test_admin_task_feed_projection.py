@@ -31,6 +31,15 @@ class AdminTaskFeedProjectionTests(unittest.IsolatedAsyncioTestCase):
         candidate_hash = "a" * 64
         metadata = json.dumps({"page_review_status": "REVIEW_REQUIRED", "page_review_reason": "CHECK_FRAMING", "content_hash": candidate_hash})
         with engine.begin() as conn:
+            def has_original_warning(payload, path):
+                # SQLite supplies the projection plumbing. PostgreSQL applies
+                # the JSON path to the full history inside the database.
+                self.assertIn('PROOFREADING_CHANGED_CONTENT_HASH', path)
+                self.assertIn('findings', path)
+                return any(entry.get("reason") == "PROOFREADING_CHANGED_CONTENT_HASH"
+                           and entry.get("findings") for entry in json.loads(payload or "[]"))
+
+            conn.connection.driver_connection.create_function("jsonb_path_exists", 2, has_original_warning)
             conn.execute(text("""
                 CREATE TABLE adminaiworkflows (
                   id TEXT PRIMARY KEY, actorid TEXT, status TEXT, stage TEXT,
@@ -81,7 +90,7 @@ class AdminTaskFeedProjectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(items[1].error_message_vi)
             self.assertEqual(items[1].book_page_id, page_id)
             self.assertEqual(items[1].actor_id, actor_id)
-            self.assertTrue({"InputText", "CandidateText", "ImagePath", "ProviderEvents", "InputWords"}.issubset(inspect(rows[1]).unloaded))
+            self.assertTrue({"InputText", "CandidateText", "ImagePath", "ProviderEvents", "InputWords", "SafetyHistory"}.issubset(inspect(rows[1]).unloaded))
             self.assertNotIn(candidate_hash, items[1].model_dump_json())
 
         # Promotion keeps READY_FOR_ADMIN_REVIEW. Read a fresh projection so
@@ -103,6 +112,19 @@ class AdminTaskFeedProjectionTests(unittest.IsolatedAsyncioTestCase):
             item = service._map_admin_workflow(rows[1], book_titles={book_id: "QA"}, page_numbers={page_id: 1})
             self.assertEqual((item.status, item.stage), ("SUCCEEDED", "COMPLETED"))
             self.assertIsNotNone(item.completed_at)
-            self.assertTrue({"InputText", "CandidateText", "ImagePath", "ProviderEvents", "InputWords"}
+            self.assertTrue({"InputText", "CandidateText", "ImagePath", "ProviderEvents", "InputWords", "SafetyHistory"}
                             .issubset(inspect(rows[1]).unloaded))
             self.assertNotIn(review["text_sha256"], item.model_dump_json())
+
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE adminaiworkflows SET safetyhistory=:history WHERE id=:id"), {
+                "id": waiting_id.hex,
+                "history": json.dumps([{"reason": "PROOFREADING_CHANGED_CONTENT_HASH",
+                                        "findings": [{"message": "hidden safety detail"}]}]),
+            })
+        with Session(engine) as session:
+            rows = await repository._read_admin_workflows(actor_id=actor_id, limit=40)()
+            item = service._map_admin_workflow(rows[1], book_titles={book_id: "QA"}, page_numbers={page_id: 1})
+            self.assertEqual(item.status, "WAITING_FOR_REVIEW")
+            self.assertIn("SafetyHistory", inspect(rows[1]).unloaded)
+            self.assertNotIn("hidden safety detail", item.model_dump_json())

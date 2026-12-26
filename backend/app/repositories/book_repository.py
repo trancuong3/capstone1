@@ -59,6 +59,22 @@ def _revision_order(revision):
     )
 
 
+def review_history_warning(review, *, original_only: bool = False):
+    """Evaluate archived safety objections without fetching their contents."""
+    condition = (
+        '@.metadata.page_review_reason == "CHECK_CONTENT"'
+        ' || @.metadata.page_review_reason == "CHECK_IMAGE"'
+        ' || @.suitability == "NOT_RECOMMENDED" || @.suitability == "SUITABLE_WITH_GUIDANCE"'
+        ' || @.suitability == "REVIEW_REQUIRED"'
+        ' || (@.findings.type() == "array" && @.findings.size() > 0)'
+    )
+    if original_only:
+        condition = f'@.reason == "PROOFREADING_CHANGED_CONTENT_HASH" && ({condition})'
+    return func.jsonb_path_exists(review.SafetyHistory, cast(
+        f'$[*] ? ({condition})', JSONPATH().with_variant(String(), "sqlite"),
+    ))
+
+
 def _page_review_warning():
     """Resolve the last safety decision, including a held replacement.
 
@@ -87,23 +103,9 @@ def _page_review_warning():
     )
     # Editing a candidate archives its previous finding. A subsequent clean
     # scan alone must not remove that hold while publication is still pending.
-    def history_warning(*, original_only=False):
-        condition = (
-            '@.metadata.page_review_reason == "CHECK_CONTENT"'
-            ' || @.metadata.page_review_reason == "CHECK_IMAGE"'
-            ' || @.suitability == "NOT_RECOMMENDED" || @.suitability == "SUITABLE_WITH_GUIDANCE"'
-            ' || @.suitability == "REVIEW_REQUIRED"'
-            ' || (@.findings.type() == "array" && @.findings.size() > 0)'
-        )
-        if original_only:
-            condition = f'@.reason == "PROOFREADING_CHANGED_CONTENT_HASH" && ({condition})'
-        return func.jsonb_path_exists(review.SafetyHistory, cast(
-            f'$[*] ? ({condition})', JSONPATH().with_variant(String(), "sqlite"),
-        ))
-
-    archived_warning = history_warning()
+    archived_warning = review_history_warning(review)
     decision = (
-        select(case((warning, True), (published, history_warning(original_only=True)), else_=True))
+        select(case((warning, True), (published, review_history_warning(review, original_only=True)), else_=True))
         .select_from(review)
         .join(revision, revision.Id == review.PageRevisionId)
         .where(

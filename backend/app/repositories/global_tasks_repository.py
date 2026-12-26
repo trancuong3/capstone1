@@ -29,6 +29,7 @@ from app.models import (
     SmartStudioJob,
 )
 
+from app.repositories.book_repository import review_history_warning
 from app.repositories.ocr_inference_job_repository import pending_scan_review
 from app.repositories.optional_reads import RowReader, read_optional_sources
 
@@ -647,7 +648,6 @@ class GlobalTasksRepository:
                         AdminAiWorkflow.Suitability,
                         AdminAiWorkflow.Findings,
                         AdminAiWorkflow.UncertainWordIndices,
-                        AdminAiWorkflow.SafetyHistory,
                         AdminAiWorkflow.SourceImageSha256,
                         AdminAiWorkflow.ImageSafetyStatus,
                         AdminAiWorkflow.ImageSafetyImageSha256,
@@ -655,7 +655,15 @@ class GlobalTasksRepository:
                         AdminAiWorkflow.SafetyMetadata,
                         AdminAiWorkflow.CandidateHash,
                         raiseload=True,
-                    )
+                    ),
+                    with_expression(
+                        AdminAiWorkflow.OriginalOcrClear,
+                        case(
+                            (AdminAiWorkflow.OcrApprovedAt.is_(None), False),
+                            (review_history_warning(AdminAiWorkflow, original_only=True).is_(False), True),
+                            else_=False,
+                        ),
+                    ),
                 )
                 .where(AdminAiWorkflow.ActorId == actor_id)
                 .order_by(AdminAiWorkflow.UpdatedAt.desc(), AdminAiWorkflow.CreatedAt.desc())

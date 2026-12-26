@@ -582,6 +582,8 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
             ("SafetyStatus", "PROVISIONAL"), ("Suitability", "NOT_RECOMMENDED"),
             ("Findings", [{"severity": "HIGH"}]), ("ImageSafetyStatus", "ADMIN_FLAGGED_UNSAFE"),
             ("SafetyHistory", [{"reason": "PROOFREADING_CHANGED_CONTENT_HASH", "findings": [{"severity": "HIGH"}]}]),
+            ("SafetyHistory", [{"reason": "PROOFREADING_CHANGED_CONTENT_HASH", "metadata": {"page_review_reason": "CHECK_CONTENT"}}]),
+            ("SafetyHistory", [{"reason": "PROOFREADING_CHANGED_CONTENT_HASH", "metadata": {"page_review_reason": "CHECK_IMAGE"}}]),
             ("CandidateVersion", 0), ("UncertainWordIndices", [0]), ("ErrorCode", "PROVIDER_SAFETY_HOLD"),
             ("CandidateHash", "f" * 64), ("SafetyInputHash", "f" * 64), ("FinalApprovedTextHash", "f" * 64),
             ("SourceImageSha256", "f" * 64), ("CompletedChunks", 0),

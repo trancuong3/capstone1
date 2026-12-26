@@ -68,6 +68,8 @@ class AdminAiWorkflow(Base):
     # Computed from all image decisions by the book assessment query. Never
     # persist a sibling's decision as if it belonged to this workflow.
     HasUnsafeImageFlag = query_expression()
+    # The task feed needs one decision, never the full history of a page.
+    OriginalOcrClear = query_expression()
     OcrApprovedAt = Column("ocrapprovedat", DateTime(timezone=True))
     OcrApprovedBy = Column("ocrapprovedby", UUID(as_uuid=True), ForeignKey("profiles.id", ondelete="SET NULL"))
     FinalApprovedTextHash = Column("finalapprovedtexthash", String(64))
