@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import os
 from importlib.metadata import PackageNotFoundError, version as package_version
+from io import BytesIO
 from pathlib import Path
 import re
 import shutil
@@ -1798,7 +1799,28 @@ def _large_illustrated_print(gray: np.ndarray, image: np.ndarray) -> bool:
     return bool(body.size >= 3 and np.median(body) >= 30)
 
 
-def _enlarge_even_print(gray: np.ndarray, image: np.ndarray | None = None) -> np.ndarray | None:
+def _coarse_jpeg_luminance(data: bytes) -> bool:
+    """Check the quantization table only, without decoding the full page again."""
+    if not data.startswith(b"\xff\xd8\xff"):
+        return False
+    try:
+        with Image.open(BytesIO(data[:65536]), formats=("JPEG",)) as header:
+            layers = getattr(header, "layer", ())
+            # Only conventional Y (component 1, table 0). A color table
+            # must not trigger filtering on RGB or remapped JPEGs.
+            if not layers or layers[0][0] != 1 or layers[0][3] != 0:
+                return False
+            table = getattr(header, "quantization", {}).get(0, ())
+            # The standard JPEG luminance table averages ~17 at quality 85.
+            return len(table) == 64 and sum(table) >= 16 * 64
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        # An unusual or incomplete header must not prevent the existing OCR pass.
+        return False
+
+
+def _enlarge_even_print(
+    gray: np.ndarray, image: np.ndarray | None = None, *, encoded: bytes = b"",
+) -> np.ndarray | None:
     """Keep small tone marks on bright, uniform printed pages in a single OCR pass."""
     height, width = gray.shape
     # Limit the extra bitmap to about 3 MP. Leave noisy or uneven camera
@@ -1812,7 +1834,12 @@ def _enlarge_even_print(gray: np.ndarray, image: np.ndarray | None = None) -> np
     if not sample.size * 0.005 <= histogram[:145].sum() <= sample.size * 0.22:
         return None
     source, framed = _separate_margin_ink(gray, image) if image is not None else (gray, False)
-    scale = 1.125 if framed and image is not None and _large_illustrated_print(source, image) else 1.25
+    large = framed and image is not None and _large_illustrated_print(source, image)
+    if large and _coarse_jpeg_luminance(encoded):
+        # Suppress ringing beside Vietnamese tone marks before cubic enlargement.
+        # Only the OCR bitmap changes. Stored pages and approval hashes stay intact.
+        source = cv2.GaussianBlur(source, (3, 3), 0.48)
+    scale = 1.125 if large else 1.25
     return cv2.resize(source, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
 
@@ -1832,7 +1859,7 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
 
     target_lang = os.getenv("TESSERACT_LANG", "vie")
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    prepared = _enlarge_even_print(gray, image) if target_lang == "vie" else None
+    prepared = _enlarge_even_print(gray, image, encoded=image_bytes) if target_lang == "vie" else None
     if prepared is None:
         prepared = _prepare_tesseract_fallback(gray)
     input_height, input_width = prepared.shape[:2]

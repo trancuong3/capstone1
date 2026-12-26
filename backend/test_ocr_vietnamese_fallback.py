@@ -92,6 +92,38 @@ class FallbackPageTests(unittest.TestCase):
                                               result["words"], 800, 960))
         np.testing.assert_array_equal(page, original)
 
+    def test_compressed_illustrated_print_softens_jpeg_ringing_only_in_the_ocr_copy(self):
+        # A second JPEG encode turned the hook in “cửa sổ” into an acute.
+        page = np.full((960, 800, 3), 250, np.uint8)
+        for y in range(245, 880, 65):
+            cv2.putText(page, "Ben cua so", (70, y), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.85, (35, 35, 35), 2, cv2.LINE_AA)
+        page[55:180, 75:725] = (220, 164, 65)
+        page[25:935, 23:35] = (242, 175, 40)
+        initial = cv2.imdecode(cv2.imencode(".jpg", page)[1], cv2.IMREAD_COLOR)
+        for quality in (75, 85, 95):
+            with self.subTest(quality=quality):
+                data = cv2.imencode(".jpg", initial, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
+                color = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                gray = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
+                pt = Mock()
+                pt.image_to_data.return_value = {
+                    "text": ["sổ"], "left": [90], "top": [270], "width": [45],
+                    "height": [54], "line_num": [1], "conf": ["92"],
+                }
+                with (
+                    patch.object(ocr_engine, "_resolve_tesseract_command", return_value=None),
+                    patch.object(ocr_engine, "_ensure_pytesseract", return_value=(pt, None)),
+                ):
+                    result = ocr_engine._extract_text_and_boxes_tesseract(data)
+                pt.image_to_data.assert_called_once()
+                prepared = pt.image_to_data.call_args.args[0]
+                self.assertEqual(prepared.shape, (1080, 900))
+                base = cv2.GaussianBlur(gray, (3, 3), 0.48) if quality <= 85 else gray
+                expected = cv2.resize(base, None, fx=1.125, fy=1.125, interpolation=cv2.INTER_CUBIC)
+                np.testing.assert_array_equal(prepared, expected)
+                np.testing.assert_allclose(result["words"][0]["bbox"], [0.1, 0.25, 0.05, 0.05])
+
     def test_framed_small_type_keeps_extra_pixels_for_diacritics(self):
         page = np.full((960, 800, 3), 250, np.uint8)
         page[55:180, 75:725] = (220, 164, 65)
@@ -102,6 +134,16 @@ class FallbackPageTests(unittest.TestCase):
         gray = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
         prepared = ocr_engine._enlarge_even_print(gray, page)
         np.testing.assert_array_equal(prepared, ocr_engine._enlarge_even_print(gray))
+
+    def test_jpeg_filter_skips_unknown_luminance_tables_and_truncated_headers(self):
+        for raw in (b"", b"\xff\xd8\xff", b"\xff\xd8\xff\xe1\x90\x00"):
+            self.assertFalse(ocr_engine._coarse_jpeg_luminance(raw))
+        with patch.object(ocr_engine.Image, "open") as probe:
+            header = probe.return_value.__enter__.return_value
+            header.quantization = {0: [20] * 64, 1: [4] * 64}
+            for layers in ([], [(1, 2, 2, 1)], [(82, 1, 1, 0)]):
+                header.layer = layers
+                self.assertFalse(ocr_engine._coarse_jpeg_luminance(b"\xff\xd8\xff"))
 
     def test_a_rule_alone_does_not_rescale_large_unillustrated_print(self):
         page = np.full((960, 800, 3), 250, np.uint8)
