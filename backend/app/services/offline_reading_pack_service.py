@@ -1274,7 +1274,15 @@ class OfflineReadingPackService:
                 await self.db.flush()
                 server_session_by_client_id[item.client_session_id] = reading_session
             else:
-                reading_session.CurrentPageId = item.page_id
+                # A rehydrated offline session may send its original start again with
+                # a new event ID (older clients generated a random ID). Acknowledge it
+                # in the ledger without moving the canonical resume cursor backward.
+                if (
+                    reading_session.Mode != "offline_pack"
+                    or item.event_kind != "SESSION_START"
+                    or reading_session.CurrentPageId is None
+                ):
+                    reading_session.CurrentPageId = item.page_id
                 # Dùng thời điểm bé thực sự kết thúc trên thiết bị để báo cáo đúng kỳ ngay
                 # cả khi nhiều ngày sau mới có mạng.
                 if item.event_kind == "SESSION_FINISH" and reading_session.State not in (
