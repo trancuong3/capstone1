@@ -84,7 +84,9 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
   const service = useReadingManagementService();
 
   const [children, setChildren] = useState<ChildProfileDTO[]>([]);
-  const [childId, setChildId] = useState(preferredChildId ?? "");
+  // A remembered/requested ID is not yet a confirmed child or catalog grade.
+  // Start the management reads once the owned child list has selected a profile.
+  const [childId, setChildId] = useState("");
   const [goals, setGoals] = useState<ReadingGoalDTO[]>([]);
   const [plans, setPlans] = useState<ReadingPlanDTO[]>([]);
   const [collections, setCollections] = useState<ChildBookCollectionDTO[]>([]);
@@ -92,6 +94,8 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
   const [due, setDue] = useState<ReadingReminderOccurrenceDTO[]>([]);
   const [books, setBooks] = useState<BookListItemDTO[] | null>([]);
   const [loadingChildren, setLoadingChildren] = useState(true);
+  const [childListFailed, setChildListFailed] = useState(false);
+  const [childListReloadKey, setChildListReloadKey] = useState(0);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
@@ -204,6 +208,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
       .then((items) => {
         if (!active) return;
         setChildren(items);
+        setChildListFailed(false);
         const requested = preferredChildId
           ? items.find((child) => child.id === preferredChildId)
           : undefined;
@@ -214,7 +219,10 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
         );
       })
       .catch(() => {
-        if (active) setError(t("readingManagement.loadChildFailed"));
+        if (active) {
+          setChildListFailed(true);
+          setError(t("readingManagement.loadChildFailed"));
+        }
       })
       .finally(() => {
         if (active) setLoadingChildren(false);
@@ -222,7 +230,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
     return () => {
       active = false;
     };
-  }, [childService, preferredChildId, t]);
+  }, [childService, preferredChildId, childListReloadKey, t]);
 
   useEffect(() => {
     if (!childId) {
@@ -849,7 +857,15 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
             ))}
           </select>
           <Button
-            onClick={() => setReloadKey((value) => value + 1)}
+            onClick={() => {
+              if (childListFailed) {
+                setLoadingChildren(true);
+                setError("");
+                setChildListReloadKey((value) => value + 1);
+              } else {
+                setReloadKey((value) => value + 1);
+              }
+            }}
             size={isMobile ? "touch" : "admin"}
             className={
               isMobile
@@ -858,7 +874,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
             }
             fullWidth={false}
             variant="secondary"
-            disabled={isReadingDataLoading || !childId}
+            disabled={!childListFailed && (isReadingDataLoading || !childId)}
           >
             <RefreshCw aria-hidden="true" className="size-3.5 shrink-0" />{" "}
             {t("readingManagement.reload")}
