@@ -1744,7 +1744,61 @@ def _decode_image_bytes(image_bytes: bytes) -> np.ndarray:
     return image
 
 
-def _enlarge_even_print(gray: np.ndarray) -> np.ndarray | None:
+def _separate_margin_ink(gray: np.ndarray, image: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Detach dark letters from a thin colored rule without cropping the text."""
+    height, width = gray.shape
+    margin = width // 12
+    framed = False
+    output = gray
+    for start in (0, width - margin):
+        edge = image[:, start:start + margin]
+        bright = edge.max(axis=2)
+        color = (bright >= 177) & (bright - edge.min(axis=2) > 50)
+        columns = np.flatnonzero(color.mean(axis=0) > 0.70)
+        if columns.size < 2 or columns[-1] - columns[0] > width // 40:
+            continue
+        rule = slice(columns[0], columns[-1] + 1)
+        shade = np.median(edge[::5, rule], axis=(0, 1))
+        matching = color[:, rule] & (np.abs(edge[:, rule] - shade) < 35).all(axis=2)
+        if matching.mean() < 0.60:
+            continue
+        framed = True
+        # Removing an entire rule makes its horizontal ends look like text.
+        # Lighten only its own color near ink, keeping dark and colored glyphs.
+        strip = slice(start + columns[0], start + columns[-1] + 1)
+        # A frame drawn over the last stroke can touch a glyph without
+        # sharing a pixel. Look two pixels into the page, never erase there.
+        contact = slice(max(0, rule.start - (2 if start else 0)),
+                        min(margin, rule.stop + (0 if start else 2)))
+        inside = gray[:, start:start + margin][:, contact]
+        ink = ((inside < 85) & (bright[:, contact] < 140)).any(axis=1)
+        if not ink.any():
+            continue
+        near_ink = cv2.dilate(ink.astype(np.uint8)[:, None], np.ones((height // 27, 1), np.uint8))
+        if output is gray:
+            output = gray.copy()
+        output[:, strip][matching & (near_ink != 0)] = 250
+    return output, framed
+
+
+def _large_illustrated_print(gray: np.ndarray, image: np.ndarray) -> bool:
+    """Use a smaller bitmap only for large type on color illustrated pages."""
+    width = gray.shape[1]
+    inset = width // 10
+    sample = image[::8, inset:-inset:8]
+    if np.mean(np.ptp(sample, axis=2) > 50) < 0.08:
+        return False
+    ink = np.count_nonzero(gray[:, inset:-inset] < 140, axis=1)
+    lines = (ink >= max(2, width // 400)).astype(np.uint8)[:, None]
+    # Bridge small vertical gaps between tone marks and the letters below.
+    lines = cv2.morphologyEx(lines, cv2.MORPH_CLOSE, np.ones((4, 1), np.uint8))
+    limits = np.flatnonzero(np.diff(np.pad(lines[:, 0], 1)))
+    spans = limits[1::2] - limits[::2]
+    body = spans[(spans >= 8) & (spans < 75)]
+    return bool(body.size >= 3 and np.median(body) >= 30)
+
+
+def _enlarge_even_print(gray: np.ndarray, image: np.ndarray | None = None) -> np.ndarray | None:
     """Keep small tone marks on bright, uniform printed pages in a single OCR pass."""
     height, width = gray.shape
     # Limit the extra bitmap to about 3 MP. Leave noisy or uneven camera
@@ -1757,7 +1811,9 @@ def _enlarge_even_print(gray: np.ndarray) -> np.ndarray | None:
         return None
     if not sample.size * 0.005 <= histogram[:145].sum() <= sample.size * 0.22:
         return None
-    return cv2.resize(gray, None, fx=1.25, fy=1.25, interpolation=cv2.INTER_CUBIC)
+    source, framed = _separate_margin_ink(gray, image) if image is not None else (gray, False)
+    scale = 1.125 if framed and image is not None and _large_illustrated_print(source, image) else 1.25
+    return cv2.resize(source, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
 
 def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
@@ -1776,7 +1832,7 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
 
     target_lang = os.getenv("TESSERACT_LANG", "vie")
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    prepared = _enlarge_even_print(gray) if target_lang == "vie" else None
+    prepared = _enlarge_even_print(gray, image) if target_lang == "vie" else None
     if prepared is None:
         prepared = _prepare_tesseract_fallback(gray)
     input_height, input_width = prepared.shape[:2]

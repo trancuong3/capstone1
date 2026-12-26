@@ -152,6 +152,20 @@ describe("One-click page review", () => {
       expect(screen.getByText("Chính tả")).toBeVisible();
       expect(screen.getByText("Nội dung")).toBeVisible();
       await user.click(
+        screen.getByRole("button", { name: "Công cụ nâng cao" }),
+      );
+      await user.click(screen.getByRole("tab", { name: /An toàn/ }));
+      expect(await screen.findByTestId("admin-ai-workflow")).toBeVisible();
+      expect(document.body).not.toHaveTextContent(
+        /Đối chiếu ảnh và chữ|đối chiếu (?:(?:bản )?chữ )?với ảnh|đọc lại ảnh đã lưu|phóng lớn ảnh đã lưu|hai lần đọc ảnh không khớp/i,
+      );
+      expect(
+        screen.queryByRole("button", { name: "Xác nhận ảnh an toàn" }),
+      ).toBeNull();
+      await user.click(
+        screen.getByRole("button", { name: "Ẩn công cụ nâng cao" }),
+      );
+      await user.click(
         screen.getByRole("button", { name: "Kiểm tra và duyệt chữ" }),
       );
       expect(
@@ -225,6 +239,33 @@ describe("One-click page review", () => {
       screen.getByRole("button", { name: "Ẩn công cụ nâng cao" }),
     );
     expect(screen.queryByRole("tablist")).toBeNull();
+  });
+  it("keeps a text safety hold visible without asking for an image replacement", async () => {
+    const user = userEvent.setup();
+    const services = setup(
+      {
+        ...clean,
+        image_review_required: false,
+        suitability: "NOT_RECOMMENDED",
+        page_review_complete: false,
+        safety_metadata: {
+          ...clean.safety_metadata,
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: "CHECK_CONTENT",
+        },
+      },
+      {
+        ...draft,
+        ocr_metadata: { ...draft.ocr_metadata, image_review_required: false },
+      },
+    );
+    await user.click(await start());
+    expect(await screen.findByText("Cảnh báo không phù hợp")).toBeVisible();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/nội dung có dấu hiệu không phù hợp/i);
+    expect(alert).not.toHaveTextContent(/ảnh gốc|thay ảnh|đối chiếu ảnh/i);
+    expect(alert).toHaveTextContent("Trang này chưa được duyệt");
+    expect(services.revisions.verify).not.toHaveBeenCalled();
   });
   it("stops offering the same check when the server returns the same OCR dispute", async () => {
     const user = userEvent.setup();

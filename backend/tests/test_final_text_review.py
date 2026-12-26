@@ -188,23 +188,29 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
                     UncertainWordIndicesJson=[0], ToolCheckFindingsJson=[], ToolCheckPolicyBlocked=False,
                     ToolCheckSuitability=None, ToolCheckScopeJson={}, OptimisticLockVersion=3,
                     SpellingAcceptedAt=now)
-        for stage in ("AUTO", "TOOL_CHECK"):
-            row = SimpleNamespace(**base)
-            Service._prepare_submission_for_retry(row, stage=stage, now=now)
-            self.assertEqual(row.ProofreadStatus, "PENDING")
-            self.assertEqual(row.ToolCheckStatus, "PENDING")
-            self.assertEqual(row.OcrStatus, "COMPLETED")
-            self.assertIsNone(row.SpellingAcceptedAt)
-            self.assertEqual(row.CandidateText, TEXT)
-            self.assertEqual(row.CandidateHash, digest)
-            self.assertEqual(row.OptimisticLockVersion, 4)
+        for code in ("UNCERTAIN_SPELLING", "AI_UNAVAILABLE", "PROVIDER_TIMEOUT", "PROVIDER_NETWORK",
+                     "PROVIDER_UNAVAILABLE", "MODEL_UNAVAILABLE", "CHILD_SAFETY_TIMEOUT"):
+            for stage in ("AUTO", "TOOL_CHECK"):
+                with self.subTest(code=code, stage=stage):
+                    row = SimpleNamespace(**{**base, "ToolCheckErrorCode": code})
+                    Service._prepare_submission_for_retry(row, stage=stage, now=now)
+                    self.assertEqual(row.ProofreadStatus, "PENDING")
+                    self.assertEqual(row.ToolCheckStatus, "PENDING")
+                    self.assertEqual(row.OcrStatus, "COMPLETED")
+                    self.assertIsNone(row.SpellingAcceptedAt)
+                    self.assertEqual(row.CandidateText, TEXT)
+                    self.assertEqual(row.CandidateHash, digest)
+                    self.assertEqual(row.OptimisticLockVersion, 4)
         for change in ({"UncertainWordIndicesJson":[]}, {"CandidateText": TEXT + " A"},
                        {"ToolCheckFindingsJson":[{"category":"CHECK_CONTENT"}]}, {"ToolCheckPolicyBlocked":True},
                        {"ToolCheckErrorCode":"PROVIDER_SAFETY_HOLD"}, {"ToolCheckScopeJson":{"page_review":{}}},
+                       {"ToolCheckErrorCode":"CHECK_CONTENT"}, {"ToolCheckErrorCode":"CHECK_SPELLING"},
+                       {"ToolCheckErrorCode":"UNRECOGNIZED"}, {"ToolCheckErrorCode":"CHECK_IMAGE"},
                        {"ToolCheckSuitability":"NOT_RECOMMENDED"}, {"ProofreadText":"khác"}):
-            row = SimpleNamespace(**{**base, **change})
-            Service._prepare_submission_for_retry(row, stage="AUTO", now=now)
-            self.assertEqual(row.ProofreadStatus, "COMPLETED", change)
+            for code in ("UNCERTAIN_SPELLING", "AI_UNAVAILABLE", "PROVIDER_TIMEOUT"):
+                row = SimpleNamespace(**{**base, "ToolCheckErrorCode":code, **change})
+                Service._prepare_submission_for_retry(row, stage="AUTO", now=now)
+                self.assertEqual(row.ProofreadStatus, "COMPLETED", change)
         with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED":"true"}):
             row = SimpleNamespace(**base)
             Service._prepare_submission_for_retry(row, stage="AUTO", now=now)

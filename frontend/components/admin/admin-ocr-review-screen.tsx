@@ -3524,6 +3524,11 @@ export function AdminOcrReviewScreen({
   const reviewHint = textOnlyReview
     ? t("ocrReview.quick.textHint")
     : t("ocrReview.quick.hint");
+  const contentHoldHint = textOnlyReview
+    ? t("contentQuality.reportIssueTypes.CHILD_SAFETY_CONCERN") +
+      ". " +
+      t("ocrReview.quick.checkHelp")
+    : t("ocrReview.draft.reviewContent");
   function reviewHoldMessage() {
     const metadata = aiWorkflow?.safety_metadata;
     const reason =
@@ -3541,19 +3546,19 @@ export function AdminOcrReviewScreen({
       case "INVALID_IMAGE":
         return t("ocrReview.draft.reviewImage");
       case "CHECK_FRAMING":
-        return t("ocrReview.draft.reviewFraming");
+        return textOnlyReview ? reviewHint : t("ocrReview.draft.reviewFraming");
       case "READERS_DISAGREE":
-        return t("ocrReview.draft.reviewPhoto");
+        return textOnlyReview ? reviewHint : t("ocrReview.draft.reviewPhoto");
       case "CONTENT_CONFLICT":
         return t("books.aiBatch.conflictHint");
       case "PRINT_DIFFERS":
       case "CHECK_DETAIL_TEXT":
-        return t("ocrReview.draft.reviewPrint");
+        return textOnlyReview ? reviewHint : t("ocrReview.draft.reviewPrint");
       case "CHECK_SPELLING":
         return t("ocrReview.draft.reviewSpelling");
       case "CHECK_TEXT":
       case "CHECK_CONTENT":
-        return t("ocrReview.draft.reviewContent");
+        return contentHoldHint;
       default:
         return textOnlyReview
           ? reviewHint
@@ -4671,11 +4676,9 @@ export function AdminOcrReviewScreen({
         : recovery === "retry" && !hasLocalEdits && !showWarning
           ? t("ocrReview.quick.resumeHelp")
           : showWarning && !hasLocalEdits
-            ? t(
-                imageProblem
-                  ? "ocrReview.draft.reviewImage"
-                  : "ocrReview.draft.reviewContent",
-              ) +
+            ? (imageProblem
+                ? t("ocrReview.draft.reviewImage")
+                : contentHoldHint) +
               " " +
               t("ocrReview.quick.blocked")
             : misaligned
@@ -4752,7 +4755,11 @@ export function AdminOcrReviewScreen({
             }),
           },
         ]}
-        description={advanced ? t("ocrReview.header.description") : undefined}
+        description={
+          advanced && !textOnlyReview
+            ? t("ocrReview.header.description")
+            : undefined
+        }
         eyebrow={
           advanced
             ? t("ocrReview.header.eyebrow", {
@@ -5069,9 +5076,11 @@ export function AdminOcrReviewScreen({
                 <Sparkles aria-hidden="true" className="size-4 shrink-0" />
                 {checking
                   ? t("ocrReview.draft.runningAiBtn")
-                  : reviewState
-                    ? t("ocrReview.quick.retry")
-                    : t("ocrReview.quick.action")}
+                  : textRecheck
+                    ? t("ocrReview.quick.textCheck")
+                    : reviewState
+                      ? t("ocrReview.quick.retry")
+                      : t("ocrReview.quick.action")}
               </Button>
             </div>
           ) : null}

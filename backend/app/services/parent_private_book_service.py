@@ -3093,7 +3093,10 @@ class ParentPrivateBookService:
         # from the same saved text instead of retrying the blocked check forever.
         if (
             final_text_only() and stage in ("AUTO", "TOOL_CHECK")
-            and getattr(sub, "ToolCheckErrorCode", None) == "UNCERTAIN_SPELLING"
+            and getattr(sub, "ToolCheckErrorCode", None) in (
+                "UNCERTAIN_SPELLING", "AI_UNAVAILABLE", "PROVIDER_TIMEOUT", "PROVIDER_NETWORK",
+                "PROVIDER_UNAVAILABLE", "MODEL_UNAVAILABLE", "CHILD_SAFETY_TIMEOUT",
+            )
             and sub.WorkflowStatus == "CHECK_FAILED" and sub.ToolCheckStatus == "FAILED"
             and sub.OcrStatus == sub.ProofreadStatus == "COMPLETED" and not sub.IsImageOnly
             and sub.UncertainWordIndicesJson and not sub.ToolCheckPolicyBlocked

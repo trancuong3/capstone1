@@ -53,6 +53,84 @@ class FallbackPageTests(unittest.TestCase):
         ):
             self.assertIsNone(ocr_engine._enlarge_even_print(page))
 
+    def test_framed_print_detaches_touching_ink_without_erasing_a_colored_letter(self):
+        page = np.full((960, 800, 3), 250, np.uint8)
+        for line in range(245, 880, 52):
+            cv2.putText(page, "Ban nho doc sach", (80, line), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.4, (35, 35, 35), 2, cv2.LINE_AA)
+        page[55:180, 75:725] = (220, 164, 65)
+        for x in (23, 771):
+            page[25:935, x:x + 6] = (242, 175, 40)
+        page[416:425, 755:775] = (32, 32, 32)
+        page[431:436, 771:776] = (20, 25, 225)
+        original = page.copy()
+        pt = Mock()
+        pt.image_to_data.return_value = {
+            "text": ["êm"], "left": [810], "top": [432], "width": [63],
+            "height": [54], "line_num": [1], "conf": ["95"],
+        }
+        with (
+            patch.object(ocr_engine, "_resolve_tesseract_command", return_value=None),
+            patch.object(ocr_engine, "_ensure_pytesseract", return_value=(pt, None)),
+        ):
+            result = ocr_engine._extract_text_and_boxes_tesseract(cv2.imencode(".png", page)[1].tobytes())
+        pt.image_to_data.assert_called_once()
+        prepared = pt.image_to_data.call_args.args[0]
+        self.assertEqual(prepared.shape, (1080, 900))
+        # Only remove the frame beside the touching letter. Keep neighboring
+        # colored print and the rest of both rules out of the OCR text.
+        def pixel(x, y):
+            return int(prepared[round(y * 1.125), round(x * 1.125)])
+
+        self.assertGreater(pixel(773, 411), 235)
+        self.assertLess(pixel(773, 420), 65)
+        self.assertLess(pixel(773, 433), 120)
+        self.assertLess(pixel(773, 350), 195)
+        self.assertLess(pixel(25, 411), 195)
+        np.testing.assert_allclose(result["words"][0]["bbox"], [0.9, 0.4, 0.07, 0.05])
+        self.assertTrue(has_verified_geometry(result["metadata"]["word_box_geometry"],
+                                              result["words"], 800, 960))
+        np.testing.assert_array_equal(page, original)
+
+    def test_framed_small_type_keeps_extra_pixels_for_diacritics(self):
+        page = np.full((960, 800, 3), 250, np.uint8)
+        page[55:180, 75:725] = (220, 164, 65)
+        for line in range(225, 880, 36):
+            cv2.putText(page, "Ban nho doc sach", (80, line), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.8, (35, 35, 35), 2, cv2.LINE_AA)
+        page[25:935, 771:777] = (242, 175, 40)
+        gray = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+        prepared = ocr_engine._enlarge_even_print(gray, page)
+        np.testing.assert_array_equal(prepared, ocr_engine._enlarge_even_print(gray))
+
+    def test_a_rule_alone_does_not_rescale_large_unillustrated_print(self):
+        page = np.full((960, 800, 3), 250, np.uint8)
+        for line in range(95, 900, 70):
+            cv2.putText(page, "Ban nho doc sach", (66, line), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.55, (32, 32, 32), 2, cv2.LINE_AA)
+        for x in (23, 771):
+            page[25:935, x:x + 6] = (242, 175, 40)
+        gray = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+        np.testing.assert_array_equal(ocr_engine._enlarge_even_print(gray, page),
+                                      ocr_engine._enlarge_even_print(gray))
+
+    def test_margin_ink_may_end_immediately_beside_either_rule(self):
+        page = np.full((960, 800, 3), 250, np.uint8)
+        for x in (23, 771):
+            page[25:935, x:x + 6] = (242, 175, 40)
+        page[400:421, 754:771] = 33
+        page[500:521, 29:46] = 33
+        page[600:620, 748:766] = 33
+        gray = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+        before = gray.copy()
+        separated, framed = ocr_engine._separate_margin_ink(gray, page)
+        self.assertTrue(framed)
+        self.assertGreater(separated[410, 773], 235)
+        self.assertGreater(separated[510, 25], 235)
+        self.assertEqual(separated[610, 773], before[610, 773])
+        np.testing.assert_array_equal(separated[:, 29:771], before[:, 29:771])
+        np.testing.assert_array_equal(gray, before)
+
     def test_localize_lines_and_adjudicate_crops_on_original_not_filtered_pixels(self):
         image = np.full((220, 1500, 3), 250, np.uint8)
         image[5::12, 7::13] = 0

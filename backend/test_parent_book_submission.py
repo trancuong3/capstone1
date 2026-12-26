@@ -500,6 +500,55 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             sess = await client_a.post("/reading/sessions", json={"ChildId": str(CHILD_A), "BookId": book_id})
             self.assertEqual(sess.status_code, 200)
 
+    async def test_timeout_on_an_old_uncertain_draft_rechecks_the_saved_text_without_another_ocr(self) -> None:
+        book_id = await self._create_book("Thử lại bản chữ đã lưu")
+        url = f"/books/my-books/{book_id}/submissions"
+        async with self.fixture.client(self.app, "token-parent-a") as client:
+            uploaded = await client.post(
+                url, files={"file": ("retry.png", make_synthetic_png("Meo con"), "image/png")},
+                data={"idempotency_key": f"timeout-{uuid4().hex}", "source_type": "SELF_AUTHORED"},
+            )
+            self.assertEqual(uploaded.status_code, 202)
+            sid = UUID(uploaded.json()["submissions"][0]["id"])
+
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+            async with self.fixture.sessions() as db:
+                held = await process_submission_stages(db, sid, hooks=PipelineHooks(
+                    ocr_fn=_diacritic_ocr,
+                    proofread_orchestrator_factory=lambda: _DiacriticProofreader(uncertain=(0,)),
+                    safety_orchestrator_factory=lambda: _FailingSafety("PROVIDER_TIMEOUT"),
+                ))
+                self.assertEqual(held.WorkflowStatus, "CHECK_FAILED")
+                self.assertEqual(held.ToolCheckErrorCode, "PROVIDER_TIMEOUT")
+                self.assertTrue(held.UncertainWordIndicesJson)
+                saved = held.CandidateText
+                self.assertEqual(saved, "Mèo con đi học buổi sáng.")
+
+        checked = []
+
+        class TrackSpelling(FixtureVision):
+            async def proofread(self, text, context):
+                checked.append(text)
+                return await super().proofread(text, context)
+
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"}):
+            async with self.fixture.client(self.app, "token-parent-a") as client:
+                retried = await client.post(f"{url}/{sid}/retry", json={"stage": "AUTO"})
+                self.assertEqual(retried.status_code, 200)
+                self.assertEqual(retried.json()["proofread_status"], "PENDING")
+                self.assertEqual(retried.json()["ocr_status"], "COMPLETED")
+            async with self.fixture.sessions() as db:
+                ready = await process_submission_stages(db, sid, hooks=PipelineHooks(
+                    ocr_fn=lambda _: self.fail("should reuse the saved OCR result"),
+                    proofread_orchestrator_factory=lambda: self.fail("must not rewrite the draft"),
+                    safety_orchestrator_factory=_CleanSafety, vision=TrackSpelling(""),
+                ))
+                self.assertEqual(checked, [saved])
+                self.assertEqual(ready.CandidateText, saved)
+                self.assertEqual(ready.UncertainWordIndicesJson, [])
+                self.assertEqual(ready.WorkflowStatus, "PASSED_READY_TO_ADD")
+                self.assertEqual(ready.ToolCheckScopeJson["page_review"]["image_safety"], "NOT_CHECKED")
+
     @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_provider_errors_last_chunk_failure_stage_retry_and_temp_ttl_cleanup(self) -> None:
         book_id = await self._create_book("Kiểm Thử Lỗi Provider & Retry")
