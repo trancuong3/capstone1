@@ -218,6 +218,20 @@ async function selectChildAndEnterEntertainment(
   mockRecommendations = true,
   profileChoice: "automatic" | "manual" = "automatic",
 ): Promise<void> {
+  await page
+    .context()
+    .route("http://127.0.0.1:8000/games/word-illustrations", async (route) => {
+      const request = route.request();
+      if (request.method() === "OPTIONS") return respondJson(route, null, 204);
+      expect(request.method()).toBe("POST");
+      const selector = request.postDataJSON();
+      expect(selector).toEqual({
+        child_id: expect.any(String),
+        word: expect.stringMatching(/\S/u),
+      });
+      expect([child.id, SECOND_CHILD.id]).toContain(selector.child_id);
+      return respondJson(route, { status: "unavailable" });
+    });
   if (mockRecommendations) {
     await installLearningRecommendationsMock(page);
   }

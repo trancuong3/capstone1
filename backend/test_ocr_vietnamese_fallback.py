@@ -13,10 +13,46 @@ os.environ.setdefault("SUPABASE_URL", "http://127.0.0.1:1")
 os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 from app.services import ocr_engine
+from app.services.word_box_geometry import has_verified_geometry
 from scripts.ocr_color_benchmark import _covers_text
 
 
 class FallbackPageTests(unittest.TestCase):
+    def test_even_print_retains_tone_pixels_and_original_word_geometry_in_one_pass(self):
+        page = np.full((1000, 800), 252, np.uint8)
+        for line in range(110, 880, 52):
+            cv2.putText(page, "Ban nho doc sach", (80, line), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.1, 35, 2, cv2.LINE_AA)
+        page[88:91, 405:411] = 165
+        pt = Mock()
+        pt.image_to_data.return_value = {
+            "text": ["nắng"], "left": [100], "top": [125], "width": [200],
+            "height": [50], "line_num": [1], "conf": ["98"],
+        }
+        encoded = cv2.imencode(".png", page)[1].tobytes()
+        with (
+            patch.object(ocr_engine, "_resolve_tesseract_command", return_value=None),
+            patch.object(ocr_engine, "_ensure_pytesseract", return_value=(pt, None)),
+        ):
+            result = ocr_engine._extract_text_and_boxes_tesseract(encoded)
+        pt.image_to_data.assert_called_once()
+        prepared = pt.image_to_data.call_args.args[0]
+        self.assertEqual(prepared.shape, (1250, 1000))
+        self.assertGreater(int(prepared[111, 508]), 90)
+        self.assertLess(int(prepared[111, 508]), 230)
+        np.testing.assert_allclose(result["words"][0]["bbox"], [0.1, 0.1, 0.2, 0.04])
+        self.assertIsNone(result["words"][0]["ocr_evidence"]["verification_source"])
+        self.assertTrue(has_verified_geometry(result["metadata"]["word_box_geometry"],
+                                              result["words"], 800, 1000))
+
+    def test_enlargement_skips_shaded_empty_dense_and_large_pages(self):
+        for page in (
+            self._shaded_sheet(), np.full((900, 850), 255, np.uint8),
+            np.tile(np.arange(256, dtype=np.uint8), (960, 3)),
+            np.full((2400, 1800), 245, np.uint8),
+        ):
+            self.assertIsNone(ocr_engine._enlarge_even_print(page))
+
     def test_localize_lines_and_adjudicate_crops_on_original_not_filtered_pixels(self):
         image = np.full((220, 1500, 3), 250, np.uint8)
         image[5::12, 7::13] = 0

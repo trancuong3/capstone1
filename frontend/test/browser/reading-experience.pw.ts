@@ -229,7 +229,7 @@ test("Refresh preserves the original error and two failed attempts without start
   expect(fixture.unexpected).toEqual([]);
 });
 
-test("A decoded synthetic retry self-corrects separately from first-pass assessment", async ({
+test("A decoded retry after the spoken example preserves the first-pass assessment and assistance", async ({
   page,
 }, testInfo) => {
   const fixture = await installReadingExperience(page, {
@@ -245,8 +245,14 @@ test("A decoded synthetic retry self-corrects separately from first-pass assessm
     Metadata: {
       retry_attempt: 3,
       incorrect_retry_count: 2,
-      resolution_status: "SELF_CORRECTED",
+      resolution_status: "ASSISTED",
+      assisted: true,
     },
+  });
+  expect(fixture.assessment()).toMatchObject({
+    first_pass_incorrect: 1,
+    self_corrected_words: 0,
+    unresolved_words: 1,
   });
   await completeReadingReview(page);
   await expect(
@@ -254,7 +260,7 @@ test("A decoded synthetic retry self-corrects separately from first-pass assessm
   ).toBeVisible({ timeout: 20000 });
   await expect(page.getByText("67%", { exact: true })).toBeVisible();
   await page.screenshot({
-    path: testInfo.outputPath("self-correction-completion.png"),
+    path: testInfo.outputPath("assisted-completion.png"),
     fullPage: true,
   });
   expect(fixture.unexpected).toEqual([]);
@@ -288,7 +294,8 @@ test("A confirmed retry hands off to the first question without reopening the mi
     await expect(review.getByRole("status")).toContainText("tạo câu hỏi", {
       timeout: 25_000,
     });
-    await expect(review).toContainText("Đọc lại đúng 1 từ");
+    await expect(review).toContainText("Luyện từ");
+    await expect(review).not.toContainText("Đọc lại đúng 1 từ");
     await expect(page.getByTestId("reading-companion-bubble")).toHaveCount(0);
     expect(
       await page.evaluate(
@@ -322,7 +329,8 @@ test("A confirmed retry hands off to the first question without reopening the mi
     }
     generation.resolve();
     await expect(review.getByRole("status")).toContainText("Đang tải câu hỏi");
-    await expect(review).toContainText("Đọc lại đúng 1 từ");
+    await expect(review).toContainText("Luyện từ");
+    await expect(review).not.toContainText("Đọc lại đúng 1 từ");
   } finally {
     generation.resolve();
     question.resolve();
@@ -352,6 +360,10 @@ test("The third incorrect retry stays unresolved and stops without a fourth atte
       resolution_status: "UNRESOLVED",
     },
   });
+  const next = page.getByRole("button", { name: "Đọc tiếp", exact: true });
+  await expect(next).toBeVisible();
+  expect(fixture.sttCalls()).toBe(1);
+  await next.click();
   await completeReadingReview(page);
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 20000,

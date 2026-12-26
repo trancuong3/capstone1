@@ -328,6 +328,7 @@ export async function installApiFixture(
   options: {
     signedIn?: boolean;
     childAlias?: string;
+    practiceWord?: string;
     additionalChildren?: readonly {
       id: string;
       alias: string;
@@ -475,7 +476,15 @@ export async function installApiFixture(
     last_practiced_at?: string | null;
     last_practice_status?: string | null;
     [key: string]: unknown;
-  } = { ...word };
+  } = {
+    ...word,
+    ...(options.practiceWord
+      ? {
+          display_text: options.practiceWord,
+          normalized_word: options.practiceWord.toLocaleLowerCase("vi"),
+        }
+      : {}),
+  };
   await page.context().route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());

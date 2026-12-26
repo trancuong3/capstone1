@@ -952,9 +952,6 @@ async def run_parent_submission_post_ocr(
                         box = [0.0, 0.0, 1.0, 1.0]
                     word_boxes.append((box[0], box[1], box[2], box[3]))
 
-                orchestrator = proofread_orchestrator or OcrCorrectionOrchestrator(
-                    OcrCorrectionConfig.from_environment_for_private_book()
-                )
                 uncertain_set: set[int] = set()
 
                 def _on_event(evt: dict[str, object]) -> None:
@@ -979,16 +976,23 @@ async def run_parent_submission_post_ocr(
 
                 async def _invoke_proofread() -> str:
                     uncertain_set.clear()
+                    orchestrator = proofread_orchestrator or OcrCorrectionOrchestrator(
+                        OcrCorrectionConfig.from_environment_for_private_book()
+                    )
                     return await orchestrator.correct(
                         proofread_input_text,
-                        None if final_text_only() else image_bytes,
+                        image_bytes,
                         word_boxes,
                         on_provider_event=_on_event,
                         on_uncertain_tokens=_on_uncertain,
                         word_normalizer=normalize_word,
                     )
 
-                proofread_text = await _run_with_transient_retry(_invoke_proofread, max_attempts=3)
+                # The mandatory review below checks the final text as-is.
+                proofread_text = (
+                    proofread_input_text if final_text_only()
+                    else await _run_with_transient_retry(_invoke_proofread, max_attempts=3)
+                )
                 proofread_text = normalize_private_book_text(proofread_text)
                 if not proofread_text:
                     raise OcrOrchestrationError("EMPTY_PROOFREAD_OUTPUT")
@@ -1082,7 +1086,7 @@ async def run_parent_submission_post_ocr(
                 locked.CandidateHash = new_candidate_hash
                 locked.RetryAfter = None
                 locked.SpellingAcceptedAt = (
-                    now if should_auto_accept_spelling(suggestions, uncertain_set) else None
+                    now if not final_text_only() and should_auto_accept_spelling(suggestions, uncertain_set) else None
                 )
                 locked.OptimisticLockVersion = int(locked.OptimisticLockVersion or 1) + 1
                 locked.UpdatedAt = now
@@ -1347,6 +1351,8 @@ async def run_parent_submission_post_ocr(
                     await db.rollback()
                     return {"status": "STALE_DISCARDED", "submission_id": str(submission_id)}
                 locked.ToolCheckStatus = tool_check_status
+                if is_clean and final_text_only() and not locked.ProofreadSuggestionsJson:
+                    locked.SpellingAcceptedAt = now
                 locked.ToolCheckInputHash = snapshot_candidate_hash
                 locked.ToolCheckSuitability = suitability
                 locked.ToolCheckScopeJson = scope

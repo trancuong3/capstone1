@@ -22,7 +22,7 @@ from app.schemas.admin_ai_workflow import (
 )
 from app.services.admin_ocr_service import AdminOcrService
 from app.services.ocr_ai.page_review import admin_page_review, book_context
-from app.services.ocr_ai.review_mode import final_text_only, text_receipt
+from app.services.ocr_ai.review_mode import PROOFREAD_PROMPT_VERSION, final_text_only, text_receipt
 from app.services.ocr_ai.child_safety import (
     NON_RETRYABLE_SAFETY_ERRORS,
     compact_finding_text,
@@ -88,17 +88,24 @@ class AdminAiWorkflowService:
         return False
 
     @staticmethod
-    def _legacy_print_only(meta: object, history: list) -> bool:
+    def _legacy_print_only(meta: object, history: list, *, rewriter_indices: object = None) -> bool:
         # Previously the image/text comparator could hold the same clean
         # candidate twice. A policy change permits one new textual review
         # without discarding a real image, content or spelling objection.
         replaceable = {"READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT"}
         if final_text_only():
             replaceable.add("CHECK_FRAMING")
+        # CHECK_SOURCE also covers real source changes. Only the specific
+        # legacy rewriter case has recorded positions and can be rechecked.
+        rewriter_hold = (
+            final_text_only() and isinstance(rewriter_indices, list) and bool(rewriter_indices)
+            and all(type(i) is int and i >= 0 for i in rewriter_indices)
+            and isinstance(meta, dict) and meta.get("page_review_reason") == "CHECK_SOURCE"
+        )
         return bool(
             isinstance(meta, dict)
             and meta.get("page_review_status") == "REVIEW_REQUIRED"
-            and meta.get("page_review_reason") in replaceable
+            and (meta.get("page_review_reason") in replaceable or rewriter_hold)
             and (final_text_only() or "readers_rechecked" not in meta)
             and not any(
                 not isinstance(event, dict) or event.get("findings")
@@ -138,7 +145,10 @@ class AdminAiWorkflowService:
             isinstance(last, dict) and last.get("archived_at")
             and last.get("content_hash") == row.CandidateHash
             and last.get("metadata") == row.SafetyMetadata
-            and AdminAiWorkflowService._legacy_print_only(row.SafetyMetadata, history)
+            and last.get("suitability") == "SUITABLE" and last.get("findings") == []
+            and AdminAiWorkflowService._legacy_print_only(
+                row.SafetyMetadata, history[:-1], rewriter_indices=last.get("legacy_rewriter_indices"),
+            )
             and row.SafetyMetadata.get("content_hash") == row.CandidateHash
             and any(
                 isinstance(event, dict) and event.get("event") == "BOOK_LEVEL_SAFETY_RESCAN_QUEUED"
@@ -152,8 +162,20 @@ class AdminAiWorkflowService:
     def can_recheck_legacy_print(row: AdminAiWorkflow) -> bool:
         """Only migrate the former exact-print holds, once per stored snapshot."""
         meta = getattr(row, "SafetyMetadata", None)
+        indices = getattr(row, "UncertainWordIndices", None)
+        if indices != []:
+            proof = getattr(row, "ProofreadMetadata", None)
+            if not (
+                final_text_only() and isinstance(meta, dict) and meta.get("page_review_reason") == "CHECK_SOURCE"
+                and isinstance(proof, dict) and proof.get("prompt_version") == PROOFREAD_PROMPT_VERSION
+                and proof.get("status") == "SUCCEEDED" and proof.get("corrected_text_hash") == row.CandidateHash
+                and row.ProofreadText == row.CandidateText and row.ProofreadOutputHash == row.CandidateHash
+            ):
+                return False
         return bool(
-            AdminAiWorkflowService._legacy_print_only(meta, getattr(row, "SafetyHistory", None) or [])
+            AdminAiWorkflowService._legacy_print_only(
+                meta, getattr(row, "SafetyHistory", None) or [], rewriter_indices=indices,
+            )
             and row.Status == row.Stage == "READY_FOR_ADMIN_REVIEW"
             and row.SafetyStatus in {"PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED"}
             and row.Suitability == "SUITABLE" and row.Findings == []
@@ -163,7 +185,6 @@ class AdminAiWorkflowService:
             and row.SourceImageSha256
             and row.ImageSafetyStatus in {"UNASSESSED_NO_VISION_MODEL", "ADMIN_CONFIRMED_SAFE"}
             and getattr(row, "HasUnsafeImageFlag", None) is not True
-            and row.UncertainWordIndices == []
         )
 
     @staticmethod
@@ -177,11 +198,14 @@ class AdminAiWorkflowService:
             return True
         meta = archived.get("metadata")
         return not (
-            AdminAiWorkflowService._legacy_print_only(meta, history[:-1])
+            AdminAiWorkflowService._legacy_print_only(
+                meta, history[:-1], rewriter_indices=archived.get("legacy_rewriter_indices"),
+            )
             and archived.get("suitability") == "SUITABLE" and archived.get("findings") == []
             and archived.get("content_hash") == meta.get("content_hash") == row.CandidateHash
             and row.SafetyMetadata.get("page_review_status") == "APPROVED"
-            and ("readers_rechecked" not in meta or text_receipt(row.SafetyMetadata.get("page_review")))
+            and (("readers_rechecked" not in meta and "legacy_rewriter_indices" not in archived)
+                 or text_receipt(row.SafetyMetadata.get("page_review")))
             and row.ImageSafetyStatus != "ADMIN_FLAGGED_UNSAFE"
             and getattr(row, "HasUnsafeImageFlag", None) is not True
             and row.ErrorCode is None
@@ -408,6 +432,7 @@ class AdminAiWorkflowService:
         )
         existing_snapshot = await self.repo.by_input_snapshot(
             page_id, revision.Id, input_hash, image_hash=source_image_sha256,
+            include_text_recheck=final_text_only(),
         )
         if existing_snapshot is not None and existing_snapshot.ImagePath == prepared.image_path:
             if (source_image_sha256 and existing_snapshot.SourceImageSha256 == source_image_sha256
@@ -690,7 +715,15 @@ class AdminAiWorkflowService:
             raise HTTPException(status_code=409, detail="Candidate text is unavailable")
         if row.Status in {"QUEUED", "PROOFREADING", "CHILD_SAFETY_SCANNING"}:
             raise HTTPException(status_code=409, detail="Workflow is already processing")
+        rechecking_positions = (
+            reason == "Review stored print with corrected text" and bool(row.UncertainWordIndices)
+            and AdminAiWorkflowService.can_recheck_legacy_print(row)
+        )
         AdminAiWorkflowService._archive_safety_result(row, now)
+        if rechecking_positions:
+            record = {**row.SafetyHistory[-1], "legacy_rewriter_indices": list(row.UncertainWordIndices)}
+            row.SafetyHistory = [*row.SafetyHistory[:-1], record]
+            row.UncertainWordIndices = []
         row.Status = "QUEUED"
         row.Stage = "CHILD_SAFETY_SCANNING"
         row.SafetyStatus = "STALE"

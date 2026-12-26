@@ -1363,6 +1363,7 @@ function ReadingSessionScreen({
   const [retryConfirmedWordIds, setRetryConfirmedWordIds] = useState<
     Set<string>
   >(() => new Set());
+  const [hasAssistedRetry, setHasAssistedRetry] = useState(false);
   const [retryWordPosition, setRetryWordPosition] = useState(0);
   const [retryFeedback, setRetryFeedback] = useState<RetryFeedback>("waiting");
   const [unresolvedRetryWordIds, setUnresolvedRetryWordIds] = useState<
@@ -2988,6 +2989,11 @@ function ReadingSessionScreen({
           setMispronouncedWordIds(new Set(mispronouncedWordIdsRef.current));
           setSkippedWordIds(new Set(skippedWordIdsRef.current));
           setRetryConfirmedWordIds(selfCorrected);
+          setHasAssistedRetry(
+            practice.words.some(
+              (word) => word.resolution_status === "ASSISTED",
+            ),
+          );
           setAssistedWordIds(new Set(assistedMatchesRef.current));
           inlineSelfCorrectedWordIdsRef.current = inlineCorrections;
           setInlineSelfCorrectedWordIds(inlineCorrections);
@@ -7107,6 +7113,7 @@ function ReadingSessionScreen({
       setRetryMode(false);
       setRetryCandidates([]);
       setRetryConfirmedWordIds(new Set());
+      setHasAssistedRetry(false);
       setRetryWordPosition(0);
       setRetryFeedback("waiting");
 
@@ -8893,6 +8900,7 @@ function ReadingSessionScreen({
     setRetryFeedback("correct");
 
     if (assisted) {
+      setHasAssistedRetry(true);
       assistedMatchesRef.current.add(candidate.wordId);
       setAssistedWordIds(
         new Set([
@@ -10974,7 +10982,9 @@ function ReadingSessionScreen({
         bookTitle={book.title}
         correctedCount={retryConfirmedWordIds.size}
         hasPractice={
-          retryConfirmedWordIds.size > 0 || unresolvedRetryWordIds.size > 0
+          hasAssistedRetry ||
+          retryConfirmedWordIds.size > 0 ||
+          unresolvedRetryWordIds.size > 0
         }
         savingOnly={
           uiState === "finishing" &&

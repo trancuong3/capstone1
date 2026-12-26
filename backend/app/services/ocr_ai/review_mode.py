@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 
 FINAL_TEXT_POLICY = "viread-final-text-1"
+PROOFREAD_PROMPT_VERSION = "viread-ocr-proofread-v1"
 UPLOADED_COVER_POLICY = "viread-uploaded-cover-1"
 IMAGE_NOT_CHECKED = "NOT_CHECKED"
 IMAGE_CHECKED = "AI_CONFIRMED_SAFE"

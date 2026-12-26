@@ -642,6 +642,12 @@ class AdminOcrV2WiringTests(unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 class ParentAndRemoteOcrWiringTests(unittest.IsolatedAsyncioTestCase):
     async def test_parent_pipeline_wires_boundary_extraction_and_local_privacy(self):
+        await self._assert_parent_boundary(text_only=False)
+
+    async def test_parent_final_text_never_goes_through_a_second_transcription(self):
+        await self._assert_parent_boundary(text_only=True)
+
+    async def _assert_parent_boundary(self, *, text_only: bool):
         from tests.page_review_fixtures import FixtureVision, text_report
         sub_id = uuid4()
         book_id = uuid4()
@@ -723,7 +729,8 @@ class ParentAndRemoteOcrWiringTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.dict(
                 os.environ,
-                {"SMART_OCR_FILTER_MODE": "active", "PRIVATE_BOOK_ALLOW_CLOUD_AI": "false"},
+                {"SMART_OCR_FILTER_MODE": "active", "PRIVATE_BOOK_ALLOW_CLOUD_AI": "false",
+                 "VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false" if text_only else "true"},
                 clear=False,
             ),
             patch(
@@ -748,8 +755,13 @@ class ParentAndRemoteOcrWiringTests(unittest.IsolatedAsyncioTestCase):
         # Layer 1 OcrText retains raw OCR, Layer 2 CandidateText excludes noise "26"
         self.assertIn("26", result.OcrText)
         self.assertNotIn("26", result.CandidateText)
-        self.assertEqual(len(proofread_seen), 1)
-        self.assertNotIn("26", proofread_seen[0])
+        if text_only:
+            self.assertEqual(proofread_seen, [])
+            self.assertEqual(result.ProofreadText, result.CandidateText)
+            self.assertEqual(result.UncertainWordIndicesJson, [])
+        else:
+            self.assertEqual(len(proofread_seen), 1)
+            self.assertNotIn("26", proofread_seen[0])
         smart_meta = result.OcrMetaJson["smart_ocr_extraction"]
         self.assertFalse(smart_meta["allow_cloud_ai"])
         self.assertTrue(smart_meta["local_ai_enforced"])

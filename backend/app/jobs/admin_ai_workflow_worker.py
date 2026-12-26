@@ -15,7 +15,9 @@ from sqlalchemy import select
 from app.database.session import AsyncSessionLocal
 from app.diagnostic_logging import log_diagnostic
 from app.models import AdminAiWorkflow, Book, BookPage
-from app.services.ocr_ai.review_mode import image_status, text_receipt
+from app.services.ocr_ai.review_mode import (
+    FINAL_TEXT_POLICY, PROOFREAD_PROMPT_VERSION, final_text_only, image_status, text_receipt,
+)
 from app.services.ocr_ai.page_review import (
     PageDecision, book_context, complete_text_report, original_ocr_warning, review_page,
 )
@@ -50,7 +52,6 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 2
 LEASE_SECONDS = 1200
 DEFAULT_MAX_CONCURRENT_JOBS = 2
-PROOFREAD_PROMPT_VERSION = "viread-ocr-proofread-v1"
 CHILD_SAFETY_PROMPT_VERSION = "viread-child-safety-v2"
 
 
@@ -186,7 +187,12 @@ def _review_metadata(
         or row.SourceImageSha256 != snapshot.get("image_sha256")
         or row.ImagePath != snapshot.get("image_path")
         or row.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE"
-        or row.UncertainWordIndices != []
+        # Legacy positions may block approval, but must never obscure a new
+        # spelling or safety finding on the final text.
+        or (row.UncertainWordIndices != [] and (
+            not final_text_only() or decision.approved
+            or decision.reason not in {"CHECK_CONTENT", "CHECK_SPELLING"}
+        ))
     ):
         return {"page_review_status": "REVIEW_REQUIRED", "page_review_reason": "CHECK_SOURCE"}
     if not decision.approved:
@@ -301,8 +307,9 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
         if isinstance(retry_events, list) and retry_events
         else None
     )
+    check_final_text = final_text_only()
     proofread_retry_only = bool(
-        isinstance(latest_review_event, dict)
+        not check_final_text and isinstance(latest_review_event, dict)
         and latest_review_event.get("event") == "WORKFLOW_STAGE_RETRY_QUEUED"
         and latest_review_event.get("stage") == "PROOFREADING"
     )
@@ -320,11 +327,11 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
         except Exception as exc:
             return None, exc
 
-    # Safety starts from the immutable OCR snapshot in parallel with
-    # proofreading. If proofreading changes the text, a hash-bound follow-up
-    # safety scan is queued on the existing worker after both results persist.
-    # A matching text hash alone never covers images or proves full review.
-    # Explicit stage-only retries still cannot publish without a current receipt.
+    # Text-only review checks the submitted draft itself. Regenerating every
+    # word first can corrupt a correct page or invent uncertain positions.
+    # _review_snapshot checks spelling on this exact text after the complete
+    # child-safety report. Only the legacy comparison mode rewrites a draft.
+    # A text-only retry (e.g. after a worker outage) still needs both checks.
     safety_task = (
         None
         if proofread_retry_only
@@ -338,15 +345,18 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
     proofread_started_at = time.perf_counter()
     proofread_duration_ms = 0
     try:
-        try:
-            corrected = normalize_safety_text(await AdminOcrService.run_prepared_ai_correction(
-                prepared,
-                on_progress=on_progress,
-                on_provider_event=on_provider_event,
-                on_uncertain_tokens=on_uncertain_tokens,
-            ))
-        except Exception as exc:
-            proofread_error = exc
+        if check_final_text:
+            corrected = safety_snapshot
+        else:
+            try:
+                corrected = normalize_safety_text(await AdminOcrService.run_prepared_ai_correction(
+                    prepared,
+                    on_progress=on_progress,
+                    on_provider_event=on_provider_event,
+                    on_uncertain_tokens=on_uncertain_tokens,
+                ))
+            except Exception as exc:
+                proofread_error = exc
         proofread_duration_ms = max(
             0, int((time.perf_counter() - proofread_started_at) * 1000)
         )
@@ -357,7 +367,10 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
                     if not complete_text_report(safety_result, safety_snapshot):
                         raise ChildSafetyError("INCOMPLETE_TEXT_CHECK", [])
                     if corrected is not None and content_hash(corrected) == input_hash:
+                        review_start = time.perf_counter()
                         decision = await _review_snapshot(snapshot, corrected, safety_result)
+                        if check_final_text:
+                            proofread_duration_ms = max(0, int((time.perf_counter() - review_start) * 1000))
                 except ChildSafetyError as exc:
                     safety_result, safety_error = None, exc
     except asyncio.CancelledError:
@@ -384,6 +397,10 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
             "processing_time_ms": proofread_duration_ms,
             "status": "SUCCEEDED",
         }
+        if check_final_text:
+            run_metadata["prompt_version"] = FINAL_TEXT_POLICY
+            if not decision or not decision.approved:
+                run_metadata["status"] = "REVIEW_REQUIRED" if decision else "PENDING"
     async with AsyncSessionLocal() as session:
         row = await AdminAiWorkflowRepository(session).get(workflow_id, lock=True)
         now = datetime.now(timezone.utc)
@@ -599,6 +616,15 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
                 and row.CandidateText == candidate):
             row.ProofreadText = candidate
             row.ProofreadOutputHash = expected_hash
+            # Token positions from a previous transcription no longer describe
+            # the final candidate that just passed both checks.
+            row.UncertainWordIndices = []
+            row.CorrectionSuggestions = []
+            row.ProofreadMetadata = {
+                **dict(row.ProofreadMetadata or {}), "input_text_hash": expected_hash,
+                "corrected_text_hash": expected_hash, "prompt_version": FINAL_TEXT_POLICY,
+                "status": "SUCCEEDED",
+            }
         row.SafetyInputHash = expected_hash
         row.Suitability = result["suitability"]
         row.Findings = result["findings"]

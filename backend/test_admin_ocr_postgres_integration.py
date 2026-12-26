@@ -460,7 +460,7 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         png = fixture()
         corrected = "Ngày xưa có bé."
-        raw = corrected if verified else "Ngày xưa có be."
+        raw = corrected if verified or final_text else "Ngày xưa có be."
         async with self.sessions() as session:
             page = await session.get(BookPage, PAGE_ID)
             revision = await session.get(PageRevision, R1_ID)
@@ -471,9 +471,10 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 page.CurrentVerifiedRevisionId = None
                 revision.VerificationStatus = "NEEDS_REVIEW"
                 revision.VerifiedBy = revision.VerifiedAt = revision.VerifiedText = None
-                revision.DraftText = revision.OriginalOcrText = raw
+                revision.OriginalOcrText = "Ngày xưa có be."
+                revision.DraftText = raw
                 last = (await AdminOcrRepository(session).words(R1_ID))[-1]
-                last.Text, last.NormalizedText = "be.", "be"
+                last.Text, last.NormalizedText = ("bé.", "bé") if final_text else ("be.", "be")
             revision.ProcessingMeta = {
                 **revision.ProcessingMeta, "source_image_sha256": sha256(png).hexdigest(),
                 "source_image_path": page.ImagePath, "source_image_width": page.Width,
@@ -511,7 +512,7 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(worker, "schedule_admin_ai_workflow") as wake,
                 patch.object(worker, "download_object", return_value=png),
                 patch.object(worker, "build_child_safety_orchestrator", return_value=safety),
-                patch.object(AdminOcrService, "run_prepared_ai_correction", return_value=corrected),
+                patch.object(AdminOcrService, "run_prepared_ai_correction", return_value=corrected) as rewrite,
                 patch("app.services.ocr_ai.page_review.PageVision", return_value=vision),
                 patch.dict(os.environ, {
                     "ADMIN_AI_WORKFLOW_WORKER_ENABLED": "true",
@@ -530,14 +531,16 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(post.status_code, 202, post.text)
                 wake.assert_called_once()
                 status_url = f"{path}/ai-workflows/{post.json()['workflow_id']}"
-                for stage in (["PROOFREADING"] if verified else ["PROOFREADING", "CHILD_SAFETY_SCANNING"]):
+                for stage in (["PROOFREADING"] if verified or final_text else ["PROOFREADING", "CHILD_SAFETY_SCANNING"]):
                     state = (await client.get(status_url)).json()
                     self.assertEqual(state["stage"], stage, state)
                     self.assertFalse(state["page_review_complete"])
                     self.assertTrue(await worker.run_once(persist_heartbeat=False))
                 result = (await client.get(status_url)).json()
                 self.assertEqual(result["status"], "READY_FOR_ADMIN_REVIEW", result)
-                self.assertEqual(scans, [raw] if verified else [raw, corrected])
+                self.assertEqual(scans, [raw] if verified or final_text else [raw, corrected])
+                if final_text:
+                    rewrite.assert_not_awaited()
                 saved = (await client.get(f"{path}/revisions/{R1_ID}")).json()
                 async with self.sessions() as session:
                     visible = await CatalogRepository(session).is_eligible(BOOK_ID)
@@ -771,7 +774,9 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
 
     @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
-    async def _resolve_old_print_disagreement(self, *, edit: bool):
+    async def _resolve_old_print_disagreement(
+        self, *, edit: bool, uncertain: bool = False, timeout: bool = False, warning: str | None = None,
+    ):
         from hashlib import sha256
         from unittest.mock import AsyncMock
         from app.jobs import admin_ai_workflow_worker as worker
@@ -793,6 +798,14 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             }
             row.SafetyMetadata = {**held, "readers_rechecked": True}
             row.SafetyHistory = [{"metadata": held, "suitability": "SUITABLE", "findings": []}]
+            if uncertain:
+                row.SafetyHistory = []
+                row.SafetyMetadata = {**held, "page_review_reason": "CHECK_SOURCE"}
+                row.UncertainWordIndices = [0, 1]
+                row.ProofreadMetadata = {
+                    "prompt_version": worker.PROOFREAD_PROMPT_VERSION,
+                    "status": "SUCCEEDED", "corrected_text_hash": row.CandidateHash,
+                }
             body = {"page_revision_id": str(R1_ID), "draft_text": row.InputText,
                     "words": row.InputWords, "idempotency_key": str(uuid4())}
             expected = "Ngày xưa có bà." if edit else row.CandidateText
@@ -804,6 +817,11 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         vision = inspector()
         vision.inspect.side_effect = AssertionError("no image moderation")
         vision.read_print.side_effect = AssertionError("no print comparison")
+        if warning:
+            vision.proofread.return_value = {
+                "spelling": "INCORRECT" if warning == "CHECK_SPELLING" else "CORRECT",
+                "child_safety": "UNSAFE" if warning == "CHECK_CONTENT" else "SAFE",
+            }
         safety = AsyncMock()
         safety.analyze.side_effect = lambda value: text_report(value)
         path = f"/books/admin/pages/{PAGE_ID}/ai-workflows"
@@ -829,10 +847,30 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(queued.status_code, 202, queued.text)
                 self.assertEqual(queued.json()["status"], "QUEUED")
                 wake.assert_called_once()
+                if timeout:
+                    async with self.sessions() as session:
+                        failed = await session.get(AdminAiWorkflow, workflow_id)
+                        failed.Status = failed.SafetyStatus = "FAILED"
+                        failed.ErrorCode = "PROVIDER_TIMEOUT"
+                        await session.commit()
+                    resumed = await client.post(path, json={**body, "idempotency_key": str(uuid4())})
+                    self.assertEqual(resumed.status_code, 202, resumed.text)
+                    self.assertEqual(resumed.json()["workflow_id"], str(workflow_id))
+                    self.assertEqual(resumed.json()["candidate_text"], expected)
+                    self.assertEqual(resumed.json()["status"], "QUEUED")
+                    self.assertEqual(wake.call_count, 2)
                 self.assertTrue(await worker.run_once(persist_heartbeat=False))
                 result = (await client.get(f"{path}/{workflow_id}")).json()
+                if warning:
+                    self.assertFalse(result["page_review_complete"])
+                    self.assertEqual(result["safety_metadata"]["page_review_reason"], warning)
+                    self.assertNotIn("page_review", result["safety_metadata"])
+                    async with self.sessions() as session:
+                        self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+                    return
                 self.assertTrue(result["page_review_complete"], result)
                 self.assertEqual(result["safety_status"], "AUTO_CONFIRMED")
+                self.assertEqual(result["uncertain_word_indices"], [])
                 self.assertEqual(result["final_approved_text_hash"], safety_content_hash(expected))
                 self.assertEqual(result["safety_metadata"]["image_safety_status"], "NOT_CHECKED")
                 safety.analyze.assert_awaited_once_with(expected)
@@ -848,6 +886,21 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edited_text_replaces_the_old_print_disagreement_after_fresh_review(self):
         await self._resolve_old_print_disagreement(edit=True)
+
+    async def test_recheck_legacy_rewriter_uncertainty_checks_the_unchanged_final_text(self):
+        await self._resolve_old_print_disagreement(edit=False, uncertain=True)
+
+    async def test_edit_legacy_rewriter_uncertainty_checks_the_new_text(self):
+        await self._resolve_old_print_disagreement(edit=True, uncertain=True)
+
+    async def test_recheck_after_provider_timeout_resumes_the_same_stored_candidate(self):
+        await self._resolve_old_print_disagreement(edit=False, uncertain=True, timeout=True)
+
+    async def test_edited_legacy_candidate_does_not_mask_a_new_safety_warning(self):
+        await self._resolve_old_print_disagreement(edit=True, uncertain=True, warning="CHECK_CONTENT")
+
+    async def test_edited_legacy_candidate_does_not_mask_a_new_typo(self):
+        await self._resolve_old_print_disagreement(edit=True, uncertain=True, warning="CHECK_SPELLING")
 
     @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_reader_mismatch_cached_hold_can_run_once_on_its_original_page(self):

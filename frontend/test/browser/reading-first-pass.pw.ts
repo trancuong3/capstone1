@@ -5,7 +5,7 @@ import {
   readingWords,
 } from "./reading-experience-fixture";
 
-test("A new first pass persists the original error before native retry self-correction", async ({
+test("A new first pass persists the original error before assisted native retry", async ({
   page,
 }) => {
   const hydrationWarnings: string[] = [];
@@ -59,7 +59,8 @@ test("A new first pass persists the original error before native retry self-corr
     Metadata: {
       retry_attempt: 1,
       incorrect_retry_count: 0,
-      resolution_status: "SELF_CORRECTED",
+      resolution_status: "ASSISTED",
+      assisted: true,
     },
   });
   expect(fixture.comparisons).toEqual([frozen]);

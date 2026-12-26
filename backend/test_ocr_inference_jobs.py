@@ -1509,6 +1509,7 @@ class TestOcrInferenceJobsAndResilience(unittest.TestCase):
 
         asyncio.run(_scenario())
 
+    @patch.dict("os.environ", {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     def test_post_ocr_defers_transient_and_non_auth_all_providers_skipped_and_wakes_delayed(self) -> None:
         from app.services.ai_capability_router import AiErrorKind, get_shared_ai_circuit_breaker
         from app.services.ocr_ai.exceptions import OcrOrchestrationError

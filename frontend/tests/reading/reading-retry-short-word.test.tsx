@@ -1098,6 +1098,10 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
     const coBtnConfirmed = screen.getByRole("button", { name: "có" });
     expect(coBtnConfirmed.className).toContain("bg-sky");
     expect(coBtnConfirmed).toHaveAccessibleDescription("Đọc được sau hỗ trợ");
+    expect(screen.queryByText("Bé đã tự sửa đúng")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Đọc được sau hỗ trợ").length).toBeGreaterThan(
+      0,
+    );
   });
 
   it("prompts once for silence, then releases the mic and waits even when the child listens again", async () => {

@@ -178,19 +178,33 @@ class AdminAiWorkflowRepository:
         input_hash: str,
         *,
         image_hash: str | None = None,
+        include_text_recheck: bool = False,
     ) -> AdminAiWorkflow | None:
+        # An interrupted review of a legacy hold still owns the original
+        # candidate. Return it for the service's stricter history/hash checks.
+        matches = [
+            AdminAiWorkflow.Status != "FAILED",
+            AdminAiWorkflow.ErrorCode == "PROVIDER_SAFETY_HOLD",
+        ]
+        if include_text_recheck and image_hash:
+            matches.append(and_(
+                AdminAiWorkflow.Stage == "CHILD_SAFETY_SCANNING",
+                AdminAiWorkflow.SafetyStatus == "FAILED",
+                AdminAiWorkflow.SafetyMetadata["page_review_status"].astext == "REVIEW_REQUIRED",
+            ))
         query = (
             select(AdminAiWorkflow)
+            .options(with_expression(
+                AdminAiWorkflow.HasUnsafeImageFlag,
+                unsafe_image_flag(AdminAiWorkflow.PageRevisionId, AdminAiWorkflow.SourceImageSha256),
+            ))
             .where(
                 AdminAiWorkflow.PageId == page_id,
                 AdminAiWorkflow.PageRevisionId == revision_id,
                 AdminAiWorkflow.AdminInputHash == input_hash,
                 # A provider safety veto is a decision on the exact input.
                 # Re-clicking the action may retry outages, never a veto.
-                or_(
-                    AdminAiWorkflow.Status != "FAILED",
-                    AdminAiWorkflow.ErrorCode == "PROVIDER_SAFETY_HOLD",
-                ),
+                or_(*matches),
             )
             .order_by(AdminAiWorkflow.CreatedAt.desc(), AdminAiWorkflow.Id.desc())
             .limit(1)

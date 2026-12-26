@@ -163,7 +163,8 @@ test("Phase 7: a disconnected retry preserves the original error and incorrect-a
     Metadata: {
       retry_attempt: 3,
       incorrect_retry_count: 2,
-      resolution_status: "SELF_CORRECTED",
+      resolution_status: "ASSISTED",
+      assisted: true,
     },
   });
   await completeReadingReview(page);

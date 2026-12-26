@@ -573,7 +573,10 @@ export function ReadingLayout({
                               : retryFeedback === "processing"
                                 ? t("layout.retryStatusChecking")
                                 : retryFeedback === "correct"
-                                  ? t("layout.retryStatusSelfCorrected")
+                                  ? currentWordId &&
+                                    assistedWordIds?.has(currentWordId)
+                                    ? t("wordStates.assisted")
+                                    : t("layout.retryStatusSelfCorrected")
                                   : retryFeedback === "completed-retry"
                                     ? t("session.continueReadingAction")
                                     : retryFeedback === "awaiting-choice"

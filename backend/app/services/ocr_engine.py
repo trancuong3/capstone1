@@ -1744,6 +1744,22 @@ def _decode_image_bytes(image_bytes: bytes) -> np.ndarray:
     return image
 
 
+def _enlarge_even_print(gray: np.ndarray) -> np.ndarray | None:
+    """Keep small tone marks on bright, uniform printed pages in a single OCR pass."""
+    height, width = gray.shape
+    # Limit the extra bitmap to about 3 MP. Leave noisy or uneven camera
+    # frames to the existing shading and speckle filters.
+    if min(height, width) < 540 or gray.size > 1_920_000:
+        return None
+    sample = gray[::5, ::5]
+    histogram = np.bincount(sample.ravel(), minlength=256)
+    if histogram[235:].max() < sample.size * 0.55:
+        return None
+    if not sample.size * 0.005 <= histogram[:145].sum() <= sample.size * 0.22:
+        return None
+    return cv2.resize(gray, None, fx=1.25, fy=1.25, interpolation=cv2.INTER_CUBIC)
+
+
 def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
     """Fallback Tesseract cho môi trường CI headless không có GPU/PaddleOCR."""
     _pt, _output = _ensure_pytesseract()
@@ -1759,7 +1775,11 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
     orig_height, orig_width = image.shape[:2]
 
     target_lang = os.getenv("TESSERACT_LANG", "vie")
-    prepared = _prepare_tesseract_fallback(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    prepared = _enlarge_even_print(gray) if target_lang == "vie" else None
+    if prepared is None:
+        prepared = _prepare_tesseract_fallback(gray)
+    input_height, input_width = prepared.shape[:2]
 
     try:
         dict_output = getattr(_output, "DICT", "dict")
@@ -1794,7 +1814,9 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
         except (KeyError, TypeError, ValueError, IndexError):
             continue
 
-        clamped_bbox = _normalized_box((left, top, w, h), orig_width, orig_height)
+        # Tesseract reports pixels in its input, including resize rounding.
+        # Normalized coordinates still refer to the original page in the reader.
+        clamped_bbox = _normalized_box((left, top, w, h), input_width, input_height)
         if clamped_bbox is None:
             continue
 

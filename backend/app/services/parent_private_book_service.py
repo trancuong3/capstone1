@@ -3088,6 +3088,23 @@ class ParentPrivateBookService:
         now: datetime,
     ) -> None:
         """Reset only the failed/pending stage while preserving completed earlier stages."""
+        # Older workers could finish proofreading with uncertain token positions
+        # and then fail before checking the candidate. Rebuild those positions
+        # from the same saved text instead of retrying the blocked check forever.
+        if (
+            final_text_only() and stage in ("AUTO", "TOOL_CHECK")
+            and getattr(sub, "ToolCheckErrorCode", None) == "UNCERTAIN_SPELLING"
+            and sub.WorkflowStatus == "CHECK_FAILED" and sub.ToolCheckStatus == "FAILED"
+            and sub.OcrStatus == sub.ProofreadStatus == "COMPLETED" and not sub.IsImageOnly
+            and sub.UncertainWordIndicesJson and not sub.ToolCheckPolicyBlocked
+            and not sub.ToolCheckFindingsJson and sub.ToolCheckSuitability is None
+            and isinstance(sub.ToolCheckScopeJson, dict) and "page_review" not in sub.ToolCheckScopeJson
+            and sub.CandidateText and sub.ProofreadText == sub.CandidateText
+            and sub.ProofreadHash == safety_content_hash(sub.CandidateText)
+            and sub.CandidateHash == compute_candidate_hash(sub.CandidateText, source_sha256=sub.SourceSha256)
+        ):
+            stage = "PROOFREADING"
+            sub.SpellingAcceptedAt = None
         if (
             stage == "OCR"
             or (

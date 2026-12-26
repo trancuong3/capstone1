@@ -89,6 +89,7 @@ describe("One-click page review", () => {
     "PRINT_DIFFERS",
     "CHECK_DETAIL_TEXT",
     "CHECK_FRAMING",
+    "CHECK_SOURCE",
   ])(
     "offers only spelling and content checks for a former %s hold",
     async (holdReason) => {
@@ -130,6 +131,7 @@ describe("One-click page review", () => {
         ...clean,
         image_review_required: false,
         text_recheck_available: true,
+        uncertain_word_indices: holdReason === "CHECK_SOURCE" ? [0] : [],
         candidate_text: "Be",
         proofread_text: "Be",
         page_review_complete: false,

@@ -174,6 +174,46 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status_code, 201, res.text)
             return res.json()["id"]
 
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
+    async def test_private_missing_accents_stay_unpublished_without_a_valid_spelling_receipt(self) -> None:
+        book_id = await self._create_book("Trang còn thiếu dấu")
+        async with self.fixture.client(self.app, "token-parent-a") as client:
+            upload = await client.post(
+                f"/books/my-books/{book_id}/submissions",
+                files={"file": ("trang.png", make_synthetic_png("Meo con"), "image/png")},
+                data={"idempotency_key": f"typo-{uuid4().hex}", "source_type": "SELF_AUTHORED"},
+            )
+            self.assertEqual(upload.status_code, 202)
+            sid = upload.json()["submissions"][0]["id"]
+
+        checked = []
+
+        class SpellingWarning(FixtureVision):
+            async def proofread(self, text, context):
+                checked.append(text)
+                return {"spelling": "INCORRECT", "child_safety": "SAFE"}
+
+        rewriter = _DiacriticProofreader()
+        async with self.fixture.sessions() as db:
+            sub = await process_submission_stages(db, UUID(sid), hooks=PipelineHooks(
+                ocr_fn=_diacritic_ocr, proofread_orchestrator_factory=lambda: rewriter,
+                safety_orchestrator_factory=_CleanSafety, vision=SpellingWarning(""),
+            ))
+            self.assertEqual(rewriter.calls, 0)
+            self.assertEqual(checked, ["Meo con di hoc buoi sang."])
+            self.assertEqual(sub.CandidateText, checked[0])
+            self.assertIsNone(sub.SpellingAcceptedAt)
+            self.assertEqual(sub.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
+            self.assertIn("CHECK_SPELLING", {f["category"] for f in sub.ToolCheckFindingsJson})
+            self.assertNotIn("page_review", sub.ToolCheckScopeJson)
+            version, digest = sub.SubmissionVersion, sub.CandidateHash
+        async with self.fixture.client(self.app, "token-parent-a") as client:
+            blocked = await client.post(f"/books/my-books/{book_id}/submissions/{sid}/add-page", json={
+                "expected_submission_version": version, "expected_candidate_hash": digest,
+            })
+            self.assertEqual(blocked.status_code, 409)
+
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_diacritic_suggestions_uncertain_words_idempotency_and_edit_invalidates_check(self) -> None:
         book_id = await self._create_book("Truyện Dấu Tiếng Việt")
         idem_key = f"idem-{uuid4().hex}"
@@ -460,6 +500,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             sess = await client_a.post("/reading/sessions", json={"ChildId": str(CHILD_A), "BookId": book_id})
             self.assertEqual(sess.status_code, 200)
 
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_provider_errors_last_chunk_failure_stage_retry_and_temp_ttl_cleanup(self) -> None:
         book_id = await self._create_book("Kiểm Thử Lỗi Provider & Retry")
         async with self.fixture.client(self.app, "token-parent-a") as client_a:

@@ -608,7 +608,9 @@ class AdminCatalogRepository(CatalogRepository):
                 review.CandidateHash == review.SafetyInputHash,
                 meta["content_hash"].as_string() == review.CandidateHash,
                 or_(
-                    review.UncertainWordIndices != [],
+                    # Legacy rewriter positions require a fresh final-text
+                    # check. They are not evidence of a print conflict.
+                    and_(not final_text_only(), review.UncertainWordIndices != []),
                     and_(
                         meta["page_review_status"].as_string() == "REVIEW_REQUIRED",
                         meta["page_review_reason"].as_string().in_(conflicts),

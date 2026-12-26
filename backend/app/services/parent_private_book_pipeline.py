@@ -373,6 +373,10 @@ async def process_submission_stages(
     ocr_text = row.OcrText
     ocr_words = list(row.OcrWordsJson or [])
     candidate_text = row.CandidateText
+    if final_text_only() and candidate_text:
+        # A resumed job must keep the filtered/edited candidate and its boxes.
+        ocr_text = candidate_text
+        ocr_words = list(row.CandidateWordsJson or ocr_words)
     candidate_hash = row.CandidateHash
     uncertain = bool(row.UncertainWordIndicesJson)
     owner_id = row.OwnerParentId
@@ -644,19 +648,21 @@ async def process_submission_stages(
             uncertain_global.update(int(i) for i in indices)
 
         try:
-            orchestrator = (
-                hooks.proofread_orchestrator_factory()
-                if hooks.proofread_orchestrator_factory is not None
-                else _default_proofread_orchestrator()
-            )
-            corrected_text = await orchestrator.correct(
-                ocr_text or "",
-                None if final_text_only() else image_bytes,
-                word_boxes,
-                on_provider_event=on_event,
-                on_uncertain_tokens=on_uncertain,
-                word_normalizer=normalize_word,
-            )
+            if final_text_only():
+                # review_page checks spelling and suitability on this exact
+                # candidate. A second transcription could change its meaning.
+                corrected_text = ocr_text or ""
+            else:
+                orchestrator = (
+                    hooks.proofread_orchestrator_factory()
+                    if hooks.proofread_orchestrator_factory is not None
+                    else _default_proofread_orchestrator()
+                )
+                corrected_text = await orchestrator.correct(
+                    ocr_text or "", image_bytes, word_boxes,
+                    on_provider_event=on_event, on_uncertain_tokens=on_uncertain,
+                    word_normalizer=normalize_word,
+                )
             corrected_text = _normalize_text(corrected_text)
             if not corrected_text:
                 raise OcrOrchestrationError("EMPTY_PROOFREAD_OUTPUT")
@@ -716,7 +722,7 @@ async def process_submission_stages(
         locked.CandidateHash = new_candidate_hash
         # Auto-accept spelling only if there are zero suggested diffs and zero uncertain words;
         # otherwise parent reviews suggestions & accepts before adding.
-        if not suggestions and not uncertain_global:
+        if not final_text_only() and not suggestions and not uncertain_global:
             locked.SpellingAcceptedAt = now
         else:
             locked.SpellingAcceptedAt = None
@@ -1155,6 +1161,8 @@ async def _persist_tool_check_result(
         )
     )
     if is_clean:
+        if final_text_only() and not locked.UncertainWordIndicesJson and not locked.ProofreadSuggestionsJson:
+            locked.SpellingAcceptedAt = now
         locked.ToolCheckStatus = "PASSED"
         locked.WorkflowStatus = "PASSED_READY_TO_ADD"
     else:

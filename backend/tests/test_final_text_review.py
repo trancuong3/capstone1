@@ -120,6 +120,76 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
         job.ProcessingMeta["child_id"] = "other"
         self.assertFalse(scans.decision_for(job).approved)
 
+    async def test_only_identified_legacy_rewriter_uncertainty_is_replaceable(self):
+        from uuid import uuid4
+        from app.services.admin_ai_workflow_service import AdminAiWorkflowService as Service
+        from app.jobs.admin_ai_workflow_worker import PROOFREAD_PROMPT_VERSION
+        from datetime import datetime, timezone
+
+        digest = page.content_hash(TEXT)
+        held = {"content_hash": digest, "page_review_status": "REVIEW_REQUIRED",
+                "page_review_reason": "CHECK_SOURCE"}
+        proof = {"corrected_text_hash": digest, "status": "SUCCEEDED",
+                 "prompt_version": PROOFREAD_PROMPT_VERSION}
+        row = SimpleNamespace(SafetyMetadata=held, SafetyHistory=[], Status="READY_FOR_ADMIN_REVIEW",
+                              Stage="READY_FOR_ADMIN_REVIEW", SafetyStatus="PROVISIONAL", Suitability="SUITABLE",
+                              Findings=[], ErrorCode=None, CandidateText=TEXT, CandidateHash=digest, SafetyInputHash=digest,
+                              SourceImageSha256=self.sha, ImagePath="fixture.png", UncertainWordIndices=[0],
+                              ProofreadMetadata=proof, ProofreadText=TEXT, ProofreadOutputHash=digest,
+                              ImageSafetyStatus="UNASSESSED_NO_VISION_MODEL", ReviewEvents=[], SafetyConfirmedAt=None,
+                              SafetyConfirmedBy=None, CandidateVersion=1)
+        self.assertTrue(Service.can_recheck_legacy_print(row))
+        self.assertTrue(Service.has_review_hold(row))
+        for change in ({"UncertainWordIndices":[]}, {"UncertainWordIndices":[-1]},
+                       {"ProofreadMetadata":{}}, {"ProofreadOutputHash":"0"*64}, {"SourceImageSha256":None},
+                       {"ProofreadText":TEXT+" b"}, {"SafetyMetadata":{**held,"page_review_reason":"CHECK_SPELLING"}},
+                       {"SafetyHistory":[{"metadata":{**held,"page_review_reason":"CHECK_CONTENT"}}]},
+                       {"HasUnsafeImageFlag":True}, {"Findings":[{"severity":"HIGH"}]}):
+            with self.subTest(change=change):
+                self.assertFalse(Service.can_recheck_legacy_print(SimpleNamespace(**{**vars(row), **change})))
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED":"true"}):
+            self.assertFalse(Service.can_recheck_legacy_print(row))
+        Service.prepare_safety_rescan(row, uuid4(), datetime.now(timezone.utc), "Review stored print with corrected text")
+        self.assertTrue(Service._promotion_blocked(row))
+        row.SafetyStatus = row.Status = "FAILED"
+        row.ErrorCode = "PROVIDER_TIMEOUT"
+        self.assertTrue(Service.can_resume_text_recheck(row))
+
+    def test_parent_retry_rebuilds_stale_positions_only_for_the_same_failed_draft(self):
+        from datetime import datetime, timezone
+        from app.services.parent_private_book_service import ParentPrivateBookService as Service, compute_candidate_hash
+
+        now = datetime.now(timezone.utc)
+        digest = compute_candidate_hash(TEXT, source_sha256=self.sha)
+        base = dict(WorkflowStatus="CHECK_FAILED", ToolCheckStatus="FAILED", OcrStatus="COMPLETED",
+                    ProofreadStatus="COMPLETED", ToolCheckErrorCode="UNCERTAIN_SPELLING",
+                    CandidateText=TEXT, SourceSha256=self.sha, CandidateHash=digest,
+                    ProofreadText=TEXT, ProofreadHash=page.content_hash(TEXT), IsImageOnly=False,
+                    UncertainWordIndicesJson=[0], ToolCheckFindingsJson=[], ToolCheckPolicyBlocked=False,
+                    ToolCheckSuitability=None, ToolCheckScopeJson={}, OptimisticLockVersion=3,
+                    SpellingAcceptedAt=now)
+        for stage in ("AUTO", "TOOL_CHECK"):
+            row = SimpleNamespace(**base)
+            Service._prepare_submission_for_retry(row, stage=stage, now=now)
+            self.assertEqual(row.ProofreadStatus, "PENDING")
+            self.assertEqual(row.ToolCheckStatus, "PENDING")
+            self.assertEqual(row.OcrStatus, "COMPLETED")
+            self.assertIsNone(row.SpellingAcceptedAt)
+            self.assertEqual(row.CandidateText, TEXT)
+            self.assertEqual(row.CandidateHash, digest)
+            self.assertEqual(row.OptimisticLockVersion, 4)
+        for change in ({"UncertainWordIndicesJson":[]}, {"CandidateText": TEXT + " A"},
+                       {"ToolCheckFindingsJson":[{"category":"CHECK_CONTENT"}]}, {"ToolCheckPolicyBlocked":True},
+                       {"ToolCheckErrorCode":"PROVIDER_SAFETY_HOLD"}, {"ToolCheckScopeJson":{"page_review":{}}},
+                       {"ToolCheckSuitability":"NOT_RECOMMENDED"}, {"ProofreadText":"khác"}):
+            row = SimpleNamespace(**{**base, **change})
+            Service._prepare_submission_for_retry(row, stage="AUTO", now=now)
+            self.assertEqual(row.ProofreadStatus, "COMPLETED", change)
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED":"true"}):
+            row = SimpleNamespace(**base)
+            Service._prepare_submission_for_retry(row, stage="AUTO", now=now)
+            self.assertEqual(row.ProofreadStatus, "COMPLETED")
+
     async def test_prior_print_disagreement_can_be_rechecked_without_losing_real_warnings(self):
         from app.services.admin_ai_workflow_service import AdminAiWorkflowService as Service
         from app.jobs.admin_ai_workflow_worker import _review_metadata

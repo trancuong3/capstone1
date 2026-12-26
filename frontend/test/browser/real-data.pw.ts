@@ -215,7 +215,9 @@ test("Parent empty catalog and detail route require a selected child", async ({
 test("Parent stored history → detail, report counts and words", async ({
   page,
 }) => {
-  const api = await installApiFixture(page);
+  // A Vietnamese syllable can be played. The default API label includes an
+  // acronym, which the tutor deliberately does not pronounce as a word.
+  const api = await installApiFixture(page, { practiceWord: "Mèo" });
   await page.goto(`/sessions?childId=${ids.child}`);
   await expect(page.getByText(book.title).first()).toBeVisible();
   await page.getByRole("link", { name: "Xem chi tiết", exact: true }).click();
@@ -228,12 +230,12 @@ test("Parent stored history → detail, report counts and words", async ({
   await expect(page.getByText("2 buổi", { exact: true })).toBeVisible();
   await page.goto(`/reports/difficult-words?childId=${ids.child}`);
   const wordPracticeButton = page.getByRole("button", {
-    name: /Luyện từ Mèo API/,
+    name: /Luyện từ Mèo/,
   });
   await expect(wordPracticeButton).toBeVisible();
   await wordPracticeButton.click();
   await expect(
-    page.getByRole("heading", { name: "Mèo API", exact: true }),
+    page.getByRole("heading", { name: "Mèo", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Nghe phát âm mẫu" }),
