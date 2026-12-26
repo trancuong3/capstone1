@@ -164,6 +164,7 @@
     "micEmptyAudioError": "마이크에서 소리가 입력되지 않습니다. 다시 시도해주세요.",
     "mastery": {
       "FIRST_PASS_CORRECT": "첫 시도에 성공",
+      "SELF_CORRECTED": "스스로 고쳐 읽었어요",
       "CORRECT_AFTER_HINT": "힌트 후 성공",
       "CORRECT_AFTER_SPELLING": "파닉스 후 성공",
       "NEEDS_PRACTICE": "연습 필요"

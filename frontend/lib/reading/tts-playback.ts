@@ -1964,6 +1964,7 @@ export class TtsPlayback {
     transport?: SessionDeviceTtsTransport,
   ): void {
     if (
+      operation.ephemeral ||
       operation.voice.bypassSessionLock ||
       !timings?.length ||
       !words.length
@@ -2020,7 +2021,7 @@ export class TtsPlayback {
     const pinned = sessionKey ? getSessionDeviceTransport(sessionKey) : null;
     const candidate = this.pageSampleSegments.find(
       (seg) =>
-        (seg.pageId === null || pageId === null || seg.pageId === pageId) &&
+        seg.pageId === pageId &&
         seg.voiceId === operation.voice.cacheVoiceId &&
         (!pinned || seg.transport === pinned) &&
         seg.normalizedWords.includes(normalizedTarget),
@@ -2107,13 +2108,38 @@ export class TtsPlayback {
   setCacheContext = (context: TtsPlaybackCacheContext | null): void => {
     this.sampleEcho.clear();
     this.cueEcho.clear();
-    const prevPageId = this.defaultCacheContext?.pageId ?? null;
-    const nextPageId = context?.pageId ?? null;
-    if (prevPageId !== nextPageId) {
+    const previous = this.defaultCacheContext;
+    if (
+      previous?.pageId !== context?.pageId ||
+      previous?.pageRevisionId !== context?.pageRevisionId ||
+      previous?.bookId !== context?.bookId ||
+      previous?.isPrivateBook !== context?.isPrivateBook ||
+      previous?.ephemeral !== context?.ephemeral
+    ) {
       this.pageSampleSegments = [];
     }
     this.defaultCacheContext = context;
   };
+
+  // A device cache is shared by players. Private book text must never enter
+  // that cache, even when a later player asks for exactly the same words.
+  // Keep the authorization metadata on foreground requests to the service.
+  private skipAudioReuse(options: {
+    readonly ephemeral?: boolean;
+    readonly isPrivateBook?: boolean;
+    readonly cacheScope?: TtsCacheScope | null;
+    readonly coaching?: boolean;
+  }): boolean {
+    return Boolean(
+      options.ephemeral ||
+      this.defaultCacheContext?.ephemeral ||
+      options.cacheScope === "PRIVATE" ||
+      options.isPrivateBook ||
+      (this.defaultCacheContext?.isPrivateBook &&
+        !options.coaching &&
+        options.cacheScope !== "COACHING"),
+    );
+  }
 
   private resolveCacheMeta(
     options: {
@@ -2425,7 +2451,7 @@ export class TtsPlayback {
   }
 
   private async run(
-    policy: { readonly ephemeral?: boolean },
+    policy: SpeechPlayOptions | PhonicsPlayOptions | WordTimedPlayOptions,
     action: (operation: Operation) => Promise<void>,
     speedLimit = Infinity,
     speedScale = 1,
@@ -2451,9 +2477,7 @@ export class TtsPlayback {
     );
     const operation: Operation = {
       controller: new AbortController(),
-      ephemeral: Boolean(
-        policy.ephemeral || this.defaultCacheContext?.ephemeral,
-      ),
+      ephemeral: this.skipAudioReuse(policy),
       voice,
       startBy,
       deviceTeacherTransport: useDeviceTeacher
@@ -3113,7 +3137,7 @@ export class TtsPlayback {
     },
     requireWordTimings = false,
   ): boolean {
-    if (!options.precomputedAudioUrl) return false;
+    if (operation.ephemeral || !options.precomputedAudioUrl) return false;
     if (options.isPrivateBook || this.defaultCacheContext?.isPrivateBook) {
       return false;
     }
@@ -3222,10 +3246,7 @@ export class TtsPlayback {
     } = {},
   ): Promise<void> => {
     if (options.signal?.aborted) return;
-    const isEphemeral = Boolean(
-      options.ephemeral || this.defaultCacheContext?.ephemeral,
-    );
-    if (isEphemeral) return;
+    if (this.skipAudioReuse(options)) return;
     const wordSample = Boolean(options.wordSample);
     const spokenText = wordSample
       ? normalizeVietnameseWord(text)
@@ -3452,10 +3473,7 @@ export class TtsPlayback {
   ): Promise<void> => {
     if (!lesson.steps.length) return;
     if (options.signal?.aborted) return;
-    const isEphemeral = Boolean(
-      options.ephemeral || this.defaultCacheContext?.ephemeral,
-    );
-    if (isEphemeral) return;
+    if (this.skipAudioReuse(options)) return;
 
     const deviceTeacher = this.useDeviceTeacher();
     const voice = resolveOperationVoice(

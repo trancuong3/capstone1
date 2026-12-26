@@ -164,6 +164,7 @@
     "micEmptyAudioError": "無法從麥克風接收聲音。請爸爸媽媽協助孩子再試一次。",
     "mastery": {
       "FIRST_PASS_CORRECT": "第一次就讀對",
+      "SELF_CORRECTED": "你自己改對了",
       "CORRECT_AFTER_HINT": "提示後讀對",
       "CORRECT_AFTER_SPELLING": "拼讀後讀對",
       "NEEDS_PRACTICE": "需要再練習"

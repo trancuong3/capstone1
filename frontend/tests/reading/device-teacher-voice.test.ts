@@ -73,6 +73,55 @@ afterEach(() => {
 });
 
 describe("device teacher voice", () => {
+  it("keeps a private passage out of shared device audio, including after a page switch", async () => {
+    const device = installDeviceTtsFixture({ ready: true });
+    setSpeechPreferences({ voiceId: "local_central_quang_son", speed: 0.9 });
+    const family = player();
+    const next = player();
+    const line = "Bé ra vườn.";
+    family.setCacheContext({
+      bookId: "private-book",
+      pageId: "page",
+      pageRevisionId: "rev-1",
+      isPrivateBook: true,
+    });
+    await finish(family.play(line));
+    expect(device.synthesize).toHaveBeenCalledTimes(1);
+    family.setCacheContext(null);
+    await finish(next.play(line));
+    expect(device.synthesize).toHaveBeenCalledTimes(2);
+    await finish(next.play(line));
+    expect(device.synthesize).toHaveBeenCalledTimes(2);
+    await finish(next.play(line, { cacheScope: "PRIVATE" }));
+    expect(device.synthesize).toHaveBeenCalledTimes(3);
+    await finish(
+      family.playWithWordTimings(line.split(" "), {
+        text: line,
+        isPrivateBook: true,
+        onPlay: vi.fn(),
+      }),
+    );
+    expect(device.synthesize).toHaveBeenCalledTimes(4);
+    expect(server.synthesize).not.toHaveBeenCalled();
+  });
+
+  it("does not prefetch private words or reuse private spelling in a public player", async () => {
+    const device = installDeviceTtsFixture({ ready: true });
+    setSpeechPreferences({ voiceId: "local_central_quang_son", speed: 0.9 });
+    const family = player();
+    const next = player();
+    family.setCacheContext({ isPrivateBook: true, pageId: "private-page" });
+    await finish(family.prefetch("mốt", { wordSample: true }));
+    await finish(family.prefetchPhonics(lesson()));
+    expect(device.synthesize).not.toHaveBeenCalled();
+    expect(device.stream).not.toHaveBeenCalled();
+    await finish(family.playPhonicsLesson(lesson()));
+    expect(device.stream).toHaveBeenCalledOnce();
+    await finish(next.playPhonicsLesson(lesson()));
+    expect(device.stream).toHaveBeenCalledTimes(2);
+    expect(server.synthesizePhonics).not.toHaveBeenCalled();
+  });
+
   it("does not reuse or publish an ephemeral story clip in a device cache", async () => {
     const device = installDeviceTtsFixture({ ready: true });
     setSpeechPreferences({ voiceId: "local_central_quang_son", speed: 0.9 });

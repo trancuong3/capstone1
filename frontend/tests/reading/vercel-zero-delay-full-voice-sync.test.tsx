@@ -363,6 +363,7 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
 
     const wasmTts = getBrowserWasmTtsClient();
     vi.spyOn(wasmTts, "isReady").mockReturnValue(false);
+    vi.spyOn(wasmTts, "init").mockRejectedValue(new Error("WASM init failed"));
     vi.spyOn(wasmTts, "synthesize").mockRejectedValue(
       new Error("WASM init failed"),
     );

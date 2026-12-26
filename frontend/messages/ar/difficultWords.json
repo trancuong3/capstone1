@@ -164,6 +164,7 @@
     "micEmptyAudioError": "لم يتم اكتشاف أي صوت. يرجى المحاولة مرة أخرى.",
     "mastery": {
       "FIRST_PASS_CORRECT": "صحيح من المحاولة الأولى",
+      "SELF_CORRECTED": "أحسنت التصحيح بنفسك",
       "CORRECT_AFTER_HINT": "صحيح بعد التلميح",
       "CORRECT_AFTER_SPELLING": "صحيح بعد التهجئة",
       "NEEDS_PRACTICE": "يحتاج إلى تدريب"

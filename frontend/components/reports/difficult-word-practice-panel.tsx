@@ -351,6 +351,7 @@ export function DifficultWordPracticePanel({
   const teacherPersona = useTeacherPersona();
   const speechService = useMemo(() => createSpeechService(), []);
   const speechPlayer = useSpeechPlayer();
+  const matchesRecentPlayback = speechPlayer.matchesRecentPlayback;
   const echoGuard = useMemo(() => new EchoGuard(), []);
   const practiceSessionLockId = `practice_${child.id}`;
 
@@ -436,6 +437,8 @@ export function DifficultWordPracticePanel({
   );
   const seenAttemptIdsRef = useRef(new Set<string>());
   const incorrectCountRef = useRef(0);
+  // A fresh listening window resets the streak, not the child's earlier effort.
+  const hadClearRetryRef = useRef(false);
   const phraseTurnRef = useRef(false);
   const silenceStreakRef = useRef(0);
   const helpRoundsRef = useRef(0);
@@ -914,7 +917,7 @@ export function DifficultWordPracticePanel({
               return;
           }
         }
-      } catch (error) {
+      } catch {
         if (!mountedRef.current || generation !== flowGenerationRef.current)
           return;
         pauseAfterPlaybackFailure(t("practice.phonicsLockedBusy"));
@@ -1017,8 +1020,10 @@ export function DifficultWordPracticePanel({
         return;
       const unclear = reason === "silence" || reason === "unclear";
       silenceStreakRef.current = unclear ? silenceStreakRef.current + 1 : 0;
-      if (reason === "incorrect") incorrectCountRef.current++;
-      else if (unclear) incorrectCountRef.current = 0;
+      if (reason === "incorrect") {
+        hadClearRetryRef.current = true;
+        incorrectCountRef.current++;
+      } else if (unclear) incorrectCountRef.current = 0;
       const action = planWordSupport(
         reason,
         incorrectCountRef.current,
@@ -1267,7 +1272,9 @@ export function DifficultWordPracticePanel({
               ? "CORRECT_AFTER_SPELLING"
               : usedHintRef.current
                 ? "CORRECT_AFTER_HINT"
-                : "FIRST_PASS_CORRECT",
+                : hadClearRetryRef.current
+                  ? "SELF_CORRECTED"
+                  : "FIRST_PASS_CORRECT",
           );
           setFlowState("SUCCESS");
           if (!(await playCue(VOICE_PROMPTS.correctPraise(), generation)))
@@ -1648,7 +1655,7 @@ export function DifficultWordPracticePanel({
         const prepared = unpackPreparedShortWordAudio(
           preparedRaw as PreparedShortWordLike | null,
         );
-        if (prepared && speechPlayer.matchesRecentPlayback?.(prepared.pcm16k)) {
+        if (prepared && matchesRecentPlayback?.(prepared.pcm16k)) {
           releaseEvalControllerIfOwned();
           releaseStopLockIfOwned();
           setLiveTranscript(null);
@@ -1795,6 +1802,7 @@ export function DifficultWordPracticePanel({
       finishPartialSpelling,
       runPhonicsGuidance,
       waitForPracticeChoice,
+      matchesRecentPlayback,
       speechRecorder,
       stopBrowserRecognition,
       stopSelfPlayback,

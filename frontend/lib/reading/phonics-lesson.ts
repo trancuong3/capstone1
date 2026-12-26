@@ -16,8 +16,7 @@
  *      (+ Step 5 `context_phrase` when practicing `"mốt"` inside `"hai mươi mốt"`).
  *  - Refuses to guess/fabricate phonics for foreign words, numbers, acronyms, or OCR-broken
  *    strings (`supported: false` -> UI displays `"Chưa có mẫu đánh vần"` while keeping `Nghe từ`).
- *  - Distinguishes 4 durable reading/practice outcomes without overwriting first-pass assessment:
- *      `FIRST_PASS_CORRECT` | `CORRECT_AFTER_HINT` | `CORRECT_AFTER_SPELLING` | `NEEDS_PRACTICE`.
+ *  - Distinguishes a child's own correction from a first pass and from a guided retry.
  */
 
 import {
@@ -34,6 +33,7 @@ import {
 
 export type ReadingWordMasteryOutcome =
   | "FIRST_PASS_CORRECT"
+  | "SELF_CORRECTED"
   | "CORRECT_AFTER_HINT"
   | "CORRECT_AFTER_SPELLING"
   | "NEEDS_PRACTICE";
@@ -42,6 +42,7 @@ export const READING_MASTERY_LABELS: Readonly<
   Record<ReadingWordMasteryOutcome, string>
 > = {
   FIRST_PASS_CORRECT: "Đọc đúng ngay lần đầu",
+  SELF_CORRECTED: "Con tự sửa đúng rồi",
   CORRECT_AFTER_HINT: "Đọc đúng sau gợi ý",
   CORRECT_AFTER_SPELLING: "Đọc đúng sau đánh vần",
   NEEDS_PRACTICE: "Cần luyện lại",

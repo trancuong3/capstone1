@@ -677,7 +677,13 @@ describe("Child Autopilot UX V4.1", () => {
       />,
     );
     expect(screen.queryByTestId("hub-misread-word-chips")).toBeNull();
-    expect(screen.getByRole("button", { name: "Ôn từ nhanh" })).toBeEnabled();
+    expect(screen.queryByTestId("word-practice")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Chơi 5 cụm mẫu" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Ôn từ nhanh" }),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("hub-owl-quick-play")).toHaveAttribute(
       "href",
       recs.primary_recommendation.quick_play_href,

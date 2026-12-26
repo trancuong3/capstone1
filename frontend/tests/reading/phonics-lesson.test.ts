@@ -358,9 +358,10 @@ describe("phonics-lesson — Vietnamese Grade-1 step-by-step phonics & tone inte
     }
   });
 
-  it("exposes all 4 distinct mastery labels without collapsing outcomes", () => {
+  it("distinguishes independent retries from first-pass and assisted outcomes", () => {
     expect(READING_MASTERY_LABELS).toEqual({
       FIRST_PASS_CORRECT: "Đọc đúng ngay lần đầu",
+      SELF_CORRECTED: "Con tự sửa đúng rồi",
       CORRECT_AFTER_HINT: "Đọc đúng sau gợi ý",
       CORRECT_AFTER_SPELLING: "Đọc đúng sau đánh vần",
       NEEDS_PRACTICE: "Cần luyện lại",

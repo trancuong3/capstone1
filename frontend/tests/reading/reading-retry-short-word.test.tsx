@@ -1124,7 +1124,9 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
 
   it("spells on the second clear retry, gives context only after the third, and waits without a fourth graded turn", async () => {
     const user = userEvent.setup();
-    const lesson = vi.fn(async (_plan: { steps: { kind: string }[] }) => {});
+    const lesson = vi
+      .fn<(plan: { steps: { kind: string }[] }) => Promise<void>>()
+      .mockResolvedValue(undefined);
     Object.assign(speechPlayerMock, { playPhonicsLesson: lesson });
     try {
       renderReading();

@@ -132,6 +132,7 @@ describe("DifficultWordPracticePanel – autoStart", () => {
       coaching: true,
       isPrivateBook: false,
       cacheScope: "COACHING",
+      onPlay: expect.any(Function),
     });
   });
 

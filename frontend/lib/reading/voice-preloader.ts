@@ -599,7 +599,8 @@ async function warmInitialTtsCues(
   ];
   const sampleWords = Array.from(
     new Set(
-      (options.previewWords ?? [])
+      // Private words are produced only for an explicit playback request.
+      (options.isPrivateBook ? [] : (options.previewWords ?? []))
         .map((w) => normalizeVietnameseWord(w))
         .filter(Boolean),
     ),

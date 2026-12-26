@@ -458,9 +458,9 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
   it("keeps a clear try separate from noise, spells only on two fresh turns and waits for an explicit choice after the phrase", async () => {
     const onSelectWord = vi.fn();
     const user = userEvent.setup();
-    const lesson = vi.fn(
-      async (_plan: { steps: readonly { kind: string }[] }) => {},
-    );
+    const lesson = vi
+      .fn<(plan: { steps: readonly { kind: string }[] }) => Promise<void>>()
+      .mockResolvedValue(undefined);
     Object.assign(speechPlayerMock, { playPhonicsLesson: lesson });
     try {
       let attempt = 0;

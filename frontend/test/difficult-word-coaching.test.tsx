@@ -21,6 +21,9 @@ const play = vi
     ) => Promise<void>
   >()
   .mockResolvedValue(undefined);
+const spell = vi
+  .fn<(plan: { steps: { kind: string }[] }) => Promise<void>>()
+  .mockResolvedValue(undefined);
 const recorder = {
   prepare: vi.fn(async () => {}),
   start: vi.fn(async () => {}),
@@ -60,7 +63,12 @@ vi.mock("@/hooks/use-speech-recorder", () => ({
   useSpeechRecorder: () => recorder,
 }));
 vi.mock("@/hooks/use-speech-player", () => ({
-  useSpeechPlayer: () => ({ play, isPlaying: false, stop: vi.fn() }),
+  useSpeechPlayer: () => ({
+    play,
+    playPhonicsLesson: spell,
+    isPlaying: false,
+    stop: vi.fn(),
+  }),
 }));
 const word: DifficultWordDTO = {
   normalized_word: "một",
@@ -91,7 +99,9 @@ class Recognition {
   }
 }
 const recognitions: Recognition[] = [];
+let attemptNumber = 0;
 const result = (status: string, transcript: string) => ({
+  attempt_id: `reading-attempt-${++attemptNumber}`,
   assessment_status: status,
   spoken_transcript: transcript,
   audio_duration_ms: 650,
@@ -169,45 +179,93 @@ describe("hands-free word coaching", () => {
     vi.useRealTimers();
   });
 
-  it.each([
-    ["INCORRECT", "CORRECT"],
-    ["INCORRECT", "INCORRECT"],
-    ["UNCERTAIN", "UNCERTAIN"],
-  ] as const)(
-    "uses the book phrase after one %s result and advances on %s",
-    async (initialStatus, status) => {
-      const target = {
-        ...word,
-        sources: [{ context_phrase: "Bé có một bông hoa.", last_seen_at: "" }],
-      };
-      const next = { ...word, normalized_word: "có", display_text: "có" };
-      const selectWord = vi.fn();
-      evaluate
-        .mockResolvedValueOnce(result(initialStatus, "mốt"))
-        .mockResolvedValueOnce(
-          result(
-            status,
-            status === "CORRECT" ? "một bông hoa" : "mốt bông hoa",
-          ),
-        );
-      await start(undefined, target, selectWord, [target, next]);
-      expect(screen.queryByTestId("practice-phrase-prompt")).toBeNull();
-      await say("mốt");
-      const prompt = screen.getByTestId("practice-phrase-prompt");
-      expect(prompt).toBeVisible();
-      expect(prompt).toHaveTextContent(/^một bông hoa$/);
-      await say(status === "CORRECT" ? "một bông hoa" : "mốt bông hoa");
-      if (status !== "CORRECT") {
-        expect(screen.getByText(/Từ này chưa luyện xong/)).toBeVisible();
-        expect(screen.queryByText("Hoàn thành từ này")).toBeNull();
-      } else {
-        expect(screen.getByText("Hoàn thành từ này")).toBeVisible();
-      }
-      await tick(SHORT_WORD_CAPTURE_CONFIG.autoAdvanceCorrectMs + 30);
-      expect(selectWord).toHaveBeenCalledWith("có", { autoStart: true });
-      expect(evaluate).toHaveBeenCalledTimes(2);
-    },
-  );
+  const target = {
+    ...word,
+    sources: [{ context_phrase: "Bé có một bông hoa.", last_seen_at: "" }],
+  };
+  const next = { ...word, normalized_word: "có", display_text: "có" };
+
+  it("leaves the first mismatch for self-correction and advances only after success", async () => {
+    const selectWord = vi.fn();
+    evaluate
+      .mockResolvedValueOnce(result("INCORRECT", "mốt"))
+      .mockResolvedValueOnce(result("CORRECT", "một"));
+    await start(undefined, target, selectWord, [target, next]);
+    await say("mốt");
+    expect(screen.queryByTestId("practice-phrase-prompt")).toBeNull();
+    expect(spell).not.toHaveBeenCalled();
+    expect(sampleCount()).toBe(0);
+    expect(selectWord).not.toHaveBeenCalled();
+    await say("một");
+    expect(screen.getByTestId("word-mastery-outcome")).toHaveTextContent(
+      "Con tự sửa đúng rồi",
+    );
+    expect(evaluate.mock.calls.map(([, input]) => input.assisted)).toEqual([
+      false,
+      false,
+    ]);
+    await tick(SHORT_WORD_CAPTURE_CONFIG.autoAdvanceCorrectMs + 30);
+    expect(selectWord).toHaveBeenCalledWith("có", { autoStart: true });
+  });
+
+  it("spells after two clear mismatches, models a phrase on the third and lets the child choose", async () => {
+    const selectWord = vi.fn();
+    for (let turn = 0; turn < 3; turn++) {
+      evaluate.mockResolvedValueOnce(result("INCORRECT", "mốt"));
+    }
+    await start(undefined, target, selectWord, [target, next]);
+    await say("mốt");
+    expect(spell).not.toHaveBeenCalled();
+    await say("mốt");
+    expect(spell).toHaveBeenCalledOnce();
+    expect(
+      spell.mock.calls[0][0].steps.some(
+        (step) => step.kind === "context_phrase",
+      ),
+    ).toBe(false);
+    expect(screen.queryByTestId("practice-phrase-prompt")).toBeNull();
+    await say("mốt");
+    expect(screen.getByTestId("practice-phrase-prompt")).toHaveTextContent(
+      /^một bông hoa$/,
+    );
+    expect(
+      play.mock.calls.filter(([text]) => text === "một bông hoa"),
+    ).toHaveLength(1);
+    expect(spell).toHaveBeenCalledOnce();
+    expect(evaluate.mock.calls.map(([, input]) => input.assisted)).toEqual([
+      false,
+      false,
+      true,
+    ]);
+    await tick(20_000);
+    expect(recorder.start).toHaveBeenCalledTimes(3);
+    expect(selectWord).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Tiếp tục thử" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Tạm dừng" })).toBeEnabled();
+  });
+
+  it("never reveals an answer or advances on two uncertain turns", async () => {
+    const selectWord = vi.fn();
+    evaluate
+      .mockResolvedValueOnce(result("UNCERTAIN", "mốt"))
+      .mockResolvedValueOnce(result("UNCERTAIN", "mốt"));
+    await start(undefined, target, selectWord, [target, next]);
+    await say("mốt");
+    await say("mốt");
+    await tick(20_000);
+    expect(screen.queryByTestId("practice-phrase-prompt")).toBeNull();
+    expect(spell).not.toHaveBeenCalled();
+    expect(sampleCount()).toBe(0);
+    expect(
+      play.mock.calls.filter(
+        ([text]) => text === "Cô chưa nghe rõ. Con đọc lại nhé.",
+      ),
+    ).toHaveLength(1);
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(recorder.start).toHaveBeenCalledTimes(2);
+    expect(selectWord).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Tiếp tục thử" })).toBeEnabled();
+  });
 
   it("ngắt mic khi mở nghĩa và không chấm giọng đọc ví dụ thành bài của bé", async () => {
     await start();
@@ -221,36 +279,29 @@ describe("hands-free word coaching", () => {
     expect(recorder.start).toHaveBeenCalledTimes(1);
   });
 
-  it("models only the target after a final help request and pauses on the next request", async () => {
+  it("plays just the requested sample per explicit help request and never scores the request", async () => {
     await start();
+    const openCalls = play.mock.calls.length;
     await say("Con không biết đọc.");
-    expect(play.mock.calls.slice(-3)).toEqual([
-      [
-        "Không sao đâu. Con nghe cô đọc nhé.",
-        { coaching: true, isPrivateBook: false, cacheScope: "COACHING" },
-      ],
+    expect(play.mock.calls.slice(openCalls)).toEqual([
       [
         "một",
         expect.objectContaining({
           wordSample: true,
           cacheScope: expect.stringMatching(/^(CATALOG|PRIVATE)$/),
+          onPlay: expect.any(Function),
         }),
-      ],
-      [
-        "Đến lượt con. Con đọc lại nhé.",
-        { coaching: true, isPrivateBook: false, cacheScope: "COACHING" },
       ],
     ]);
     expect(recorder.start).toHaveBeenCalledTimes(2);
     await say("Con không biết.");
-    await tick(20_000);
-    expect(screen.getByRole("button", { name: "Tiếp tục thử" })).toBeEnabled();
     expect(evaluate).not.toHaveBeenCalled();
-    expect(recorder.start).toHaveBeenCalledTimes(2);
-    expect(sampleCount()).toBe(1);
+    expect(recorder.start).toHaveBeenCalledTimes(3);
+    expect(sampleCount()).toBe(2);
+    expect(spell).not.toHaveBeenCalled();
   });
 
-  it("waits for two consecutive silent captures, opens one guided turn and then stops", async () => {
+  it("prompts once for silence, then waits at the same word for listening, retry or rest", async () => {
     recorder.getQuality.mockReturnValue({
       status: "SILENCE",
       durationMs: 4500,
@@ -261,11 +312,21 @@ describe("hands-free word coaching", () => {
     await tick(4_600);
     expect(sampleCount()).toBe(0);
     await tick(4_700);
-    expect(sampleCount()).toBe(1);
+    expect(sampleCount()).toBe(0);
     await tick(10_000);
-    expect(recorder.start).toHaveBeenCalledTimes(3);
+    expect(
+      play.mock.calls.filter(
+        ([text]) => text === "Cô đang nghe. Con thử đọc nhé.",
+      ),
+    ).toHaveLength(1);
+    expect(recorder.start).toHaveBeenCalledTimes(2);
     expect(evaluate).not.toHaveBeenCalled();
+    expect(spell).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Tiếp tục thử" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Tạm dừng" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Nghe phát âm mẫu" }),
+    ).toBeEnabled();
   });
 
   it("uses server-only help, accepts the guided read and shows success while refresh is pending", async () => {
