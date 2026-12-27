@@ -1906,6 +1906,8 @@
     },
     "quick": {
       "textReview": "Revisar el texto de nuevo",
+      "awaitTextServer": "Actualización del servidor pendiente",
+      "awaitTextServerHint": "El servidor aún no permite revisar solo la ortografía y el contenido. La página sigue pendiente de aprobación. No necesitas volver a subir la imagen.",
       "textCheck": "Verificar y aprobar el texto",
       "textHint": "La IA comprueba la ortografía y si el texto es apto para menores. Las páginas que pasan la revisión se aprueban automáticamente. Las imágenes no se han revisado.",
       "textNotice": "Las imágenes no se han revisado.",

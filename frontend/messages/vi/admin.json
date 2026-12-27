@@ -1906,6 +1906,8 @@
     },
     "quick": {
       "textReview": "Duyệt lại phần chữ",
+      "awaitTextServer": "Chờ máy chủ cập nhật",
+      "awaitTextServerHint": "Máy chủ chưa hỗ trợ kiểm tra riêng chính tả và nội dung. Trang chưa được duyệt. Bạn không cần tải lại ảnh.",
       "textCheck": "Kiểm tra và duyệt chữ",
       "textHint": "AI sẽ kiểm tra chính tả và nội dung bản chữ hiện tại. Trang đạt sẽ được duyệt tự động. Ảnh chưa được kiểm duyệt.",
       "textNotice": "Ảnh chưa được kiểm duyệt.",

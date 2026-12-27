@@ -822,6 +822,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
           }
         : {
             ...workflowFixture,
+            image_review_required: true,
             proofread_text: draft.draft_text,
             candidate_text: draft.draft_text,
             page_review_complete: false,

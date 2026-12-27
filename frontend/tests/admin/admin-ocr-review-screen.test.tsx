@@ -2193,6 +2193,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       services.ocr.getRevision.mockResolvedValue(editable);
       services.ocr.getLatestWorkflow.mockResolvedValue({
         ...workflow,
+        image_review_required: true,
         page_review_complete: false,
         safety_metadata: {
           page_review_status: "REVIEW_REQUIRED",

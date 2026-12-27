@@ -1906,6 +1906,8 @@
     },
     "quick": {
       "textReview": "重新審核文字",
+      "awaitTextServer": "等待伺服器更新",
+      "awaitTextServerHint": "伺服器尚未支援只檢查拼字和內容。此頁仍待核准，無需重新上傳圖片。",
       "textCheck": "檢查並核准文字",
       "textHint": "AI 會檢查目前文字的拼字及內容是否適合兒童。通過檢查的頁面將自動核准。圖片尚未審核。",
       "textNotice": "圖片尚未審核。",

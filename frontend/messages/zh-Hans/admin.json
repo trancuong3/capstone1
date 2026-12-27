@@ -1906,6 +1906,8 @@
     },
     "quick": {
       "textReview": "重新审核文字",
+      "awaitTextServer": "等待服务器更新",
+      "awaitTextServerHint": "服务器暂不支持仅检查拼写和内容。此页尚未获批，无需重新上传图片。",
       "textCheck": "检查并批准文字",
       "textHint": "AI 会检查当前文字的拼写和内容是否适合儿童。通过检查的页面将自动获批。图片尚未审核。",
       "textNotice": "图片尚未审核。",

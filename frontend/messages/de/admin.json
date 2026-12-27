@@ -1906,6 +1906,8 @@
     },
     "quick": {
       "textReview": "Text erneut prüfen",
+      "awaitTextServer": "Serveraktualisierung steht aus",
+      "awaitTextServerHint": "Der Server unterstützt die Prüfung von Rechtschreibung und Inhalt allein noch nicht. Die Seite ist noch nicht freigegeben. Du musst das Bild nicht erneut hochladen.",
       "textCheck": "Text prüfen und freigeben",
       "textHint": "Die KI prüft Rechtschreibung und Eignung des aktuellen Textes für Kinder. Geeignete Seiten werden automatisch freigegeben. Bilder wurden nicht geprüft.",
       "textNotice": "Bilder wurden nicht geprüft.",

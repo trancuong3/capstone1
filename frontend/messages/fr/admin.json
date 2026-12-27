@@ -1906,6 +1906,8 @@
     },
     "quick": {
       "textReview": "Vérifier à nouveau le texte",
+      "awaitTextServer": "En attente de la mise à jour du serveur",
+      "awaitTextServerHint": "Le serveur ne permet pas encore de vérifier uniquement l’orthographe et le contenu. La page reste en attente de validation. Inutile de renvoyer l’image.",
       "textCheck": "Vérifier et valider le texte",
       "textHint": "L’IA vérifie l’orthographe et si le texte convient aux enfants. Les pages conformes sont validées automatiquement. Les images n’ont pas été vérifiées.",
       "textNotice": "Les images n’ont pas été vérifiées.",

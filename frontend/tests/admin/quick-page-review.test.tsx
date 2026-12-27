@@ -116,6 +116,72 @@ function setup(result: AdminAiWorkflowDTO = clean, initial = draft) {
 const start = () =>
   screen.findByRole("button", { name: "AI rà soát và duyệt trang" });
 describe("One-click page review", () => {
+  it.each([
+    ["READERS_DISAGREE", false],
+    ["PRINT_DIFFERS", true],
+    ["CHECK_DETAIL_TEXT", false],
+    ["CHECK_FRAMING", true],
+    ["CHECK_SOURCE", false],
+  ] as const)(
+    "waits for a text-capable server instead of repeating a legacy %s dispute",
+    async (reason, repeated) => {
+      const user = userEvent.setup();
+      const services = setup();
+      const held = {
+        ...clean,
+        uncertain_word_indices: reason === "CHECK_SOURCE" ? [0] : [],
+        candidate_text: "Be",
+        proofread_text: "Be",
+        page_review_complete: false,
+        safety_metadata: {
+          content_hash: textHash,
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: reason,
+          readers_rechecked: repeated,
+        },
+      };
+      services.ocr.getRevision.mockResolvedValue(draft);
+      services.ocr.getLatestWorkflow.mockResolvedValue(held);
+      const panel = await screen.findByTestId("quick-page-review");
+      expect(await screen.findByText("Chờ máy chủ cập nhật")).toBeVisible();
+      expect(screen.queryByTestId("review-advanced-toggle")).toBeNull();
+      expect(screen.queryByRole("tablist")).toBeNull();
+      expect(screen.getByLabelText("Nội dung trang")).toHaveAttribute(
+        "readonly",
+      );
+      expect(
+        screen.queryByText(/Khi bấm duyệt, ViRead sẽ lưu bản sửa/),
+      ).toBeNull();
+      expect(panel).toHaveTextContent("Chính tả");
+      expect(panel).toHaveTextContent("Nội dung");
+      expect(panel).not.toHaveTextContent(
+        /Hình ảnh|Đối chiếu ảnh|Đọc lại ảnh|Kiểm tra lại và duyệt|Đã duyệt trang/,
+      );
+      expect(
+        screen.queryByRole("button", { name: "Xem hoặc thay ảnh" }),
+      ).toBeNull();
+      services.ocr.getLatestWorkflow.mockResolvedValue({
+        ...held,
+        image_review_required: false,
+        text_recheck_available: true,
+      });
+      await user.click(screen.getByRole("button", { name: "Tải lại kết quả" }));
+      expect(await screen.findByText("Duyệt lại phần chữ")).toBeVisible();
+      expect(screen.getByTestId("review-advanced-toggle")).toBeEnabled();
+      expect(screen.getByLabelText("Nội dung trang")).not.toHaveAttribute(
+        "readonly",
+      );
+      expect(
+        screen.getByRole("button", { name: "Kiểm tra và duyệt chữ" }),
+      ).toBeEnabled();
+      expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Be");
+      expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+      expect(services.ocr.updateWorkflowCandidate).not.toHaveBeenCalled();
+      expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+      expect(services.revisions.reprocess).not.toHaveBeenCalled();
+      expect(services.revisions.verify).not.toHaveBeenCalled();
+    },
+  );
   it("keeps the same waiting state until the automatic text approval is saved", async () => {
     const { textOnly, saved } = textOnlyApproval();
     const services = createAdminServiceFixture();
@@ -317,6 +383,7 @@ describe("One-click page review", () => {
     const user = userEvent.setup();
     const held = {
       ...clean,
+      image_review_required: true,
       proofread_text: "Be",
       candidate_text: "Be",
       page_review_complete: false,
@@ -358,6 +425,7 @@ describe("One-click page review", () => {
     const user = userEvent.setup();
     const services = setup({
       ...clean,
+      image_review_required: true,
       page_review_complete: false,
       proofread_text: "Be",
       candidate_text: "Be",
@@ -399,6 +467,7 @@ describe("One-click page review", () => {
     const user = userEvent.setup();
     const services = setup({
       ...clean,
+      image_review_required: true,
       page_review_complete: false,
       proofread_text: "Be",
       candidate_text: "Be",
@@ -612,6 +681,7 @@ describe("One-click page review", () => {
     });
     services.ocr.runCombinedWorkflow.mockResolvedValueOnce({
       ...clean,
+      image_review_required: true,
       page_review_complete: false,
       safety_metadata: {
         content_hash: textHash,

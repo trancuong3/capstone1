@@ -1906,6 +1906,8 @@
     },
     "quick": {
       "textReview": "Review the text again",
+      "awaitTextServer": "Waiting for the server update",
+      "awaitTextServerHint": "The server does not yet support checking just spelling and content. The page is still pending. You do not need to upload the image again.",
       "textCheck": "Check and approve text",
       "textHint": "AI will check the current text for spelling and child safety. Pages that pass are approved automatically. Images have not been reviewed.",
       "textNotice": "Images have not been reviewed.",
