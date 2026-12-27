@@ -85,6 +85,7 @@ interface ComprehensionQuestionProps {
   child: ChildProfileDTO;
   initialLoading?: ReactNode;
   onComplete: () => void;
+  onQuestionReady?: () => void;
   sessionId: string;
 }
 
@@ -409,6 +410,7 @@ export function ComprehensionQuestion({
   child,
   initialLoading,
   onComplete,
+  onQuestionReady,
   sessionId,
 }: ComprehensionQuestionProps) {
   const t = useTranslations("reading");
@@ -1515,6 +1517,10 @@ export function ComprehensionQuestion({
       revealRef.current = null;
     };
   }, [comprehensionService, loadKey, sessionId]);
+
+  useEffect(() => {
+    if (loadState.status === "ready") onQuestionReady?.();
+  }, [loadState.status, onQuestionReady]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;

@@ -21,7 +21,9 @@ import Link from "next/link";
 import {
   Component,
   Fragment,
+  Suspense,
   createContext,
+  lazy,
   useCallback,
   useContext,
   useEffect,
@@ -288,12 +290,11 @@ import {
   type ComparisonResult,
 } from "@/lib/api/comparison-service";
 
-type ReadingDynamicPanelKey = "question" | "complete" | "phonics" | "picker";
+type ReadingDynamicPanelKey = "phonics" | "picker";
 
 interface ReadingDynamicFallbackContextValue {
   readonly onSkipReview: () => void;
   readonly booksHref: string;
-  readonly questionLoading?: ReactNode;
   readonly onClosePhonics: () => void;
   readonly onClosePicker: () => void;
   readonly consumeRetryOnRemount: (panel: ReadingDynamicPanelKey) => boolean;
@@ -415,30 +416,15 @@ function ReadingSubpanelSkeleton() {
 }
 
 function ReadingSubpanelFallback({
-  error,
   onResetBoundary,
   panel,
-  retry,
-}: DynamicOptionsLoadingProps & {
+}: {
   readonly panel: "question" | "complete";
-  readonly onResetBoundary?: () => void;
+  readonly onResetBoundary: () => void;
 }) {
   const t = useTranslations("reading");
   const tCommon = useTranslations("common");
   const ctx = useContext(ReadingDynamicFallbackContext);
-  const hasError = Boolean(error);
-
-  useEffect(() => {
-    if (hasError && retry && ctx?.consumeRetryOnRemount(panel)) {
-      retry();
-    }
-  }, [ctx, hasError, panel, retry]);
-
-  if (!hasError) {
-    if (panel === "question" && ctx?.questionLoading)
-      return ctx.questionLoading;
-    return <ReadingSubpanelSkeleton />;
-  }
 
   return (
     <section
@@ -459,18 +445,10 @@ function ReadingSubpanelFallback({
           ? t("comprehension.loadErrorDesc")
           : t("session.openFailedDescription")}
       </StatusMessage>
-      {typeof retry === "function" || onResetBoundary ? (
-        <Button
-          onClick={() => {
-            onResetBoundary?.();
-            retry?.();
-          }}
-          variant="secondary"
-        >
-          <RefreshCw aria-hidden="true" className="size-5" />
-          {t("session.retry")}
-        </Button>
-      ) : null}
+      <Button onClick={onResetBoundary} variant="secondary">
+        <RefreshCw aria-hidden="true" className="size-5" />
+        {t("session.retry")}
+      </Button>
       {panel === "question" && ctx ? (
         <Button onClick={ctx.onSkipReview}>
           {t("comprehension.skipToReport")}
@@ -588,31 +566,58 @@ function ReadingPagePickerFallback({
   );
 }
 
-const ComprehensionQuestion = dynamic(
-  () =>
-    import("@/components/reading/comprehension-question").then(
-      (mod) => mod.ComprehensionQuestion,
-    ),
-  {
-    ssr: false,
-    loading: (loadingProps) => (
-      <ReadingSubpanelFallback {...loadingProps} panel="question" />
-    ),
-  },
-);
+function canWarmReadingPanel() {
+  const connection = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }
+  ).connection;
+  return (
+    navigator.onLine &&
+    !document.hidden &&
+    !connection?.saveData &&
+    !["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? "")
+  );
+}
 
-const SessionComplete = dynamic(
-  () =>
-    import("@/components/reading/session-complete").then(
-      (mod) => mod.SessionComplete,
-    ),
-  {
-    ssr: false,
-    loading: (loadingProps) => (
-      <ReadingSubpanelFallback {...loadingProps} panel="complete" />
-    ),
-  },
-);
+// React.lazy remembers rejected imports. Keep the loader inside the error
+// boundary so a deliberate retry gets a fresh attempt, while ordinary renders
+// preserve the current question, microphone and completed session.
+function ComprehensionQuestion(
+  props: ComponentProps<
+    typeof import("@/components/reading/comprehension-question").ComprehensionQuestion
+  >,
+) {
+  const [Question] = useState(() =>
+    lazy(async () => ({
+      default: (await import("@/components/reading/comprehension-question"))
+        .ComprehensionQuestion,
+    })),
+  );
+  return (
+    <Suspense fallback={props.initialLoading}>
+      <Question {...props} />
+    </Suspense>
+  );
+}
+
+function SessionComplete(
+  props: ComponentProps<
+    typeof import("@/components/reading/session-complete").SessionComplete
+  >,
+) {
+  const [Report] = useState(() =>
+    lazy(async () => ({
+      default: (await import("@/components/reading/session-complete"))
+        .SessionComplete,
+    })),
+  );
+  return (
+    <Suspense fallback={<ReadingSubpanelSkeleton />}>
+      <Report {...props} />
+    </Suspense>
+  );
+}
 
 const PhonicsLessonCard = dynamic(
   () =>
@@ -1201,8 +1206,6 @@ function ReadingSessionScreen({
   const pickerShouldReturnToReading = useRef(false);
   const [pickerIndex, setPickerIndex] = useState<number | null>(null);
   const retryOnRemountRef = useRef({
-    question: false,
-    complete: false,
     phonics: false,
     picker: false,
   });
@@ -1428,6 +1431,19 @@ function ReadingSessionScreen({
   /** Words the app encouraged the child past after the allowed attempts. */
   const gaveUpWordIdsRef = useRef<Set<string>>(new Set());
   const quizModuleWarmRef = useRef(false);
+  const reportModuleWarmRef = useRef(false);
+  const warmReportModule = useCallback(() => {
+    if (
+      reportModuleWarmRef.current ||
+      isOfflinePackMode ||
+      !canWarmReadingPanel()
+    )
+      return;
+    // Warm only the view after the question is visible. The final answer still
+    // controls when the report mounts and its data becomes visible.
+    reportModuleWarmRef.current = true;
+    void import("@/components/reading/session-complete").catch(() => undefined);
+  }, [isOfflinePackMode]);
   useEffect(() => {
     if (
       quizModuleWarmRef.current ||
@@ -1436,19 +1452,8 @@ function ReadingSessionScreen({
       (!retryPrompt &&
         !retryMode &&
         uiState !== "finishing" &&
-        uiState !== "preparing-questions")
-    )
-      return;
-    const connection = (
-      navigator as Navigator & {
-        connection?: { saveData?: boolean; effectiveType?: string };
-      }
-    ).connection;
-    if (
-      !navigator.onLine ||
-      document.hidden ||
-      connection?.saveData ||
-      ["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? "")
+        uiState !== "preparing-questions") ||
+      !canWarmReadingPanel()
     )
       return;
 
@@ -1457,14 +1462,13 @@ function ReadingSessionScreen({
     // load before the first request can start; import both chunks concurrently.
     // Do not instantiate the service, mount the quiz, fetch a question or open
     // the microphone before the verified review transition.
+    // After a network error, let the quiz retry on demand instead of warming
+    // the same code again on every change of reading state.
     quizModuleWarmRef.current = true;
     void Promise.all([
       import("@/components/reading/comprehension-question"),
       import("@/lib/api/tutor-question-service"),
-    ]).catch(() => {
-      // The normal deferred loaders remain the authoritative retry/error path.
-      quizModuleWarmRef.current = false;
-    });
+    ]).catch(() => undefined);
   }, [
     isOfflinePackMode,
     retryMode,
@@ -11015,21 +11019,19 @@ function ReadingSessionScreen({
     // Keep the same scene through the lazy import and first /next request.
     return (
       <ReadingDynamicFallbackContext.Provider
-        value={{ ...dynamicFallbackContextValue, questionLoading: transition }}
+        value={dynamicFallbackContextValue}
       >
         <ReadingSubpanelErrorBoundary
-          fallback={(err, reset) => (
-            <ReadingSubpanelFallback
-              error={err}
-              onResetBoundary={reset}
-              panel="question"
-            />
+          key="question"
+          fallback={(_, reset) => (
+            <ReadingSubpanelFallback onResetBoundary={reset} panel="question" />
           )}
         >
           <ComprehensionQuestion
             child={child}
             initialLoading={transition}
             onComplete={completeReview}
+            onQuestionReady={warmReportModule}
             sessionId={sessionId}
           />
         </ReadingSubpanelErrorBoundary>
@@ -11056,12 +11058,9 @@ function ReadingSessionScreen({
         value={dynamicFallbackContextValue}
       >
         <ReadingSubpanelErrorBoundary
-          fallback={(err, reset) => (
-            <ReadingSubpanelFallback
-              error={err}
-              onResetBoundary={reset}
-              panel="complete"
-            />
+          key="complete"
+          fallback={(_, reset) => (
+            <ReadingSubpanelFallback onResetBoundary={reset} panel="complete" />
           )}
         >
           <SessionComplete
