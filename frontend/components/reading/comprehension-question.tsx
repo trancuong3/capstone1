@@ -1877,7 +1877,7 @@ export function ComprehensionQuestion({
               <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
                 <span
                   className={cn(
-                    "inline-flex min-w-0 flex-1 items-center gap-1.5 text-sm font-semibold",
+                    "inline-flex min-w-0 grow basis-full items-center gap-1.5 text-sm font-semibold sm:basis-56",
                     result ? "text-emerald-950" : "text-muted",
                   )}
                   role="status"
