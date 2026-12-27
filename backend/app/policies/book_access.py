@@ -13,8 +13,10 @@ import re
 from typing import Sequence
 from uuid import UUID
 
-from sqlalchemy import String, and_, cast, exists, func, literal, literal_column, not_, or_, select, true
+from sqlalchemy import String, and_, cast, exists, func, literal, not_, or_, select, true
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import quoted_name
+from sqlalchemy.sql.functions import Function
 
 from app.services.ocr_ai.page_review import (
     ADMIN_CORRECTION_POLICY, ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES,
@@ -140,7 +142,10 @@ def has_current_page_review():
     def urges_harm(value):
         # Match the Python/offline veto's NFKC folding without changing the
         # stored bytes, receipt digests or exact candidate comparison.
-        return func.normalize(value, literal_column("NFKC")).regexp_match(PEER_HARM_INSTRUCTIONS)
+        # Quote the function name to use PostgreSQL's ordinary two-argument
+        # call. The keyword form treats NFKC as a column in SQLite.
+        folded = Function(quoted_name("normalize", True), value, "NFKC", type_=String())
+        return folded.regexp_match(PEER_HARM_INSTRUCTIONS)
 
     full_evidence = and_(
         func.jsonb_contains(review, func.jsonb_build_object(
