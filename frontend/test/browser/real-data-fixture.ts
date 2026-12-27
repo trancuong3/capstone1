@@ -177,6 +177,7 @@ const FIXTURE_LOCAL_VOICES = [
 
 export const ids = {
   parent: "11111111-1111-4111-8111-111111111111",
+  admin: "88000000-0000-4000-8000-000000000001",
   child: "22222222-2222-4222-8222-222222222222",
   book: "33333333-3333-4333-8333-333333333333",
   session: "44444444-4444-4444-8444-444444444444",
@@ -270,20 +271,30 @@ export interface BrowserApiState {
   verifyRequest: Record<string, unknown> | null;
 }
 
-export async function setRole(page: Page, role: "parent" | "admin") {
+type FixtureRole = "parent" | "admin";
+const fixtureSessionCookie = "sb-example-auth-token";
+
+export async function setRole(page: Page, role: FixtureRole) {
   const fixtureToken = process.env.PLAYWRIGHT_AUTH_FIXTURE_TOKEN;
   if (!fixtureToken) throw new Error("Missing isolated auth fixture token");
   await page.setExtraHTTPHeaders(
     createPlaywrightAuthFixtureHeaders(role, fixtureToken),
   );
+  // The protected layout compares the server-verified actor with the SDK
+  // session. Switch both in a signed-in fixture, but never sign in a fixture
+  // deliberately installed with signedIn: false.
+  const cookies = await page.context().cookies(PLAYWRIGHT_ORIGIN);
+  if (cookies.some(({ name }) => name === fixtureSessionCookie)) {
+    await seedBrowserSession(page, role);
+  }
 }
 
 /** Unverified SDK session only, accepted solely by the intercepted test API. */
-export function createFixtureSession() {
+export function createFixtureSession(role: FixtureRole = "parent") {
   const expiry = Math.floor(Date.now() / 1000) + 3600;
   const payload = Buffer.from(
     JSON.stringify({
-      sub: ids.parent,
+      sub: ids[role],
       exp: expiry,
       aud: "authenticated",
       role: "authenticated",
@@ -296,22 +307,45 @@ export function createFixtureSession() {
     expires_at: expiry,
     expires_in: 3600,
     user: {
-      id: ids.parent,
+      id: ids[role],
       aud: "authenticated",
       role: "authenticated",
-      email: "parent@example.test",
+      email: `${role}@example.test`,
       app_metadata: {},
-      user_metadata: { display_name: "Ba mẹ API" },
+      user_metadata: {
+        display_name: role === "admin" ? "Quản trị API" : "Ba mẹ API",
+      },
       created_at: timestamp,
     },
   };
 }
 
-async function seedBrowserSession(page: Page) {
-  const session = createFixtureSession();
+// Derive the intercepted SDK user and task feed from the test JWT, not the
+// server fixture header. Deliberately mismatched fixtures must remain mismatched.
+function fixtureRoleFromAuthorization(
+  authorization: string | undefined,
+): FixtureRole {
+  const payload = authorization?.match(
+    /^Bearer eyJhbGciOiJIUzI1NiJ9\.([A-Za-z0-9_-]+)\.isolated-test-signature$/,
+  )?.[1];
+  if (payload) {
+    try {
+      const claims = JSON.parse(
+        Buffer.from(payload, "base64url").toString("utf8"),
+      );
+      if (claims.sub === ids.admin) return "admin";
+    } catch {
+      // Non-fixture authorization keeps the existing parent response.
+    }
+  }
+  return "parent";
+}
+
+async function seedBrowserSession(page: Page, role: FixtureRole = "parent") {
+  const session = createFixtureSession(role);
   await page.context().addCookies([
     {
-      name: "sb-example-auth-token",
+      name: fixtureSessionCookie,
       value: `base64-${Buffer.from(JSON.stringify(session)).toString("base64url")}`,
       domain: "127.0.0.1",
       path: "/",
@@ -421,7 +455,7 @@ export async function installApiFixture(
       ocr_metadata: { source_revision_id: ids.revision },
       created_at: timestamp,
       verified_at: verified ? timestamp : null,
-      verified_by: verified ? ids.parent : null,
+      verified_by: verified ? ids.admin : null,
     };
   }
   let latestWorkflow: Record<string, unknown> | null = null;
@@ -507,13 +541,10 @@ export async function installApiFixture(
           },
           contentType: "application/json",
           body: JSON.stringify({
-            id: ids.parent,
-            aud: "authenticated",
-            role: "authenticated",
-            email: "parent@example.test",
+            ...createFixtureSession(
+              fixtureRoleFromAuthorization(request.headers().authorization),
+            ).user,
             app_metadata: { provider: "email", providers: ["email"] },
-            user_metadata: { display_name: "Ba mẹ API" },
-            created_at: timestamp,
             updated_at: timestamp,
           }),
         });
@@ -526,6 +557,14 @@ export async function installApiFixture(
     if (request.method() === "OPTIONS")
       return route.fulfill({ status: 204, headers });
     const path = url.pathname;
+    const actorRole = fixtureRoleFromAuthorization(
+      request.headers().authorization,
+    );
+    const requiresAdmin =
+      /^\/(?:books|studio)\/admin\//.test(path) ||
+      (path === "/studio/tasks" && url.searchParams.get("portal") === "admin");
+    if (requiresAdmin && actorRole !== "admin")
+      return respond(route, { detail: "Admin session required" }, 403);
     if (request.method() === "POST" && path === "/books/admin/catalog") {
       expect(request.headers().authorization).toMatch(/^Bearer /);
       const body = request.postDataJSON() as Record<string, unknown>;
@@ -930,6 +969,16 @@ export async function installApiFixture(
         },
         children: children(),
         latest_sessions_by_child: {},
+      });
+    if (path === "/profiles/me" && actorRole === "admin")
+      return respond(route, {
+        id: ids.admin,
+        role: actorRole,
+        display_name: "Quản trị API",
+        created_at: timestamp,
+        email: "admin@example.test",
+        email_verified: true,
+        children: [],
       });
     if (path === "/profiles/me")
       return respond(route, {
@@ -1463,8 +1512,8 @@ export async function installApiFixture(
           ? "admin"
           : "parent";
       return respond(route, {
-        actor_id: ids.parent,
-        actor_role: portal,
+        actor_id: ids[actorRole],
+        actor_role: actorRole,
         portal,
         active_count: 0,
         waiting_review_count: 0,

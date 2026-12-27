@@ -117,6 +117,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const [sessionEnded, setSessionEnded] = useState(false);
   const endingSession = useRef(false);
   const clearTasks = taskCenter?.clearForLogout;
+  const expectedActorId = taskCenter?.actorId;
   const [isDesktopSidebar, setIsDesktopSidebar] = useState(false);
 
   useEffect(() => {
@@ -166,7 +167,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   useEffect(() => {
     // Đăng xuất trực tiếp và thông báo đổi tài khoản từ tab khác đều gọi endSession để dọn
     // cùng một tập dữ liệu và trở về trang đăng nhập quản trị.
-    const unsubscribe = auth.onSignedOut?.(endSession);
+    const unsubscribe = auth.onSignedOut?.(endSession, expectedActorId);
     function onStorage(event: StorageEvent) {
       if (event.key === ACTOR_SWITCH_BROADCAST_KEY && event.newValue)
         endSession();
@@ -176,7 +177,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
       unsubscribe?.();
       window.removeEventListener("storage", onStorage);
     };
-  }, [auth, endSession]);
+  }, [auth, endSession, expectedActorId]);
 
   // Only notify other tabs after a successful local logout.
   async function handleSignOut() {
