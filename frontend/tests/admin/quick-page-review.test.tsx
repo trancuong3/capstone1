@@ -67,6 +67,38 @@ const approved = {
     },
   },
 };
+function textOnlyApproval() {
+  const receipt = {
+    ...approved.ocr_metadata.page_review,
+    policy: "viread-final-text-1",
+    image_safety: "NOT_CHECKED",
+    context_sha256: "a".repeat(64),
+    text_model: "fixture-local",
+    text_chunks: 1,
+  };
+  const textOnly = {
+    ...clean,
+    image_review_required: false,
+    safety_metadata: {
+      ...clean.safety_metadata,
+      image_safety_status: "NOT_CHECKED",
+      page_review: receipt,
+    },
+  };
+  const saved = {
+    ...approved,
+    ocr_metadata: {
+      ...approved.ocr_metadata,
+      image_review_required: false,
+      page_review: receipt,
+      admin_ai_workflow: {
+        ...approved.ocr_metadata.admin_ai_workflow,
+        image_safety_status: "NOT_CHECKED",
+      },
+    },
+  };
+  return { receipt, textOnly, saved };
+}
 function setup(result: AdminAiWorkflowDTO = clean, initial = draft) {
   const services = createAdminServiceFixture();
   services.ocr.getRevision
@@ -84,6 +116,48 @@ function setup(result: AdminAiWorkflowDTO = clean, initial = draft) {
 const start = () =>
   screen.findByRole("button", { name: "AI rà soát và duyệt trang" });
 describe("One-click page review", () => {
+  it("keeps the same waiting state until the automatic text approval is saved", async () => {
+    const { textOnly, saved } = textOnlyApproval();
+    const services = createAdminServiceFixture();
+    let commit!: (value: typeof saved) => void;
+    const pending = new Promise<typeof saved>((resolve) => {
+      commit = resolve;
+    });
+    services.ocr.getRevision
+      .mockResolvedValueOnce({
+        ...draft,
+        ocr_metadata: { ...draft.ocr_metadata, image_review_required: false },
+      })
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(saved);
+    services.ocr.getLatestWorkflow.mockResolvedValue(textOnly);
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await waitFor(() =>
+      expect(services.ocr.getRevision).toHaveBeenCalledTimes(2),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Tải lại kết quả" }),
+    ).toBeNull();
+    expect(screen.getByText("Đang rà soát trang…")).toBeVisible();
+    expect(screen.queryByText("Đã duyệt trang")).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Công cụ nâng cao" }));
+    await user.click(screen.getByRole("tab", { name: /Vùng chữ/ }));
+    await user.click(
+      screen.getByRole("button", { name: "Đồng bộ từ khớp với văn bản" }),
+    );
+    commit(saved);
+    expect(await screen.findByText("Đã duyệt trang")).toBeVisible();
+    expect(services.ocr.getRevision).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Hình ảnh")).toBeNull();
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  });
   it.each([
     "READERS_DISAGREE",
     "PRINT_DIFFERS",
@@ -94,35 +168,7 @@ describe("One-click page review", () => {
     "offers only spelling and content checks for a former %s hold",
     async (holdReason) => {
       const user = userEvent.setup();
-      const receipt = {
-        ...approved.ocr_metadata.page_review,
-        policy: "viread-final-text-1",
-        image_safety: "NOT_CHECKED",
-        context_sha256: "a".repeat(64),
-        text_model: "fixture-local",
-        text_chunks: 1,
-      };
-      const textOnly = {
-        ...clean,
-        image_review_required: false,
-        safety_metadata: {
-          ...clean.safety_metadata,
-          image_safety_status: "NOT_CHECKED",
-          page_review: receipt,
-        },
-      };
-      const saved = {
-        ...approved,
-        ocr_metadata: {
-          ...approved.ocr_metadata,
-          image_review_required: false,
-          page_review: receipt,
-          admin_ai_workflow: {
-            ...approved.ocr_metadata.admin_ai_workflow,
-            image_safety_status: "NOT_CHECKED",
-          },
-        },
-      };
+      const { receipt, textOnly, saved } = textOnlyApproval();
       const services = setup(textOnly, {
         ...draft,
         ocr_metadata: { ...draft.ocr_metadata, image_review_required: false },

@@ -303,19 +303,6 @@ export function SessionComplete({
           </ButtonLink>
         </div>
 
-        {reportState === "saved" ? (
-          <SessionReadingReports
-            allowDelete={false}
-            collapseTranscript
-            sessionId={sessionId}
-            showAssessment={!summary.assessment}
-          />
-        ) : (
-          <StatusMessage tone="info">
-            {tr("sessions.readingReports.emptySavedNote")}
-          </StatusMessage>
-        )}
-
         <div
           className={cn(
             "grid grid-cols-2 items-stretch gap-3",
@@ -424,6 +411,20 @@ export function SessionComplete({
             </ButtonLink>
           </div>
         ) : null}
+
+        {/* Loading the detailed report must not move the practice link under a child's finger. */}
+        {reportState === "saved" ? (
+          <SessionReadingReports
+            allowDelete={false}
+            collapseTranscript
+            sessionId={sessionId}
+            showAssessment={!summary.assessment}
+          />
+        ) : (
+          <StatusMessage tone="info">
+            {tr("sessions.readingReports.emptySavedNote")}
+          </StatusMessage>
+        )}
 
         <ReadingAssessmentSummary assessment={summary.assessment} collapsible />
 

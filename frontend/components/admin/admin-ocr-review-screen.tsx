@@ -1230,7 +1230,7 @@ export function AdminOcrReviewScreen({
   const mountedRef = useRef(false);
   const wordRefs = useRef(new Map<number, HTMLElement>());
   const autoScrolledRevisionRef = useRef<string | null>(null);
-  const observedApproval = useRef<string | null>(null);
+  const [observedApproval, setObservedApproval] = useState<string | null>(null);
   const aiCorrectionAbortRef = useRef<AbortController | null>(null);
   const candidateSyncRequestRef = useRef(0);
   const pendingCandidateWrites = useRef(
@@ -1243,7 +1243,7 @@ export function AdminOcrReviewScreen({
     setCopyStatus(null);
     setReplaceOpen(false);
     draftEditVersionRef.current += 1;
-    observedApproval.current = null;
+    setObservedApproval(null);
     setDetail(next);
     setAiWorkflow(null);
     setCandidateEditPending(false);
@@ -1672,24 +1672,24 @@ export function AdminOcrReviewScreen({
 
   // A review started in the book list or before a refresh may still be committing.
   // Observing it never starts a second AI job or replaces an admin's local edits.
+  // Keep the card in progress while this lookup is running. Offer a manual
+  // refresh only after it fails or the server confirms a different version.
+  const awaitingReceipt =
+    !!detail &&
+    !!aiWorkflow &&
+    workflowOutcome === "clean" &&
+    !busy &&
+    !hasLocalEdits &&
+    !candidateEditPending &&
+    aiWorkflow.book_id === bookId &&
+    aiWorkflow.page_id === pageId &&
+    aiWorkflow.page_revision_id === detail.page_revision_id &&
+    detail.page_revision_id === history?.[0]?.page_revision_id &&
+    !recovery &&
+    !receiptMatchesWorkflow(detail, aiWorkflow) &&
+    observedApproval !== aiWorkflow.updated_at + aiWorkflow.workflow_id;
   useEffect(() => {
-    if (
-      !detail ||
-      !aiWorkflow ||
-      workflowOutcome !== "clean" ||
-      busy ||
-      hasLocalEdits ||
-      candidateEditPending ||
-      aiWorkflow.book_id !== bookId ||
-      aiWorkflow.page_id !== pageId ||
-      aiWorkflow.page_revision_id !== detail.page_revision_id ||
-      detail.page_revision_id !== history?.[0]?.page_revision_id ||
-      recovery ||
-      receiptMatchesWorkflow(detail, aiWorkflow) ||
-      observedApproval.current ===
-        aiWorkflow.updated_at + aiWorkflow.workflow_id
-    )
-      return;
+    if (!awaitingReceipt) return;
     const controller = new AbortController();
     const version = draftEditVersionRef.current;
     void awaitPageApproval(ocr, aiWorkflow, controller.signal)
@@ -1706,8 +1706,7 @@ export function AdminOcrReviewScreen({
           version !== draftEditVersionRef.current
         )
           return;
-        observedApproval.current =
-          aiWorkflow.updated_at + aiWorkflow.workflow_id;
+        setObservedApproval(aiWorkflow.updated_at + aiWorkflow.workflow_id);
         if (approved && live === "approved") {
           acceptApprovedPage(approved, aiWorkflow);
         } else {
@@ -1731,17 +1730,10 @@ export function AdminOcrReviewScreen({
   }, [
     detail,
     aiWorkflow,
-    workflowOutcome,
-    busy,
-    hasLocalEdits,
-    candidateEditPending,
-    bookId,
-    pageId,
-    history,
+    awaitingReceipt,
     ocr,
     acceptApprovedPage,
     confirmCurrentPublication,
-    recovery,
   ]);
 
   const activeWorkflowId = aiWorkflow?.workflow_id ?? null;
@@ -2062,6 +2054,8 @@ export function AdminOcrReviewScreen({
   }
 
   function updateBbox(index: number, coordinate: number, value: number) {
+    const target = words.find((word) => word.word_index === index);
+    if (!target || target.bbox[coordinate] === value) return;
     draftEditVersionRef.current += 1;
     setAiSuggestion(null);
     setAiAcceptedChanges(new Set());
@@ -2098,12 +2092,19 @@ export function AdminOcrReviewScreen({
   }
 
   function reconcileAllMatchedWords() {
-    draftEditVersionRef.current += 1;
-    setAiSuggestion(null);
-    setAiAcceptedChanges(new Set());
-    setProofreadAudit(null);
     const result = syncPageTextToWords(draftText, words);
     if (result.status === "synchronized") {
+      // A no-op sync must not discard a receipt already on its way.
+      if (
+        result.words.some(
+          (word, i) => word.text !== words[i]?.text.normalize("NFC"),
+        )
+      ) {
+        draftEditVersionRef.current += 1;
+        setAiSuggestion(null);
+        setAiAcceptedChanges(new Set());
+        setProofreadAudit(null);
+      }
       setWords([...result.words]);
       setWordSyncError(null);
       setNotice(t("ocrReview.notices.syncSuccess"));
@@ -2209,7 +2210,7 @@ export function AdminOcrReviewScreen({
       if (outcome === "warning")
         setPageHold({ revisionId: id, kind: "warning" });
       if (outcome === "clean") {
-        observedApproval.current = latest.updated_at + latest.workflow_id;
+        setObservedApproval(latest.updated_at + latest.workflow_id);
         setRecovery(
           live === "warning"
             ? "refresh"
@@ -2405,7 +2406,7 @@ export function AdminOcrReviewScreen({
       setRepeatedReview(repeat ? workflow.workflow_id : null);
       setCopyStatus(null);
       if (outcome === "clean") {
-        observedApproval.current = workflow.updated_at + workflow.workflow_id;
+        setObservedApproval(workflow.updated_at + workflow.workflow_id);
         const approved = await awaitPageApproval(
           ocr,
           workflow,
@@ -3869,6 +3870,7 @@ export function AdminOcrReviewScreen({
     busy === "ai_correct" ||
     busy === "refresh" ||
     busy === "reprocess" ||
+    awaitingReceipt ||
     (workflowOutcome === "pending" && !recovery) ||
     detail.verification_status === "PROCESSING" ||
     Boolean(queuedOcrJob);
