@@ -11,7 +11,12 @@ def register_review_sqlite_functions(connection) -> None:
     import hashlib
     import json
     import re
+    import unicodedata
 
+    connection.create_function(
+        "normalize", 2,
+        lambda value, form: unicodedata.normalize(form, value) if value is not None else None,
+    )
     connection.create_function("regexp", 2, lambda pattern, v: int(bool(re.search(pattern, str(v)))))
     connection.create_function("regexp_replace", 3, lambda v, pat, repl: re.sub(pat, repl, str(v)))
 

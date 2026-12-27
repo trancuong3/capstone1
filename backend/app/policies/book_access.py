@@ -15,6 +15,8 @@ from uuid import UUID
 
 from sqlalchemy import String, and_, cast, exists, func, literal, not_, or_, select, true
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import quoted_name
+from sqlalchemy.sql.functions import Function
 
 from app.services.ocr_ai.page_review import (
     ADMIN_CORRECTION_POLICY, ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES,
@@ -137,6 +139,14 @@ def has_current_page_review():
     def digest(value):
         return func.encode(func.sha256(func.convert_to(value, "UTF8")), "hex")
 
+    def urges_harm(value):
+        # Match the Python/offline veto's NFKC folding without changing the
+        # stored bytes, receipt digests or exact candidate comparison.
+        # Quote the function name to use PostgreSQL's ordinary two-argument
+        # call. The keyword form treats NFKC as a column in SQLite.
+        folded = Function(quoted_name("normalize", True), value, "NFKC", type_=String())
+        return folded.regexp_match(PEER_HARM_INSTRUCTIONS)
+
     full_evidence = and_(
         func.jsonb_contains(review, func.jsonb_build_object(
             "image_safety", "SAFE", "matrix_check", MATRIX_CHECK,
@@ -166,14 +176,14 @@ def has_current_page_review():
         review["image_sha256"].as_string() == sha,
         review["text_sha256"].as_string() == digest(PageRevision.VerifiedText),
         # Old hashes can still match the exact command that a model misclassified.
-        ~PageRevision.VerifiedText.regexp_match(PEER_HARM_INSTRUCTIONS),
+        ~urges_harm(PageRevision.VerifiedText),
         func.jsonb_typeof(review["text_chunks"]) == "number",
         review["text_chunks"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
         exists(
             select(checked_book.Id).where(
                 checked_book.Id == BookPage.BookId,
                 review["context_sha256"].as_string() == digest(context),
-                ~context.regexp_match(PEER_HARM_INSTRUCTIONS),
+                ~urges_harm(context),
                 or_(
                     final_text,
                     and_(

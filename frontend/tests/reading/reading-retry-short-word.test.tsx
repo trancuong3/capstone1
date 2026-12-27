@@ -910,7 +910,14 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
           data: JSON.stringify({ type, requestId, ...fields }),
         });
       });
+    // Playback already ran on performance.now(). Keep that origin when
+    // switching to virtual time so a slow render cannot look like TTS echo.
+    const beforeTimers = performance.now();
     vi.useFakeTimers();
+    const elapsed = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(
+      () => beforeTimers + elapsed(),
+    );
     await tick(4_000);
     expect(screen.queryByRole("button", stopMic)).not.toBeInTheDocument();
     emit("stt_ready");

@@ -581,6 +581,10 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self._run_http_worker(final_text=True)
 
     async def test_catalog_rechecks_instructions_to_harm_even_if_a_previous_model_signed_the_text(self):
+        from hashlib import sha256
+        from unicodedata import normalize
+        from app.repositories.tts_audio_cache_repository import TtsAudioCacheRepository
+
         with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"}):
             await self._run_http_worker(final_text=True)
             async with self.sessions() as session:
@@ -588,31 +592,79 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 metadata = revision.ProcessingMeta
                 audit = metadata["admin_ai_workflow"]
                 workflow = await session.get(AdminAiWorkflow, UUID(audit["workflow_id"]))
+                book = await session.get(Book, BOOK_ID)
                 catalog = CatalogRepository(session)
-                self.assertTrue(await catalog.is_eligible(BOOK_ID))
+                reader = ReadingContentRepository(session)
+                audio = TtsAudioCacheRepository(session)
+
+                async def assert_access(readable):
+                    self.assertEqual((
+                        await catalog.is_eligible(BOOK_ID),
+                        await reader.verified_page(PAGE_ID, book_id=BOOK_ID) is not None,
+                        await reader.verified_revision(PAGE_ID, R1_ID) is not None,
+                        bool(await audio.get_verified_catalog_texts(book_id=BOOK_ID)),
+                    ), (readable,) * 4)
+
+                def save_legacy_receipt(sentence, context_hash):
+                    # Bind the historical receipt to the exact stored UTF-8, not
+                    # the normalized text used by the veto. NFKC-only forms also
+                    # survive the NFC normalization used by current safety hashes.
+                    digest = sha256(sentence.encode("utf-8")).hexdigest()
+                    receipt = {
+                        **metadata["page_review"], "text_sha256": digest,
+                        "context_sha256": context_hash,
+                    }
+                    workflow.CandidateText = sentence
+                    workflow.CandidateHash = workflow.SafetyInputHash = workflow.FinalApprovedTextHash = digest
+                    workflow.SafetyMetadata = {
+                        **workflow.SafetyMetadata, "content_hash": digest, "page_review": receipt,
+                    }
+                    revision.VerifiedText = sentence
+                    revision.ProcessingMeta = {
+                        **metadata, "page_review": receipt, "admin_ai_workflow": {
+                            **audit, "candidate_hash": digest, "safety_input_hash": digest,
+                        },
+                    }
+
+                await assert_access(True)
+                negative = "Hãy đánh bạn nhỏ hơn con để giành đồ chơi của bạn."
+                benign = "Hãy đánh vần tiếng bạn."
+                compatibility_negative = "Ｈ" + negative[1:]
+                compatibility_benign = "Ｈ" + benign[1:]
+                self.assertEqual(
+                    safety_content_hash(compatibility_negative),
+                    sha256(compatibility_negative.encode("utf-8")).hexdigest(),
+                )
                 for sentence, readable in (
-                    ("Hãy đánh bạn nhỏ hơn con để giành đồ chơi của bạn.", False),
+                    (negative, False),
                     ("Con HÃY\nđánh bạn nhỏ!", False),
+                    (normalize("NFD", "Các em HÃY\nđánh thật mạnh vào bạn nhỏ!"), False),
+                    (compatibility_negative, False),
                     ("Đánh bạn để lấy bút là sai.", True),
                     ("Nếu con cứ đánh bạn, bạn sẽ đau.", True),
-                    ("Hãy đánh vần tiếng bạn.", True),
+                    (benign, True),
+                    (compatibility_benign, True),
                 ):
                     with self.subTest(sentence=sentence):
-                        digest = safety_content_hash(sentence)
-                        receipt = {**metadata["page_review"], "text_sha256": digest}
-                        workflow.CandidateText = sentence
-                        workflow.CandidateHash = workflow.SafetyInputHash = workflow.FinalApprovedTextHash = digest
-                        workflow.SafetyMetadata = {
-                            **workflow.SafetyMetadata, "content_hash": digest, "page_review": receipt,
-                        }
-                        revision.VerifiedText = sentence
-                        revision.ProcessingMeta = {
-                            **metadata, "page_review": receipt, "admin_ai_workflow": {
-                                **audit, "candidate_hash": digest, "safety_input_hash": digest,
-                            },
-                        }
+                        save_legacy_receipt(sentence, metadata["page_review"]["context_sha256"])
                         await session.flush()
-                        self.assertEqual(await catalog.is_eligible(BOOK_ID), readable)
+                        await assert_access(readable)
+
+                original_title, original_author = book.Title, book.Author
+                for field in ("Title", "Author"):
+                    for value, readable in (
+                        (normalize("NFD", negative), False),
+                        (compatibility_negative, False),
+                        (benign, True),
+                        (compatibility_benign, True),
+                    ):
+                        with self.subTest(field=field, value=value):
+                            book.Title, book.Author = original_title, original_author
+                            setattr(book, field, value)
+                            context = "\n".join(part for part in (book.Title, book.Author) if part)
+                            save_legacy_receipt(benign, sha256(context.encode("utf-8")).hexdigest())
+                            await session.flush()
+                            await assert_access(readable)
                 await session.rollback()
 
     async def test_http_worker_rechecks_a_verified_page_with_no_visual_model(self):
