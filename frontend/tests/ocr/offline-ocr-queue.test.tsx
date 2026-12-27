@@ -1,3 +1,10 @@
+import type {
+  AuthChangeEvent,
+  Session,
+  SupabaseClient,
+} from "@supabase/supabase-js";
+import ProtectedAdminLayout from "@/app/admin/(protected)/layout";
+import { createSupabaseAdminAuthService } from "@/lib/supabase/admin-auth-service";
 import { makePageFile } from "@/test/fixtures/page-photo";
 import { scanWords } from "@/test/fixtures/scan-words";
 import { withSignedInParent } from "@/test/fixtures/auth-service-fixture";
@@ -32,6 +39,7 @@ import {
   type AdminOcrJobDTO,
 } from "@/lib/api/admin-page-service";
 import {
+  ACTOR_SWITCH_BROADCAST_KEY,
   clearGlobalTasksMemoryCache,
   type GlobalTasksService,
 } from "@/lib/api/global-tasks-service";
@@ -63,6 +71,13 @@ import type {
   GlobalTaskListResponse,
 } from "@/types/global-tasks";
 import type { ParentPrivateBookDetailDTO } from "@/types/parent-private-book";
+
+const { requireAppRoleMock } = vi.hoisted(() => ({
+  requireAppRoleMock: vi.fn(),
+}));
+vi.mock("@/lib/auth/server-authorization", () => ({
+  requireAppRole: requireAppRoleMock,
+}));
 
 const { pushMock, replaceMock } = vi.hoisted(() => ({
   pushMock: vi.fn(),
@@ -876,10 +891,46 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     "initial empty queue arrives late",
     "manual check during revision load",
     "worker finishes before cancellation",
+    "server actor changes",
+    "server actor stays the same",
+    "cross-tab login to another account",
+    "cross-tab login to same account",
+    "cross-tab logout",
+    "book changes",
+    "page changes",
+    "screen unmounts",
   ])(
     "auto-polls a stored-image reread, waits for its slow revision and follows the existing AI review (%s)",
     async (timing) => {
       const services = createAdminServiceFixture();
+      const actorA = "88000000-0000-4000-8000-000000000001";
+      const actorB = "88000000-0000-4000-8000-000000000002";
+      let actorId = actorA;
+      const protectedRoute =
+        timing.startsWith("server actor") || timing.startsWith("cross-tab");
+      const authListeners = new Set<
+        (event: AuthChangeEvent, session: Session | null) => void
+      >();
+      const auth = createSupabaseAdminAuthService({
+        auth: {
+          onAuthStateChange: (
+            listener: (event: AuthChangeEvent, session: Session | null) => void,
+          ) => {
+            authListeners.add(listener);
+            return {
+              data: {
+                subscription: {
+                  unsubscribe: () => authListeners.delete(listener),
+                },
+              },
+            };
+          },
+        },
+      } as unknown as SupabaseClient);
+      const notifyAuth = (event: AuthChangeEvent, id: string) => {
+        for (const listener of authListeners)
+          listener(event, { user: { id } } as Session);
+      };
       const queued: AdminOcrJobDTO = {
         id: ADMIN_JOB_2_ID,
         job_kind: "ADMIN_PAGE_REPROCESS",
@@ -911,10 +962,14 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       );
       services.revisions.list
         .mockResolvedValueOnce([{ ...draft, is_current_verified: false }])
-        .mockResolvedValue([
-          { ...next, is_current_verified: false },
-          { ...draft, is_current_verified: false },
-        ]);
+        .mockImplementation(async () =>
+          actorId === actorB
+            ? [{ ...draft, is_current_verified: false }]
+            : [
+                { ...next, is_current_verified: false },
+                { ...draft, is_current_verified: false },
+              ],
+        );
       services.revisions.reprocess.mockRejectedValue(
         new AdminOcrJobQueuedSignal(queued, "Đang chờ OCR"),
       );
@@ -955,6 +1010,18 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         const path = new URL(String(input)).pathname;
         if (path === "/health")
           return Response.json({ status: "ok", ocr: { ready: false } });
+        if (path === "/studio/admin/tasks")
+          return Response.json({
+            actor_id: actorId,
+            actor_role: "admin",
+            tasks: [],
+            active_count: 0,
+            waiting_review_count: 0,
+            failed_count: 0,
+            completed_count: 0,
+            worker_online: false,
+            recommended_poll_ms: 15000,
+          });
         if (path !== `/books/admin/ocr-jobs/${queued.id}`)
           throw new Error(`Unexpected OCR request: ${path}`);
         return Response.json({
@@ -973,6 +1040,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       }));
       const reviewServices: AdminServices = {
         ...services,
+        ...(protectedRoute ? { auth } : {}),
         pages: {
           ...services.pages,
           cancelOcrJob,
@@ -981,7 +1049,11 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
             : {}),
         },
       };
-      const review = (refreshing: boolean) =>
+      const review = (
+        refreshing: boolean,
+        bookId = ADMIN_BOOK_ID,
+        pageId = ADMIN_PAGE_ID,
+      ) =>
         withAdminFixture(
           <AiTaskCenterProvider enabled={false}>
             <AiTaskCenterContext.Consumer>
@@ -993,17 +1065,31 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
                       : null
                   }
                 >
-                  <AdminOcrReviewScreen
-                    bookId={ADMIN_BOOK_ID}
-                    pageId={ADMIN_PAGE_ID}
-                  />
+                  <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
                 </AiTaskCenterContext.Provider>
               )}
             </AiTaskCenterContext.Consumer>
           </AiTaskCenterProvider>,
           reviewServices,
         );
-      const view = render(review(false));
+      const securedReview = async (id: string) => {
+        actorId = id;
+        requireAppRoleMock.mockResolvedValueOnce({ id });
+        return withAdminFixture(
+          await ProtectedAdminLayout({
+            children: (
+              <AdminOcrReviewScreen
+                bookId={ADMIN_BOOK_ID}
+                pageId={ADMIN_PAGE_ID}
+              />
+            ),
+          }),
+          reviewServices,
+        );
+      };
+      const view = render(
+        protectedRoute ? await securedReview(actorA) : review(false),
+      );
       const reread = await screen.findByRole("button", {
         name: "Đọc lại ảnh đã lưu",
       });
@@ -1057,7 +1143,53 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         expect(cancelOcrJob).toHaveBeenCalledWith(queued.id);
         expect(screen.getByTestId(banner)).toBeVisible();
       }
+      if (timing === "server actor changes")
+        view.rerender(await securedReview(actorB));
+      if (timing === "server actor stays the same")
+        view.rerender(await securedReview(actorA));
+      if (timing === "cross-tab login to another account")
+        act(() => notifyAuth("SIGNED_IN", actorB));
+      if (timing === "cross-tab login to same account") {
+        act(() => notifyAuth("SIGNED_IN", actorA));
+        act(() => notifyAuth("TOKEN_REFRESHED", actorA));
+      }
+      if (timing === "cross-tab login to another account") {
+        expect(replaceMock).toHaveBeenCalledExactlyOnceWith("/admin/login");
+        expect(screen.queryByTestId(banner)).not.toBeInTheDocument();
+      }
+      if (timing === "cross-tab logout")
+        act(() =>
+          window.dispatchEvent(
+            new StorageEvent("storage", {
+              key: ACTOR_SWITCH_BROADCAST_KEY,
+              newValue: "changed",
+            }),
+          ),
+        );
+      if (timing === "book changes")
+        view.rerender(review(false, "81000000-0000-4000-8000-000000000009"));
+      if (timing === "page changes")
+        view.rerender(
+          review(false, ADMIN_BOOK_ID, "83000000-0000-4000-8000-000000000009"),
+        );
+      if (timing === "screen unmounts") view.unmount();
       await act(async () => delayed.resolve(next));
+      if (
+        [
+          "server actor changes",
+          "cross-tab login to another account",
+          "cross-tab logout",
+          "book changes",
+          "page changes",
+          "screen unmounts",
+        ].includes(timing)
+      ) {
+        expect(services.revisions.reprocess).toHaveBeenCalledTimes(1);
+        expect(screen.queryByDisplayValue("Bé")).not.toBeInTheDocument();
+        expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+        expect(services.revisions.verify).not.toHaveBeenCalled();
+        return;
+      }
       expect(await screen.findByDisplayValue("Bé")).toBeDisabled();
       expect(
         services.ocr.getRevision.mock.calls.filter(
