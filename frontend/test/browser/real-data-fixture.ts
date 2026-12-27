@@ -557,6 +557,14 @@ export async function installApiFixture(
     if (request.method() === "OPTIONS")
       return route.fulfill({ status: 204, headers });
     const path = url.pathname;
+    const actorRole = fixtureRoleFromAuthorization(
+      request.headers().authorization,
+    );
+    const requiresAdmin =
+      /^\/(?:books|studio)\/admin\//.test(path) ||
+      (path === "/studio/tasks" && url.searchParams.get("portal") === "admin");
+    if (requiresAdmin && actorRole !== "admin")
+      return respond(route, { detail: "Admin session required" }, 403);
     if (request.method() === "POST" && path === "/books/admin/catalog") {
       expect(request.headers().authorization).toMatch(/^Bearer /);
       const body = request.postDataJSON() as Record<string, unknown>;
@@ -961,6 +969,16 @@ export async function installApiFixture(
         },
         children: children(),
         latest_sessions_by_child: {},
+      });
+    if (path === "/profiles/me" && actorRole === "admin")
+      return respond(route, {
+        id: ids.admin,
+        role: actorRole,
+        display_name: "Quản trị API",
+        created_at: timestamp,
+        email: "admin@example.test",
+        email_verified: true,
+        children: [],
       });
     if (path === "/profiles/me")
       return respond(route, {
@@ -1494,9 +1512,8 @@ export async function installApiFixture(
           ? "admin"
           : "parent";
       return respond(route, {
-        actor_id:
-          ids[fixtureRoleFromAuthorization(request.headers().authorization)],
-        actor_role: portal,
+        actor_id: ids[actorRole],
+        actor_role: actorRole,
         portal,
         active_count: 0,
         waiting_review_count: 0,

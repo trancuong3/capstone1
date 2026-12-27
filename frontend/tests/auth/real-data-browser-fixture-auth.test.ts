@@ -62,7 +62,7 @@ function harness() {
       token: fixtureToken,
     });
   }
-  async function request(url: string) {
+  async function response(url: string) {
     const fulfill = vi.fn();
     if (!handleRoute) throw new Error("Missing intercepted fixture route");
     await handleRoute({
@@ -77,9 +77,14 @@ function harness() {
       fulfill,
     } as unknown as Route);
     expect(fulfill).toHaveBeenCalledOnce();
-    return JSON.parse(fulfill.mock.calls[0][0].body);
+    return fulfill.mock.calls[0][0];
   }
-  return { page, context, session, serverRole, request };
+  async function request(url: string) {
+    const result = await response(url);
+    expect(result.status).toBe(200);
+    return JSON.parse(result.body);
+  }
+  return { page, context, session, serverRole, request, response };
 }
 
 function checkAdminSession(current: ReturnType<typeof createFixtureSession>) {
@@ -122,6 +127,12 @@ describe("browser fixture actor consistency", () => {
         .actor_id,
     ).toBe(adminId);
     expect(checkAdminSession(session)).not.toHaveBeenCalled();
+    expect(
+      await fixture.request("http://127.0.0.1:8000/profiles/me"),
+    ).toMatchObject({
+      id: ids.admin,
+      role: "admin",
+    });
     await setRole(fixture.page, "parent");
     expect(fixture.serverRole()).toBe("parent");
     expect(fixture.session().user.id).toBe(ids.parent);
@@ -154,5 +165,14 @@ describe("browser fixture actor consistency", () => {
       (await fixture.request("https://example.supabase.co/auth/v1/user")).id,
     ).toBe(ids.parent);
     expect(checkAdminSession(fixture.session())).toHaveBeenCalledOnce();
+    for (const path of [
+      "/studio/admin/tasks",
+      "/studio/tasks?portal=admin",
+      `/books/admin/pages/${ids.page}/revisions`,
+    ]) {
+      expect(
+        (await fixture.response(`http://127.0.0.1:8000${path}`)).status,
+      ).toBe(403);
+    }
   });
 });

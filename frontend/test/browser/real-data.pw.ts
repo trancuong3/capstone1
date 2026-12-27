@@ -337,8 +337,40 @@ test("Admin OCR is read-only and can switch to a stored revision", async ({
   expect(api.unexpected).toEqual([]);
 });
 
+test("Admin OCR opens the saved revision when a separate editor download is unavailable", async ({
+  page,
+}) => {
+  const api = await installApiFixture(page);
+  await setRole(page, "admin");
+  // The page already knows which editor it needs. Simulate an interrupted
+  // second download without blocking the Next.js route itself or the API.
+  await page.route(
+    /\/_next\/static\/chunks\/[^/?]*admin-ocr-review-screen[^/?]*\.js(?:\?.*)?$/,
+    (route) => route.abort("failed"),
+  );
+  await page.goto(`/admin/books/${ids.book}/pages/${ids.page}`);
+  await expect(page.getByTestId("review-advanced-toggle")).toBeVisible();
+  await page.getByTestId("review-advanced-toggle").click();
+  await expect(page.getByLabel("Nội dung trang")).toHaveValue("Văn bản đã lưu");
+  expect(api.workflowRequest).toBeNull();
+  expect(api.draftSaveRequest).toBeNull();
+  expect(api.verifyRequest).toBeNull();
+  expect(api.unexpected).toEqual([]);
+});
+
 test("Admin OCR draft rejects a mismatched browser actor", async ({ page }) => {
-  await installApiFixture(page); // Parent SDK cookie, intentionally left unchanged.
+  const api = await installApiFixture(page); // Keep the parent SDK cookie.
+  const exposed: string[] = [];
+  page.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+    if (
+      response.request().method() !== "OPTIONS" &&
+      /^\/(?:books|studio)\/admin\//.test(path) &&
+      response.ok()
+    ) {
+      exposed.push(path);
+    }
+  });
   const fixtureToken = process.env.PLAYWRIGHT_AUTH_FIXTURE_TOKEN;
   if (!fixtureToken) throw new Error("Missing isolated auth fixture token");
   await page.setExtraHTTPHeaders(
@@ -347,6 +379,11 @@ test("Admin OCR draft rejects a mismatched browser actor", async ({ page }) => {
   await page.goto(`/admin/books/${ids.book}/pages/${ids.page}`);
   await expect(page).toHaveURL(/\/admin\/login$/);
   await expect(page.getByTestId("review-advanced-toggle")).toHaveCount(0);
+  expect(exposed).toEqual([]);
+  expect(api.workflowRequest).toBeNull();
+  expect(api.draftSaveRequest).toBeNull();
+  expect(api.verifyRequest).toBeNull();
+  expect(api.unexpected).toEqual([]);
 });
 
 test("Admin OCR draft → combined AI review → save → verify preserves bounding boxes", async ({
