@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createPlaywrightAuthFixtureHeaders } from "../../lib/auth/playwright-auth-fixture";
 import {
   book,
   child,
@@ -334,6 +335,18 @@ test("Admin OCR is read-only and can switch to a stored revision", async ({
     "Văn bản revision cũ",
   );
   expect(api.unexpected).toEqual([]);
+});
+
+test("Admin OCR draft rejects a mismatched browser actor", async ({ page }) => {
+  await installApiFixture(page); // Parent SDK cookie, intentionally left unchanged.
+  const fixtureToken = process.env.PLAYWRIGHT_AUTH_FIXTURE_TOKEN;
+  if (!fixtureToken) throw new Error("Missing isolated auth fixture token");
+  await page.setExtraHTTPHeaders(
+    createPlaywrightAuthFixtureHeaders("admin", fixtureToken),
+  );
+  await page.goto(`/admin/books/${ids.book}/pages/${ids.page}`);
+  await expect(page).toHaveURL(/\/admin\/login$/);
+  await expect(page.getByTestId("review-advanced-toggle")).toHaveCount(0);
 });
 
 test("Admin OCR draft → combined AI review → save → verify preserves bounding boxes", async ({
