@@ -3849,6 +3849,9 @@ class OcrInferenceJobService:
                             cleanup_path = candidate_path
                             cleanup_bucket = getattr(job, "ImageBucket", None)
 
+            # Cleanup may roll back its own metadata update and expire this row.
+            # Only return the cancellation receipt after the commit succeeds.
+            payload = self.serialize_job(job)
             await self.db.commit()
             if job.JobKind == JOB_KIND_LOCAL_SCAN:
                 await self._cleanup_local_scan_temp_object(job)
@@ -3868,8 +3871,10 @@ class OcrInferenceJobService:
                 except Exception:
                     pass
         else:
+            # The worker finished first, or a previous cancellation already won.
+            payload = self.serialize_job(job)
             await self.db.rollback()
-        return self.serialize_job(job)
+        return payload
 
     @staticmethod
     def serialize_job(
