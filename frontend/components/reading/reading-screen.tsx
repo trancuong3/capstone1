@@ -400,12 +400,35 @@ function QueuedReadingCompletion({
   );
 }
 
-function ReadingSubpanelSkeleton() {
+function canWarmReadingReviewCode(): boolean {
+  const connection = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }
+  ).connection;
+  return (
+    navigator.onLine &&
+    !document.hidden &&
+    !connection?.saveData &&
+    !["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? "")
+  );
+}
+
+function ReadingSubpanelSkeleton({
+  panel,
+}: {
+  panel: "question" | "complete";
+}) {
   const t = useTranslations("reading");
   return (
     <section
       aria-busy="true"
       aria-label={t("session.loadingAria")}
+      data-testid={
+        panel === "complete"
+          ? "reading-complete-loading"
+          : "reading-question-loading"
+      }
       className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 p-4"
     >
       <Skeleton className="h-12 w-full rounded-control" />
@@ -437,7 +460,7 @@ function ReadingSubpanelFallback({
   if (!hasError) {
     if (panel === "question" && ctx?.questionLoading)
       return ctx.questionLoading;
-    return <ReadingSubpanelSkeleton />;
+    return <ReadingSubpanelSkeleton panel={panel} />;
   }
 
   return (
@@ -1439,18 +1462,7 @@ function ReadingSessionScreen({
         uiState !== "preparing-questions")
     )
       return;
-    const connection = (
-      navigator as Navigator & {
-        connection?: { saveData?: boolean; effectiveType?: string };
-      }
-    ).connection;
-    if (
-      !navigator.onLine ||
-      document.hidden ||
-      connection?.saveData ||
-      ["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? "")
-    )
-      return;
+    if (!canWarmReadingReviewCode()) return;
 
     // Warm only the code for the next scene while the child finishes reading
     // or the server prepares the quiz. Its deferred tutor service must also
@@ -1472,6 +1484,28 @@ function ReadingSessionScreen({
     services.comprehensionService,
     uiState,
   ]);
+  const completionModuleWarmRef = useRef(false);
+  useEffect(() => {
+    if (
+      completionModuleWarmRef.current ||
+      isOfflinePackMode ||
+      reportState === "queued" ||
+      uiState !== "question" ||
+      loadState.status !== "ready" ||
+      !page ||
+      !canWarmReadingReviewCode()
+    )
+      return;
+
+    // The quiz and its report are distinct chunks. Warm the report code while
+    // the verified quiz is already open, not when the final answer is given.
+    // Do not mount the report, start its requests, or change scoring here.
+    completionModuleWarmRef.current = true;
+    void import("@/components/reading/session-complete").catch(() => {
+      // Keep the normal deferred loader and its error boundary authoritative.
+      completionModuleWarmRef.current = false;
+    });
+  }, [isOfflinePackMode, loadState.status, page, reportState, uiState]);
   useEffect(() => {
     if (uiState !== "preparing-questions") return;
 

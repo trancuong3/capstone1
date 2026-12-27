@@ -577,6 +577,111 @@ describe("M4-B ReadingScreen code-splitting", () => {
     },
   );
 
+  it.each([
+    {
+      name: "fast",
+      hints: { saveData: false, effectiveType: "4g" },
+      warm: true,
+    },
+    {
+      name: "data saver",
+      hints: { saveData: true, effectiveType: "4g" },
+      warm: false,
+    },
+    {
+      name: "slow",
+      hints: { saveData: false, effectiveType: "3g" },
+      warm: false,
+    },
+  ])(
+    "loads report code at the permitted time on $name without mounting it",
+    async ({ hints, warm }) => {
+      const original = Object.getOwnPropertyDescriptor(navigator, "connection");
+      Object.defineProperty(navigator, "connection", {
+        configurable: true,
+        value: hints,
+      });
+      vi.resetModules();
+      const moduleImported = vi.fn();
+      const reportRendered = vi.fn();
+      const moduleReady = Promise.withResolvers<void>();
+      const firstQuestion = Promise.withResolvers<void>();
+      vi.doMock("@/components/reading/session-complete", async () => {
+        moduleImported();
+        await moduleReady.promise;
+        return {
+          SessionComplete: () => {
+            reportRendered();
+            return <h1>Prepared completion module</h1>;
+          },
+        };
+      });
+      const services = createReadingFixtures();
+      const getQuestion = services.comprehensionService.getQuestion;
+      services.comprehensionService.getQuestion = vi.fn(async (sessionId) => {
+        await firstQuestion.promise;
+        return getQuestion(sessionId);
+      });
+      servicesHook.mockReturnValue(services);
+      const user = userEvent.setup();
+      try {
+        const { ReadingScreen: IsolatedReadingScreen } =
+          await import("@/components/reading/reading-screen");
+        render(
+          <IsolatedReadingScreen
+            initialUiState="question"
+            reconnectMode="recover"
+            sessionId={TEST_SESSION_ID}
+          />,
+        );
+        await waitFor(() =>
+          expect(services.comprehensionService.getQuestion).toHaveBeenCalled(),
+        );
+        const skip = screen.getByRole("button", {
+          name: "Bỏ qua và xem kết quả",
+        });
+        if (warm) {
+          // Code loading runs concurrently with review, instead of starting
+          // only when the child asks to see the result.
+          await waitFor(() => expect(moduleImported).toHaveBeenCalledTimes(1));
+          await act(async () => moduleReady.resolve());
+        } else {
+          expect(moduleImported).not.toHaveBeenCalled();
+        }
+        expect(reportRendered).not.toHaveBeenCalled();
+        expect(
+          screen.queryByRole("heading", { name: "Prepared completion module" }),
+        ).not.toBeInTheDocument();
+        expect(services.readingService.finish).not.toHaveBeenCalled();
+        expect(speechRecorderMock.start).not.toHaveBeenCalled();
+
+        await user.click(skip);
+        if (!warm) {
+          await waitFor(() => expect(moduleImported).toHaveBeenCalledTimes(1));
+          expect(screen.getByTestId("reading-complete-loading")).toBeVisible();
+          expect(reportRendered).not.toHaveBeenCalled();
+          await act(async () => moduleReady.resolve());
+        }
+        expect(
+          await screen.findByRole("heading", {
+            name: "Prepared completion module",
+          }),
+        ).toBeVisible();
+        expect(services.readingService.finish).not.toHaveBeenCalled();
+        expect(moduleImported).toHaveBeenCalledTimes(1);
+        await act(async () => firstQuestion.resolve());
+        expect(reportRendered).toHaveBeenCalled();
+      } finally {
+        moduleReady.resolve();
+        firstQuestion.resolve();
+        if (original) Object.defineProperty(navigator, "connection", original);
+        else Reflect.deleteProperty(navigator, "connection");
+        vi.doUnmock("@/components/reading/session-complete");
+        vi.resetModules();
+      }
+    },
+  );
+
   it("renders dynamically split ComprehensionQuestion when initialUiState is question", async () => {
     render(
       <ReadingScreen
