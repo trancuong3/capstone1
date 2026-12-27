@@ -25,6 +25,7 @@ from app.services.ocr_ai.child_safety import (
 )
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.page_vision import AmbiguousReview, PageVision
+from app.services.ocr_ai.peer_safety import urges_harm
 from app.services.ocr_ai.printed_text import (
     ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS, ClippedPrint, PrintReaderUnavailable, UnaccountedPrint,
 )
@@ -64,7 +65,6 @@ _CONTACT = re.compile(
     r" (?:cho|den|qua|vao)\b"
     r"|\b(?:bam|nhan|quet ma|truy cap|dang nhap|lien he)(?: \w+){0,4} (?:de )?(?:nhan qua|trung thuong)\b"
 )
-
 
 def _unsafe_print(value: str) -> bool:
     # This folding is only for vetoes. Never use it to compare or approve text.
@@ -115,6 +115,7 @@ def current_review(
             and receipt.get("context_sha256") == content_hash(context)
             and receipt.get("spelling") == "CORRECT"
             and receipt.get("text_safety") == "SUITABLE"
+            and not urges_harm(text, context)
             and _positive(receipt.get("text_chunks"))
             and isinstance(receipt.get("text_model"), str) and receipt["text_model"].strip()
         )
@@ -177,6 +178,7 @@ def _review_matches(receipt: dict, image_sha256: object, text: str, context: str
         and receipt.get("image_safety") == "SAFE"
         and receipt.get("matrix_check") == MATRIX_CHECK
         and receipt.get("text_safety") == "SUITABLE"
+        and not urges_harm(text, context)
         and _positive(receipt.get("text_chunks"))
         and _positive(receipt.get("views"))
         and isinstance(receipt.get("vision_model"), str) and receipt["vision_model"].strip()
@@ -597,7 +599,7 @@ async def review_page(
                 # No image is sent to the model. This receipt deliberately makes
                 # no statement about a visual verdict or a second transcription.
                 spelling = await inspector.proofread(text, context)
-                if spelling.get("child_safety") != "SAFE":
+                if spelling.get("child_safety") != "SAFE" or urges_harm(text, context):
                     return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
                 if spelling.get("spelling") != "CORRECT":
                     return PageDecision(REVIEW_REQUIRED, "CHECK_SPELLING")
@@ -660,7 +662,7 @@ async def review_page(
                 if comparison.get("correction") != "ORTHOGRAPHY_ONLY":
                     return PageDecision(REVIEW_REQUIRED, reason)
             spelling = await inspector.proofread(text, context)
-            if spelling.get("child_safety") != "SAFE":
+            if spelling.get("child_safety") != "SAFE" or urges_harm(text, context):
                 return PageDecision(REVIEW_REQUIRED, "CHECK_CONTENT")
             if spelling.get("spelling") != "CORRECT":
                 return PageDecision(REVIEW_REQUIRED, "CHECK_SPELLING")

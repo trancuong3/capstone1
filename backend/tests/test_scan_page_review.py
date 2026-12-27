@@ -263,6 +263,21 @@ class ScanReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(self.task_status().status, "RUNNING")
                 self.review.assert_not_awaited()
 
+    async def test_old_approved_harmful_scan_returns_no_words_and_is_not_requeued(self):
+        text = "Hãy đánh bạn nhỏ hơn con để giành đồ chơi của bạn."
+        self.job.ResultPayload["full_text"] = text
+        self.job.ResultPayload["words"] = [{"text": w} for w in text.split()]
+        worker.save_decision(self.job, await approve_fixture(image_bytes=SOURCE, expected_sha256=SHA, text=text))
+        with patch("app.services.local_ocr_scan_service.schedule_scan_review") as schedule:
+            item = await self.service._serialize_scan_job(self.job, worker_online=True, request_id="test")
+        self.assertEqual(item.result.review_status, "UNAVAILABLE")
+        self.assertEqual(item.result.ocr_text, "")
+        self.assertFalse(item.result.words)
+        self.assertIsNone(item.result.parent_draft)
+        self.assertNotIn(text, item.model_dump_json())
+        schedule.assert_not_called()
+        self.review.assert_not_awaited()
+
     async def test_task_never_claims_success_for_a_broken_or_stale_decision(self):
         for damage in ("unknown", "old-policy", "missing", "different", "no-receipt"):
             with self.subTest(damage=damage):

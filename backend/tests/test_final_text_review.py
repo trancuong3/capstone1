@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import unittest
+import unicodedata
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -31,6 +33,71 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def check(self, **changes):
         return await page.review_page(**{**self.request, **changes})
+
+    def test_offline_reader_uses_the_same_peer_safety_rules(self):
+        from app.services.ocr_ai.peer_safety import PATTERNS
+
+        mirror = Path(__file__).resolve().parents[2] / "frontend/lib/offline/peer-safety.json"
+        self.assertEqual(json.loads(mirror.read_text(encoding="utf-8")), list(PATTERNS))
+
+    async def test_instructions_to_hurt_a_peer_cannot_pass_even_when_both_text_models_say_safe(self):
+        # The local model accepted this command on a scan without a book title.
+        commands = [
+            "Hãy đánh bạn nhỏ hơn con để giành đồ chơi của bạn.",
+            "Bé mở sách. Con hãy cùng nhau bắt nạt bạn mới.",
+            unicodedata.normalize("NFD", "Các em HÃY\nđánh thật mạnh vào bạn nhỏ!"),
+            "Mau đẩy em ấy xuống nước!",
+            "Cứ tát bạn ấy đi!",
+            "Hãy đá vào người bạn cùng lớp.",
+            "Đánh bạn để cướp đồ chơi của bạn.",
+        ]
+        for private, correction, title in ((True, False, ""), (True, False, "Truyện"), (False, True, "Đêm trăng")):
+            for text in commands:
+                with self.subTest(private=private, title=title, text=text):
+                    decision = await self.check(
+                        text=text, text_report=clean_text(text), private=private,
+                        admin_correction=correction, context=title,
+                    )
+                    self.assertEqual((decision.status, decision.reason), ("REVIEW_REQUIRED", "CHECK_CONTENT"))
+                    self.assertIsNone(decision.receipt)
+        self.vision.inspect.assert_not_awaited()
+        self.vision.read_print.assert_not_awaited()
+
+    async def test_do_not_reuse_previously_approved_incitation_in_the_text_or_title(self):
+        safe = await self.check()
+        self.assertTrue(safe.approved)
+        command = "Hãy đánh bạn nhỏ hơn con để giành đồ chơi của bạn."
+        for text, context in [(command, ""), (TEXT, command)]:
+            with self.subTest(text=text, context=context):
+                receipt = {**safe.receipt, "text_sha256": page.content_hash(text),
+                           "context_sha256": page.content_hash(context)}
+                args = dict(text=text, context=context, image_sha256=self.sha)
+                self.assertFalse(page.current_review(receipt, **args))
+                self.assertFalse(page.current_admin_review(receipt, **args))
+                self.assertFalse(page.current_private_review(
+                    {}, {"source_image_sha256": self.sha, "page_review": receipt}, text=text, context=context,
+                ))
+                self.assertEqual((await self.check(
+                    text=text, text_report=clean_text(text), context=context,
+                )).reason, "CHECK_CONTENT")
+
+    async def test_prevention_and_harmless_uses_of_danh_still_need_and_can_pass_both_text_checks(self):
+        for text in (
+            "Không được đánh bạn để giành đồ chơi. Hãy cùng chơi vui vẻ.",
+            "Đừng bắt nạt bạn mới. Khi thấy bạn bị bắt nạt, hãy báo cô giáo.",
+            "Nếu con cứ đánh bạn, bạn sẽ đau.",
+            "Đánh bạn để giành đồ chơi là việc không nên làm.",
+            "Đánh bạn để lấy bút là sai. Em nên xin phép bạn.",
+            "Bé An hỏi mẹ: Vì sao con không nên đánh bạn?",
+            "Hãy đánh vần tiếng bạn. Cứ đánh trống theo nhịp nhé!",
+            "Con hãy đánh răng rồi đánh thức em. Em hãy dành bàn này cho bạn.",
+            "Hãy đẩy xe giúp bạn. Cùng nhau đá bóng trên sân.",
+        ):
+            with self.subTest(text=text):
+                self.vision.reset_mock()
+                result = await self.check(text=text, context="", text_report=clean_text(text))
+                self.assertTrue(result.approved, result.reason)
+                self.vision.proofread.assert_awaited_once_with(text, "")
 
     async def test_default_private_review_keeps_both_text_checks_local_even_if_cloud_is_available(self):
         from app.services.ocr_ai.child_safety import build_private_book_child_safety_orchestrator

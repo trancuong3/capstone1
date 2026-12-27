@@ -1,4 +1,9 @@
 import { isServiceError, LocalSessionError } from "@/lib/api/service-error";
+import peerSafety from "./peer-safety.json";
+
+// Match the server veto even when an older download is opened offline.
+// A valid digest proves which words were saved, not that a model got them right.
+const harmInstructions = peerSafety.map((source) => new RegExp(source, "iu"));
 
 // Match the server's NFC and line ending normalization. Case, Vietnamese
 // diacritics, punctuation and interior whitespace remain significant.
@@ -37,6 +42,9 @@ export function matchesReviewedText(
 ) {
   return (
     typeof value === "string" &&
+    !harmInstructions.some((pattern) =>
+      pattern.test(value.normalize("NFKC").trim()),
+    ) &&
     matchesReviewedBytes(new TextEncoder().encode(normalized(value)), expected)
   );
 }

@@ -580,6 +580,41 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_http_worker_publishes_final_text_without_marking_the_image_safe(self):
         await self._run_http_worker(final_text=True)
 
+    async def test_catalog_rechecks_instructions_to_harm_even_if_a_previous_model_signed_the_text(self):
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"}):
+            await self._run_http_worker(final_text=True)
+            async with self.sessions() as session:
+                revision = await session.get(PageRevision, R1_ID)
+                metadata = revision.ProcessingMeta
+                audit = metadata["admin_ai_workflow"]
+                workflow = await session.get(AdminAiWorkflow, UUID(audit["workflow_id"]))
+                catalog = CatalogRepository(session)
+                self.assertTrue(await catalog.is_eligible(BOOK_ID))
+                for sentence, readable in (
+                    ("Hãy đánh bạn nhỏ hơn con để giành đồ chơi của bạn.", False),
+                    ("Con HÃY\nđánh bạn nhỏ!", False),
+                    ("Đánh bạn để lấy bút là sai.", True),
+                    ("Nếu con cứ đánh bạn, bạn sẽ đau.", True),
+                    ("Hãy đánh vần tiếng bạn.", True),
+                ):
+                    with self.subTest(sentence=sentence):
+                        digest = safety_content_hash(sentence)
+                        receipt = {**metadata["page_review"], "text_sha256": digest}
+                        workflow.CandidateText = sentence
+                        workflow.CandidateHash = workflow.SafetyInputHash = workflow.FinalApprovedTextHash = digest
+                        workflow.SafetyMetadata = {
+                            **workflow.SafetyMetadata, "content_hash": digest, "page_review": receipt,
+                        }
+                        revision.VerifiedText = sentence
+                        revision.ProcessingMeta = {
+                            **metadata, "page_review": receipt, "admin_ai_workflow": {
+                                **audit, "candidate_hash": digest, "safety_input_hash": digest,
+                            },
+                        }
+                        await session.flush()
+                        self.assertEqual(await catalog.is_eligible(BOOK_ID), readable)
+                await session.rollback()
+
     async def test_http_worker_rechecks_a_verified_page_with_no_visual_model(self):
         await self._run_http_worker(final_text=True, verified=True)
 

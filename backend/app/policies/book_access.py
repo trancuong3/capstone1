@@ -19,6 +19,7 @@ from sqlalchemy.orm import aliased
 from app.services.ocr_ai.page_review import (
     ADMIN_CORRECTION_POLICY, ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES,
 )
+from app.services.ocr_ai.peer_safety import SQL_PATTERN as PEER_HARM_INSTRUCTIONS
 from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS
 from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED, final_text_only
 
@@ -164,12 +165,15 @@ def has_current_page_review():
         )),
         review["image_sha256"].as_string() == sha,
         review["text_sha256"].as_string() == digest(PageRevision.VerifiedText),
+        # Old hashes can still match the exact command that a model misclassified.
+        ~PageRevision.VerifiedText.regexp_match(PEER_HARM_INSTRUCTIONS),
         func.jsonb_typeof(review["text_chunks"]) == "number",
         review["text_chunks"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
         exists(
             select(checked_book.Id).where(
                 checked_book.Id == BookPage.BookId,
                 review["context_sha256"].as_string() == digest(context),
+                ~context.regexp_match(PEER_HARM_INSTRUCTIONS),
                 or_(
                     final_text,
                     and_(

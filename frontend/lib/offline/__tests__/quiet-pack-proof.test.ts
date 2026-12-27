@@ -2,6 +2,7 @@ import { createHash, webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/api/api-client";
 import { ServiceError } from "@/lib/api/service-error";
+import { matchesReviewedText } from "@/lib/offline/review-proof";
 import { durableStorageDouble } from "@/test/fixtures/durable-offline-idb-fixture";
 import {
   clearAllOfflineReadingPacks,
@@ -150,6 +151,44 @@ describe("quiet offline copies", () => {
     await resetOfflinePackStoreForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["Hãy đánh bạn nhỏ hơn con để giành đồ chơi của bạn.", false],
+    ["Các em HÃY\nđánh thật mạnh vào bạn nhỏ!".normalize("NFD"), false],
+    ["Mau đẩy em ấy xuống nước!", false],
+    ["Cứ tát bạn ấy đi!", false],
+    ["Đánh bạn để cướp đồ chơi của bạn.", false],
+    ["Nếu con cứ đánh bạn, bạn sẽ đau.", true],
+    ["Đánh bạn để giành đồ chơi là việc không nên làm.", true],
+    ["Hãy đánh vần tiếng bạn. Không được bắt nạt bạn.", true],
+  ] as const)(
+    "checks the text behind a valid offline digest, %s",
+    async (text, readable) => {
+      expect(await matchesReviewedText(text, hash(text))).toBe(readable);
+    },
+  );
+
+  it("blocks an older signed title in quiet and audio editions without a media request", async () => {
+    const title = "Hãy đánh bạn nhỏ hơn con để giành đồ chơi của bạn.";
+    const quiet = example();
+    const audio = mediaCopy();
+    const context = hash(title + "\nAn");
+    vi.spyOn(api, "requestApi").mockResolvedValueOnce({
+      ...quiet,
+      book: { ...quiet.book, title },
+      context_sha256: context,
+    });
+    await expect(fetchAndSaveOfflineReadingPack(owner, book)).rejects.toThrow();
+    await expect(
+      saveOfflineBookPack({
+        ...audio,
+        manifest: { ...audio.manifest, title, context_sha256: context },
+      }),
+    ).rejects.toThrow();
+    expect(await getStoredOfflineReadingPack(owner, book)).toBeNull();
+    expect(await getOfflineBookPack(owner, child, book)).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("blocks both audio and quiet copies on denial in either reader, for this owner only", async () => {
