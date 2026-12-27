@@ -164,6 +164,7 @@
     "micEmptyAudioError": "无法从麦克风获取声音。请家长协助孩子重试。",
     "mastery": {
       "FIRST_PASS_CORRECT": "首次即读对",
+      "SELF_CORRECTED": "你自己改对了",
       "CORRECT_AFTER_HINT": "提示后读对",
       "CORRECT_AFTER_SPELLING": "拼读后读对",
       "NEEDS_PRACTICE": "需要复习"

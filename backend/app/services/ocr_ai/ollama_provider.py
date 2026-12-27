@@ -9,6 +9,7 @@ from app.services.admin_ocr_local import LocalOcrConfig
 from app.services.ocr_ai.exceptions import OcrProviderError
 from app.services.ocr_ai.prompts import (
     SYSTEM_PROMPT,
+    TEXT_PROOFREAD_PROMPT,
     chunk_prompt,
     json_output_contract,
     response_json_schema,
@@ -52,10 +53,11 @@ class OllamaOcrProvider:
         self,
         *,
         chunk: OcrTextChunk,
-        image_b64: str,
+        image_b64: str | None,
         use_json_fallback: bool,
     ) -> dict[str, object]:
-        prompt_text = f"{SYSTEM_PROMPT}\n\n{chunk_prompt(chunk)}"
+        system = SYSTEM_PROMPT if image_b64 is not None else TEXT_PROOFREAD_PROMPT
+        prompt_text = f"{system}\n\n{chunk_prompt(chunk)}"
         if use_json_fallback:
             prompt_text = f"{prompt_text}{json_output_contract(chunk)}"
         return {
@@ -75,7 +77,7 @@ class OllamaOcrProvider:
                 {
                     "role": "user",
                     "content": prompt_text,
-                    "images": [image_b64],
+                    **({"images": [image_b64]} if image_b64 is not None else {}),
                 }
             ],
             "options": self._config.build_ollama_options(
@@ -90,12 +92,12 @@ class OllamaOcrProvider:
         self,
         *,
         chunk: OcrTextChunk,
-        image_bytes: bytes,
-        image_mime_type: str,
+        image_bytes: bytes | None,
+        image_mime_type: str | None,
     ) -> ChunkCorrectionResult:
         # Ollama accepts raw base64 image bytes; the crop is generated in memory
         # by the orchestrator and is never written to a public path.
-        image_b64 = base64.b64encode(image_bytes).decode("ascii")
+        image_b64 = base64.b64encode(image_bytes).decode("ascii") if image_bytes is not None else None
         try:
             client = self._get_client()
             response = await client.post(

@@ -67,6 +67,30 @@ const nextBody = {
 };
 
 describe("AI tutor question service", () => {
+  it("fetches a clue only for this question and revision and never reuses a withdrawn response", async () => {
+    const data = {
+      question_id: QUESTION_ID,
+      page_revision_id: REVISION_ID,
+      clue: "Bé đi …",
+    };
+    const svc = createComprehensionService();
+    const signal = new AbortController().signal;
+    const read = () =>
+      svc.getClue!(SESSION_ID, QUESTION_ID, REVISION_ID, signal);
+    fetchMock
+      .mockResolvedValueOnce(json(data))
+      .mockResolvedValueOnce(json({ ...data, page_revision_id: QUESTION_ID }))
+      .mockResolvedValueOnce(json({ ...data, question_id: REVISION_ID }))
+      .mockResolvedValueOnce(json({ ...data, correct_answer: "Hà Nội" }))
+      .mockResolvedValueOnce(json({ detail: "Withdrawn" }, 404));
+    expect(await read()).toBe("Bé đi …");
+    for (let i = 0; i < 4; i++) await expect(read()).rejects.toBeDefined();
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      `http://127.0.0.1:8000/tutor/sessions/${SESSION_ID}/questions/${QUESTION_ID}/clue`,
+    );
+  });
+
   it("skips just the requested question without grading it", async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     await createComprehensionService().skipQuestion(SESSION_ID, QUESTION_ID);

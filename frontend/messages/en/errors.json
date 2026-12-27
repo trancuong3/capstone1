@@ -20,7 +20,7 @@
     "invalidTransition": "This action is no longer valid for the current state. Please reload the page and try again."
   },
   "backend": {
-    "scanSaveReviewRequired": "The page was not saved. Its spelling, content and images need to be checked before adding it to the child’s books.",
+    "scanSaveReviewRequired": "Page not saved. Check spelling and content before adding it to the child’s book.",
     "scanSaveReviewUnavailable": "The page was not saved because the safety checks could not be completed. You can choose an approved book while waiting.",
     "scanSaveCheckFraming": "The page was not saved. Check the photo edges; if any text may be cut off, retake the whole page with space around the text.",
     "copyrightScannerNotConfigured": "Automatic copyright check is unavailable. Please confirm usage rights before approving.",
@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "Uploaded file is empty or corrupted and cannot be read.",
     "uploadedDocumentNoText": "No text detected in the uploaded document. Please check the scan quality or file content.",
     "uploadedDocumentNoPages": "Could not extract any readable pages from this document.",
+    "docxEmojiRenderingUnavailable": "This DOCX contains emoji that cannot be rendered faithfully. Export to PDF or upload page images.",
     "serverDocxFontMissing": "Document export is temporarily unavailable. Please try again later.",
     "serverPdfEngineUnavailable": "PDF processing is temporarily unavailable. Please try uploading page photos or try again later.",
     "difficultWordStorageUnavailable": "Word practice history saving is temporarily unavailable. Please try again later.",

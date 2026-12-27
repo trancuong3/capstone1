@@ -11,7 +11,7 @@ from app.services.cloud_ai_defaults import (
     record_cloud_ai_outcome,
 )
 from app.services.ocr_ai.exceptions import OcrProviderError
-from app.services.ocr_ai.prompts import SYSTEM_PROMPT, chunk_prompt, response_json_schema
+from app.services.ocr_ai.prompts import SYSTEM_PROMPT, TEXT_PROOFREAD_PROMPT, chunk_prompt, response_json_schema
 from app.services.ocr_ai.runtime import (
     detect_limit_zero,
     get_shared_ocr_ai_http_client,
@@ -64,8 +64,8 @@ class GeminiOcrProvider:
         self,
         *,
         chunk: OcrTextChunk,
-        image_bytes: bytes,
-        image_mime_type: str,
+        image_bytes: bytes | None,
+        image_mime_type: str | None,
     ) -> ChunkCorrectionResult:
         generation_config: dict[str, object] = {
             "temperature": 0,
@@ -76,22 +76,14 @@ class GeminiOcrProvider:
         if thinking_cfg is not None:
             generation_config["thinkingConfig"] = thinking_cfg
 
+        parts: list[dict[str, object]] = [{"text": chunk_prompt(chunk)}]
+        if image_bytes is not None:
+            parts.append({"inline_data": {
+                "mime_type": image_mime_type, "data": base64.b64encode(image_bytes).decode("ascii"),
+            }})
         payload = {
-            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"text": chunk_prompt(chunk)},
-                        {
-                            "inline_data": {
-                                "mime_type": image_mime_type,
-                                "data": base64.b64encode(image_bytes).decode("ascii"),
-                            }
-                        },
-                    ],
-                }
-            ],
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT if image_bytes is not None else TEXT_PROOFREAD_PROMPT}]},
+            "contents": [{"role": "user", "parts": parts}],
             "generationConfig": generation_config,
         }
         url = f"{_GEMINI_API_BASE}/models/{self.model}:generateContent"

@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { fulfillPhonicsFixture } from "./phonics-fixture";
-import { ids, installApiFixture } from "./real-data-fixture";
+import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
 const PAGE_1_ID = ids.page;
 const PAGE_1_REV = ids.revision;
@@ -123,6 +123,7 @@ async function installLongReadingSession(
     voiceStatusUnavailable?: boolean;
     disableMediaRecorder?: boolean;
     disableAutoMicPulse?: boolean;
+    retrySamples?: string[];
     illustrationUrl?: string | null;
     illustrationTextFree?: boolean;
     initialPageIndex?: number;
@@ -222,7 +223,7 @@ async function installLongReadingSession(
   const now = "2026-11-24T10:00:00Z";
   const base = `/reading/sessions/${ids.session}`;
   const corsHeaders = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers": "authorization,content-type,accept",
     "access-control-allow-methods": "GET,POST,PUT,OPTIONS",
   };
@@ -493,7 +494,7 @@ async function installLongReadingSession(
   });
 
   await page.addInitScript(
-    ({ disableAutoMicPulse }: { disableAutoMicPulse: boolean }) => {
+    ({ disableAutoMicPulse, retrySamples }) => {
       type RecInstance = {
         onresult: ((event: unknown) => void) | null;
         onend: (() => void) | null;
@@ -506,6 +507,7 @@ async function installLongReadingSession(
         say: (transcript: string, confidence?: number) => void;
       };
       const instances: RecInstance[] = [];
+      const emittedSamples: string[] = [];
 
       class FakeSpeechRecognition {
         continuous = true;
@@ -523,7 +525,27 @@ async function installLongReadingSession(
         constructor() {
           instances.push(this);
         }
-        start() {}
+        start() {
+          const word = retrySamples.shift();
+          if (!word) return;
+          const gain = activeGainNode;
+          if (!gain) throw new Error("Retry microphone was not opened");
+          // Time speech from mic readiness, independently of Playwright's
+          // viewport assertions. The waveform precedes the final transcript.
+          const now = gain.context.currentTime;
+          gain.gain.setValueAtTime(0.12, now + 1);
+          gain.gain.setValueAtTime(0.0005, now + 1.7);
+          setTimeout(() => {
+            if (
+              instances.at(-1) !== this ||
+              !this.onresult ||
+              activeGainNode !== gain
+            )
+              return;
+            this.say(word);
+            emittedSamples.push(word);
+          }, 1750);
+        }
         abort() {
           this.onend?.();
         }
@@ -635,6 +657,7 @@ async function installLongReadingSession(
       Object.assign(window, {
         __geomSpeech: {
           spoken: () => [...spokenSamples],
+          emitted: () => [...emittedSamples],
           count: () => instances.length,
           say: (transcript: string, confidence = 0.95) => {
             const active = instances[instances.length - 1];
@@ -651,7 +674,10 @@ async function installLongReadingSession(
         },
       });
     },
-    { disableAutoMicPulse: Boolean(options.disableAutoMicPulse) },
+    {
+      disableAutoMicPulse: Boolean(options.disableAutoMicPulse),
+      retrySamples: options.retrySamples ?? [],
+    },
   );
 
   voice503Counts.tts = 0;
@@ -1209,6 +1235,7 @@ test.describe("Reading screen viewport-bounded layout & scroll geometry", () => 
         mode: "prose",
         lineCount: 105,
         disableAutoMicPulse: true,
+        retrySamples: targetWords.map((word) => word.text),
         practiceState: {
           pages: [
             {
@@ -1230,7 +1257,6 @@ test.describe("Reading screen viewport-bounded layout & scroll geometry", () => 
       await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
 
       const container = page.locator('[data-reading-scroll-container="true"]');
-      let prevSpeechCount = 0;
       for (let i = 0; i < targetWords.length; i += 1) {
         const w = targetWords[i];
         await expect(
@@ -1241,8 +1267,8 @@ test.describe("Reading screen viewport-bounded layout & scroll geometry", () => 
         ).toHaveAttribute("aria-current", "true");
         await expect(container).toHaveAttribute("data-auto-follow", "active");
 
-        // Wait for smooth auto-scroll to place active word comfortably inside .reader-leaf, unobstructed
-        await expect
+        // Observe the mic and the scrolling word together, even on a slow runner.
+        const wordInView = expect
           .poll(
             async () =>
               page.evaluate((wordId) => {
@@ -1287,37 +1313,37 @@ test.describe("Reading screen viewport-bounded layout & scroll geometry", () => 
             overflow: expect.any(Number),
           });
 
+        await Promise.all([
+          wordInView,
+          expect(page.getByText("Đang nghe bé", { exact: true })).toBeVisible({
+            timeout: 10_000,
+          }),
+          expect
+            .poll(() =>
+              page.evaluate(() =>
+                (
+                  window as unknown as { __geomSpeech: { count: () => number } }
+                ).__geomSpeech.count(),
+              ),
+            )
+            .toBe(i + 1),
+        ]);
         const overflow = await page.evaluate(
           () => document.documentElement.scrollWidth - window.innerWidth,
         );
         expect(overflow).toBeLessThanOrEqual(2);
 
-        // Wait until retry mic opens for this word, then confirm well within the 3.5s no-speech window
-        await expect(
-          page.getByText("Đang nghe bé", { exact: true }),
-        ).toBeVisible({ timeout: 10_000 });
         await expect
           .poll(() =>
             page.evaluate(() =>
               (
-                window as unknown as { __geomSpeech: { count: () => number } }
-              ).__geomSpeech.count(),
+                window as unknown as {
+                  __geomSpeech: { emitted: () => string[] };
+                }
+              ).__geomSpeech.emitted(),
             ),
           )
-          .toBeGreaterThan(prevSpeechCount);
-        prevSpeechCount = await page.evaluate(() =>
-          (
-            window as unknown as { __geomSpeech: { count: () => number } }
-          ).__geomSpeech.count(),
-        );
-        await page.waitForTimeout(50);
-        await page.evaluate((text) => {
-          (
-            window as unknown as {
-              __geomSpeech: { say: (t: string) => void };
-            }
-          ).__geomSpeech.say(text);
-        }, w.text);
+          .toEqual(targetWords.slice(0, i + 1).map((word) => word.text));
       }
     });
   }

@@ -22,6 +22,7 @@ interface ReadingControlsProps {
   onSpellWord?: () => void;
   onToggleListening?: () => void;
   retryMode?: boolean;
+  retryCompleted?: boolean;
   onChoosePage?: () => void;
   voiceSettings?: ReactNode;
 }
@@ -46,6 +47,7 @@ export function ReadingControls({
   onReadSample,
   onToggleListening,
   retryMode = false,
+  retryCompleted = false,
   onChoosePage,
   voiceSettings,
 }: ReadingControlsProps) {
@@ -135,50 +137,52 @@ export function ReadingControls({
           </div>
         ) : null}
 
-        <Button
-          aria-label={
-            isListening
-              ? t("controls.stopMicAria")
-              : retryMode
-                ? t("controls.enableMicAria")
-                : t("controls.startChildReadAria")
-          }
-          className={cn(
-            READING_DOCK_BUTTON_CLASS,
-            "order-3 font-extrabold shadow-sm ring-2 ring-primary/20 sm:order-none sm:shadow-none sm:ring-0",
-          )}
-          aria-busy={openingMic || undefined}
-          disabled={disabled || openingMic}
-          onClick={onToggleListening}
-          size="compact"
-          variant="primary"
-        >
-          {isListening ? (
-            <span className="relative flex size-6 shrink-0 items-center justify-center @4xl:size-7">
-              <span
-                aria-hidden="true"
-                data-testid="reading-mic-indicator"
-                className="absolute inset-0 rounded-full bg-white/25 motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transform-none!"
-                style={{ transform: `scale(${micPulseScale})` }}
-              />
-              <span className="absolute -end-0.5 -top-0.5 size-2.5 rounded-full bg-rose-400 ring-2 ring-primary" />
-              <Mic
-                aria-hidden="true"
-                className="relative size-5 text-white @4xl:size-6"
-              />
-            </span>
-          ) : (
-            <Mic aria-hidden="true" className="size-5 shrink-0 @4xl:size-6" />
-          )}
+        {!retryCompleted ? (
+          <Button
+            aria-label={
+              isListening
+                ? t("controls.stopMicAria")
+                : retryMode
+                  ? t("controls.enableMicAria")
+                  : t("controls.startChildReadAria")
+            }
+            className={cn(
+              READING_DOCK_BUTTON_CLASS,
+              "order-3 font-extrabold shadow-sm ring-2 ring-primary/20 sm:order-none sm:shadow-none sm:ring-0",
+            )}
+            aria-busy={openingMic || undefined}
+            disabled={disabled || openingMic}
+            onClick={onToggleListening}
+            size="compact"
+            variant="primary"
+          >
+            {isListening ? (
+              <span className="relative flex size-6 shrink-0 items-center justify-center @4xl:size-7">
+                <span
+                  aria-hidden="true"
+                  data-testid="reading-mic-indicator"
+                  className="absolute inset-0 rounded-full bg-white/25 motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transform-none!"
+                  style={{ transform: `scale(${micPulseScale})` }}
+                />
+                <span className="absolute -end-0.5 -top-0.5 size-2.5 rounded-full bg-rose-400 ring-2 ring-primary" />
+                <Mic
+                  aria-hidden="true"
+                  className="relative size-5 text-white @4xl:size-6"
+                />
+              </span>
+            ) : (
+              <Mic aria-hidden="true" className="size-5 shrink-0 @4xl:size-6" />
+            )}
 
-          <span className={DOCK_LABEL_CLASS}>
-            {isListening
-              ? t("controls.stopMic")
-              : retryMode
-                ? t("controls.enableMic")
-                : t("controls.childRead")}
-          </span>
-        </Button>
+            <span className={DOCK_LABEL_CLASS}>
+              {isListening
+                ? t("controls.stopMic")
+                : retryMode
+                  ? t("controls.enableMic")
+                  : t("controls.childRead")}
+            </span>
+          </Button>
+        ) : null}
 
         {!retryMode && !focused && onChoosePage && (
           <div

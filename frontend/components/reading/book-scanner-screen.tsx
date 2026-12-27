@@ -24,7 +24,6 @@ import {
 
 import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
 import { QuietBookDialog } from "@/components/books/quiet-book-dialog";
-import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { OcrServiceStatusBanner } from "@/components/common/ocr-service-status-banner";
 import { PaginationBar } from "@/components/common/pagination-bar";
@@ -37,7 +36,6 @@ import {
   type ResumeReadingPage,
 } from "@/components/reading/reviewed-scan-result";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
-import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
@@ -47,6 +45,7 @@ import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
 import {
   cancelScanPageOcrJob,
   enqueueScanPageOcrJob,
+  getCameraScanSubmission,
   getScanPageOcrJob,
   listScanPageOcrJobs,
   scanPageImageWithLocalOcr,
@@ -56,6 +55,7 @@ import {
 } from "@/lib/api/page-match-service";
 import { isServiceError } from "@/lib/api/service-error";
 import {
+  cameraSubmissionFromPointer,
   readStoredScanJobId,
   writeStoredScanJobId,
 } from "@/lib/cache/scan-job-storage";
@@ -248,7 +248,6 @@ type LocalOcrScanState =
         "QUEUED" | "CLAIMED" | "RUNNING" | "FAILED_RETRYABLE"
       >;
       readonly workerOnline: boolean;
-      readonly progressPct: number | null;
       readonly workerPhase: string | null;
       readonly fileName: string;
       readonly file: File | null;
@@ -329,6 +328,9 @@ function ScannerForChild({
     [actorUserId, bookId, childReadyId],
   );
   const [cameraMode, setCameraMode] = useState<"child" | "parent" | null>(null);
+  const [cameraSending, setCameraSending] = useState(false);
+  const [manualCaptureOnly, setManualCaptureOnly] = useState(false);
+  const previewChosen = useRef(false);
   // Keep the quiet reader independent of the scan's progress. Finishing or
   // holding a new page must never remove the sentence being read.
   const [quiet, setQuiet] = useState<QuietBookStart | null>(null);
@@ -362,20 +364,26 @@ function ScannerForChild({
   const isScanQueued = ocrState.status === "queued";
   const isReviewing = isScanQueued && ocrState.workerPhase === "PAGE_REVIEW";
   const calmWait =
-    isReviewing || (locked && (isScanProcessing || isScanQueued));
+    cameraSending ||
+    isReviewing ||
+    (locked && (isScanProcessing || isScanQueued));
   const childScan = locked && ocrState.status !== "idle";
   const childFailed = locked && ocrState.status === "error";
   const offerReading =
+    cameraSending ||
     isScanProcessing ||
     isScanQueued ||
     (ocrState.status === "error" && (locked || !ocrState.authExpired));
   const showScanner = !isReviewing && !childScan;
   const currentMode = locked ? "child" : "parent";
+  // Keep an already dispatched review alive while the child reads. The
+  // preview drops its video track before yielding to the quiet reader.
   const cameraStarted =
-    cameraMode === currentMode && showScanner && !isScanProcessing && !quiet;
+    cameraMode === currentMode && showScanner && !isScanProcessing;
   // A tap only authorizes this uninterrupted preview. Switching modes or
   // hiding the scanner must not turn the camera back on when the UI returns.
   if (cameraMode !== null && !cameraStarted) setCameraMode(null);
+  if (cameraSending && !cameraStarted) setCameraSending(false);
   const [queuedJobs, setQueuedJobs] = useState<
     readonly LocalOcrPageScanJobDTO[]
   >([]);
@@ -462,7 +470,7 @@ function ScannerForChild({
       activeJobIdRef.current = null;
       // A network interruption may leave a durable job to resume later. Never
       // keep polling a denied or invalid job, or submit the image again.
-      if (!isTransientPollError(error)) rememberJob(null);
+      if (jobId && !isTransientPollError(error)) rememberJob(null);
       setQueuedJobs((current) => current.filter((job) => job.job_id !== jobId));
       setCameraMode(null);
       setCheckingQueueNow(false);
@@ -590,7 +598,6 @@ function ScannerForChild({
           jobId: currentJob.job_id,
           jobStatus: currentJob.status,
           workerOnline: currentJob.worker_online,
-          progressPct: currentJob.progress_pct ?? null,
           workerPhase: currentJob.worker_phase ?? null,
           fileName: resolvedFileName,
           file,
@@ -836,6 +843,7 @@ function ScannerForChild({
     let active = true;
     const restoreController = new AbortController();
 
+    const reader = childReadyId;
     async function restoreQueuedScans() {
       const storedJobId = readStoredScanJobId(
         actorUserId,
@@ -845,26 +853,43 @@ function ScannerForChild({
       try {
         const activeItems = await loadQueuedJobs(restoreController.signal);
         if (!active || restoreController.signal.aborted) return;
-        if (ocrGenerationRef.current !== 0) return;
+        if (ocrGenerationRef.current !== 0 || previewChosen.current) return;
         setQueuedJobs(activeItems);
 
-        if (activeItems.length > 0) {
-          startPollingQueuedJob(activeItems[0]);
+        // A different active page must not supersede the page the reader
+        // actually selected, which may now be complete or awaiting review.
+        if (!storedJobId) {
+          if (activeItems.length) startPollingQueuedJob(activeItems[0]);
           return;
         }
-        // An unsuccessful queue lookup never authorizes a saved job lookup.
-        if (!storedJobId) return;
-        const savedJob = await getScanPageOcrJob(
-          storedJobId,
-          restoreController.signal,
+        const selected = activeItems.find(
+          (item) => item.job_id === storedJobId,
         );
+        if (selected) {
+          startPollingQueuedJob(selected);
+          return;
+        }
+        // Only after an authorized queue read. Never upload the photo again.
+        const submission = cameraSubmissionFromPointer(storedJobId);
+        const savedJob = submission
+          ? await getCameraScanSubmission(
+              submission,
+              reader,
+              bookId,
+              restoreController.signal,
+            )
+          : await getScanPageOcrJob(storedJobId, restoreController.signal);
         if (
           !active ||
           restoreController.signal.aborted ||
+          previewChosen.current ||
           ocrGenerationRef.current !== 0
         )
           return;
-        if (savedJob.job_id !== storedJobId) {
+        if (
+          !savedJob.job_id.trim() ||
+          (!submission && savedJob.job_id !== storedJobId)
+        ) {
           stopWatchingJob(storedJobId, null);
           return;
         }
@@ -876,6 +901,7 @@ function ScannerForChild({
           active &&
           storedJobId &&
           !restoreController.signal.aborted &&
+          !previewChosen.current &&
           ocrGenerationRef.current === 0
         )
           stopWatchingJob(storedJobId, error);
@@ -900,6 +926,80 @@ function ScannerForChild({
     setCameraUnavailable(true);
     setCameraMode(null);
   }, []);
+
+  const handleCameraSubmission = useCallback(
+    (job: LocalOcrPageScanJobDTO) => {
+      setManualCaptureOnly(false);
+      dispatchTasksChanged();
+      startPollingQueuedJob(job);
+    },
+    [startPollingQueuedJob],
+  );
+
+  const handleCameraScanError = useCallback(
+    (error: unknown) => {
+      setCameraMode(null);
+      setManualCaptureOnly(true);
+      // A failed new upload does not own the previous durable job.
+      if (activeJobIdRef.current) return;
+      stopWatchingJob("", error);
+    },
+    [stopWatchingJob],
+  );
+
+  useEffect(() => {
+    if (
+      !manualCaptureOnly ||
+      cameraStarted ||
+      ocrState.status !== "error" ||
+      !childReadyId
+    )
+      return;
+    const pointer = readStoredScanJobId(actorUserId, childReadyId, bookId);
+    const submission = pointer && cameraSubmissionFromPointer(pointer);
+    if (!submission) return;
+    const controller = new AbortController();
+    const generation = ocrGenerationRef.current;
+    const ownsReceipt = () =>
+      !controller.signal.aborted &&
+      generation === ocrGenerationRef.current &&
+      readStoredScanJobId(actorUserId, childReadyId, bookId) === pointer;
+    // A return of connectivity may recover the exact receipt. No file, photo
+    // or camera request is involved. A new selection cancels this lookup.
+    const recover = async () => {
+      try {
+        await waitUntilVisible(controller.signal);
+        if (!ownsReceipt()) return;
+        const job = await getCameraScanSubmission(
+          submission,
+          childReadyId,
+          bookId,
+          controller.signal,
+        );
+        if (!ownsReceipt()) return;
+        if (job.job_id.trim() && belongsToReader(job))
+          handleCameraSubmission(job);
+        else rememberJob(null);
+      } catch (error) {
+        if (ownsReceipt() && !isTransientPollError(error)) rememberJob(null);
+      }
+    };
+    window.addEventListener("online", recover, { once: true });
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", recover);
+    };
+  }, [
+    actorUserId,
+    belongsToReader,
+    bookId,
+    cameraStarted,
+    childReadyId,
+    handleCameraSubmission,
+    manualCaptureOnly,
+    ocrState.status,
+    rememberJob,
+  ]);
 
   const handleBookPageDetected = useCallback(
     (matchedBookId: string, matchedPage: ReadingPageDTO) => {
@@ -1226,24 +1326,7 @@ function ScannerForChild({
     [runLocalOcrUpload, t],
   );
 
-  // A queue position and worker heartbeat do not prove this job has started.
-  // The upload animation is local; asynchronous OCR stage estimates come
-  // exclusively from the accepted job snapshot, never from elapsed time.
-  const scanProgress = useAiProgress({
-    active: isScanProcessing && !calmWait,
-    realPercent: isScanProcessing
-      ? ocrState.stage === "optimizing"
-        ? 15
-        : 35
-      : null,
-    progressMode: "staged",
-    expectedDurationMs: 14_000,
-    completed: ocrState.status === "succeeded",
-    failed: ocrState.status === "error",
-    resetKey: isScanProcessing
-      ? `processing:${ocrState.idempotencyKey}`
-      : ocrState.status,
-  });
+  // Queue position and worker availability are not evidence of OCR progress.
   const isClaimedOrRunning =
     isScanQueued &&
     (ocrState.jobStatus === "CLAIMED" || ocrState.jobStatus === "RUNNING");
@@ -1287,7 +1370,7 @@ function ScannerForChild({
   const readPrevious = actorUserId
     ? (target: ResumeReadingPage) => {
         if (target.child_id !== child.id) return;
-        setCameraMode(null);
+        if (!cameraSending) setCameraMode(null);
         setQuiet({
           actorGeneration,
           ownerId: actorUserId,
@@ -1415,10 +1498,10 @@ function ScannerForChild({
           key={child.id}
           childId={child.id}
           onRead={readPrevious}
-          keepUploadOpen={isScanProcessing}
+          keepUploadOpen={isScanProcessing || cameraSending}
         />
       ) : null}
-      {calmWait && !locked ? (
+      {calmWait && !locked && !cameraSending ? (
         <Button
           variant="quiet"
           className="min-h-12 self-start"
@@ -1471,16 +1554,12 @@ function ScannerForChild({
               <p className="truncate text-sm text-muted">{ocrState.fileName}</p>
             </div>
           </div>
-          <AiProgressBar
-            active
-            elapsedSeconds={scanProgress.elapsedSeconds}
+          <ReadingWaitStatus
             label={
               ocrState.stage === "optimizing"
                 ? tCommon("aiProgress.preparing")
                 : tCommon("aiProgress.uploading")
             }
-            percent={scanProgress.percent}
-            size="md"
             testId="scanner-processing-progress"
           />
           <Button
@@ -1597,19 +1676,13 @@ function ScannerForChild({
               </div>
             </div>
           </div>
-          {isClaimedOrRunning &&
-          typeof ocrState.progressPct === "number" &&
-          Number.isFinite(ocrState.progressPct) ? (
-            <AiProgressBar
-              active
-              estimated
+          {isClaimedOrRunning ? (
+            <ReadingWaitStatus
               label={
                 ocrState.jobStatus === "CLAIMED"
                   ? tCommon("aiProgress.preparing")
-                  : t("scanner.jobStatusRunning")
+                  : tCommon("aiProgress.ocrExtracting")
               }
-              percent={ocrState.progressPct}
-              size="md"
               testId="scanner-queued-progress"
             />
           ) : null}
@@ -1814,7 +1887,12 @@ function ScannerForChild({
           childId={child.id}
           bookId={bookId}
           enableScanner
+          manualCaptureOnly={manualCaptureOnly}
+          pauseForReading={!!quiet}
+          onScanPending={setCameraSending}
           onCameraUnavailable={handleCameraUnavailable}
+          onScanSubmitted={handleCameraSubmission}
+          onScanUnavailable={handleCameraScanError}
           onBookPageDetected={handleBookPageDetected}
           onPickDeviceImage={() => fileInputRef.current?.click()}
         />
@@ -1846,6 +1924,18 @@ function ScannerForChild({
               className="min-h-14 w-full"
               variant="outline"
               onClick={() => {
+                previewChosen.current = true;
+                // Stop watching the previous card, leaving its job intact in
+                // the queue. Its late review cannot unmount the new preview.
+                if (isScanQueued) {
+                  ocrGenerationRef.current += 1;
+                  ocrAbortRef.current?.abort();
+                  ocrAbortRef.current = null;
+                  pollWakeRef.current = null;
+                  activeJobIdRef.current = null;
+                  setCheckingQueueNow(false);
+                  setOcrState({ status: "idle" });
+                }
                 setCameraUnavailable(false);
                 setCameraMode(currentMode);
               }}

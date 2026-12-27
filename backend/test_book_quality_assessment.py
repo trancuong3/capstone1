@@ -196,6 +196,29 @@ class BookQualityAssessmentTests(unittest.TestCase):
                 self.assertEqual(workflow.SafetyHistory, [])
                 self.assertEqual(workflow.SafetyMetadata["page_review_reason"], reason)
 
+    @patch.dict("os.environ", {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
+    def test_whole_book_rescan_requeues_old_print_only_holds_for_the_current_revision(self):
+        for legacy, eligible in [("READERS_DISAGREE", True), ("CHECK_FRAMING", True),
+                                 ("CHECK_CONTENT", False), ("CHECK_IMAGE", False), ("CHECK_SPELLING", False)]:
+            with self.subTest(legacy=legacy):
+                repo, row = self._review_hold(legacy)
+                row.ErrorCode = None
+                row.UncertainWordIndices = []
+                row.Stage = row.Status
+                row.CandidateVersion = 1
+                row.SafetyMetadata["readers_rechecked"] = True
+                with patch("app.jobs.admin_ai_workflow_worker.schedule_admin_ai_workflow"):
+                    _run_async(BookContentQualityService(repo).decide_book(
+                        uuid4(), repo.book_row.Id,
+                        BookQualityBookDecisionRequest(decision="REQUEST_RESCAN", reason="Kiểm tra lại sách."),
+                    ))
+                self.assertEqual(row.Status, "QUEUED" if eligible else "READY_FOR_ADMIN_REVIEW")
+                self.assertEqual(len(row.SafetyHistory), int(eligible))
+                if eligible:
+                    self.assertEqual(row.Stage, "CHILD_SAFETY_SCANNING")
+                    self.assertEqual(row.SafetyHistory[-1]["metadata"]["page_review_reason"], legacy)
+                    self.assertIsNone(row.SafetyInputHash)
+
     def test_whole_book_rescan_retries_outage_but_preserves_review_and_human_holds(self):
         repo, held = self._review_hold("CHECK_CONTENT")
         blocked, retry = _row(2), _row(3)

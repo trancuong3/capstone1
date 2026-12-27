@@ -18,7 +18,11 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps
 MODEL_COMMIT = "87416418657359cb625c412a48b6e1d6d41c29bd"
 MODEL_SHA256 = "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1"
 MODEL_BYTES = 531275
-PRINT_READER = "vie-lstm-nodict-paper-tone-angle-8"
+PRINT_READER = "vie-lstm-nodict-paper-tone-angle-shadow-9"
+# Both readers check the original margins. V8 never combined shadow
+# leveling with rotation, so its complete existing proofs remain valid.
+# Never infer compatibility from a prefix or accept the old v7 reader.
+VERIFIED_PRINT_READERS = (PRINT_READER, "vie-lstm-nodict-paper-tone-angle-8")
 ARTWORK_READER = "vie-lstm-nodict-sparse-1"
 BACKEND = Path(__file__).resolve().parents[3]
 REVIEW_DATA = BACKEND / "tessdata" / "review"
@@ -294,6 +298,45 @@ def _print_angle(page: Image.Image) -> float:
     return angle
 
 
+def _shaded_print_angle(source: Image.Image, leveled: Image.Image) -> float:
+    """Check the native border before looking for lines on the leveled copy."""
+    if source is leveled:  # Color artwork was deliberately left alone.
+        return 0
+    w, h = source.size
+    if min(w, h) < 360 or max(w, h) > 3 * min(w, h):
+        return 0
+    import numpy as np
+
+    # A gradual shadow can reach an edge. A sharp change there could be
+    # clipped ink that would disappear during leveling or interpolation.
+    for box in ((0, 0, 5, h), (w - 5, 0, w, h), (0, 0, w, 5), (0, h - 5, w, h)):
+        border = np.asarray(source.crop(box).convert("L"), dtype=np.int16)
+        if border.min() < 105 or any(np.abs(np.diff(border, axis=i)).max() > 12 for i in (0, 1)):
+            return 0
+    # Near-horizontal shaded lines are already handled by the original
+    # adaptive threshold. Avoid a second resampling of their fine accents.
+    angle = _print_angle(leveled)
+    return angle if abs(angle) >= 4.5 else 0
+
+
+def _check_shaded_word_scores(reader, native) -> None:
+    """Veto an uncertain combined correction before copying the RGB evidence."""
+    iterator = reader.GetIterator()
+    if iterator is None:
+        raise RuntimeError("NO_PRINT_LAYOUT")
+    level = native.RIL.WORD
+    seen = False
+    for word in native.iterate_level(iterator, level):
+        # The wrong Vietnamese tone can score highly at symbol level
+        # despite a weak word. A high score never approves a page.
+        score = word.Confidence(level)
+        if type(score) not in (float, int) or not 90 <= score <= 100:
+            raise UnaccountedPrint("CHECK_DETAIL_TEXT")
+        seen = True
+    if not seen:
+        raise RuntimeError("NO_PRINT_LAYOUT")
+
+
 def _print_edges(page: Image.Image) -> Image.Image:
     with page.convert("L") as gray:
         edges = ImageChops.difference(gray, ImageChops.offset(gray, 2, 0))
@@ -404,12 +447,15 @@ def _recognize(data: bytes, *, sparse: bool) -> str:
             image.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
             page = ImageOps.exif_transpose(image).convert("RGB")
         shaded = not sparse and _uneven_paper(page)
-        angle = 0 if sparse or shaded else _print_angle(page)
-        original = None
+        prepared = _level_plain_paper(page) if shaded else page
+        angle = 0
+        if not sparse:
+            angle = _shaded_print_angle(page, prepared) if shaded else _print_angle(page)
+        original = page if angle else None
         if angle:
-            original = page
-            page = page.rotate(
-                angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=(255, 255, 255),
+            prepared = prepared.rotate(
+                angle, resample=Image.Resampling.BICUBIC, expand=True,
+                fillcolor=247 if shaded else (255, 255, 255),
             )
         settings = {"load_system_dawg": "0", "load_freq_dawg": "0"}
         if shaded:
@@ -423,7 +469,7 @@ def _recognize(data: bytes, *, sparse: bool) -> str:
             ) as reader:
                 if any(reader.GetBoolVariable(k) is not False for k in ("load_system_dawg", "load_freq_dawg")):
                     raise PrintReaderUnavailable("PRINT_READER_INIT_FAILED")
-                reader.SetImage(_level_plain_paper(page) if shaded else page)
+                reader.SetImage(prepared)
                 if shaded:
                     if (reader.GetIntVariable("thresholding_method") != 2
                             or reader.GetDoubleVariable("thresholding_kfactor") != 0.34):
@@ -438,6 +484,15 @@ def _recognize(data: bytes, *, sparse: bool) -> str:
                 if not isinstance(text, str):
                     raise PrintReaderUnavailable("PRINT_READER_RECOGNITION_FAILED")
                 if not sparse and text.strip():
+                    if angle and shaded:
+                        _check_shaded_word_scores(reader, tesserocr)
+                        # Inspect the unnormalized RGB evidence in the same
+                        # coordinates. Keep the native margin check too.
+                        page = page.rotate(
+                            angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=(255, 255, 255),
+                        )
+                    elif angle:
+                        page = prepared
                     _check_print_bounds(reader, page, tesserocr, shaded=shaded, original=original, angle=angle)
                     if not (_RISING.isdisjoint(text) and _FALLING.isdisjoint(text)):
                         _check_tone_strokes(reader, page, tesserocr)

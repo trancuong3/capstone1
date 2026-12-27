@@ -26,6 +26,7 @@ export type LanguageSelectorVariant =
 
 export interface LanguageSelectorProps {
   readonly variant?: LanguageSelectorVariant;
+  readonly iconOnMobile?: boolean;
   readonly className?: string;
   readonly align?: "start" | "end";
   readonly publishedOnly?: boolean;
@@ -64,6 +65,7 @@ const triggerVariantClasses: Record<LanguageSelectorVariant, string> = {
 
 export function LanguageSelector({
   variant = "header",
+  iconOnMobile = false,
   className,
   align = "end",
   publishedOnly = true,
@@ -622,6 +624,7 @@ export function LanguageSelector({
         className={cn(
           "inline-flex items-center gap-2 transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
           triggerVariantClasses[variant],
+          iconOnMobile && "max-sm:size-11 max-sm:justify-center max-sm:p-0",
         )}
         disabled={isLoadingLocale}
         onClick={() => {
@@ -636,12 +639,15 @@ export function LanguageSelector({
       >
         <span className="flex min-w-0 items-center gap-2">
           <Globe aria-hidden="true" className="size-4 shrink-0 text-primary" />
-          <span className="truncate">{metadata.nativeName}</span>
+          <span className={cn("truncate", iconOnMobile && "max-sm:sr-only")}>
+            {metadata.nativeName}
+          </span>
         </span>
         <ChevronDown
           aria-hidden="true"
           className={cn(
             "size-4 shrink-0 text-muted transition-transform",
+            iconOnMobile && "max-sm:hidden",
             isOpen && "rotate-180",
           )}
         />

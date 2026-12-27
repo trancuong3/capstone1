@@ -20,7 +20,7 @@
     "invalidTransition": "此操作对于当前状态已不再适用。请刷新页面后重试。"
   },
   "backend": {
-    "scanSaveReviewRequired": "页面未保存。添加到孩子的图书之前，需要检查拼写、内容和图片。",
+    "scanSaveReviewRequired": "页面未保存。加入书籍前需要检查拼写和内容。",
     "scanSaveReviewUnavailable": "因未能完成安全检查，页面未保存。等待期间可以选择已通过审核的图书。",
     "scanSaveCheckFraming": "页面未保存。请检查照片边缘；如果文字可能被截断，请重新拍摄整页，并在文字周围留出空白。",
     "copyrightScannerNotConfigured": "暂无自动版权检查工具，请在批准前确认使用授权。",
@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "上传的文件为空或已损坏，无法读取。",
     "uploadedDocumentNoText": "在上传的文档中未检测到文字。请检查扫描质量或文件内容。",
     "uploadedDocumentNoPages": "无法从此文档生成有效的可读书页。",
+    "docxEmojiRenderingUnavailable": "此 DOCX 包含无法忠实呈现的表情符号。请导出为 PDF 或上传页面图片。",
     "serverDocxFontMissing": "系统暂未准备好生成该文档，请稍后再试。",
     "serverPdfEngineUnavailable": "暂无法处理 PDF 文件，建议上传书页图片或稍后重试。",
     "difficultWordStorageUnavailable": "难词练习记录保存服务暂未就绪，请稍后再试。",

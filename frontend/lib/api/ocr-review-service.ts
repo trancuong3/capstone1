@@ -138,6 +138,8 @@ export const adminAiWorkflowSchema = z.object({
     .optional(),
   all_chunks_completed: z.boolean().optional(),
   page_review_complete: z.boolean().optional(),
+  image_review_required: z.boolean().optional(),
+  text_recheck_available: z.boolean().optional(),
   findings: z.array(z.record(z.string(), z.unknown())),
   provider_events: z.array(z.record(z.string(), z.unknown())),
   ocr_approved_at: z.iso.datetime({ offset: true }).nullable(),
@@ -173,7 +175,10 @@ function isTransientWorkflowPollError(error: unknown): boolean {
   return error instanceof TypeError;
 }
 
-function waitForJobPoll(signal?: AbortSignal, delayMs = 3_000): Promise<void> {
+export function waitForJobPoll(
+  signal?: AbortSignal,
+  delayMs = 3_000,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const timeout = globalThis.setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
@@ -249,6 +254,7 @@ export interface OcrReviewService {
   getLatestWorkflow(
     pageId: string,
     revisionId: string,
+    signal?: AbortSignal,
   ): Promise<AdminAiWorkflowDTO | null>;
   updateWorkflowCandidate(
     pageId: string,
@@ -649,7 +655,7 @@ export function createOcrReviewService(): OcrReviewService {
       }
       return current;
     },
-    getLatestWorkflow: (pageId, revisionId) =>
+    getLatestWorkflow: (pageId, revisionId, signal) =>
       requestApi(
         "/books/admin/pages/" +
           encodeURIComponent(pageId) +
@@ -657,6 +663,8 @@ export function createOcrReviewService(): OcrReviewService {
           encodeURIComponent(revisionId) +
           "/ai-workflows/latest",
         adminAiWorkflowSchema.nullable(),
+        signal,
+        { bypassCache: true },
       ),
     updateWorkflowCandidate: (
       pageId,

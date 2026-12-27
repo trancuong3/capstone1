@@ -185,7 +185,7 @@ class ChildDifficultWordFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nghiêng", by_norm)
         self.assertIn("chuyền", by_norm)
         self.assertIn("khủng long", by_norm)
-        self.assertIn("truyện", by_norm)
+        self.assertNotIn("truyện", by_norm)  # unclear audio is not a reading error
         self.assertIn("rực rỡ", by_norm)
         # CONFIRMED retry must be filtered out even if returned by a raw/fake DB result
         self.assertNotIn("mèo", by_norm)
@@ -199,6 +199,23 @@ class ChildDifficultWordFeedTests(unittest.IsolatedAsyncioTestCase):
 
         words = await ChildDifficultWordFeed(db).list_words(child_id, parent_id, limit=10, now=now)
         self.assertEqual(words, [t.word for t in targets])
+
+    async def test_noise_and_assisted_matches_neither_create_errors_nor_hide_real_ones(self):
+        now = datetime.now(timezone.utc)
+        child, parent, book, page = uuid4(), uuid4(), uuid4(), uuid4()
+        def attempt(text, status, number, version):
+            at = now - timedelta(minutes=10-number)
+            return (text, text, status, "COMPLETED", number, book, page, at, at, at, version)
+
+        attempts = [
+            attempt("ngọn", "INCORRECT", 1, 1),
+            attempt("ngọn", "CORRECT", 2, 3),
+            attempt("ngọn", "CORRECT", 3, 3),
+            attempt("giấy", "UNCERTAIN", 1, 1),
+        ]
+        db = _FakeFeedDB(attempts=attempts)
+        targets = await ChildDifficultWordFeed(db).list_targets(child, parent, limit=10, now=now)
+        self.assertEqual([t.normalized_word for t in targets], ["ngọn"])
 
     async def test_excludes_mastered_words_with_two_recent_correct_attempts_and_rotates_today_reinforced(self):
         now = datetime(2026, 11, 27, 10, 0, tzinfo=timezone.utc)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 os.environ["APP_ENVIRONMENT"] = "test"
@@ -173,6 +174,46 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status_code, 201, res.text)
             return res.json()["id"]
 
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
+    async def test_private_missing_accents_stay_unpublished_without_a_valid_spelling_receipt(self) -> None:
+        book_id = await self._create_book("Trang còn thiếu dấu")
+        async with self.fixture.client(self.app, "token-parent-a") as client:
+            upload = await client.post(
+                f"/books/my-books/{book_id}/submissions",
+                files={"file": ("trang.png", make_synthetic_png("Meo con"), "image/png")},
+                data={"idempotency_key": f"typo-{uuid4().hex}", "source_type": "SELF_AUTHORED"},
+            )
+            self.assertEqual(upload.status_code, 202)
+            sid = upload.json()["submissions"][0]["id"]
+
+        checked = []
+
+        class SpellingWarning(FixtureVision):
+            async def proofread(self, text, context):
+                checked.append(text)
+                return {"spelling": "INCORRECT", "child_safety": "SAFE"}
+
+        rewriter = _DiacriticProofreader()
+        async with self.fixture.sessions() as db:
+            sub = await process_submission_stages(db, UUID(sid), hooks=PipelineHooks(
+                ocr_fn=_diacritic_ocr, proofread_orchestrator_factory=lambda: rewriter,
+                safety_orchestrator_factory=_CleanSafety, vision=SpellingWarning(""),
+            ))
+            self.assertEqual(rewriter.calls, 0)
+            self.assertEqual(checked, ["Meo con di hoc buoi sang."])
+            self.assertEqual(sub.CandidateText, checked[0])
+            self.assertIsNone(sub.SpellingAcceptedAt)
+            self.assertEqual(sub.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
+            self.assertIn("CHECK_SPELLING", {f["category"] for f in sub.ToolCheckFindingsJson})
+            self.assertNotIn("page_review", sub.ToolCheckScopeJson)
+            version, digest = sub.SubmissionVersion, sub.CandidateHash
+        async with self.fixture.client(self.app, "token-parent-a") as client:
+            blocked = await client.post(f"/books/my-books/{book_id}/submissions/{sid}/add-page", json={
+                "expected_submission_version": version, "expected_candidate_hash": digest,
+            })
+            self.assertEqual(blocked.status_code, 409)
+
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_diacritic_suggestions_uncertain_words_idempotency_and_edit_invalidates_check(self) -> None:
         book_id = await self._create_book("Truyện Dấu Tiếng Việt")
         idem_key = f"idem-{uuid4().hex}"
@@ -459,6 +500,56 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             sess = await client_a.post("/reading/sessions", json={"ChildId": str(CHILD_A), "BookId": book_id})
             self.assertEqual(sess.status_code, 200)
 
+    async def test_timeout_on_an_old_uncertain_draft_rechecks_the_saved_text_without_another_ocr(self) -> None:
+        book_id = await self._create_book("Thử lại bản chữ đã lưu")
+        url = f"/books/my-books/{book_id}/submissions"
+        async with self.fixture.client(self.app, "token-parent-a") as client:
+            uploaded = await client.post(
+                url, files={"file": ("retry.png", make_synthetic_png("Meo con"), "image/png")},
+                data={"idempotency_key": f"timeout-{uuid4().hex}", "source_type": "SELF_AUTHORED"},
+            )
+            self.assertEqual(uploaded.status_code, 202)
+            sid = UUID(uploaded.json()["submissions"][0]["id"])
+
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+            async with self.fixture.sessions() as db:
+                held = await process_submission_stages(db, sid, hooks=PipelineHooks(
+                    ocr_fn=_diacritic_ocr,
+                    proofread_orchestrator_factory=lambda: _DiacriticProofreader(uncertain=(0,)),
+                    safety_orchestrator_factory=lambda: _FailingSafety("PROVIDER_TIMEOUT"),
+                ))
+                self.assertEqual(held.WorkflowStatus, "CHECK_FAILED")
+                self.assertEqual(held.ToolCheckErrorCode, "PROVIDER_TIMEOUT")
+                self.assertTrue(held.UncertainWordIndicesJson)
+                saved = held.CandidateText
+                self.assertEqual(saved, "Mèo con đi học buổi sáng.")
+
+        checked = []
+
+        class TrackSpelling(FixtureVision):
+            async def proofread(self, text, context):
+                checked.append(text)
+                return await super().proofread(text, context)
+
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"}):
+            async with self.fixture.client(self.app, "token-parent-a") as client:
+                retried = await client.post(f"{url}/{sid}/retry", json={"stage": "AUTO"})
+                self.assertEqual(retried.status_code, 200)
+                self.assertEqual(retried.json()["proofread_status"], "PENDING")
+                self.assertEqual(retried.json()["ocr_status"], "COMPLETED")
+            async with self.fixture.sessions() as db:
+                ready = await process_submission_stages(db, sid, hooks=PipelineHooks(
+                    ocr_fn=lambda _: self.fail("should reuse the saved OCR result"),
+                    proofread_orchestrator_factory=lambda: self.fail("must not rewrite the draft"),
+                    safety_orchestrator_factory=_CleanSafety, vision=TrackSpelling(""),
+                ))
+                self.assertEqual(checked, [saved])
+                self.assertEqual(ready.CandidateText, saved)
+                self.assertEqual(ready.UncertainWordIndicesJson, [])
+                self.assertEqual(ready.WorkflowStatus, "PASSED_READY_TO_ADD")
+                self.assertEqual(ready.ToolCheckScopeJson["page_review"]["image_safety"], "NOT_CHECKED")
+
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_provider_errors_last_chunk_failure_stage_retry_and_temp_ttl_cleanup(self) -> None:
         book_id = await self._create_book("Kiểm Thử Lỗi Provider & Retry")
         async with self.fixture.client(self.app, "token-parent-a") as client_a:
@@ -548,6 +639,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             cleaned = await cleanup_expired_temp_submissions()
         self.assertEqual(cleaned, 1)
 
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
     async def test_real_local_ollama_inference_and_local_privacy_enforcement(self) -> None:
         """Prove local Ollama is actually called for private parent books with zero cloud export."""
         # Verify private-book config enforces local-only even if cloud keys exist in .env
@@ -685,10 +777,15 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(events[-1]["availability"])
                 self.assertTrue(processed.ToolCheckScopeJson.get("local_ai_enforced"))
                 self.assertEqual(processed.ToolCheckScopeJson.get("copyright_scanner_status"), "NOT_CONFIGURED")
-                # The benign text report cannot override a different printed page.
-                self.assertEqual(processed.ToolCheckSuitability, "REVIEW_REQUIRED")
-                self.assertEqual(processed.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
-                self.assertIn("PRINT_DIFFERS", [f["category"] for f in processed.ToolCheckFindingsJson])
+                # The final text, not the shorter print fixture, is being
+                # reviewed. Passing must never create a visual safety verdict.
+                self.assertEqual(processed.ToolCheckSuitability, "SUITABLE")
+                self.assertEqual(processed.WorkflowStatus, "PASSED_READY_TO_ADD")
+                self.assertEqual(processed.ToolCheckFindingsJson, [])
+                self.assertEqual(processed.ToolCheckScopeJson["modality"], "TEXT_ONLY")
+                self.assertIs(processed.ToolCheckScopeJson["image_visual_safety_checked"], False)
+                self.assertIs(processed.ToolCheckScopeJson["requires_admin_visual_review"], False)
+                self.assertEqual(processed.ToolCheckScopeJson["page_review"]["image_safety"], "NOT_CHECKED")
                 print(
                     f"[{'REAL_OLLAMA_PROOF' if live_ollama_available else 'OLLAMA_MOCK_CONTRACT'}] "
                     f"workflow_id={processed.ToolCheckWorkflowId} "

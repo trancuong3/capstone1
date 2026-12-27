@@ -69,6 +69,8 @@ export interface AutomationConfig {
   readonly waitExtendMs?: number;
   /** Cap silence reminders and emit offer-pause rather than endless modeling. */
   readonly offerPauseOnProlongedSilence?: boolean;
+  /** Only a distinct, finished reading turn can trigger a lesson. */
+  readonly confirmRepeatedAttempts?: boolean;
 }
 
 export const DEFAULT_AUTOMATION_CONFIG: AutomationConfig = {
@@ -94,7 +96,8 @@ export const DEFAULT_AUTOMATION_CONFIG: AutomationConfig = {
 export const AUTO_HELP_LADDER_CONFIG: AutomationConfig = {
   ...DEFAULT_AUTOMATION_CONFIG,
   maxAttemptsPerWord: 2,
-  maxSilenceReminders: 2,
+  maxSilenceReminders: 1,
+  confirmRepeatedAttempts: true,
   waitExtendMs: 20_000,
   offerPauseOnProlongedSilence: true,
 };
@@ -112,6 +115,8 @@ export interface AutomationWord {
   readonly punctAfter?: boolean;
 }
 
+export type ReadingChoice = "silence" | "limit" | "audio";
+
 export interface AutomationState {
   readonly phase: AutomationPhase;
   readonly settings: AutomationSettings;
@@ -127,6 +132,11 @@ export interface AutomationState {
   readonly wordStates: Readonly<Record<string, AutomationWordState>>;
   readonly cursor: number;
   readonly attempts: Readonly<Record<string, number>>;
+  readonly lastRetry: {
+    readonly wordId: string;
+    readonly turnId: number;
+  } | null;
+  readonly choice: ReadingChoice | null;
   readonly helped: readonly string[];
   readonly needsPractice: readonly string[];
   /** Words the app encouraged the child past after the allowed attempts. */
@@ -143,6 +153,8 @@ export interface AutomationState {
   readonly modeling: {
     readonly gen: number;
     readonly wordId: string | null;
+    readonly automaticHelp?: boolean;
+    readonly reminder?: boolean;
   } | null;
   readonly modelGen: number;
   readonly awaitingRetryWordId: string | null;
@@ -208,6 +220,10 @@ export type AutomationEvent =
       readonly revisionId: string;
       readonly wordId: string;
       readonly outcome: "correct" | "retry" | "skipped";
+      /** Page-local sequence provided only for distinct, usable final turns. */
+      readonly turnId?: number;
+      /** A final from the old mic may arrive before its matching model starts. */
+      readonly drainingModelGen?: number;
     }
   | {
       readonly type: "UNSURE_POSITION";
@@ -219,6 +235,18 @@ export type AutomationEvent =
       readonly at: number;
       readonly scope: "word" | "phrase";
       readonly source: "voice" | "button";
+    }
+  | {
+      readonly type: "DRAINED_HELP_REQUEST";
+      readonly at: number;
+      readonly gen: number;
+      readonly wordId: string;
+    }
+  | {
+      readonly type: "MODEL_SKIPPED";
+      readonly at: number;
+      readonly gen: number;
+      readonly reason: ModelSkip;
     }
   | { readonly type: "MODEL_ENDED"; readonly at: number; readonly gen: number }
   | { readonly type: "MODEL_FAILED"; readonly at: number; readonly gen: number }
@@ -241,6 +269,11 @@ export type AutomationEvent =
       readonly ok: boolean;
     }
   | { readonly type: "MANUAL_NEXT"; readonly at: number }
+  | {
+      readonly type: "CHOOSE_READING";
+      readonly action: "retry" | "continue";
+      readonly at: number;
+    }
   | { readonly type: "SESSION_END"; readonly at: number }
   | {
       readonly type: "SET_SETTINGS";
@@ -273,8 +306,11 @@ export type AutomationEvent =
   | { readonly type: "RECOVER_END"; readonly at: number }
   | { readonly type: "TICK"; readonly at: number };
 
+export type ModelSkip = "progress" | "inactive" | "listening";
+
 export type ModelKind =
   | "hint"
+  | "spell"
   | "word"
   | "slow-word"
   | "phrase"
@@ -296,13 +332,16 @@ export type AutomationMessage =
   | "book-complete"
   | "wait-extended"
   | "offer-pause"
+  | "offer-retry"
+  | "offer-after-help"
   | "recovering";
 
 export type AutomationEffect =
   | { readonly type: "START_LISTENING"; readonly runId: number }
   | {
       readonly type: "STOP_LISTENING";
-      readonly reason: "pause" | "model" | "page" | "end" | "permission";
+      readonly reason:
+        "pause" | "model" | "page" | "end" | "permission" | "choice";
     }
   | {
       readonly type: "PLAY_MODEL";
@@ -351,6 +390,8 @@ export function createAutomationState(
     wordStates: {},
     cursor: 0,
     attempts: {},
+    lastRetry: null,
+    choice: null,
     helped: [],
     needsPractice: [],
     gaveUp: [],
@@ -430,6 +471,7 @@ function canIntervene(state: AutomationState): boolean {
     !state.offline &&
     !state.permissionMissing &&
     !state.silencePauseOffered &&
+    !state.choice &&
     state.page !== null &&
     !isPageDone(state) &&
     state.modeling === null &&
@@ -449,6 +491,36 @@ function withWordState(
 
 function addUnique(list: readonly string[], value: string): readonly string[] {
   return list.includes(value) ? list : [...list, value];
+}
+
+function offerReadingChoice(
+  state: AutomationState,
+  choice: ReadingChoice,
+  effects: AutomationEffect[],
+): AutomationState {
+  effects.push({ type: "STOP_LISTENING", reason: "choice" });
+  effects.push({
+    type: "SHOW",
+    message:
+      choice === "silence"
+        ? "offer-pause"
+        : choice === "audio"
+          ? "offer-retry"
+          : "offer-after-help",
+  });
+  return {
+    ...state,
+    choice,
+    phase: "awaiting-retry",
+    listening: false,
+    runId: state.runId + 1,
+    modeling: null,
+    resumeListenAt: null,
+    pendingErrorCheckAt: null,
+    lingerUntil: null,
+    lastRetry: null,
+    silencePauseOffered: choice === "silence",
+  };
 }
 
 function ladderKind(
@@ -477,6 +549,35 @@ function startHelp(
   effects: AutomationEffect[],
   options: { readonly forcedKind?: ModelKind } = {},
 ): AutomationState {
+  if (inputState.config.confirmRepeatedAttempts) {
+    const automatic = options.forcedKind === undefined;
+    const count = inputState.attempts[wordId] ?? 0;
+    if (automatic && count >= inputState.config.maxAttemptsPerWord)
+      return offerReadingChoice(inputState, "limit", effects);
+    const kind = options.forcedKind ?? (count === 0 ? "spell" : "phrase");
+    const gen = inputState.modelGen + 1;
+    const index = indexOfWord(inputState, wordId);
+    const wordIds = inputState.words
+      .slice(index, index + (kind === "phrase" ? 3 : 1))
+      .map((w) => w.id);
+    effects.push({ type: "STOP_LISTENING", reason: "model" });
+    effects.push({ type: "PLAY_MODEL", gen, kind, wordId, wordIds, speed: 1 });
+    // Only a completed lesson consumes an automatic round. No grade for a failed or cancelled voice.
+    return {
+      ...inputState,
+      modelGen: gen,
+      modeling: { gen, wordId, automaticHelp: automatic },
+      phase: "modeling",
+      listening: false,
+      stuckWordId: wordId,
+      awaitingRetryWordId: null,
+      lastRetry: null,
+      pendingErrorCheckAt: null,
+      lastInterventionAt: at,
+      disambiguationCandidates: null,
+      unsure: false,
+    };
+  }
   const attempt = (inputState.attempts[wordId] ?? 0) + 1;
   const maxAttempts =
     inputState.config.maxAttemptsPerWord +
@@ -564,6 +665,8 @@ function startListeningEffect(
   at: number,
   effects: AutomationEffect[],
 ): AutomationState {
+  if (state.userStopped || state.choice || state.ended || state.modeling)
+    return state;
   const runId = state.runId + 1;
   effects.push({ type: "START_LISTENING", runId });
   return {
@@ -666,6 +769,9 @@ export function reduce(
     case "SET_SETTINGS": {
       const settings = { ...state.settings, ...event.settings };
       let next: AutomationState = { ...state, settings };
+      if (!settings.assist && state.config.confirmRepeatedAttempts) {
+        next = { ...next, lastRetry: null, pendingErrorCheckAt: null };
+      }
       if (!settings.autoAdvance) next = { ...next, pageTurnAt: null };
       if (
         settings.autoAdvance &&
@@ -700,6 +806,8 @@ export function reduce(
         wordStates,
         cursor: startIndex,
         attempts: {},
+        lastRetry: null,
+        choice: null,
         helped: [],
         needsPractice: [],
         gaveUp: [],
@@ -743,7 +851,7 @@ export function reduce(
     }
 
     case "LISTEN_RESULT": {
-      if (event.runId !== state.runId || state.userStopped)
+      if (event.runId !== state.runId || state.userStopped || state.choice)
         return unchanged(state);
       if (event.ok) {
         const phase: AutomationPhase =
@@ -790,7 +898,10 @@ export function reduce(
             ...state,
             permissionMissing: true,
             listening: false,
-            phase: "permission-needed",
+            phase:
+              state.choice || state.userStopped
+                ? state.phase
+                : "permission-needed",
           },
           effects,
         };
@@ -798,6 +909,8 @@ export function reduce(
       let next: AutomationState = { ...state, permissionMissing: false };
       if (
         !next.userStopped &&
+        !next.choice &&
+        !next.offline &&
         next.page &&
         !isPageDone(next) &&
         next.phase === "permission-needed"
@@ -809,7 +922,13 @@ export function reduce(
     }
 
     case "SPEECH_ACTIVITY": {
-      if (event.runId !== state.runId) return unchanged(state);
+      if (
+        event.runId !== state.runId ||
+        state.choice ||
+        state.userStopped ||
+        state.modeling
+      )
+        return unchanged(state);
       return {
         state: {
           ...state,
@@ -818,7 +937,9 @@ export function reduce(
             event.holdMs && event.holdMs > 0
               ? Math.max(state.waitUntilAt ?? 0, at + event.holdMs)
               : state.waitUntilAt,
-          silenceReminders: 0,
+          silenceReminders: state.config.confirmRepeatedAttempts
+            ? state.silenceReminders
+            : 0,
           silencePauseOffered: false,
         },
         effects,
@@ -827,6 +948,17 @@ export function reduce(
 
     case "UNSURE_POSITION": {
       if (event.runId !== state.runId) return unchanged(state);
+      if (state.config.confirmRepeatedAttempts) {
+        return {
+          state: {
+            ...state,
+            unsure: true,
+            lastRetry: null,
+            pendingErrorCheckAt: null,
+          },
+          effects,
+        };
+      }
       return { state: { ...state, unsure: true }, effects };
     }
 
@@ -836,6 +968,7 @@ export function reduce(
       if (
         !state.page ||
         state.userStopped ||
+        state.choice ||
         event.runId !== state.runId ||
         event.pageId !== state.page.pageId ||
         event.revisionId !== state.page.revisionId
@@ -845,10 +978,51 @@ export function reduce(
       const index = indexOfWord(state, event.wordId);
       if (index === -1) return unchanged(state);
       // Evidence arriving while the app speaks is never the child's reading.
-      if (state.modeling) return unchanged(state);
+      if (
+        state.modeling &&
+        (event.drainingModelGen !== state.modeling.gen ||
+          event.outcome === "retry")
+      )
+        return unchanged(state);
+
+      if (event.outcome === "retry" && state.config.confirmRepeatedAttempts) {
+        const turnId = event.turnId;
+        if (
+          !state.settings.assist ||
+          !state.listening ||
+          turnId === undefined ||
+          !Number.isSafeInteger(turnId) ||
+          turnId < 1 ||
+          (state.lastRetry && turnId <= state.lastRetry.turnId) ||
+          index !== state.cursor
+        )
+          return unchanged(state);
+        const repeated =
+          state.lastRetry?.wordId === event.wordId ||
+          (state.attempts[event.wordId] ?? 0) > 0;
+        return {
+          state: {
+            ...state,
+            lastEvidenceAt: at,
+            unsure: false,
+            lastRetry: { wordId: event.wordId, turnId },
+            stuckWordId: event.wordId,
+            pendingErrorCheckAt: repeated
+              ? at + state.config.selfCorrectWindowMs
+              : null,
+            silenceReminders: 0,
+            silencePauseOffered: false,
+            waitUntilAt: null,
+            phase: "evidence",
+            lingerUntil: at + state.config.evidenceLingerMs,
+          },
+          effects,
+        };
+      }
 
       let next: AutomationState = {
         ...state,
+        lastRetry: null,
         lastEvidenceAt: at,
         unsure: false,
         silenceReminders: 0,
@@ -918,6 +1092,9 @@ export function reduce(
         next = withWordState(next, event.wordId, "skipped");
         next = {
           ...next,
+          ...(state.config.confirmRepeatedAttempts
+            ? { stuckWordId: null, pendingErrorCheckAt: null }
+            : {}),
           needsPractice: addUnique(next.needsPractice, event.wordId),
           cursor: Math.max(next.cursor, index + 1),
           phase: "evidence",
@@ -931,17 +1108,116 @@ export function reduce(
       return { state: next, effects };
     }
 
+    case "CHOOSE_READING": {
+      if (
+        !state.page ||
+        !state.choice ||
+        state.userStopped ||
+        state.modeling ||
+        state.permissionMissing ||
+        state.offline ||
+        (event.action === "continue" && state.choice !== "limit")
+      )
+        return unchanged(state);
+      const word = state.words[state.cursor];
+      if (!word) return unchanged(state);
+      let next: AutomationState = {
+        ...state,
+        choice: null,
+        silenceReminders: 0,
+        silencePauseOffered: false,
+        lastEvidenceAt: at,
+        waitUntilAt: null,
+        lastRetry: null,
+        stuckWordId: null,
+        awaitingRetryWordId: null,
+        phase: "ready",
+      };
+      if (event.action === "continue") {
+        next = withWordState(next, word.id, "skipped");
+        next = {
+          ...next,
+          cursor: next.cursor + 1,
+          gaveUp: addUnique(next.gaveUp, word.id),
+          needsPractice: addUnique(next.needsPractice, word.id),
+        };
+        effects.push({ type: "GIVE_UP_WORD", wordId: word.id });
+        effects.push({ type: "NEEDS_PRACTICE", wordId: word.id });
+      }
+      if (isPageDone(next))
+        return { state: requestCompletion(next, at, effects), effects };
+      if (!next.permissionMissing && !next.offline)
+        next = startListeningEffect(next, at, effects);
+      return { state: next, effects };
+    }
+
     case "HELP_REQUEST": {
-      if (!state.page || isPageDone(state) || state.modeling)
+      if (
+        !state.page ||
+        isPageDone(state) ||
+        state.modeling ||
+        state.choice ||
+        state.userStopped
+      )
         return unchanged(state);
       const word = state.words[Math.min(state.cursor, state.words.length - 1)];
       if (!word) return unchanged(state);
       let next = startHelp(state, word.id, at, effects, {
-        forcedKind: event.scope === "phrase" ? "phrase" : undefined,
+        forcedKind:
+          event.scope === "phrase"
+            ? "phrase"
+            : state.config.confirmRepeatedAttempts
+              ? "word"
+              : undefined,
       });
       // Explicit child/parent requests are honoured even when automatic
       // assistance is off, but never re-open the mic after a stop.
       next = { ...next, promptsThisPage: next.promptsThisPage };
+      return { state: next, effects };
+    }
+
+    case "DRAINED_HELP_REQUEST": {
+      if (
+        !state.modeling?.reminder ||
+        event.gen !== state.modeling.gen ||
+        state.userStopped ||
+        state.words[state.cursor]?.id !== event.wordId
+      )
+        return unchanged(state);
+      return {
+        state: {
+          ...state,
+          modeling: {
+            gen: event.gen,
+            wordId: event.wordId,
+            automaticHelp: false,
+          },
+        },
+        effects,
+      };
+    }
+    case "MODEL_SKIPPED": {
+      if (!state.modeling || state.modeling.gen !== event.gen)
+        return unchanged(state);
+      const inactive = event.reason === "inactive";
+      const resumed = event.reason === "listening";
+      const next: AutomationState = {
+        ...state,
+        modeling: null,
+        stuckWordId: null,
+        pendingErrorCheckAt: null,
+        awaitingRetryWordId: null,
+        phase: inactive ? "paused" : resumed ? "listening" : "awaiting-retry",
+        lastEvidenceAt: at,
+        listening: resumed,
+        lastRetry: null,
+        resumeListenAt:
+          event.reason === "progress" && !isPageDone(state)
+            ? at + state.config.resumeAfterModelMs
+            : null,
+      };
+      if (isPageDone(next))
+        return { state: requestCompletion(next, at, effects), effects };
       return { state: next, effects };
     }
 
@@ -959,6 +1235,33 @@ export function reduce(
       };
       if (state.userStopped) {
         return { state: { ...next, phase: "paused" }, effects };
+      }
+      if (state.config.confirmRepeatedAttempts) {
+        if (event.type === "MODEL_FAILED")
+          return { state: offerReadingChoice(next, "audio", effects), effects };
+        if (state.modeling.reminder)
+          next = {
+            ...next,
+            promptsThisPage: next.promptsThisPage + 1,
+            silenceReminders: next.silenceReminders + 1,
+            promptedAtCursor: state.cursor,
+          };
+        if (wordId && state.modeling.automaticHelp !== undefined) {
+          next = { ...next, helped: addUnique(next.helped, wordId) };
+          if (state.modeling.automaticHelp) {
+            const count = (state.attempts[wordId] ?? 0) + 1;
+            next = {
+              ...next,
+              attempts: { ...state.attempts, [wordId]: count },
+              needsPractice: addUnique(next.needsPractice, wordId),
+            };
+            if (count >= state.config.maxAttemptsPerWord)
+              return {
+                state: offerReadingChoice(next, "limit", effects),
+                effects,
+              };
+          }
+        }
       }
       if (isPageDone(next)) {
         next = requestCompletion(next, at, effects);
@@ -981,6 +1284,10 @@ export function reduce(
           ...state,
           userStopped: true,
           pauseReason: event.by,
+          choice: null,
+          lastRetry: null,
+          silencePauseOffered: false,
+          disambiguationCandidates: null,
           phase: "paused",
           listening: false,
           // Invalidate every callback and timer started before the stop.
@@ -1032,7 +1339,7 @@ export function reduce(
             ...state,
             offline: true,
             phase:
-              state.userStopped || state.phase === "page-turn"
+              state.userStopped || state.choice || state.phase === "page-turn"
                 ? state.phase
                 : "offline",
           },
@@ -1048,6 +1355,8 @@ export function reduce(
       if (
         next.phase === "offline" &&
         !next.userStopped &&
+        !next.choice &&
+        !next.permissionMissing &&
         next.page &&
         !isPageDone(next)
       ) {
@@ -1206,7 +1515,16 @@ export function reduce(
     }
 
     case "DISAMBIGUATION_NEEDED": {
-      if (!state.page || state.userStopped || state.ended || state.modeling) {
+      if (
+        !state.page ||
+        state.choice ||
+        state.userStopped ||
+        state.ended ||
+        state.modeling ||
+        event.candidates.length !== 2 ||
+        event.candidates[0] === event.candidates[1] ||
+        event.candidates.some((id) => indexOfWord(state, id) < 0)
+      ) {
         return unchanged(state);
       }
       const gen = state.modelGen + 1;
@@ -1233,7 +1551,14 @@ export function reduce(
     }
 
     case "DISAMBIGUATION_RESOLVED": {
-      if (!state.page || state.userStopped || state.ended) {
+      if (
+        !state.page ||
+        state.choice ||
+        state.userStopped ||
+        state.ended ||
+        state.modeling ||
+        !state.disambiguationCandidates?.includes(event.wordId)
+      ) {
         return unchanged(state);
       }
       const next = startHelp(
@@ -1241,6 +1566,7 @@ export function reduce(
         event.wordId,
         at,
         effects,
+        { forcedKind: "word" },
       );
       return { state: next, effects };
     }
@@ -1418,6 +1744,11 @@ function tick(inputState: AutomationState, at: number): ReduceResult {
         maxReminders > 0 &&
         state.silenceReminders >= maxReminders
       ) {
+        if (state.config.confirmRepeatedAttempts)
+          return {
+            state: offerReadingChoice(state, "silence", effects),
+            effects,
+          };
         effects.push({ type: "SHOW", message: "offer-pause" });
         state = {
           ...state,
@@ -1441,11 +1772,17 @@ function tick(inputState: AutomationState, at: number): ReduceResult {
         state = {
           ...state,
           modelGen: gen,
-          modeling: { gen, wordId: null },
+          modeling: {
+            gen,
+            wordId: null,
+            reminder: state.config.confirmRepeatedAttempts,
+          },
           phase: "modeling",
-          promptsThisPage: state.promptsThisPage + 1,
-          silenceReminders: state.silenceReminders + 1,
-          promptedAtCursor: state.cursor,
+          ...(!state.config.confirmRepeatedAttempts && {
+            promptsThisPage: state.promptsThisPage + 1,
+            silenceReminders: state.silenceReminders + 1,
+            promptedAtCursor: state.cursor,
+          }),
           lastInterventionAt: at,
           awaitingRetryWordId: null,
         };
@@ -1476,6 +1813,16 @@ function hesitationPlan(
   const { config } = state;
   const base = lastActivityAt(state);
   const threshold = hesitationThreshold(state);
+  if (config.confirmRepeatedAttempts) {
+    // A pause is never a failed attempt. Allow a full quiet window after the reminder.
+    return {
+      dueAt: Math.max(
+        base + threshold,
+        state.lastInterventionAt + config.promptCooldownMs,
+      ),
+      mode: "prompt",
+    };
+  }
   if (state.awaitingRetryWordId !== null) {
     return { dueAt: base + threshold, mode: "help" };
   }
@@ -1547,13 +1894,15 @@ export interface AutomationClock {
 }
 
 export interface AutomationPorts {
+  /** A final transcript may arrive well before the child finishes speaking. */
+  isSpeakingNow?(): boolean;
   startListening(
     runId: number,
   ): Promise<{ ok: boolean; reason?: "permission" | "unavailable" }>;
   stopListening(reason: string): void;
   playModel(
     effect: Extract<AutomationEffect, { type: "PLAY_MODEL" }>,
-  ): Promise<void>;
+  ): Promise<void | ModelSkip>;
   stopAudio(): void;
   savePage(key: string, attempt: number): Promise<boolean>;
   turnPage(key: string): void;
@@ -1613,7 +1962,11 @@ export class ReadingAutomationRuntime {
     this.timer = this.clock.setTimeout(
       () => {
         this.timer = null;
-        this.apply({ type: "TICK", at: this.clock.now() });
+        const at = this.clock.now();
+        if (canIntervene(this.state) && this.ports.isSpeakingNow?.()) {
+          this.apply({ type: "SPEECH_ACTIVITY", runId: this.state.runId, at });
+        }
+        this.apply({ type: "TICK", at });
       },
       Math.max(0, wake - now),
     );
@@ -1645,7 +1998,12 @@ export class ReadingAutomationRuntime {
         break;
       case "PLAY_MODEL":
         void ports.playModel(effect).then(
-          () => this.dispatch({ type: "MODEL_ENDED", gen: effect.gen }),
+          (reason) =>
+            this.dispatch(
+              reason
+                ? { type: "MODEL_SKIPPED", gen: effect.gen, reason }
+                : { type: "MODEL_ENDED", gen: effect.gen },
+            ),
           () => this.dispatch({ type: "MODEL_FAILED", gen: effect.gen }),
         );
         break;

@@ -29,7 +29,7 @@ export const wordPresentationLabels: Record<WordPresentationState, string> = {
   hesitation: "Ngập ngừng",
   "self-corrected": "Bé đã tự sửa đúng",
   unresolved: "Mình sẽ luyện thêm",
-  assisted: "Cô đã đọc mẫu từ này",
+  assisted: "Đọc được sau hỗ trợ",
   uncertain: "Chưa nghe rõ",
 };
 
@@ -120,7 +120,12 @@ export interface PageWordEvidence extends WordEvidence {
 interface ComparisonWordLookups {
   readonly saved: ReadonlyMap<
     string,
-    "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN" | "SELF_CORRECTED"
+    | "CORRECT"
+    | "MISPRONUNCIATION"
+    | "OMISSION"
+    | "UNCERTAIN"
+    | "SELF_CORRECTED"
+    | "ASSISTED"
   >;
   readonly aligned: ReadonlyMap<number | null, string>;
   readonly repeats: ReadonlySet<number>;
@@ -172,9 +177,11 @@ function getComparisonLookups(
     saved: new Map(
       comparison.summary.initial_assessment?.map((word) => [
         word.word_id,
-        word.self_corrected && word.status === "CORRECT"
-          ? "SELF_CORRECTED"
-          : word.status,
+        word.assisted
+          ? "ASSISTED"
+          : word.self_corrected && word.status === "CORRECT"
+            ? "SELF_CORRECTED"
+            : word.status,
       ]),
     ),
     aligned: new Map(
@@ -213,6 +220,7 @@ export function wordStateForPage(props: WordEvidence) {
     // only have alignment entries, whose indices refer to token positions.
     const status = lookups?.saved.get(id) ?? lookups?.aligned.get(index);
     if (status === "SELF_CORRECTED") return "self-corrected";
+    if (status === "ASSISTED") return "assisted";
     if (
       status === "MISPRONUNCIATION" ||
       status === "SUBSTITUTE" ||

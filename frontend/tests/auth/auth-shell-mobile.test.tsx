@@ -33,6 +33,8 @@ describe("F3 auth mobile-native layout and touch targets", () => {
         .getByRole("main")
         .querySelectorAll('img[src="/images/reading-owl.webp"][alt=""]');
       expect(owls).toHaveLength(2);
+      expect(owls[0].getAttribute("sizes")).toContain("80px");
+      expect(owls[1].getAttribute("sizes")).toBe(owls[0].getAttribute("sizes"));
       expect(owls[0].parentElement).toHaveClass("hidden", "lg:flex");
       expect(owls[1]).toHaveClass("lg:hidden");
     },

@@ -228,7 +228,7 @@ describe("Mô phỏng và quyền camera", () => {
     const worker = FakeWorker.instances[0];
     // The Lab should exercise the same browser cache and runtime as a book.
     expect(worker.url).toBe(
-      "/reading-comfort/v1/comfort-vision-worker.mjs?v=17",
+      "/reading-comfort/v1/comfort-vision-worker.mjs?v=18",
     );
     expect(worker.options).toEqual({ type: "module", credentials: "omit" });
     expect(request).not.toHaveBeenCalled();
@@ -535,6 +535,61 @@ describe("Mô phỏng và quyền camera", () => {
         resizeWidth: Math.round(w * normal),
         resizeHeight: Math.round(h * normal),
       });
+      expect(request).toHaveBeenCalledOnce();
+      close();
+      expect(track.stop).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    [720, 1280, 864],
+    [360, 640, 640],
+    [1280, 720, 640],
+    [720, 960, 864],
+    [960, 720, 640],
+  ])(
+    "holds enough detail during an approach on a narrow phone at %i × %i",
+    async (width, height, intermediate) => {
+      vi.useFakeTimers();
+      const { track, stream } = mockStream();
+      request.mockResolvedValueOnce(stream);
+      const video = prepareVideo(width, height);
+      const close = startComfortCamera(video, {
+        update: vi.fn(),
+        ended: vi.fn(),
+      });
+      await Promise.resolve();
+      const worker = FakeWorker.instances[0];
+      worker.send({ type: "ready" });
+      await vi.advanceTimersByTimeAsync(10);
+      const aspect = width / height;
+      const distant = (span: number) => ({
+        kind: "partial",
+        edge: "distant",
+        aspect,
+        scale: span / (320 * Math.min(1, aspect)),
+        tilt: 0,
+        pitch: 0.4,
+      });
+      for (const [sample, edge] of [
+        [distant(12), 960],
+        [distant(22), intermediate],
+        [distant(25), intermediate],
+        [distant(28), 640],
+        [distant(25), 640],
+        [distant(22), intermediate],
+        [{ kind: "multiple" }, 640],
+        [{ kind: "missing", issue: "blocked" }, 640],
+      ] as const) {
+        worker.send({ type: "sample", sample });
+        video.currentTime += 0.4;
+        await vi.advanceTimersByTimeAsync(400);
+        const factor = Math.min(1, edge / Math.max(width, height));
+        expect(bitmap).toHaveBeenLastCalledWith(video, {
+          resizeWidth: Math.round(width * factor),
+          resizeHeight: Math.round(height * factor),
+        });
+      }
       expect(request).toHaveBeenCalledOnce();
       close();
       expect(track.stop).toHaveBeenCalledOnce();

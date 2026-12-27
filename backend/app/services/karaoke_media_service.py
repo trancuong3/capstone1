@@ -415,6 +415,27 @@ def _extract_text_frame(tags, frame_id: str) -> str:
     return _strip_control_chars(joined)[:200]
 
 
+def _custom_lyrics(tags) -> str | None:
+    """Only explicit text-lyrics fields are eligible, never comments, URLs or filenames."""
+    best = None
+    for frame in tags.getall("TXXX") if hasattr(tags, "getall") else []:
+        key = re.sub(r"[ _-]", "", str(getattr(frame, "desc", "")).upper())
+        if key not in {"LYRICS", "UNSYNCEDLYRICS", "SYNCEDLYRICS", "LRC"}:
+            continue
+        values = getattr(frame, "text", ())
+        raw = "\n".join(str(v) for v in values if v) if isinstance(values, (list, tuple)) else ""
+        if not raw or len(raw) > 50_000:
+            continue
+        text = _strip_control_chars(raw, preserve_newlines=True)
+        if not text or re.search(r"(?:[a-z][a-z0-9+.-]*://|www\.)", text, re.I):
+            continue
+        if has_lrc_timestamps(text):
+            return text
+        if key in {"LYRICS", "UNSYNCEDLYRICS"} and best is None:
+            best = text
+    return best
+
+
 # Đọc MP3 để lấy thời lượng, thông tin bài, lời nhúng và ảnh bìa nếu có.
 # Metadata chỉ là dữ liệu đầu vào, lời và timing vẫn cần kiểm tra trước khi xuất bản.
 def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
@@ -472,21 +493,24 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
         uslt_frame = _pick_preferred_lang_frame(
             [f for f in uslt_frames if getattr(f, "text", None)]
         )
+        from_custom_tag = False
         if uslt_frame is not None:
             raw_uslt = _strip_control_chars(
                 str(getattr(uslt_frame, "text", "")), preserve_newlines=True
             )
-            if raw_uslt:
-                unsynced_lyrics = raw_uslt[:50_000]
-                if has_lrc_timestamps(unsynced_lyrics):
-                    for line in unsynced_lyrics.splitlines():
-                        tag = _LRC_META_RE.fullmatch(line.strip())
-                        if tag:
-                            key, value = tag[1].lower(), _strip_control_chars(tag[2])[:200]
-                            if key == "ti" and not title:
-                                title = value
-                            elif key == "ar" and not author:
-                                author = value
+            unsynced_lyrics = raw_uslt[:50_000] or None
+        if not unsynced_lyrics:
+            unsynced_lyrics = _custom_lyrics(tags)
+            from_custom_tag = bool(unsynced_lyrics)
+        if unsynced_lyrics and has_lrc_timestamps(unsynced_lyrics):
+            for line in unsynced_lyrics.splitlines():
+                tag = _LRC_META_RE.fullmatch(line.strip())
+                if tag:
+                    key, value = tag[1].lower(), _strip_control_chars(tag[2])[:200]
+                    if key == "ti" and not title:
+                        title = value
+                    elif key == "ar" and not author:
+                        author = value
 
         # Ưu tiên lời có thời gian trong thẻ SYLT. Nếu không có, thử tìm mốc LRC trong phần
         # lời văn bản USLT trước khi yêu cầu quản trị viên căn thủ công.
@@ -501,7 +525,7 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
                 synced_lyrics, adjusted = parsed_sylt
                 synced_lyrics_source = "SYLT"
 
-        # Priority 2: LRC timestamps embedded inside USLT -> standard ViRead v1 lyrics JSON.
+        # Priority 2: LRC timestamps embedded inside a text-lyrics tag -> standard ViRead v1 lyrics JSON.
         if synced_lyrics is None and unsynced_lyrics and has_lrc_timestamps(unsynced_lyrics):
             lrc_parsed = parse_lrc_text(
                 unsynced_lyrics, audio.duration_ms, include_syllables=False
@@ -509,7 +533,7 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
             if lrc_parsed["line_count"] > 0:
                 synced_lyrics = lrc_parsed["lyrics"]
                 adjusted = lrc_parsed["flagged_lines"]
-                synced_lyrics_source = "USLT_LRC"
+                synced_lyrics_source = "TXXX_LRC" if from_custom_tag else "USLT_LRC"
 
     return {
         "title": title or fallback_title,

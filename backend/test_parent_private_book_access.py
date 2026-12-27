@@ -293,7 +293,15 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
         ready = await self._create_ready_private_book_for_a()
         page_id = UUID(ready["page_id"])
         url = f"/reading/books/{ready['book_id']}/match-page"
-        image = {"file": ("page.png", make_synthetic_png(), "image/png")}
+        # The upload pipeline re-encodes the source before reviewing it.
+        # Only the actual bytes bound to the published revision are exact.
+        async with self.fixture.client(self.app, "token-parent-a") as owner:
+            reviewed = await owner.get(
+                f"/books/catalog/{ready['book_id']}/pages/{page_id}/image?revision_id={ready['revision_id']}"
+            )
+            self.assertEqual(reviewed.status_code, 200)
+        image = {"file": ("page.jpg", reviewed.content, reviewed.headers["content-type"])}
+        variant = {"file": ("page.png", make_synthetic_png("Mèo con đi học"), "image/png")}
         scenario = "ready"
 
         async def matching_candidates(rows):
@@ -329,8 +337,12 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
                     self.assertNotIn("Truyện Riêng", foreign.text)
             async with self.fixture.client(self.app, "token-parent-a") as owner:
                 for path in (url, "/reading/match-page"):
+                    changed = await owner.post(path, files=variant)
+                    self.assertEqual(changed.status_code, 404, changed.text)
+                    self.assertNotIn(ready["revision_id"], changed.text)
                     found = await owner.post(path, files=image)
                     self.assertEqual(found.status_code, 200, found.text)
+                    self.assertTrue(found.json()["exact_image"])
                     self.assertEqual(found.json()["review_status"], "VERIFIED_LIBRARY_PAGE")
                     page = found.json()["matched_page"]
                     self.assertEqual(page["text"], _clean_ocr(b"")[0])
@@ -341,6 +353,87 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
                     self.assertEqual(stale.status_code, code, stale.text)
                     self.assertNotIn("Mèo", stale.text)
                     self.assertNotIn(ready["revision_id"], stale.text)
+
+    async def test_camera_queues_changed_image_once_and_reuses_only_the_owned_reviewed_bytes(self):
+        from sqlalchemy.schema import CreateTable
+
+        from app.api.routes import reading
+        from app.models.ocr_inference_job import OcrInferenceJob
+        from app.services import local_ocr_scan_service as scans
+
+        ready = await self._create_ready_private_book_for_a()
+        async with self.fixture.sessions() as db:
+            await db.execute(CreateTable(OcrInferenceJob.__table__, if_not_exists=True))
+            await db.commit()
+        route = f"/reading/books/{ready['book_id']}/match-page"
+        source_url = (
+            f"/books/catalog/{ready['book_id']}/pages/{ready['page_id']}/image"
+            f"?revision_id={ready['revision_id']}"
+        )
+        changed = {"file": ("camera-frame.jpg", make_synthetic_png("Meo con di hoc"), "image/png")}
+        form = {"child_id": str(CHILD_A), "idempotency_key": str(uuid4())}
+        with (
+            patch.object(reading.vision_page_matcher, "check_framing", return_value={"framing_valid": True}),
+            patch.object(scans, "is_remote_ocr_mode", return_value=False),
+            patch.object(scans, "_run_local_ocr_in_executor", return_value={"text": "Chữ nháp chưa duyệt"}) as ocr,
+            patch.object(scans.LocalOcrScanService, "_submit_local_review"),
+            patch.object(scans, "schedule_scan_review"),
+            patch.object(scans.OcrInferenceJobService, "has_online_worker", return_value=True),
+        ):
+            async with self.fixture.client(self.app, "token-parent-b") as other:
+                for path, child in ((route, CHILD_B), ("/reading/match-page", CHILD_A)):
+                    denied = await other.post(path, files=changed, data={**form, "child_id": str(child)})
+                    self.assertEqual(denied.status_code, 404, denied.text)
+                    self.assertNotIn(ready["revision_id"], denied.text)
+            async with self.fixture.client(self.app, "token-parent-a") as owner:
+                reviewed = await owner.get(source_url)
+                self.assertEqual(reviewed.status_code, 200)
+                exact = {"file": ("page.jpg", reviewed.content, reviewed.headers["content-type"])}
+                accepted = await owner.post(route, data=form, files=exact)
+                self.assertEqual(accepted.status_code, 200, accepted.text)
+                self.assertTrue(accepted.json()["exact_image"])
+                self.assertEqual(accepted.json()["matched_page"]["page_revision_id"], ready["revision_id"])
+                self.assertIsNone(accepted.json()["scan_job"])
+                ocr.assert_not_awaited()
+                conflict = await owner.post(route, data=form, files=changed)
+                self.assertEqual(conflict.status_code, 409, conflict.text)
+                ocr.assert_not_awaited()
+
+                new_form = {**form, "idempotency_key": str(uuid4())}
+                ids = set()
+                for _ in range(2):
+                    reply = await owner.post(route, data=new_form, files=changed)
+                    self.assertEqual(reply.status_code, 200, reply.text)
+                    body = reply.json()
+                    self.assertEqual(body["status_code"], "SCAN_SUBMITTED")
+                    self.assertFalse(body["matched"] or body["exact_image"])
+                    self.assertIsNone(body["matched_page"])
+                    self.assertNotIn("Chữ nháp", reply.text)
+                    job = body["scan_job"]
+                    self.assertEqual(job["child_id"], str(CHILD_A))
+                    self.assertEqual(job["book_id"], ready["book_id"])
+                    self.assertEqual(job["worker_phase"], "PAGE_REVIEW")
+                    self.assertIsNone(job["result"])
+                    ids.add(job["job_id"])
+                self.assertEqual(len(ids), 1)
+                receipt = "/reading/scan-page-ocr/submissions/" + new_form["idempotency_key"]
+                scope = {"child_id": str(CHILD_A), "book_id": ready["book_id"]}
+                lookup = await owner.get(receipt, params=scope)
+                self.assertEqual(lookup.status_code, 200, lookup.text)
+                self.assertIn(lookup.json()["job_id"], ids)
+                self.assertIsNone(lookup.json()["result"])
+                self.assertNotIn("Chữ nháp", lookup.text)
+                for wrong_scope in ({"child_id": str(CHILD_A)}, {**scope, "child_id": str(CHILD_B)}):
+                    denied = await owner.get(receipt, params=wrong_scope)
+                    self.assertEqual(denied.status_code, 404, denied.text)
+                    self.assertNotIn(job["job_id"], denied.text)
+                missing = await owner.get("/reading/scan-page-ocr/submissions/" + str(uuid4()), params=scope)
+                self.assertEqual(missing.status_code, 404, missing.text)
+                async with self.fixture.client(self.app, "token-parent-b") as other:
+                    denied = await other.get(receipt, params={"child_id": str(CHILD_B)})
+                    self.assertEqual(denied.status_code, 404, denied.text)
+                    self.assertNotIn(job["job_id"], denied.text)
+                ocr.assert_awaited_once()
 
     async def test_private_copy_of_newly_flagged_raster_is_hidden_without_disclosing_the_flag(self):
         ready = await self._create_ready_private_book_for_a()

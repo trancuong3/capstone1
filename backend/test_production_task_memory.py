@@ -34,7 +34,12 @@ class TaskMemoryTests(unittest.IsolatedAsyncioTestCase):
             for call in db.scalars.await_args_list
         ]
         self.assertEqual(len(sql), 6)
+        # The feed may compare history in the database. No history values
+        # may be projected into Python, even for a completed admin task.
+        original_warning = "jsonb_path_exists(adminaiworkflows.safetyhistory,"
+        self.assertEqual(sql[2].count(original_warning), 1)
         for statement in sql:
+            statement = statement.replace(original_warning, "jsonb_path_exists(", 1)
             for column in (
                 "result_payload", "engine_diagnostics", "inputwords", "candidatehistory",
                 "safetyhistory", "ocr_words_json", "candidate_words_json", "proofread_suggestions_json",

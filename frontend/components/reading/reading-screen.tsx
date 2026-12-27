@@ -21,7 +21,9 @@ import Link from "next/link";
 import {
   Component,
   Fragment,
+  Suspense,
   createContext,
+  lazy,
   useCallback,
   useContext,
   useEffect,
@@ -142,6 +144,7 @@ import {
   retrySentenceContext,
   stripNonSpeechAnnotations,
 } from "@/lib/reading/retry-word-recognition";
+import { playWithFirstAudioDeadline } from "@/lib/reading/first-audio-deadline";
 import {
   normalizeVietnameseText,
   tokenizeVietnameseText,
@@ -149,8 +152,7 @@ import {
 import {
   isSpellingHelpRequest,
   isWordHelpRequest,
-  MAX_WORD_HELP_ROUNDS,
-  WORD_HELP_SILENCE_LIMIT,
+  planWordSupport,
 } from "@/lib/reading/word-help";
 import {
   hasShortWordBlockingAudioIssue,
@@ -161,12 +163,12 @@ import {
   PHRASE_CAPTURE_CONFIG,
   RETRY_WORD_CAPTURE_CONFIG,
   SHORT_WORD_CAPTURE_CONFIG,
-  SHORT_WORD_CONTEXT_RETRY_THRESHOLD,
   hasShortWordSpeechActivity,
   shouldAttemptShortWordKeytermPass2,
   shouldAutoStopShortWordCapture,
 } from "@/lib/reading/word-practice-engine";
 import {
+  hasAlignedWordScores,
   hasUsableTranscript,
   hasUsableBrowserConfidence,
   hasUsableChildWindowBrowserConfidence,
@@ -176,11 +178,7 @@ import {
   isConfidentPhonicsBrowserRead,
   hasHighConfidenceKeytermResult,
 } from "@/lib/reading/recognition-evidence";
-import {
-  generateSpokenPhonicsGuide,
-  isLikelyPhonicsCueForWord,
-} from "@/lib/reading/phonics-spelling";
-import { classifyReadingMistake } from "@/lib/reading/reading-mistake-classifier";
+import { isLikelyPhonicsCueForWord } from "@/lib/reading/phonics-spelling";
 import type { CompanionBubbleState } from "@/components/reading/reading-companion-bubble";
 import type { WordTimestamp } from "@/lib/api/speech-service";
 import {
@@ -188,8 +186,10 @@ import {
   ReadingAutomationRuntime,
   type AutomationClock,
   type AutomationEffect,
+  type ModelSkip,
   type AutomationMessage,
   type AutomationState,
+  type ReadingChoice,
 } from "@/lib/reading/reading-automation";
 import {
   BrowserTranscriptCollector,
@@ -262,10 +262,7 @@ import type {
   WordTimedPlayOptions,
 } from "@/hooks/use-speech-player";
 import { EchoGuard } from "@/lib/reading/echo-guard";
-import {
-  InteractivePromptSelector,
-  mistakeCategoryToPromptCategory,
-} from "@/lib/reading/interactive-prompts";
+import { InteractivePromptSelector } from "@/lib/reading/interactive-prompts";
 import {
   isVoiceExitSentenceReinforcement,
   SentenceReinforcementTracker,
@@ -293,12 +290,11 @@ import {
   type ComparisonResult,
 } from "@/lib/api/comparison-service";
 
-type ReadingDynamicPanelKey = "question" | "complete" | "phonics" | "picker";
+type ReadingDynamicPanelKey = "phonics" | "picker";
 
 interface ReadingDynamicFallbackContextValue {
   readonly onSkipReview: () => void;
   readonly booksHref: string;
-  readonly questionLoading?: ReactNode;
   readonly onClosePhonics: () => void;
   readonly onClosePicker: () => void;
   readonly consumeRetryOnRemount: (panel: ReadingDynamicPanelKey) => boolean;
@@ -420,30 +416,15 @@ function ReadingSubpanelSkeleton() {
 }
 
 function ReadingSubpanelFallback({
-  error,
   onResetBoundary,
   panel,
-  retry,
-}: DynamicOptionsLoadingProps & {
+}: {
   readonly panel: "question" | "complete";
-  readonly onResetBoundary?: () => void;
+  readonly onResetBoundary: () => void;
 }) {
   const t = useTranslations("reading");
   const tCommon = useTranslations("common");
   const ctx = useContext(ReadingDynamicFallbackContext);
-  const hasError = Boolean(error);
-
-  useEffect(() => {
-    if (hasError && retry && ctx?.consumeRetryOnRemount(panel)) {
-      retry();
-    }
-  }, [ctx, hasError, panel, retry]);
-
-  if (!hasError) {
-    if (panel === "question" && ctx?.questionLoading)
-      return ctx.questionLoading;
-    return <ReadingSubpanelSkeleton />;
-  }
 
   return (
     <section
@@ -464,18 +445,10 @@ function ReadingSubpanelFallback({
           ? t("comprehension.loadErrorDesc")
           : t("session.openFailedDescription")}
       </StatusMessage>
-      {typeof retry === "function" || onResetBoundary ? (
-        <Button
-          onClick={() => {
-            onResetBoundary?.();
-            retry?.();
-          }}
-          variant="secondary"
-        >
-          <RefreshCw aria-hidden="true" className="size-5" />
-          {t("session.retry")}
-        </Button>
-      ) : null}
+      <Button onClick={onResetBoundary} variant="secondary">
+        <RefreshCw aria-hidden="true" className="size-5" />
+        {t("session.retry")}
+      </Button>
       {panel === "question" && ctx ? (
         <Button onClick={ctx.onSkipReview}>
           {t("comprehension.skipToReport")}
@@ -593,31 +566,58 @@ function ReadingPagePickerFallback({
   );
 }
 
-const ComprehensionQuestion = dynamic(
-  () =>
-    import("@/components/reading/comprehension-question").then(
-      (mod) => mod.ComprehensionQuestion,
-    ),
-  {
-    ssr: false,
-    loading: (loadingProps) => (
-      <ReadingSubpanelFallback {...loadingProps} panel="question" />
-    ),
-  },
-);
+function canWarmReadingPanel() {
+  const connection = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }
+  ).connection;
+  return (
+    navigator.onLine &&
+    !document.hidden &&
+    !connection?.saveData &&
+    !["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? "")
+  );
+}
 
-const SessionComplete = dynamic(
-  () =>
-    import("@/components/reading/session-complete").then(
-      (mod) => mod.SessionComplete,
-    ),
-  {
-    ssr: false,
-    loading: (loadingProps) => (
-      <ReadingSubpanelFallback {...loadingProps} panel="complete" />
-    ),
-  },
-);
+// React.lazy remembers rejected imports. Keep the loader inside the error
+// boundary so a deliberate retry gets a fresh attempt, while ordinary renders
+// preserve the current question, microphone and completed session.
+function ComprehensionQuestion(
+  props: ComponentProps<
+    typeof import("@/components/reading/comprehension-question").ComprehensionQuestion
+  >,
+) {
+  const [Question] = useState(() =>
+    lazy(async () => ({
+      default: (await import("@/components/reading/comprehension-question"))
+        .ComprehensionQuestion,
+    })),
+  );
+  return (
+    <Suspense fallback={props.initialLoading}>
+      <Question {...props} />
+    </Suspense>
+  );
+}
+
+function SessionComplete(
+  props: ComponentProps<
+    typeof import("@/components/reading/session-complete").SessionComplete
+  >,
+) {
+  const [Report] = useState(() =>
+    lazy(async () => ({
+      default: (await import("@/components/reading/session-complete"))
+        .SessionComplete,
+    })),
+  );
+  return (
+    <Suspense fallback={<ReadingSubpanelSkeleton />}>
+      <Report {...props} />
+    </Suspense>
+  );
+}
 
 const PhonicsLessonCard = dynamic(
   () =>
@@ -992,6 +992,7 @@ interface PendingRetryEvent {
   readonly status: "CONFIRMED" | "FAILED" | "UNCERTAIN";
   readonly transcript: string;
   readonly attempt: number;
+  readonly assisted?: boolean;
 }
 interface PageTranscriptBucket {
   readonly page_id: string;
@@ -1004,6 +1005,7 @@ interface FrozenPageAssessment extends PageTranscriptBucket {
   readonly initial_assessment: readonly {
     readonly word_id: string;
     readonly status: "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN";
+    readonly assisted?: true;
     readonly self_corrected?: true;
     readonly repeated?: boolean;
     readonly hesitated?: boolean;
@@ -1204,8 +1206,6 @@ function ReadingSessionScreen({
   const pickerShouldReturnToReading = useRef(false);
   const [pickerIndex, setPickerIndex] = useState<number | null>(null);
   const retryOnRemountRef = useRef({
-    question: false,
-    complete: false,
     phonics: false,
     picker: false,
   });
@@ -1366,6 +1366,7 @@ function ReadingSessionScreen({
   const [retryConfirmedWordIds, setRetryConfirmedWordIds] = useState<
     Set<string>
   >(() => new Set());
+  const [hasAssistedRetry, setHasAssistedRetry] = useState(false);
   const [retryWordPosition, setRetryWordPosition] = useState(0);
   const [retryFeedback, setRetryFeedback] = useState<RetryFeedback>("waiting");
   const [unresolvedRetryWordIds, setUnresolvedRetryWordIds] = useState<
@@ -1384,13 +1385,14 @@ function ReadingSessionScreen({
   const retryAttemptIdRef = useRef(0);
   const retryAbortControllerRef = useRef<AbortController | null>(null);
   const retryUnclearStreakRef = useRef(0);
-  const retryHeardFailuresRef = useRef(0);
+  const contrastPendingRef = useRef(false);
   const retryPhraseRef = useRef<string | null>(null);
   // A phrase after a confusable isolated sound is guided practice.
   // Keep it separate from a normal retry after a known error.
   const guidedContrastRef = useRef(false);
   const [retryPhrase, setRetryPhrase] = useState<string | null>(null);
-  const retryHelpRoundsRef = useRef(0);
+  const retrySupportByKeyRef = useRef(new Map<string, number>());
+  const modeledRetryKeysRef = useRef(new Set<string>());
   const retryBrowserFinalRef = useRef("");
   const retryBrowserConfidenceRef = useRef<number | null>(null);
   const retryPlayback = useRecordingPlayback();
@@ -1423,9 +1425,25 @@ function ReadingSessionScreen({
   const assistantPlaybackSeqRef = useRef(0);
   /** Words the app read aloud for the child: practised, never plain green. */
   const helpedWordIdsRef = useRef<Set<string>>(new Set());
+  // A played example alone is not evidence that the child read the word.
+  const assistedMatchesRef = useRef(new Set<string>());
+  const parentTurnWordIdsRef = useRef(new Set<string>());
   /** Words the app encouraged the child past after the allowed attempts. */
   const gaveUpWordIdsRef = useRef<Set<string>>(new Set());
   const quizModuleWarmRef = useRef(false);
+  const reportModuleWarmRef = useRef(false);
+  const warmReportModule = useCallback(() => {
+    if (
+      reportModuleWarmRef.current ||
+      isOfflinePackMode ||
+      !canWarmReadingPanel()
+    )
+      return;
+    // Warm only the view after the question is visible. The final answer still
+    // controls when the report mounts and its data becomes visible.
+    reportModuleWarmRef.current = true;
+    void import("@/components/reading/session-complete").catch(() => undefined);
+  }, [isOfflinePackMode]);
   useEffect(() => {
     if (
       quizModuleWarmRef.current ||
@@ -1434,19 +1452,8 @@ function ReadingSessionScreen({
       (!retryPrompt &&
         !retryMode &&
         uiState !== "finishing" &&
-        uiState !== "preparing-questions")
-    )
-      return;
-    const connection = (
-      navigator as Navigator & {
-        connection?: { saveData?: boolean; effectiveType?: string };
-      }
-    ).connection;
-    if (
-      !navigator.onLine ||
-      document.hidden ||
-      connection?.saveData ||
-      ["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? "")
+        uiState !== "preparing-questions") ||
+      !canWarmReadingPanel()
     )
       return;
 
@@ -1455,14 +1462,13 @@ function ReadingSessionScreen({
     // load before the first request can start; import both chunks concurrently.
     // Do not instantiate the service, mount the quiz, fetch a question or open
     // the microphone before the verified review transition.
+    // After a network error, let the quiz retry on demand instead of warming
+    // the same code again on every change of reading state.
     quizModuleWarmRef.current = true;
     void Promise.all([
       import("@/components/reading/comprehension-question"),
       import("@/lib/api/tutor-question-service"),
-    ]).catch(() => {
-      // The normal deferred loaders remain the authoritative retry/error path.
-      quizModuleWarmRef.current = false;
-    });
+    ]).catch(() => undefined);
   }, [
     isOfflinePackMode,
     retryMode,
@@ -1503,6 +1509,9 @@ function ReadingSessionScreen({
   } | null>(null);
   const activeListeningEpochRef = useRef(0);
   const lastCoachedMismatchSeqRef = useRef(0);
+  const [readingChoice, setReadingChoice] = useState<ReadingChoice | null>(
+    null,
+  );
   const retryBrowserCollectorRef = useRef<string[]>([]);
   const pauseReadingRef = useRef<(reason?: "background") => Promise<void>>(
     async () => undefined,
@@ -1551,10 +1560,12 @@ function ReadingSessionScreen({
   const handleCompleteParentDuetTurn = useCallback(() => {
     if (!activeDuetTurn || activeDuetTurn.role !== "PARENT") return;
     for (const wId of activeDuetTurn.wordIds) {
-      helpedWordIdsRef.current.add(wId);
+      parentTurnWordIdsRef.current.add(wId);
       correctWordIdsRef.current.add(wId);
     }
-    setAssistedWordIds(new Set(helpedWordIdsRef.current));
+    setAssistedWordIds(
+      new Set([...assistedMatchesRef.current, ...parentTurnWordIdsRef.current]),
+    );
     setCorrectWordIds(new Set(correctWordIdsRef.current));
     const snap = alignmentEngineRef.current?.advanceParentTurnWords(
       activeDuetTurn.wordIds,
@@ -1596,6 +1607,9 @@ function ReadingSessionScreen({
   });
 
   useEffect(() => {
+    // Trailing mismatch sequence numbers start over with each page engine.
+    lastTrailingMismatchRef.current = null;
+    lastCoachedMismatchSeqRef.current = 0;
     if (!page?.words?.length) {
       alignmentEngineRef.current = null;
       return;
@@ -1640,6 +1654,12 @@ function ReadingSessionScreen({
     number | null
   >(null);
   const phonicsAudioGenerationRef = useRef<number | null>(null);
+  const manualPlaybackRef = useRef<{
+    readonly generation: number;
+    readonly kind: "word" | "spelling";
+    readonly wordId: string | null;
+    readonly revision: string | null;
+  } | null>(null);
   const [isPlayingPhonicsLesson, setIsPlayingPhonicsLesson] = useState(false);
   const [phonicsStatusHint, setPhonicsStatusHint] = useState<string | null>(
     null,
@@ -1925,10 +1945,30 @@ function ReadingSessionScreen({
     [],
   );
 
+  function rememberWordExample(wordId: string) {
+    if (retryModeRef.current) {
+      const active = retryCandidatesRef.current[retryPositionRef.current];
+      if (active?.wordId === wordId && isActiveRetryCandidate(active)) {
+        modeledRetryKeysRef.current.add(retryCandidateKey(active));
+      }
+    } else if (!correctWordIdsRef.current.has(wordId)) {
+      helpedWordIdsRef.current.add(wordId);
+    }
+  }
+
   async function handleWordClick(
     word: Pick<ReadingPageWordDTO, "word_id" | "text">,
     keepPhonicsCard = false,
   ): Promise<void> {
+    const active = manualPlaybackRef.current;
+    const revision = (pageRef.current ?? page)?.page_revision_id ?? null;
+    if (
+      active?.kind === "word" &&
+      active.generation === assistantAudioGenerationRef.current &&
+      active.wordId === word.word_id &&
+      active.revision === revision
+    )
+      return;
     if (uiStateRef.current === "tts-error") {
       setUiState("reading");
     }
@@ -1953,6 +1993,18 @@ function ReadingSessionScreen({
     };
     setCurrentWordId(word.word_id);
 
+    const clickedPlan = buildPhonicsLesson(word.text);
+    if (!clickedPlan.supported && !clickedPlan.canPlayWholeWord) {
+      if (assistantAudioPendingRef.current || speechPlayer.isPlaying)
+        stopAssistantAudio();
+      clearPhonicsAutoHideTimer();
+      setActivePhonicsLesson({ wordId: word.word_id, plan: clickedPlan });
+      setActivePhonicsStepIndex(null);
+      setActivePhonicsUnitIndex(null);
+      setPhonicsStatusHint(null);
+      setIsReadingWord(false);
+      return;
+    }
     if (speechPlayer.isPlaying) {
       speechPlayer.stop();
       setIsPlayingPageSample(false);
@@ -1960,21 +2012,24 @@ function ReadingSessionScreen({
 
     // Fire word-sample TTS cache lookup / synthesis immediately in parallel
     // with microphone teardown so the audio is ready as soon as mic releases.
-    if (!keepPhonicsCard) {
-      const clickedPlan = buildPhonicsLesson(word.text);
-      if (clickedPlan.supported) {
-        void speechPlayer.prefetchPhonics?.(clickedPlan, {
-          bookId: activeCacheBookId,
-          pageId: activeCachePageId,
-          pageRevisionId: activeCachePageRevisionId,
-          isPrivateBook: activeCacheIsPrivate,
-        });
-      }
+    if (!keepPhonicsCard && clickedPlan.supported) {
+      void speechPlayer.prefetchPhonics?.(clickedPlan, {
+        bookId: activeCacheBookId,
+        pageId: activeCachePageId,
+        pageRevisionId: activeCachePageRevisionId,
+        isPrivateBook: activeCacheIsPrivate,
+      });
     }
     void speechPlayer.prefetch?.(word.text, { wordSample: true });
 
     setIsReadingWord(true);
     const playbackGeneration = assistantAudioGenerationRef.current + 1;
+    manualPlaybackRef.current = {
+      generation: playbackGeneration,
+      kind: "word",
+      wordId: word.word_id,
+      revision,
+    };
     if (keepPhonicsCard) phonicsAudioGenerationRef.current = playbackGeneration;
     try {
       await playAssistantAudio(
@@ -1985,23 +2040,36 @@ function ReadingSessionScreen({
           )
             return;
           await speakGuarded(word.text, { wordSample: true });
+          if (
+            mountedRef.current &&
+            assistantAudioGenerationRef.current === playbackGeneration &&
+            revision === (pageRef.current ?? page)?.page_revision_id
+          ) {
+            rememberWordExample(word.word_id);
+          }
         },
         false,
         true,
         "fast-playback",
       );
-      lastFailedTtsActionRef.current = null;
+      if (assistantAudioGenerationRef.current === playbackGeneration)
+        lastFailedTtsActionRef.current = null;
     } catch (err) {
       const isAbortError =
         typeof err === "object" &&
         err !== null &&
         "name" in err &&
         (err as { name?: unknown }).name === "AbortError";
-      if (!isAbortError) {
+      if (
+        !isAbortError &&
+        assistantAudioGenerationRef.current === playbackGeneration
+      ) {
         lastFailedTtsActionRef.current = "word";
         console.warn("Lỗi phát âm 1 từ:", err);
       }
     } finally {
+      if (manualPlaybackRef.current?.generation === playbackGeneration)
+        manualPlaybackRef.current = null;
       if (phonicsAudioGenerationRef.current === playbackGeneration) {
         phonicsAudioGenerationRef.current = null;
       }
@@ -2847,6 +2915,10 @@ function ReadingSessionScreen({
           skippedWordIdsRef.current.clear();
           retryWordsByIdRef.current.clear();
           retryResolvedKeysRef.current.clear();
+          assistedMatchesRef.current.clear();
+          parentTurnWordIdsRef.current.clear();
+          modeledRetryKeysRef.current.clear();
+          retrySupportByKeyRef.current.clear();
           repeatedWordIdsRef.current.clear();
           hesitationWordIdsRef.current.clear();
           const inlineCorrections = new Set<string>();
@@ -2858,6 +2930,7 @@ function ReadingSessionScreen({
             );
             for (const word of savedPage.initial_assessment) {
               wordTextByIdRef.current.set(word.word_id, word.text);
+              if (word.assisted) assistedMatchesRef.current.add(word.word_id);
               if (word.repeated) repeatedWordIdsRef.current.add(word.word_id);
               if (word.hesitated)
                 hesitationWordIdsRef.current.add(word.word_id);
@@ -2897,6 +2970,8 @@ function ReadingSessionScreen({
               retryResolvedKeysRef.current.add(key);
             if (word.resolution_status === "SELF_CORRECTED")
               selfCorrected.add(word.word_id);
+            if (word.resolution_status === "ASSISTED")
+              assistedMatchesRef.current.add(word.word_id);
             if (word.resolution_status === "UNRESOLVED")
               unresolved.add(word.word_id);
           }
@@ -2907,6 +2982,7 @@ function ReadingSessionScreen({
             initial_assessment: saved.initial_assessment.map((word) => ({
               word_id: word.word_id,
               status: word.status,
+              ...(word.assisted ? { assisted: true as const } : {}),
               ...(word.self_corrected ? { self_corrected: true as const } : {}),
               ...(word.repeated && { repeated: true }),
               ...(word.hesitated && { hesitated: true }),
@@ -2920,6 +2996,12 @@ function ReadingSessionScreen({
           setMispronouncedWordIds(new Set(mispronouncedWordIdsRef.current));
           setSkippedWordIds(new Set(skippedWordIdsRef.current));
           setRetryConfirmedWordIds(selfCorrected);
+          setHasAssistedRetry(
+            practice.words.some(
+              (word) => word.resolution_status === "ASSISTED",
+            ),
+          );
+          setAssistedWordIds(new Set(assistedMatchesRef.current));
           inlineSelfCorrectedWordIdsRef.current = inlineCorrections;
           setInlineSelfCorrectedWordIds(inlineCorrections);
           setRepeatedWordIds(new Set(repeatedWordIdsRef.current));
@@ -3190,11 +3272,18 @@ function ReadingSessionScreen({
     uiState,
   ]);
 
-  function applyRealtimeSnapshot(snapshot: RealtimeAlignmentSnapshot) {
+  function applyRealtimeSnapshot(
+    engine: RealtimeAlignmentEngine,
+    snapshot: RealtimeAlignmentSnapshot,
+  ) {
+    // Tutor callbacks live across page turns. Only the current engine can
+    // update the active revision, even when a previous capture drains late.
+    const activePage = pageRef.current;
     if (
-      page &&
+      !activePage ||
+      engine !== alignmentEngineRef.current ||
       completedPageAssessmentsRef.current.has(
-        `${page.page_id}:${page.page_revision_id}`,
+        `${activePage.page_id}:${activePage.page_revision_id}`,
       )
     )
       return;
@@ -3211,23 +3300,12 @@ function ReadingSessionScreen({
 
       switch (word.status) {
         case "MATCH":
+          if (parentTurnWordIdsRef.current.has(word.wordId)) break;
           if (helpedWordIdsRef.current.has(word.wordId)) {
-            // The app read this word aloud first. Reading it afterwards is
-            // practice, never a plain first-pass "correct": keep it for review.
-            nextSkippedIds.add(word.wordId);
+            // Preserve a real earlier error. A match after help is neither
+            // an independent success nor evidence of an omitted word.
+            assistedMatchesRef.current.add(word.wordId);
             nextCorrectIds.delete(word.wordId);
-            nextMispronouncedIds.delete(word.wordId);
-            if (retryContext) {
-              retryWordsByIdRef.current.set(word.wordId, {
-                word_id: word.wordId,
-                page_id: retryContext.pageId,
-                page_revision_id: retryContext.pageRevisionId,
-                page_number: retryContext.pageNumber,
-                word_index: retryContext.wordIndex,
-                text: retryContext.text,
-                original_status: retryItem?.original_status ?? "OMISSION",
-              });
-            }
             break;
           }
           nextCorrectIds.add(word.wordId);
@@ -3238,7 +3316,13 @@ function ReadingSessionScreen({
           retryWordsByIdRef.current.delete(word.wordId);
           break;
 
+        case "UNCERTAIN":
+          // Leave a weak contrast ungraded. Do not overwrite earlier,
+          // independent evidence or create a persistent difficult word.
+          break;
+
         case "SUBSTITUTE":
+          assistedMatchesRef.current.delete(word.wordId);
           nextMispronouncedIds.add(word.wordId);
           nextCorrectIds.delete(word.wordId);
           nextSkippedIds.delete(word.wordId);
@@ -3262,6 +3346,7 @@ function ReadingSessionScreen({
           break;
 
         case "DELETE":
+          assistedMatchesRef.current.delete(word.wordId);
           nextSkippedIds.add(word.wordId);
           nextCorrectIds.delete(word.wordId);
           nextMispronouncedIds.delete(word.wordId);
@@ -3320,14 +3405,9 @@ function ReadingSessionScreen({
     repeatedWordIdsRef.current = nextRepeatedIds;
     hesitationWordIdsRef.current = nextHesitationIds;
 
-    // Helped words that were then read or passed over show as "assisted".
-    const nextAssisted = new Set<string>();
-    for (const id of helpedWordIdsRef.current) {
-      if (nextSkippedIds.has(id) && !nextMispronouncedIds.has(id)) {
-        nextAssisted.add(id);
-      }
-    }
-    setAssistedWordIds(nextAssisted);
+    setAssistedWordIds(
+      new Set([...assistedMatchesRef.current, ...parentTurnWordIdsRef.current]),
+    );
     const nextFailedWords = new Set<string>();
 
     for (const id of nextMispronouncedIds) {
@@ -3337,6 +3417,21 @@ function ReadingSessionScreen({
 
     failedWordsSetRef.current = nextFailedWords;
 
+    setUncertainWordIds((previous) => {
+      let next: Set<string> | undefined;
+      for (const { wordId, status } of snapshot.statusByWordId.values()) {
+        const unclear =
+          status === "UNCERTAIN" &&
+          !nextCorrectIds.has(wordId) &&
+          !nextMispronouncedIds.has(wordId) &&
+          !nextSkippedIds.has(wordId);
+        if (unclear === previous.has(wordId)) continue;
+        next ??= new Set(previous);
+        if (unclear) next.add(wordId);
+        else next.delete(wordId);
+      }
+      return next ?? previous;
+    });
     setCorrectWordIds(nextCorrectIds);
     setMispronouncedWordIds(nextMispronouncedIds);
     setSkippedWordIds(nextSkippedIds);
@@ -3386,8 +3481,7 @@ function ReadingSessionScreen({
     automationRuntimeRef.current?.dispatch({ type: "PAUSE", by: "background" });
     pageHelpWordRef.current = null;
     disambiguationPendingRef.current = null;
-    lastTrailingMismatchRef.current = null;
-    lastCoachedMismatchSeqRef.current = 0;
+    setReadingChoice(null);
     setCompanionBubble(null);
     sentenceReinforcementRef.current.reset();
     setActiveSentenceReinforcement(null);
@@ -3419,6 +3513,9 @@ function ReadingSessionScreen({
         ) ?? []
       ).map((word) => ({
         word_id: word.word_id,
+        ...(assistedMatchesRef.current.has(word.word_id) && {
+          assisted: true as const,
+        }),
         ...(repeatedWordIdsRef.current.has(word.word_id) && { repeated: true }),
         ...(hesitationWordIdsRef.current.has(word.word_id) && {
           hesitated: true,
@@ -3429,10 +3526,12 @@ function ReadingSessionScreen({
             ? "MISPRONUNCIATION"
             : skippedWordIdsRef.current.has(word.word_id)
               ? "OMISSION"
-              : correctWordIdsRef.current.has(word.word_id)
+              : correctWordIdsRef.current.has(word.word_id) &&
+                  !parentTurnWordIdsRef.current.has(word.word_id)
                 ? "CORRECT"
                 : "UNCERTAIN"),
         ...(correctWordIdsRef.current.has(word.word_id) &&
+        !parentTurnWordIdsRef.current.has(word.word_id) &&
         inlineSelfCorrectedWordIdsRef.current.has(word.word_id)
           ? { self_corrected: true as const }
           : {}),
@@ -3503,6 +3602,43 @@ function ReadingSessionScreen({
     return engine.finish();
   }
 
+  function publishPassageProgress(
+    rt: ReadingAutomationRuntime,
+    capturePage: ReadingPageDTO,
+    prevSnapshot: RealtimeAlignmentSnapshot,
+    scored: RealtimeAlignmentSnapshot,
+    activeRunId: number,
+  ): void {
+    const before = resolveWordArrayIndex(
+      capturePage.words,
+      prevSnapshot,
+      capturePage.words.length,
+    );
+    const after = resolveWordArrayIndex(
+      capturePage.words,
+      scored,
+      capturePage.words.length,
+    );
+    const drainingModelGen =
+      assistantAudioPendingRef.current && !assistantAudioPlayingRef.current
+        ? rt.getState().modeling?.gen
+        : undefined;
+    for (let i = before; i < Math.min(after, capturePage.words.length); i++) {
+      const wordId = capturePage.words[i].word_id;
+      const status = scored.statusByWordId.get(wordId)?.status;
+      if (status !== "MATCH" && status !== "DELETE") continue;
+      rt.dispatch({
+        type: "WORD_EVIDENCE",
+        runId: activeRunId,
+        pageId: capturePage.page_id,
+        revisionId: capturePage.page_revision_id,
+        wordId,
+        outcome: status === "MATCH" ? "correct" : "skipped",
+        ...(drainingModelGen !== undefined ? { drainingModelGen } : {}),
+      });
+    }
+  }
+
   function extractMeaningfulPhrase(
     words: readonly ReadingPageWordDTO[],
     targetIndex: number,
@@ -3541,6 +3677,18 @@ function ReadingSessionScreen({
     const curIdx = capturePage.words.findIndex(
       (w) => w.word_id === snap.currentWordId,
     );
+    // Two different one-word attempts may refer to adjacent targets. Ask
+    // only when the child points verbally, without advancing the reader.
+    const pending = engine.getTrailingMismatch();
+    if (
+      curIdx >= 0 &&
+      pending?.competingAttempt &&
+      pending.wordId === snap.currentWordId &&
+      capturePage.words[curIdx + 1] &&
+      !/[.!?…]$/u.test(capturePage.words[curIdx].text.trim())
+    ) {
+      return [capturePage.words[curIdx], capturePage.words[curIdx + 1]];
+    }
     if (curIdx <= 0) return null;
     const curWord = capturePage.words[curIdx];
     const prevWord = capturePage.words[curIdx - 1];
@@ -3590,8 +3738,18 @@ function ReadingSessionScreen({
           if (mountedRef.current) setIsMicRecording(ok);
           return ok ? { ok: true } : { ok: false, reason: "unavailable" };
         },
-        stopListening: () => {
-          // Audio playback helper manages mic suspension cleanly.
+        isSpeakingNow: () => Boolean(speechRecorder.getIsSpeaking?.()),
+        stopListening: (reason) => {
+          if (reason !== "choice" || !mountedRef.current) return;
+          // A choice is a real stop. Keep the alignment in RAM and invalidate
+          // pending ASR callbacks without saving an incomplete reading.
+          listeningGenerationRef.current += 1;
+          isListeningActiveRef.current = false;
+          isUsingRecorderRef.current = false;
+          void stopBrowserRecognition({ releaseImmediately: true });
+          speechRecorder.cancel({ retainStream: false });
+          setIsMicRecording(false);
+          setPreviewSnapshot(null);
         },
         playModel: async (effect) => {
           const engine = alignmentEngineRef.current;
@@ -3602,7 +3760,7 @@ function ReadingSessionScreen({
             !mountedRef.current ||
             retryModeRef.current
           ) {
-            return;
+            return "inactive";
           }
           if (
             effect.kind !== "encourage" &&
@@ -3610,7 +3768,7 @@ function ReadingSessionScreen({
             (engine.getSnapshot().spellingInProgress ||
               sentenceReinforcementRef.current.getActive() !== null)
           ) {
-            return;
+            return isListeningActiveRef.current ? "listening" : "inactive";
           }
           if (effect.kind === "prompt") {
             const track = speechRecorder.getStream?.()?.getAudioTracks()?.[0];
@@ -3623,14 +3781,16 @@ function ReadingSessionScreen({
               );
             if (
               (!track || track.readyState !== "live") &&
-              !(hasInjectedRec && isListeningActiveRef.current)
+              !(
+                isListeningActiveRef.current &&
+                recognitionRef.current &&
+                (hasInjectedRec || shouldPreferAndroidNativeStt())
+              )
             ) {
-              return;
+              return "inactive";
             }
-            await runAutomationModelEffect(effect, engine, activePage);
-            return;
           }
-          await runAutomationModelEffect(effect, engine, activePage);
+          return runAutomationModelEffect(effect, engine, activePage);
         },
         stopAudio: () => {
           preventAssistantAudioResume();
@@ -3706,28 +3866,32 @@ function ReadingSessionScreen({
         },
         giveUpWord: (wordId) => {
           gaveUpWordIdsRef.current.add(wordId);
-          helpedWordIdsRef.current.add(wordId);
           lastGivenUpWordForEncourageRef.current = wordId;
           const engine = alignmentEngineRef.current;
           if (engine) {
-            applyRealtimeSnapshot(engine.giveUpWord(wordId));
+            applyRealtimeSnapshot(engine, engine.giveUpWord(wordId));
           }
         },
-        needsPractice: (wordId) => {
-          helpedWordIdsRef.current.add(wordId);
-        },
+        // A child who skips a word has not necessarily heard a model.
+        // applyRealtimeSnapshot records actual omissions in the retry queue.
+        needsPractice: () => {},
         show: (message: AutomationMessage) => {
           if (!mountedRef.current) return;
-          if (message === "offer-pause") {
-            const msg = adaptPersona(
-              "Mình nghỉ một chút nhé? Khi sẵn sàng con nói “Đọc tiếp” hoặc bấm nút nhé.",
-            );
-            setLatestTranscript(msg);
-            setCompanionBubble({
-              mood: "comforting",
-              title: t("companion.pauseTitle"),
-              message: msg,
-            });
+          if (
+            message === "offer-pause" ||
+            message === "offer-retry" ||
+            message === "offer-after-help"
+          ) {
+            const choice =
+              message === "offer-pause"
+                ? "silence"
+                : message === "offer-retry"
+                  ? "audio"
+                  : "limit";
+            dismissPhonicsCard();
+            setCompanionBubble(null);
+            setLatestTranscript(null);
+            setReadingChoice(choice);
           } else if (message === "wait-extended") {
             setCompanionBubble({
               mood: "listening",
@@ -3743,39 +3907,63 @@ function ReadingSessionScreen({
       {
         ...AUTO_HELP_LADDER_CONFIG,
         autoAdvanceDelayMs: 0,
-        maxAttemptsPerWord: 3,
         hesitationMinMs: 4_000,
         hesitationMaxMs: 9_000,
         initialPaceMs: 3_600,
         selfCorrectWindowMs: 1_500,
-        promptToHelpMs: 250,
-        maxPromptsPerPage: 0,
-        maxSilenceReminders: 2,
       },
     );
     automationRuntimeRef.current = runtime;
     return runtime;
   }
 
+  function chooseReading(action: "retry" | "continue") {
+    const runtime = automationRuntimeRef.current;
+    const active = pageRef.current;
+    const state = runtime?.getState();
+    if (
+      !runtime ||
+      !state?.choice ||
+      state.choice !== readingChoice ||
+      !active ||
+      state.userStopped ||
+      state.offline ||
+      state.permissionMissing ||
+      state.page?.pageId !== active.page_id ||
+      state.page.revisionId !== active.page_revision_id ||
+      (action === "continue" && state.choice !== "limit")
+    )
+      return;
+    if (assistantAudioPendingRef.current || speechPlayer.isPlaying)
+      stopAssistantAudio();
+    setReadingChoice(null);
+    pageHelpWordRef.current = null;
+    lastTrailingMismatchRef.current = null;
+    runtime.dispatch({ type: "CHOOSE_READING", action });
+  }
+
   async function runAutomationModelEffect(
     effect: Extract<AutomationEffect, { type: "PLAY_MODEL" }>,
     engine: RealtimeAlignmentEngine,
     capturePage: ReadingPageDTO,
-  ): Promise<void> {
+  ): Promise<void | ModelSkip> {
     if (
       !isListeningActiveRef.current ||
       assistantAudioPendingRef.current ||
       listeningStopRef.current ||
       retryModeRef.current
     ) {
-      return;
+      return "inactive";
     }
     const generation = assistantAudioGenerationRef.current + 1;
     const isCurrent = () =>
       mountedRef.current &&
       !retryModeRef.current &&
       generation === assistantAudioGenerationRef.current &&
-      alignmentEngineRef.current === engine;
+      alignmentEngineRef.current === engine &&
+      pageRef.current?.page_id === capturePage.page_id &&
+      pageRef.current.page_revision_id === capturePage.page_revision_id &&
+      automationRuntimeRef.current?.getState().modeling?.gen === effect.gen;
 
     const targetWordId = effect.wordId ?? engine.getSnapshot().currentWordId;
     const index = targetWordId
@@ -3851,9 +4039,11 @@ function ReadingSessionScreen({
           await speakGuarded(text);
           if (!isCurrent() || !encourageWord) return;
           gaveUpWordIdsRef.current.add(encourageWord.word_id);
-          helpedWordIdsRef.current.add(encourageWord.word_id);
           pageHelpWordRef.current = null;
-          applyRealtimeSnapshot(engine.giveUpWord(encourageWord.word_id));
+          applyRealtimeSnapshot(
+            engine,
+            engine.giveUpWord(encourageWord.word_id),
+          );
           const reinforced = maybeArmSentenceReinforcement(
             capturePage,
             encourageWord.word_id,
@@ -3887,163 +4077,152 @@ function ReadingSessionScreen({
       return;
     }
 
-    if (!word) return;
-    if (mismatch) {
-      const reconciled = engine.holdAtTrailingMismatchForCoaching();
-      if (reconciled) applyRealtimeSnapshot(reconciled.snapshot);
-    }
-    const phraseWords = extractMeaningfulPhrase(capturePage.words, index);
-    for (const helped of effect.kind === "phrase" ? phraseWords : [word]) {
-      helpedWordIdsRef.current.add(helped.word_id);
-    }
-    pageHelpWordRef.current = {
-      wordId: word.word_id,
-      awaitingAttempt: true,
+    if (!word) throw new Error("Missing reading target");
+    // The recognizer may deliver its last words during stop(). Decide whether
+    // the cue is still useful only after that final result has been applied.
+    const beforeDrain = engine.getSnapshot();
+    const stillWaiting = () => {
+      if (!isCurrent() || sentenceReinforcementRef.current.getActive())
+        return false;
+      const now = engine.getSnapshot();
+      if (
+        now.spellingInProgress ||
+        now.spokenWords.length !== beforeDrain.spokenWords.length
+      )
+        return false;
+      if (mismatch) {
+        const remaining = engine.getTrailingMismatch();
+        return (
+          remaining?.wordId === word.word_id && remaining.seq === mismatch.seq
+        );
+      }
+      return (
+        now.currentWordId === word.word_id ||
+        (effect.kind === "word" &&
+          now.currentWordId === beforeDrain.currentWordId)
+      );
     };
-
-    try {
+    let played = false;
+    if (effect.kind === "prompt") {
+      const reminder = adaptPersona(
+        "Con cứ thong thả. Khi sẵn sàng, con đọc tiếp nhé.",
+      );
       await playAssistantAudio(
         async () => {
-          if (!isCurrent()) return;
-          if (
-            effect.kind === "hint" ||
-            effect.kind === "word" ||
-            effect.kind === "orient"
-          ) {
-            if (mismatch) {
-              const style = coachingStyleRef.current;
-              const mistakeType = classifyReadingMistake(
-                word.text,
-                mismatch.spokenToken,
-              );
-              const category = mistakeCategoryToPromptCategory(
-                mistakeType,
-                style,
-              );
-              const comfortText = promptSelectorRef.current.next(category, {
-                word: word.text,
-              });
-              const teacherWord =
-                getEffectiveTeacherPersona().gender === "male"
-                  ? t("companion.teacherMaleShort")
-                  : t("companion.teacherFemaleShort");
-              const title =
-                mistakeType === "TONE"
-                  ? t("companion.toneHintTitle")
-                  : mistakeType === "NEAR_SOUND"
-                    ? t("companion.nearSoundHintTitle")
-                    : t("companion.comfortTitle", { teacher: teacherWord });
-              setCompanionBubble({
-                mood: "comforting",
-                title,
-                message: comfortText,
-              });
-              setLatestTranscript(comfortText);
-              await speakGuarded(comfortText, { preserveBookText: true });
-            } else {
-              setLatestTranscript(
-                `${adaptPersona("Con nghe cô đọc từ")} “${word.text}” nhé.`,
-              );
-              await speakGuarded("Cô đọc mẫu cho con nhé.", { coaching: true });
-              if (!isCurrent()) return;
-              await speakGuarded(word.text, { wordSample: true });
-              if (!isCurrent()) return;
-              await speakGuarded("Đến lượt con đọc nhé.", { coaching: true });
-            }
-          } else if (effect.kind === "phrase") {
-            // Round 3: praise persistence and model the phrase in context
-            const phrase = phraseWords.map((entry) => entry.text).join(" ");
-            if (mismatch) {
-              const style = coachingStyleRef.current;
-              const step3Text =
-                style === "gentle"
-                  ? promptSelectorRef.current.next("comfortStep3Phrase", {
-                      phrase,
-                    })
-                  : `Mình đọc cả cụm “${phrase}” nhé.`;
-              setCompanionBubble({
-                mood: "teaching",
-                title: t("companion.phraseEncourageTitle"),
-                message: step3Text,
-              });
-              setLatestTranscript(`${step3Text} “${phrase}”`);
-              await speakGuarded(step3Text, { preserveBookText: true });
-              if (!isCurrent()) return;
-              await speakGuarded(phrase, { preserveBookText: true });
-            } else {
-              setLatestTranscript(`Mình đọc nối cụm “${phrase}” nhé.`);
-              await speakGuarded(phrase, { preserveBookText: true });
-              if (!isCurrent()) return;
-              await speakGuarded("Đến lượt con đọc nhé.", { coaching: true });
-            }
-          } else {
-            // Round 2: model/phonics + invite returning to meaningful phrase
-            const phrase = phraseWords.map((entry) => entry.text).join(" ");
-            if (mismatch) {
-              const style = coachingStyleRef.current;
-              const phonicsGuide = generateSpokenPhonicsGuide(word.text);
-              const intro =
-                style === "gentle"
-                  ? promptSelectorRef.current.next("comfortStep2WarmIntro")
-                  : promptSelectorRef.current.next("wordSlowIntro");
-              setCompanionBubble({
-                mood: "teaching",
-                title: t("companion.phrasePhonicsTitle"),
-                message: `${intro} ${phonicsGuide} “${phrase}”`,
-              });
-              setLatestTranscript(`${phonicsGuide} · “${phrase}”`);
-              if (style === "gentle") {
-                await speakGuarded(intro, {
-                  coaching: true,
-                  preserveBookText: true,
-                });
-                if (!isCurrent()) return;
-              }
-              await speakGuarded(phonicsGuide, { preserveBookText: true });
-              if (!isCurrent()) return;
-              await speakGuarded(word.text, {
-                wordSample: true,
-              });
-              if (!isCurrent()) return;
-              await speakGuarded(phrase, { preserveBookText: true });
-            } else {
-              setLatestTranscript(
-                `Mình đọc chậm từ “${word.text}” rồi nối cụm “${phrase}” nhé.`,
-              );
-              await speakGuarded(word.text, {
-                wordSample: true,
-              });
-              if (!isCurrent()) return;
-              if (phraseWords.length > 1) {
-                await speakGuarded(phrase, { preserveBookText: true });
-                if (!isCurrent()) return;
-              }
-              await speakGuarded("Đến lượt con đọc nhé.", { coaching: true });
-            }
+          if (!stillWaiting()) return;
+          if (passageContainsHelpRef.current) {
+            const lesson = buildPhonicsLesson(word.text);
+            if (!lesson.supported && !lesson.canPlayWholeWord)
+              throw new Error("No reliable pronunciation");
+            const runtime = automationRuntimeRef.current;
+            runtime?.dispatch({
+              type: "DRAINED_HELP_REQUEST",
+              gen: effect.gen,
+              wordId: word.word_id,
+            });
+            if (runtime?.getState().modeling?.wordId !== word.word_id) return;
+            setLatestTranscript(word.text);
+            await speakGuarded(word.text, { wordSample: true });
+            if (!isCurrent()) return;
+            rememberWordExample(word.word_id);
+            pageHelpWordRef.current = {
+              wordId: word.word_id,
+              awaitingAttempt: true,
+            };
+            played = true;
+            return;
           }
+          setLatestTranscript(reminder);
+          setCompanionBubble({
+            mood: "listening",
+            title: t("companion.waitingTitle"),
+            message: reminder,
+          });
+          await speakGuarded(reminder, { coaching: true });
+          played = true;
         },
         true,
         false,
         "align-passage",
       );
-      if (!isCurrent()) return;
-      if (engine.getSnapshot().currentWordId !== null) {
-        const started = await startListeningRef.current();
-        if (isCurrent()) setIsMicRecording(started);
-      } else {
-        await autoCompletePageAfterFinalWordRef.current(engine.getSnapshot());
+      if (!played || !isCurrent()) return isCurrent() ? "progress" : "inactive";
+      return;
+    }
+    const spelling = effect.kind === "spell";
+    const lesson = buildPhonicsLesson(word.text);
+    if (!lesson.supported && !lesson.canPlayWholeWord)
+      throw new Error("No reliable pronunciation");
+    const phraseWords =
+      effect.kind === "phrase"
+        ? extractMeaningfulPhrase(capturePage.words, index)
+        : [word];
+    const phrase = phraseWords.map((entry) => entry.text).join(" ");
+    try {
+      await playAssistantAudio(
+        async () => {
+          if (!stillWaiting()) return;
+          if (mismatch) {
+            const held = engine.holdAtTrailingMismatchForCoaching();
+            if (!held) return;
+            applyRealtimeSnapshot(engine, held.snapshot);
+          }
+          if (spelling && lesson.supported) {
+            const plan = {
+              ...lesson,
+              steps: lesson.steps.filter(
+                (step) => step.kind !== "context_phrase",
+              ),
+            };
+            clearPhonicsAutoHideTimer();
+            setActivePhonicsLesson({ wordId: word.word_id, plan });
+            setActivePhonicsStepIndex(null);
+            setActivePhonicsUnitIndex(null);
+            setPhonicsStatusHint(null);
+            await speakPhonicsLessonGuarded(
+              plan,
+              (step) => {
+                if (isCurrent()) {
+                  setActivePhonicsStepIndex(step);
+                  setActivePhonicsUnitIndex(null);
+                }
+              },
+              (_step, unit) => {
+                if (isCurrent()) setActivePhonicsUnitIndex(unit);
+              },
+            );
+            if (isCurrent())
+              setPhonicsStatusHint(t("session.readWordOnScreenPrompt"));
+          } else if (effect.kind === "phrase" && phraseWords.length > 1) {
+            dismissPhonicsCard();
+            setLatestTranscript(phrase);
+            await speakGuarded(phrase, { preserveBookText: true });
+          } else {
+            setLatestTranscript(word.text);
+            await speakGuarded(word.text, { wordSample: true });
+          }
+          played = true;
+        },
+        true,
+        false,
+        "align-passage",
+      );
+      if (!isCurrent()) return "inactive";
+      if (!played) return "progress";
+      rememberWordExample(word.word_id);
+      if (spelling && lesson.supported)
+        phonicsSpelledWordIdsRef.current.add(word.word_id);
+      if (engine.getSnapshot().currentWordId === word.word_id) {
+        pageHelpWordRef.current = {
+          wordId: word.word_id,
+          awaitingAttempt: true,
+        };
       }
-    } catch {
+    } catch (error) {
       if (isCurrent()) {
-        engine.markUncertain();
-        setLatestTranscript(
-          "Chưa phát được tiếng mẫu. Con có thể bấm nghe lại nhé.",
-        );
-        if (engine.getSnapshot().currentWordId !== null) {
-          const started = await startListeningRef.current();
-          if (isCurrent()) setIsMicRecording(started);
-        }
+        dismissPhonicsCard();
+        setLatestTranscript(t("tutor.audioUnavailable"));
       }
+      throw error;
     }
   }
 
@@ -4258,6 +4437,7 @@ function ReadingSessionScreen({
     lesson: SupportedPhonicsLessonPlan,
     onStep?: (stepIdx: number) => void,
     onUnit?: (stepIdx: number, unitIdx: number) => void,
+    onPlay?: () => void,
   ): Promise<void> {
     const generation = assistantAudioGenerationRef.current;
     const id = `assistant-${(assistantPlaybackSeqRef.current += 1)}`;
@@ -4268,13 +4448,20 @@ function ReadingSessionScreen({
     try {
       if (typeof speechPlayer.playPhonicsLesson === "function") {
         await speechPlayer.playPhonicsLesson(lesson, {
+          ...(onPlay ? { onPlay } : {}),
           onStepChange: (idx) => onStep?.(idx),
           onUnitChange: onUnit,
         });
       } else {
         for (const step of lesson.steps) {
+          if (
+            !mountedRef.current ||
+            generation !== assistantAudioGenerationRef.current
+          )
+            throw new DOMException("Superseded", "AbortError");
           onStep?.(step.index);
-          await speechPlayer.play(step.spokenText);
+          if (onPlay) await speechPlayer.play(step.spokenText, { onPlay });
+          else await speechPlayer.play(step.spokenText);
         }
       }
     } catch (err) {
@@ -4463,10 +4650,6 @@ function ReadingSessionScreen({
       }
       return;
     }
-    if (allowInterrupt) {
-      stopAssistantAudio();
-      setIsReadingWord(false);
-    }
 
     const target =
       explicitWord ??
@@ -4500,6 +4683,20 @@ function ReadingSessionScreen({
       return;
     }
 
+    const revision = capturePage?.page_revision_id ?? null;
+    if (allowInterrupt) {
+      const active = manualPlaybackRef.current;
+      if (
+        active?.kind === "spelling" &&
+        active.generation === assistantAudioGenerationRef.current &&
+        active.wordId === target.word_id &&
+        active.revision === revision
+      )
+        return;
+      stopAssistantAudio();
+      setIsReadingWord(false);
+    }
+
     const plan = buildPhonicsLesson(target.text);
     clearPhonicsAutoHideTimer();
     setCompanionBubble(null);
@@ -4507,20 +4704,23 @@ function ReadingSessionScreen({
     setActivePhonicsStepIndex(null);
     setActivePhonicsUnitIndex(null);
     setPhonicsStatusHint(null);
+    if (!plan.supported && !plan.canPlayWholeWord) {
+      const active = retryCandidatesRef.current[retryPositionRef.current];
+      if (active && retryModeRef.current) showRetryChoice(active);
+      return;
+    }
     if (resumeRetryAfter && retryModeRef.current) {
       setRetryFeedback("playing-sample");
     }
 
-    if (target.word_id && !retryModeRef.current) {
-      helpedWordIdsRef.current.add(target.word_id);
-      phonicsSpelledWordIdsRef.current.add(target.word_id);
-      pageHelpWordRef.current = {
-        wordId: target.word_id,
-        awaitingAttempt: true,
-      };
-    }
-
     const generation = assistantAudioGenerationRef.current + 1;
+    if (allowInterrupt)
+      manualPlaybackRef.current = {
+        generation,
+        kind: "spelling",
+        wordId: target.word_id,
+        revision,
+      };
     phonicsAudioGenerationRef.current = generation;
     const isCurrent = () =>
       mountedRef.current &&
@@ -4558,7 +4758,9 @@ function ReadingSessionScreen({
           const invite = `Giờ con đọc trọn tiếng “${plan.focusSyllable}” nhé.`;
           setPhonicsStatusHint(invite);
         },
-        true,
+        // A launch tap only requests audio. The active reading or retry
+        // session below owns microphone resumption.
+        false,
         false,
         allowInterrupt
           ? "fast-playback"
@@ -4567,6 +4769,15 @@ function ReadingSessionScreen({
             : "standard",
       );
       if (!isCurrent()) return;
+      if (target.word_id) rememberWordExample(target.word_id);
+      if (target.word_id && !retryModeRef.current) {
+        if (plan.supported)
+          phonicsSpelledWordIdsRef.current.add(target.word_id);
+        pageHelpWordRef.current = {
+          wordId: target.word_id,
+          awaitingAttempt: true,
+        };
+      }
       lastFailedTtsActionRef.current = null;
       clearPhonicsAutoHideTimer();
       pendingPhonicsAutoHideRef.current = { wordId: target.word_id, plan };
@@ -4609,6 +4820,8 @@ function ReadingSessionScreen({
         }
       }
     } finally {
+      if (manualPlaybackRef.current?.generation === generation)
+        manualPlaybackRef.current = null;
       if (phonicsAudioGenerationRef.current === generation) {
         phonicsAudioGenerationRef.current = null;
       }
@@ -4703,8 +4916,7 @@ function ReadingSessionScreen({
       if (
         !currentRtPage ||
         currentRtPage.pageId !== capturePage.page_id ||
-        currentRtPage.revisionId !== capturePage.page_revision_id ||
-        runtime.getState().phase === "paused"
+        currentRtPage.revisionId !== capturePage.page_revision_id
       ) {
         runtime.dispatch({
           type: "START_PAGE",
@@ -4720,6 +4932,11 @@ function ReadingSessionScreen({
           })),
           startIndex,
         });
+      } else if (
+        runtime.getState().phase === "paused" ||
+        runtime.getState().userStopped
+      ) {
+        runtime.dispatch({ type: "RESUME", autoListen: false });
       }
       automationStateRef.current = runtime.getState();
     }
@@ -4801,26 +5018,13 @@ function ReadingSessionScreen({
           : (resolveLocalFirstSpeechRecognitionConstructor(
               win,
               speechService,
-              () => {
-                const activePage = pageRef.current;
-                const words = activePage?.words ?? [];
-                const cursorIdx = resolveWordArrayIndex(
-                  words,
-                  alignmentEngineRef.current?.getSnapshot(),
-                  0,
-                );
-                const windowStart = Math.max(0, cursorIdx - 12);
-                const windowEnd = Math.min(words.length, cursorIdx + 48);
-                return {
-                  sessionId,
-                  reduceSteadyHum: hum.current,
-                  pageId: activePage?.page_id ?? null,
-                  keyterms: words
-                    .slice(windowStart, windowEnd)
-                    .map((w) => w.text.normalize("NFC").trim())
-                    .filter(Boolean),
-                };
-              },
+              // Recognize before aligning. Printed words are not evidence of
+              // what the child said, even when the recognizer supports hotwords.
+              () => ({
+                sessionId,
+                reduceSteadyHum: hum.current,
+                pageId: pageRef.current?.page_id ?? null,
+              }),
               () => speechRecorder.getStream?.()?.getAudioTracks()?.[0],
               {
                 onBeforeExternalMicStart: () =>
@@ -4995,6 +5199,7 @@ function ReadingSessionScreen({
                 )
               );
             };
+            let clearFinal = false;
             const newFinals = browserTranscriptCollectorRef.current.addResults(
               event,
               (part, usable, confidence, meta) => {
@@ -5091,14 +5296,15 @@ function ReadingSessionScreen({
                 if (disambiguationPendingRef.current && capturePage) {
                   const [candA, candB] =
                     disambiguationPendingRef.current.candidates;
-                  const normPart = normalizeVietnameseText(part);
-                  const chosen = normPart.includes(
-                    normalizeVietnameseText(candA.text),
-                  )
-                    ? candA
-                    : normPart.includes(normalizeVietnameseText(candB.text))
-                      ? candB
-                      : null;
+                  const answer = tokenizeVietnameseText(part)
+                    .join(" ")
+                    .replace(/^(?:con hỏi )?(?:chữ|tiếng|từ) /u, "");
+                  const matches = [candA, candB].filter(
+                    (candidate) =>
+                      tokenizeVietnameseText(candidate.text).join(" ") ===
+                      answer,
+                  );
+                  const chosen = matches.length === 1 ? matches[0] : null;
                   if (chosen) {
                     disambiguationPendingRef.current = null;
                     rt.dispatch({
@@ -5107,6 +5313,11 @@ function ReadingSessionScreen({
                     });
                     return false;
                   }
+                  if (
+                    tokenizeVietnameseText(part).length === 1 &&
+                    parseVoiceIntent(part).type === "NONE"
+                  )
+                    return false;
                 }
                 if (
                   capturePage &&
@@ -5237,8 +5448,32 @@ function ReadingSessionScreen({
                   prevSnapshot.selfCorrectedSlipWordIds?.size ?? 0;
                 const spelledBeforeSize =
                   prevSnapshot.spelledOutWordIds?.size ?? 0;
-                let scored = engine.addFinalTranscript(part, meta?.segmentId);
+                let scored = engine.addFinalTranscript(part, meta?.segmentId, {
+                  unscored: !hasAlignedWordScores({
+                    text: part,
+                    words: meta?.words ?? null,
+                  }),
+                });
                 if ((scored.rejectedSegmentCount ?? 0) === rejectedBefore) {
+                  // Confidence supplied by the browser, or local speech activity,
+                  // must be independent of the text printed on this page.
+                  clearFinal =
+                    scored.spokenWords.length >
+                      prevSnapshot.spokenWords.length &&
+                    usable &&
+                    (quality === undefined || quality === "OK") &&
+                    (Boolean(
+                      confidence && hasUsableBrowserConfidence(confidence),
+                    ) ||
+                      Boolean(
+                        meta?.audioQuality?.status === "OK" &&
+                        (meta.speechDurationMs ??
+                          meta.audioQuality.speechDurationMs) > 0,
+                      ) ||
+                      hasAlignedWordScores({
+                        text: part,
+                        words: meta?.words ?? null,
+                      }));
                   const spokenIndex = prevSnapshot.spokenWords.length;
                   const newSpoken = scored.spokenWords.slice(spokenIndex);
                   const segmentTimings = timingsForTranscript(
@@ -5313,7 +5548,7 @@ function ReadingSessionScreen({
                     };
                   }
                 }
-                applyRealtimeSnapshot(scored);
+                applyRealtimeSnapshot(engine, scored);
                 if (scored.spellingInProgress) {
                   rt.dispatch({
                     type: "SPEECH_ACTIVITY",
@@ -5321,45 +5556,14 @@ function ReadingSessionScreen({
                     holdMs: 15_000,
                   });
                 }
-                if (capturePage) {
-                  const prevIdx = resolveWordArrayIndex(
-                    capturePage.words,
+                if (capturePage)
+                  publishPassageProgress(
+                    rt,
+                    capturePage,
                     prevSnapshot,
-                    capturePage.words.length,
-                  );
-                  const nextIdx = resolveWordArrayIndex(
-                    capturePage.words,
                     scored,
-                    capturePage.words.length,
+                    activeRunId,
                   );
-                  for (
-                    let wi = prevIdx;
-                    wi < Math.min(nextIdx, capturePage.words.length);
-                    wi += 1
-                  ) {
-                    const w = capturePage.words[wi];
-                    const st = scored.statusByWordId.get(w.word_id)?.status;
-                    if (
-                      st === "MATCH" ||
-                      st === "DELETE" ||
-                      st === "SUBSTITUTE"
-                    ) {
-                      rt.dispatch({
-                        type: "WORD_EVIDENCE",
-                        runId: activeRunId,
-                        pageId: capturePage.page_id,
-                        revisionId: capturePage.page_revision_id,
-                        wordId: w.word_id,
-                        outcome:
-                          st === "MATCH"
-                            ? "correct"
-                            : st === "DELETE"
-                              ? "skipped"
-                              : "retry",
-                      });
-                    }
-                  }
-                }
                 if (
                   scored.statusByWordId.get(helpedWordBefore ?? "")?.status ===
                     "MATCH" ||
@@ -5613,6 +5817,7 @@ function ReadingSessionScreen({
             const trimmedInterim = interimText.trim();
             if (
               trailingMismatch &&
+              clearFinal &&
               !trimmedInterim &&
               !engine.getSnapshot().spellingInProgress &&
               sentenceReinforcementRef.current.getActive() === null &&
@@ -5628,6 +5833,7 @@ function ReadingSessionScreen({
                 revisionId: capturePage.page_revision_id,
                 wordId: trailingMismatch.wordId,
                 outcome: "retry",
+                turnId: trailingMismatch.seq,
               });
             }
 
@@ -5943,16 +6149,8 @@ function ReadingSessionScreen({
     transcriptionAbortRef.current = controller;
 
     try {
-      // Supply safe contextual keyterms from the current page to improve
-      // recognition of short Grade-1 Vietnamese syllables & tone marks (G22),
-      // while keeping all off-topic / wrong-language / low-confidence guards.
-      const pageKeyterms = Array.from(
-        new Set(
-          (page?.words ?? [])
-            .map((word) => word.text.normalize("NFC").trim())
-            .filter(Boolean),
-        ),
-      ).slice(0, 40);
+      // This transcript is assessed against the page after decoding. Keep
+      // the expected answer out of the audio recognizer on this path too.
       if (
         (offlineSessionCtxRef.current !== null ||
           (typeof navigator !== "undefined" && navigator.onLine === false) ||
@@ -5985,7 +6183,6 @@ function ReadingSessionScreen({
 
       const transcript = await speechService.transcribe(recording, {
         languageCode: "vi",
-        ...(pageKeyterms.length ? { keyterms: pageKeyterms } : {}),
         signal: controller.signal,
         timeoutMs,
       });
@@ -6074,6 +6271,10 @@ function ReadingSessionScreen({
     // Snapshot the page before waiting for asynchronous recorder/provider work.
     const targetPage = pageRef.current ?? page;
     const targetEngine = alignmentEngineRef.current;
+    const captureGeneration = listeningGenerationRef.current;
+    const drainGeneration = options.forPassageHelp
+      ? assistantAudioGenerationRef.current
+      : null;
     isListeningActiveRef.current = false;
     setPreviewSnapshot(null);
 
@@ -6177,7 +6378,15 @@ function ReadingSessionScreen({
     ): string => {
       if (
         !mountedRef.current ||
-        (targetPage && pageRef.current?.page_id !== targetPage.page_id)
+        (targetPage &&
+          (pageRef.current?.page_id !== targetPage.page_id ||
+            pageRef.current.page_revision_id !==
+              targetPage.page_revision_id)) ||
+        targetEngine !== alignmentEngineRef.current ||
+        (options.skipBlockingUpload &&
+          captureGeneration !== listeningGenerationRef.current) ||
+        (drainGeneration !== null &&
+          drainGeneration !== assistantAudioGenerationRef.current)
       ) {
         return "";
       }
@@ -6252,7 +6461,32 @@ function ReadingSessionScreen({
           if (!browserText) {
             if (pageHelpWordRef.current)
               pageHelpWordRef.current.awaitingAttempt = false;
-            snapshot = targetEngine.addFinalTranscript(resolvedText);
+            const beforeBatch = snapshot;
+            snapshot = targetEngine.addFinalTranscript(
+              resolvedText,
+              undefined,
+              {
+                unscored: !hasAlignedWordScores({
+                  text: resolvedText,
+                  words: filteredResult?.words ?? null,
+                }),
+              },
+            );
+            const runtime = automationRuntimeRef.current;
+            if (
+              options.forPassageHelp &&
+              runtime &&
+              assistantAudioPendingRef.current &&
+              !assistantAudioPlayingRef.current
+            ) {
+              publishPassageProgress(
+                runtime,
+                targetPage,
+                beforeBatch,
+                snapshot,
+                runtime.getState().runId,
+              );
+            }
           }
           if (!options.preserveAlignment && options.finishAlignment !== false) {
             snapshot = finishPassageAlignment(targetEngine);
@@ -6268,7 +6502,7 @@ function ReadingSessionScreen({
             !browserText ||
             timings.length > 0
           ) {
-            applyRealtimeSnapshot(snapshot);
+            applyRealtimeSnapshot(targetEngine, snapshot);
           }
           if (!options.preserveAlignment) {
             setLatestTranscript(resolvedText);
@@ -6367,7 +6601,7 @@ function ReadingSessionScreen({
               preserveAlignment: !alignBeforePassageHelp,
               forPassageHelp: alignBeforePassageHelp,
               nonBlockingDrain: !alignBeforePassageHelp,
-              skipBlockingUpload: true,
+              skipBlockingUpload: !alignBeforePassageHelp,
               releaseRecognitionImmediately: fastPlaybackStart,
               confirmedTranscriptOnly:
                 fastPlaybackStart &&
@@ -6381,7 +6615,11 @@ function ReadingSessionScreen({
                   stopTimedOut = true;
                   resolve();
                 },
-                fastPlaybackStart ? PLAYBACK_CAPTURE_RELEASE_MS : 1_500,
+                fastPlaybackStart
+                  ? PLAYBACK_CAPTURE_RELEASE_MS
+                  : alignBeforePassageHelp
+                    ? 4_500
+                    : 1_500,
               );
             }),
           ]);
@@ -6394,6 +6632,7 @@ function ReadingSessionScreen({
           if (stopTimedOut) {
             isListeningActiveRef.current = false;
             isUsingRecorderRef.current = false;
+            if (alignBeforePassageHelp) transcriptionAbortRef.current?.abort();
             if (fastPlaybackStart) {
               void stopBrowserRecognition({ releaseImmediately: true });
             }
@@ -6634,6 +6873,7 @@ function ReadingSessionScreen({
   }
 
   function stopAssistantAudio(): void {
+    manualPlaybackRef.current = null;
     if (phonicsAudioGenerationRef.current !== null) {
       phonicsAudioGenerationRef.current = null;
       setActivePhonicsStepIndex(null);
@@ -6646,9 +6886,14 @@ function ReadingSessionScreen({
       if (retryModeRef.current) {
         retryAttemptIdRef.current += 1;
       }
-    } else if (retryModeRef.current && assistantAudioPlayingRef.current) {
-      retryResumeAfterAssistantAudioRef.current =
-        retryCandidatesRef.current[retryPositionRef.current] ?? null;
+    } else if (
+      retryModeRef.current &&
+      (assistantAudioPlayingRef.current || assistantAudioPendingRef.current) &&
+      retryCandidatesRef.current[retryPositionRef.current]
+    ) {
+      const candidate = retryCandidatesRef.current[retryPositionRef.current];
+      preventAssistantAudioResume();
+      showRetryChoice(candidate);
     }
     setIsPlayingPageSample(false);
     setIsPlayingTutorAudio(false);
@@ -6664,8 +6909,17 @@ function ReadingSessionScreen({
         setIsReadingWord(false);
         return;
       }
-      cancelRetryRecognition();
-      void playRetryInstructionAndListen(candidate, prepareRetryMicrophone());
+      const waitForChoice =
+        retryFeedback === "awaiting-choice" ||
+        retryFeedback === "completed-retry" ||
+        retryResolvedKeysRef.current.has(retryCandidateKey(candidate));
+      cancelRetryRecognition({ retainStream: !waitForChoice });
+      void playRetryInstructionAndListen(
+        candidate,
+        waitForChoice ? undefined : prepareRetryMicrophone(),
+        "sample",
+        !waitForChoice,
+      );
       return;
     }
     if (isBusy && !speechPlayer.isPlaying) return;
@@ -6776,6 +7030,10 @@ function ReadingSessionScreen({
 
   async function handleToggleListening() {
     if (document.hidden) return;
+    if (readingChoice && !retryModeRef.current) {
+      chooseReading("retry");
+      return;
+    }
     if (uiStateRef.current === "tts-error") {
       setUiState("reading");
     }
@@ -6786,7 +7044,7 @@ function ReadingSessionScreen({
       if (isMicRecording) {
         await stopRetryListeningAndTranscribe(candidate);
       } else {
-        retryCurrentWord();
+        retryCurrentWord(false);
       }
       return;
     }
@@ -6801,6 +7059,7 @@ function ReadingSessionScreen({
       setIsBusy(false);
     }
     if (isMicRecording) {
+      automationRuntimeRef.current?.dispatch({ type: "PAUSE", by: "child" });
       setIsBusy(true);
       try {
         await stopListeningAndTranscribe({ finishAlignment: false });
@@ -6869,11 +7128,16 @@ function ReadingSessionScreen({
       setRetryMode(false);
       setRetryCandidates([]);
       setRetryConfirmedWordIds(new Set());
+      setHasAssistedRetry(false);
       setRetryWordPosition(0);
       setRetryFeedback("waiting");
 
       // Reset toàn bộ trạng thái nhận diện.
       helpedWordIdsRef.current.clear();
+      assistedMatchesRef.current.clear();
+      parentTurnWordIdsRef.current.clear();
+      modeledRetryKeysRef.current.clear();
+      retrySupportByKeyRef.current.clear();
       gaveUpWordIdsRef.current.clear();
       selfCorrectedPraiseNotedRef.current.clear();
       inlineSelfCorrectedWordIdsRef.current = new Set();
@@ -6939,26 +7203,11 @@ function ReadingSessionScreen({
           const StandbyCtor = resolveLocalFirstSpeechRecognitionConstructor(
             win,
             speechService,
-            () => {
-              const activePage = pageRef.current;
-              const words = activePage?.words ?? [];
-              const cursorIdx = resolveWordArrayIndex(
-                words,
-                alignmentEngineRef.current?.getSnapshot(),
-                0,
-              );
-              const windowStart = Math.max(0, cursorIdx - 12);
-              const windowEnd = Math.min(words.length, cursorIdx + 48);
-              return {
-                sessionId,
-                reduceSteadyHum: hum.current,
-                pageId: activePage?.page_id ?? null,
-                keyterms: words
-                  .slice(windowStart, windowEnd)
-                  .map((w) => w.text.normalize("NFC").trim())
-                  .filter(Boolean),
-              };
-            },
+            () => ({
+              sessionId,
+              reduceSteadyHum: hum.current,
+              pageId: pageRef.current?.page_id ?? null,
+            }),
             () => speechRecorder.getStream?.()?.getAudioTracks()?.[0],
             {
               onBeforeExternalMicStart: () =>
@@ -7045,11 +7294,20 @@ function ReadingSessionScreen({
       setUiState("reading");
       setCanonicalState("LISTENING");
       if (pendingRetryEventRef.current) await retryPendingRetryEvent();
-      else
-        await beginRetryWord(
-          retryPositionRef.current,
-          prepareRetryMicrophone(),
-        );
+      else {
+        const candidate = retryCandidatesRef.current[retryPositionRef.current];
+        if (
+          candidate &&
+          (retryResolvedKeysRef.current.has(retryCandidateKey(candidate)) ||
+            retryFeedback === "awaiting-choice")
+        )
+          showRetryChoice(candidate);
+        else
+          await beginRetryWord(
+            retryPositionRef.current,
+            prepareRetryMicrophone(),
+          );
+      }
       return;
     }
     if (retryModeRef.current) {
@@ -7105,6 +7363,7 @@ function ReadingSessionScreen({
       }
     }
     automationRuntimeRef.current?.dispatch({ type: "PAUSE", by: "child" });
+    setReadingChoice(null);
     if (
       !retryModeRef.current &&
       isBusy &&
@@ -7119,7 +7378,7 @@ function ReadingSessionScreen({
     pageCueController.current?.abort();
     if (retryModeRef.current) {
       retryPausedRef.current = true;
-      cancelRetryRecognition();
+      cancelRetryRecognition({ retainStream: false });
       preventAssistantAudioResume();
       speechPlayer.stop();
       speechRecorder.cancel();
@@ -7219,13 +7478,23 @@ function ReadingSessionScreen({
     void playRetryInstructionAndListen(candidate, prepareRetryMicrophone());
   }
 
-  function retryCurrentWord(): void {
+  function retryCurrentWord(withSample = true): void {
     const candidate = retryCandidatesRef.current[retryPositionRef.current];
     if (!candidate || isBusy || retryProcessingRef.current) return;
+    if (retryResolvedKeysRef.current.has(retryCandidateKey(candidate))) return;
     cancelRetryRecognition();
     retryUnclearStreakRef.current = 0;
-    retryHelpRoundsRef.current = 0;
-    void playRetryInstructionAndListen(candidate, prepareRetryMicrophone());
+    const guided = withSample && contrastPendingRef.current;
+    guidedContrastRef.current = false;
+    if (!guided) {
+      retryPhraseRef.current = null;
+      setRetryPhrase(null);
+    }
+    void playRetryInstructionAndListen(
+      candidate,
+      prepareRetryMicrophone(),
+      guided ? "guided" : withSample ? "sample" : "listen",
+    );
   }
 
   async function openPagePicker() {
@@ -7314,7 +7583,7 @@ function ReadingSessionScreen({
           currentSnapshot.spokenWords.length > 0 ||
           currentSnapshot.statusByWordId.size > 0
         ) {
-          applyRealtimeSnapshot(currentEngine.finish());
+          applyRealtimeSnapshot(currentEngine, currentEngine.finish());
         }
       }
 
@@ -7428,7 +7697,7 @@ function ReadingSessionScreen({
 
       const engine = alignmentEngineRef.current;
       if (engine && engine.getSnapshot().spokenWords.length > 0) {
-        applyRealtimeSnapshot(finishPassageAlignment(engine));
+        applyRealtimeSnapshot(engine, finishPassageAlignment(engine));
       }
 
       freezeCompletedPageAssessment(page);
@@ -7626,7 +7895,7 @@ function ReadingSessionScreen({
         return;
 
       const engine = alignmentEngineRef.current;
-      if (engine) applyRealtimeSnapshot(finishPassageAlignment(engine));
+      if (engine) applyRealtimeSnapshot(engine, finishPassageAlignment(engine));
 
       freezeCompletedPageAssessment(completedPage);
       const nextProgress = await persistPageProgress(
@@ -8115,6 +8384,9 @@ function ReadingSessionScreen({
     retryBrowserPulseRef.current = false;
     retrySilenceStartedAtRef.current = null;
     let prevSpeechDurationMs = 0;
+    let confirmingBurst: number | null = null;
+    const deadline =
+      retryCaptureStartedAtRef.current + config.noSpeechTimeoutMs;
 
     const checkCapture = () => {
       retryCaptureTimeoutRef.current = null;
@@ -8132,8 +8404,22 @@ function ReadingSessionScreen({
       const quality = speechRecorder.getQuality?.();
       const browserPulse = retryBrowserPulseRef.current;
       retryBrowserPulseRef.current = false;
+      const candidateStart = retryRecorderActiveRef.current
+        ? (speechRecorder.getSpeechCandidateStart?.() ?? null)
+        : null;
+      const sameBurst =
+        candidateStart !== null &&
+        candidateStart >= retryCaptureStartedAtRef.current &&
+        candidateStart <= deadline &&
+        (confirmingBurst === null || confirmingBurst === candidateStart);
       const acousticActive =
         retryRecorderActiveRef.current &&
+        (retrySpeechObservedRef.current ||
+          config !== RETRY_WORD_CAPTURE_CONFIG ||
+          sameBurst ||
+          (now <= deadline &&
+            candidateStart === null &&
+            confirmingBurst === null)) &&
         hasShortWordSpeechActivity({
           isSpeakingNow: speechRecorder.getIsSpeaking(),
           audioLevel:
@@ -8149,7 +8435,7 @@ function ReadingSessionScreen({
         browserPulse ||
         (!retryRecorderActiveRef.current && recognizerIsSpeaking?.())
       ) {
-        retrySpeechOnsetRef.current ??= now;
+        retrySpeechOnsetRef.current ??= sameBurst ? candidateStart : now;
         retrySpeechObservedRef.current = true;
         retrySilenceStartedAtRef.current = null;
       } else if (
@@ -8167,6 +8453,22 @@ function ReadingSessionScreen({
         !retrySpeechObservedRef.current &&
         elapsed >= config.noSpeechTimeoutMs
       ) {
+        // A short word can cross the deadline while VAD is still confirming
+        // its first frames. Only finish checking that same pre-deadline burst.
+        // Do not open a second start window for a click, silence or later word.
+        const confirmationLeft = deadline + 2 * RETRY_CAPTURE_POLL_MS - now;
+        if (
+          config === RETRY_WORD_CAPTURE_CONFIG &&
+          sameBurst &&
+          confirmationLeft > 0
+        ) {
+          confirmingBurst = candidateStart;
+          retryCaptureTimeoutRef.current = window.setTimeout(
+            checkCapture,
+            Math.min(RETRY_CAPTURE_POLL_MS, confirmationLeft),
+          );
+          return;
+        }
         // A native recognizer can leave the WebAudio snapshot from an older take.
         const activeQuality = retryRecorderActiveRef.current
           ? quality
@@ -8236,6 +8538,7 @@ function ReadingSessionScreen({
     retryPlayback.stop();
     retryPhraseRef.current = null;
     guidedContrastRef.current = false;
+    contrastPendingRef.current = false;
     setRetryPhrase(null);
     setRetryRecording(null);
     cancelRetryRecognition();
@@ -8325,23 +8628,6 @@ function ReadingSessionScreen({
     return false;
   }
 
-  function selectRetryPhrase(candidate: RetryWordCandidate): string | null {
-    const hadPhrase = Boolean(retryPhraseRef.current);
-    const phrase =
-      retryHeardFailuresRef.current >= SHORT_WORD_CONTEXT_RETRY_THRESHOLD
-        ? shortWordContext(
-            candidate.text,
-            resolveRetrySentenceContext(candidate),
-          )
-        : null;
-    if (!hadPhrase && phrase) {
-      retryUnclearStreakRef.current = 0;
-    }
-    retryPhraseRef.current = phrase;
-    setRetryPhrase(phrase);
-    return phrase;
-  }
-
   // Only after the existing no-speech deadline or recording quality gate.
   // Let the child choose when to resume, without scoring or reopening the mic.
   function pauseForUnusableRetryInput(quality?: AudioQualitySnapshot): boolean {
@@ -8371,11 +8657,24 @@ function ReadingSessionScreen({
     return true;
   }
 
+  function showRetryChoice(candidate: RetryWordCandidate): void {
+    if (!isActiveRetryCandidate(candidate)) return;
+    cancelRetryRecognition({ retainStream: false });
+    setIsReadingWord(false);
+    setIsMicRecording(false);
+    const terminal = retryResolvedKeysRef.current.has(
+      retryCandidateKey(candidate),
+    );
+    setRetryFeedback(terminal ? "completed-retry" : "awaiting-choice");
+    setLatestTranscript(terminal ? null : t("session.retryPausedOptions"));
+  }
+
   function retryUnclearCapture(
     candidate: RetryWordCandidate,
     transcript: string,
     tooShort = false,
   ): void {
+    if (!isActiveRetryCandidate(candidate)) return;
     const spoken = tokenizeVietnameseText(
       stripNonSpeechAnnotations(transcript),
     );
@@ -8386,46 +8685,7 @@ function ReadingSessionScreen({
     retryShouldRestartRef.current = false;
     isListeningActiveRef.current = false;
     retryProcessingRef.current = false;
-
-    if (meaningfulSpeech && !retryPhraseRef.current) {
-      retryHeardFailuresRef.current += 1;
-      const phrase = selectRetryPhrase(candidate);
-      if (phrase) {
-        guidedContrastRef.current = needsSpokenContext(
-          candidate.text,
-          transcript,
-          phrase,
-        );
-        void playRetryInstructionAndListen(candidate);
-        return;
-      }
-    }
-
-    retryUnclearStreakRef.current += 1;
-    if (
-      retryUnclearStreakRef.current < WORD_HELP_SILENCE_LIMIT &&
-      !(meaningfulSpeech && guidedContrastRef.current)
-    ) {
-      setRetryFeedback("not-recognized");
-      setLatestTranscript(
-        transcript || tooShort
-          ? t("session.retryUnclearAudio", { word: candidate.text })
-          : t("session.retryNoSpeechAudio", { word: candidate.text }),
-      );
-      const generation = retryAttemptIdRef.current;
-      retryRecognitionRestartRef.current = window.setTimeout(() => {
-        retryRecognitionRestartRef.current = null;
-        if (
-          isActiveRetryCandidate(candidate) &&
-          generation === retryAttemptIdRef.current
-        ) {
-          void startRetryRecognition(candidate);
-        }
-      }, 500);
-      return;
-    }
-
-    if (meaningfulSpeech && retryPhraseRef.current) {
+    if (meaningfulSpeech && guidedContrastRef.current) {
       retryProcessingRef.current = true;
       void persistRetryOutcome({
         candidate,
@@ -8435,20 +8695,19 @@ function ReadingSessionScreen({
       });
       return;
     }
-
-    if (
-      !transcript &&
-      !tooShort &&
-      retryHelpRoundsRef.current < MAX_WORD_HELP_ROUNDS
-    ) {
-      void offerRetryHelp(candidate);
+    const reason = transcript || tooShort ? "unclear" : "silence";
+    const action = planWordSupport(
+      reason,
+      0,
+      ++retryUnclearStreakRef.current,
+      retrySupportByKeyRef.current.get(retryCandidateKey(candidate)) ?? 0,
+      false,
+    );
+    if (action === "choose") {
+      showRetryChoice(candidate);
       return;
     }
-    speechRecorder.cancel();
-    setRetryFeedback("not-recognized");
-    setLatestTranscript(
-      t("session.retryNotRecognized", { word: candidate.text }),
-    );
+    void playRetryInstructionAndListen(candidate, undefined, "remind");
   }
 
   // Cho phép một lần lưu kết quả luyện chạy tại một thời điểm để thao tác lặp không làm
@@ -8461,11 +8720,18 @@ function ReadingSessionScreen({
     // for a different sound. Apply this once at the common boundary for
     // native, recorded, offline and retried saves. Never add a strike or
     // award independent self-correction for this assisted turn.
-    const request = persistRetryOutcomeOnce(
-      guidedContrastRef.current && pending.status !== "UNCERTAIN"
-        ? { ...pending, status: "UNCERTAIN" }
-        : pending,
-    );
+    const status = guidedContrastRef.current ? "UNCERTAIN" : pending.status;
+    const request = persistRetryOutcomeOnce({
+      ...pending,
+      status,
+      // Freeze the evidence before saving, including retries after a lost response.
+      assisted:
+        pending.assisted ??
+        (status === "CONFIRMED" &&
+          modeledRetryKeysRef.current.has(
+            retryCandidateKey(pending.candidate),
+          )),
+    });
     retrySaveInFlightRef.current = request;
     try {
       return await request;
@@ -8521,10 +8787,13 @@ function ReadingSessionScreen({
         incorrect_retry_count: incorrectCount,
         resolution_status:
           pending.status === "CONFIRMED"
-            ? ("SELF_CORRECTED" as const)
+            ? pending.assisted
+              ? ("ASSISTED" as const)
+              : ("SELF_CORRECTED" as const)
             : pending.status === "UNCERTAIN" || terminal
               ? ("UNRESOLVED" as const)
               : ("RETRYING" as const),
+        ...(pending.assisted ? { assisted: true as const } : {}),
         ...(pending.status === "UNCERTAIN" && !pending.transcript
           ? { skip_reason: "TECHNICAL_OR_MANUAL" as const }
           : {}),
@@ -8571,50 +8840,55 @@ function ReadingSessionScreen({
       retryEvaluatedCountsRef.current.set(candidateKey, pending.attempt);
       if (pending.status === "CONFIRMED") {
         retryResolvedKeysRef.current.add(candidateKey);
-        finishConfirmedRetryWord(pending.candidate, pending.transcript);
+        finishConfirmedRetryWord(
+          pending.candidate,
+          pending.transcript,
+          pending.assisted ?? false,
+        );
       } else if (pending.status === "UNCERTAIN") {
         retryResolvedKeysRef.current.add(candidateKey);
         setUnresolvedRetryWordIds(
           (previous) => new Set([...previous, pending.candidate.wordId]),
         );
-        advanceRetryWord(pending.candidate);
+        if (guidedContrastRef.current && pending.transcript)
+          showRetryChoice(pending.candidate);
+        else advanceRetryWord(pending.candidate);
       } else {
+        const stored = retrySupportByKeyRef.current.get(candidateKey) ?? 0;
+        const phrase = shortWordContext(
+          pending.candidate.text,
+          resolveRetrySentenceContext(pending.candidate),
+        );
+        const action = planWordSupport(
+          "incorrect",
+          incorrectCount,
+          0,
+          stored,
+          Boolean(phrase),
+        );
         if (terminal) {
           retryResolvedKeysRef.current.add(candidateKey);
           setUnresolvedRetryWordIds(
             (previous) => new Set([...previous, pending.candidate.wordId]),
           );
-        } else {
-          retryHeardFailuresRef.current += 1;
-          selectRetryPhrase(pending.candidate);
         }
         retryIncorrectCountsRef.current.set(candidateKey, incorrectCount);
-        retryProcessingRef.current = true;
-        setRetryFeedback("incorrect");
-        setLatestTranscript(
-          terminal
-            ? t("session.retryExhaustedMoveNext", {
-                word: pending.candidate.text,
-              })
-            : t("session.retryIncorrectHeard", {
-                transcript: pending.transcript,
-                word: pending.candidate.text,
-              }),
-        );
-        const generation = retryAttemptIdRef.current;
-        window.setTimeout(() => {
-          if (
-            !isActiveRetryCandidate(pending.candidate) ||
-            generation !== retryAttemptIdRef.current
-          )
-            return;
-          if (terminal) {
-            advanceRetryWord(pending.candidate);
-          } else {
-            retryProcessingRef.current = false;
-            void playRetryInstructionAndListen(pending.candidate);
-          }
-        }, 450);
+        retryProcessingRef.current = false;
+        if (action === "choose" || (terminal && action !== "phrase")) {
+          showRetryChoice(pending.candidate);
+        } else if (action === "spell" || action === "phrase") {
+          void playRetryInstructionAndListen(
+            pending.candidate,
+            undefined,
+            action,
+            !terminal,
+          );
+        } else {
+          // Let the child self-correct without a fresh sample or spoken lead-in.
+          setRetryFeedback("listening");
+          setLatestTranscript(t("session.readWordOnScreenPrompt"));
+          void startRetryRecognition(pending.candidate);
+        }
       }
       return true;
     } catch (error) {
@@ -8634,16 +8908,26 @@ function ReadingSessionScreen({
   function finishConfirmedRetryWord(
     candidate: RetryWordCandidate,
     transcript: string,
+    assisted: boolean,
   ): void {
     retryProcessingRef.current = true;
     setLatestTranscript(transcript);
     setRetryFeedback("correct");
 
-    setRetryConfirmedWordIds((previous) => {
-      const next = new Set(previous);
-      next.add(candidate.wordId);
-      return next;
-    });
+    if (assisted) {
+      setHasAssistedRetry(true);
+      assistedMatchesRef.current.add(candidate.wordId);
+      setAssistedWordIds(
+        new Set([
+          ...assistedMatchesRef.current,
+          ...parentTurnWordIdsRef.current,
+        ]),
+      );
+    } else {
+      setRetryConfirmedWordIds(
+        (previous) => new Set([...previous, candidate.wordId]),
+      );
+    }
 
     // The confirmed set controls green presentation only. First-pass word
     // sets and the original error record remain unchanged for assessment.
@@ -8722,16 +9006,17 @@ function ReadingSessionScreen({
     const classifyOptions = {
       contextPhrase: retryContextPhrase,
       promptedPhrase: retryPhraseRef.current,
+      uncalibrated: !retryBrowserConfidenceRef.current,
     };
     // A real second reading provides new evidence. A second decoder pass
-    // over the same isolated syllable does not. Do this once per target.
+    // over the same isolated syllable does not. Only the child can request context.
     const offerPrintedContext = (heard: string) => {
       if (
         retryPhraseRef.current ||
-        retryHeardFailuresRef.current > 0 ||
         !needsSpokenContext(candidate.text, heard, retryContextPhrase)
       )
         return false;
+      contrastPendingRef.current = true;
       retryUnclearCapture(candidate, heard);
       return true;
     };
@@ -8836,6 +9121,13 @@ function ReadingSessionScreen({
         : null;
       if (controller.signal.aborted || attemptId !== retryAttemptIdRef.current)
         return;
+      if (recording && speechPlayer.matchesRecentPlayback?.(recording.pcm16k)) {
+        // Hearing our own sample supplies no evidence about the reader.
+        setRetryRecording(null);
+        setLatestTranscript(null);
+        setRetryFeedback("input-noise");
+        return;
+      }
       if (!recording) {
         if (browserTranscript) {
           const nativeStatus = classifyRetryTranscript(
@@ -9000,8 +9292,16 @@ function ReadingSessionScreen({
       ) {
         return;
       }
+      const usedWasmProvider =
+        "provider" in transcription &&
+        (transcription.provider === "wasm" ||
+          transcription.provider === "browser_wasm");
       let status = hasUsableTranscript(transcription)
-        ? classifyRetryTranscript(candidate.text, transcript, classifyOptions)
+        ? classifyRetryTranscript(candidate.text, transcript, {
+            ...classifyOptions,
+            uncalibrated:
+              usedWasmProvider || !hasAlignedWordScores(transcription),
+          })
         : "UNCERTAIN";
       const browserStatus = classifyRetryTranscript(
         candidate.text,
@@ -9075,14 +9375,14 @@ function ReadingSessionScreen({
       ) {
         status = "CORRECT";
       }
-      const usedWasmProvider =
-        "provider" in transcription && transcription.provider === "wasm";
       if (
         !localSttConfirmedDown &&
         !isPermanentlyHostedLocalUnconfigured() &&
         !usedWasmProvider &&
         (!nonViLanguage || browserStatus === "CORRECT") &&
         shouldAttemptShortWordKeytermPass2({
+          target: candidate.text,
+          browserTranscript,
           status,
           audioQuality: captureQuality,
           transcript,
@@ -9112,6 +9412,8 @@ function ReadingSessionScreen({
           transcript = transcription.text?.trim() ?? "";
           status =
             hasUsableTranscript(transcription) &&
+            normalizeShortWordTranscript(transcript) ===
+              normalizeShortWordTranscript(candidate.text) &&
             (browserStatus === "CORRECT" ||
               hasHighConfidenceKeytermResult(
                 transcription,
@@ -9262,6 +9564,7 @@ function ReadingSessionScreen({
       assistantAudioPendingRef.current ||
       assistantAudioPlayingRef.current ||
       !isActiveRetryCandidate(candidate) ||
+      retryResolvedKeysRef.current.has(retryCandidateKey(candidate)) ||
       retryListeningWantedRef.current ||
       retryProcessingRef.current
     ) {
@@ -9379,7 +9682,16 @@ function ReadingSessionScreen({
     // Alternatives are competing guesses for the same audio, not separate
     // words. Only use the recognizer's best hypothesis for this single word.
     recognition.maxAlternatives = 1;
-    const onSpeechStart = () => {
+    // Timer callbacks can run late on a busy phone. Use the native onset
+    // when available, otherwise the first observation in this capture.
+    const mayBegin = (onset: number) =>
+      Boolean(retryPhraseRef.current) ||
+      retrySpeechObservedRef.current ||
+      (onset >= retryCaptureStartedAtRef.current &&
+        onset <=
+          retryCaptureStartedAtRef.current +
+            RETRY_WORD_CAPTURE_CONFIG.noSpeechTimeoutMs);
+    const onSpeechStart = (onset = getRetryCaptureTimeMs()) => {
       if (
         !isCurrent() ||
         !retryListeningWantedRef.current ||
@@ -9387,9 +9699,10 @@ function ReadingSessionScreen({
       )
         return;
       captureStarted();
+      if (!mayBegin(onset)) return;
       recognizerSpeaking = true;
       retrySpeechObservedRef.current = true;
-      retrySpeechOnsetRef.current ??= getRetryCaptureTimeMs();
+      retrySpeechOnsetRef.current ??= onset;
       retryBrowserPulseRef.current = true;
     };
     const awaitsAudioReady =
@@ -9403,7 +9716,7 @@ function ReadingSessionScreen({
       if ("onaudiostart" in recognition)
         recognition.onaudiostart = captureStarted;
       else recognition.onstart = captureStarted;
-      recognition.onspeechstart = onSpeechStart;
+      recognition.onspeechstart = () => onSpeechStart();
       recognition.onspeechend = () => {
         recognizerSpeaking = false;
       };
@@ -9469,34 +9782,34 @@ function ReadingSessionScreen({
           Number.isFinite(rawAudioEndedAt)
             ? rawAudioEndedAt
             : null;
-        if (result.isFinal) {
-          const echoVerdict = echoGuard.evaluate({
-            text,
-            receivedAt: performance.now(),
-            onsetAt: normalizedOnsetAt,
-            audioEndedAt: normalizedAudioEndedAt,
-          });
-          // Always reject transcripts captured during active TTS or whose
-          // acoustic onset began before playback + settle ended (`onset-during-playback`).
-          // Once past `endedAt + onsetGraceMs` (or when `onsetAt` is null after
-          // retry's `acousticSettleMs`), never drop the child's immediate
-          // coached repetition of the target word or help request via `tail-overlap`.
-          const allowCoachedRetryTarget =
-            echoVerdict.reason === "tail-overlap" &&
-            (isWordHelpRequest(text, candidate.text) ||
-              parseVoiceIntent(text, { upcomingText: candidate.text }).type !==
-                "NONE" ||
-              classifyRetryTranscript(candidate.text, text, {
-                contextPhrase: resolveRetrySentenceContext(candidate),
-              }) === "CORRECT");
-          if (!echoVerdict.accept && !allowCoachedRetryTarget) {
-            continue;
-          }
+        const receivedAt = getRetryCaptureTimeMs();
+        if (!retryProcessingRef.current) captureStarted();
+        const onset = normalizedOnsetAt ?? receivedAt;
+        if (!mayBegin(onset)) continue;
+        const echoVerdict = echoGuard.evaluate({
+          text,
+          receivedAt,
+          onsetAt: normalizedOnsetAt,
+          audioEndedAt: normalizedAudioEndedAt,
+        });
+        // A matching word just after a sample cannot authenticate itself.
+        // Keep explicit commands usable. Independent recorded audio, when
+        // available, is still checked after the child has finished speaking.
+        const allowCommand =
+          echoVerdict.reason === "tail-overlap" &&
+          normalizeShortWordTranscript(text) !==
+            normalizeShortWordTranscript(candidate.text) &&
+          (isWordHelpRequest(text, candidate.text) ||
+            parseVoiceIntent(text, { upcomingText: candidate.text }).type !==
+              "NONE");
+        if (!echoVerdict.accept && !allowCommand) {
+          if (result.isFinal) recognizerSpeaking = false;
+          continue;
         }
 
         // Browser recognition is a better speech-onset signal than raw
         // microphone volume, which can be triggered by room noise.
-        if (!retryProcessingRef.current) captureStarted();
+        retrySpeechOnsetRef.current ??= onset;
         retrySpeechObservedRef.current = true;
         retryBrowserPulseRef.current = true;
         recognizerSpeaking = !result.isFinal;
@@ -9544,6 +9857,7 @@ function ReadingSessionScreen({
         !retryRecorderActiveRef.current &&
         classifyRetryTranscript(candidate.text, finalText, {
           contextPhrase: resolveRetrySentenceContext(candidate),
+          uncalibrated: !retryBrowserConfidenceRef.current,
         }) === "CORRECT"
       ) {
         void stopRetryListeningAndTranscribe(candidate, finalText);
@@ -9696,49 +10010,61 @@ function ReadingSessionScreen({
 
   async function offerRetryHelp(candidate: RetryWordCandidate): Promise<void> {
     if (!isActiveRetryCandidate(candidate)) return;
-    cancelRetryRecognition();
-    setIsMicRecording(false);
+    cancelRetryRecognition({ retainStream: false });
     setIsBusy(false);
-    if (retryHelpRoundsRef.current >= MAX_WORD_HELP_ROUNDS) {
-      speechRecorder.cancel();
-      setRetryFeedback("not-recognized");
-      setLatestTranscript(t("session.retryPausedOptions"));
-      return;
-    }
-    retryHelpRoundsRef.current += 1;
-    retryUnclearStreakRef.current = WORD_HELP_SILENCE_LIMIT;
-    await playRetryInstructionAndListen(candidate, undefined, true);
+    await playRetryInstructionAndListen(candidate, undefined, "sample");
   }
+
+  type RetryCue =
+    "sample" | "spell" | "phrase" | "remind" | "listen" | "guided";
 
   async function playRetryInstructionAndListen(
     candidate: RetryWordCandidate,
     permissionRequest?: Promise<void>,
-    guidedHelp = false,
+    cue: RetryCue = "sample",
+    listenAfter = true,
   ): Promise<void> {
-    if (document.hidden || captureInterruptedRef.current) return;
+    if (
+      document.hidden ||
+      captureInterruptedRef.current ||
+      !isActiveRetryCandidate(candidate)
+    )
+      return;
     const generation = retryAttemptIdRef.current;
+    const key = retryCandidateKey(candidate);
     const isCurrent = () =>
       isActiveRetryCandidate(candidate) &&
-      generation === retryAttemptIdRef.current;
-    setRetryFeedback("preparing-microphone");
-    setLatestTranscript(t("session.preparingMicShort"));
-
-    const preferAndroidNativeStt = shouldPreferAndroidNativeStt();
-    // Eagerly prefetch the retry word sample & coaching cues in parallel with
-    // microphone preparation so wrong-word retry speaks with zero inter-cue lag.
-    if (!retryPhraseRef.current) {
-      void speechPlayer.prefetch?.(candidate.text, { wordSample: true });
-      if (guidedHelp) {
-        void speechPlayer.prefetch?.("Đến lượt con đọc nhé.", {
-          coaching: true,
-        });
-      }
+      generation === retryAttemptIdRef.current &&
+      !document.hidden &&
+      !captureInterruptedRef.current;
+    const plan = buildPhonicsLesson(candidate.text);
+    const phrase =
+      cue === "phrase" || cue === "guided"
+        ? shortWordContext(
+            candidate.text,
+            resolveRetrySentenceContext(candidate),
+          )
+        : null;
+    const terminal = retryResolvedKeysRef.current.has(key);
+    if (terminal && cue !== "phrase" && listenAfter) {
+      showRetryChoice(candidate);
+      return;
     }
-    if (!preferAndroidNativeStt) {
+    if (
+      cue !== "listen" &&
+      cue !== "remind" &&
+      ((!plan.supported && !plan.canPlayWholeWord) ||
+        ((cue === "phrase" || cue === "guided") && !phrase))
+    ) {
+      showRetryChoice(candidate);
+      return;
+    }
+    if (listenAfter && !terminal && !shouldPreferAndroidNativeStt()) {
+      setRetryFeedback("preparing-microphone");
+      setLatestTranscript(t("session.preparingMicShort"));
       try {
         await (permissionRequest ?? speechRecorder.prepare());
-      } catch (error) {
-        console.warn("[RETRY MICROPHONE PERMISSION]", error);
+      } catch {
         if (isCurrent()) {
           setIsMicRecording(false);
           setRetryFeedback("microphone-unavailable");
@@ -9747,129 +10073,124 @@ function ReadingSessionScreen({
         return;
       }
     }
-
-    if (!isCurrent()) {
+    if (!isCurrent()) return;
+    if (cue === "listen") {
+      await startRetryRecognition(candidate);
       return;
     }
-
-    const RETRY_TTS_CUE_TIMEOUT_MS = 6_000;
-    const speakRetryCueBounded = async (
-      text: string,
-      options?: SpeechPlayOptions & { readonly preserveBookText?: boolean },
-    ): Promise<boolean> => {
-      const speakPromise = speakGuarded(text, options);
-      let timeoutId: number | null = null;
-      let timedOut = false;
-      try {
-        await Promise.race([
-          speakPromise,
-          new Promise<void>((resolve) => {
-            timeoutId = window.setTimeout(() => {
-              timedOut = true;
-              speechPlayer.stop();
-              resolve();
-            }, RETRY_TTS_CUE_TIMEOUT_MS);
-          }),
-        ]);
-        return !timedOut;
-      } catch (error) {
-        const isAbortErr =
-          typeof error === "object" &&
-          error !== null &&
-          "name" in error &&
-          (error as { name?: unknown }).name === "AbortError";
-        if (timedOut && isAbortErr) {
-          return false;
-        }
-        throw error;
-      } finally {
-        if (timeoutId !== null) {
-          window.clearTimeout(timeoutId);
-        }
-        if (timedOut) {
-          void speakPromise.catch(() => undefined);
-        }
-      }
-    };
-
+    if (phrase) {
+      retryPhraseRef.current = phrase;
+      setRetryPhrase(phrase);
+    }
+    if (cue === "guided") guidedContrastRef.current = true;
+    const playbackGeneration = assistantAudioGenerationRef.current + 1;
+    const ownsPlayback = () =>
+      isCurrent() && playbackGeneration === assistantAudioGenerationRef.current;
+    let heard = false;
     try {
-      await playAssistantAudio(async () => {
-        setRetryFeedback("playing-instruction");
-        setLatestTranscript(t("session.guidingRetryWord"));
-        const phrase = retryPhraseRef.current;
-        if (phrase) {
-          setLatestTranscript(t("session.readWholePhrasePrompt"));
-          await speakRetryCueBounded(`Con hãy đọc cả cụm: ${phrase}.`, {
-            coaching: true,
-            preserveBookText: true,
-          });
-          return;
-        }
-        const introCompleted = await speakRetryCueBounded(
-          guidedHelp
-            ? adaptPersona("Cô đọc mẫu cho con nhé.")
-            : "Con nghe từ này nhé.",
-          { coaching: true },
+      await playAssistantAudio(
+        async () => {
+          if (!ownsPlayback()) return;
+          setRetryFeedback("playing-sample");
+          setIsReadingWord(true);
+          setLatestTranscript(
+            phrase ??
+              (cue === "remind"
+                ? t("session.readWordOnScreenPrompt")
+                : t("session.playingWordSampleStatus", {
+                    word: candidate.text,
+                  })),
+          );
+          await playWithFirstAudioDeadline(
+            async (onPlay) => {
+              if (cue === "spell" && plan.supported) {
+                const core = {
+                  ...plan,
+                  steps: plan.steps.filter(
+                    (step) => step.kind !== "context_phrase",
+                  ),
+                };
+                setActivePhonicsLesson({
+                  wordId: candidate.wordId,
+                  plan: core,
+                });
+                setActivePhonicsStepIndex(null);
+                setActivePhonicsUnitIndex(null);
+                await speakPhonicsLessonGuarded(
+                  core,
+                  (step) => {
+                    if (ownsPlayback()) {
+                      setActivePhonicsStepIndex(step);
+                      setActivePhonicsUnitIndex(null);
+                    }
+                  },
+                  (_step, unit) => {
+                    if (ownsPlayback()) setActivePhonicsUnitIndex(unit);
+                  },
+                  onPlay,
+                );
+              } else if (cue === "remind") {
+                await speakGuarded("Cô đang nghe. Con cứ thong thả nhé.", {
+                  coaching: true,
+                  onPlay,
+                });
+              } else if (phrase) {
+                dismissPhonicsCard();
+                await speakGuarded(phrase, {
+                  preserveBookText: true,
+                  coaching: true,
+                  onPlay,
+                });
+              } else {
+                await speakGuarded(candidate.text, {
+                  wordSample: true,
+                  onPlay,
+                });
+              }
+            },
+            () => {
+              if (ownsPlayback()) speechPlayer.stop();
+            },
+          );
+          heard = true;
+        },
+        false,
+        false,
+      );
+      if (!ownsPlayback() || !heard) return;
+      setIsReadingWord(false);
+      if (cue !== "remind") modeledRetryKeysRef.current.add(key);
+      if (cue === "spell" || cue === "phrase") {
+        retrySupportByKeyRef.current.set(
+          key,
+          (retrySupportByKeyRef.current.get(key) ?? 0) + 1,
         );
-
-        if (!introCompleted || !isCurrent()) {
-          return;
-        }
-
-        setRetryFeedback("playing-sample");
-        setLatestTranscript(
-          t("session.playingWordSampleStatus", { word: candidate.text }),
-        );
-        setIsReadingWord(true);
-        try {
-          const sampleCompleted = await speakRetryCueBounded(candidate.text, {
-            wordSample: true,
-          });
-          if (sampleCompleted && guidedHelp && isCurrent()) {
-            await speakRetryCueBounded("Đến lượt con đọc nhé.", {
-              coaching: true,
-            });
-          }
-        } finally {
-          if (isCurrent()) setIsReadingWord(false);
-        }
-      });
-
-      if (!isCurrent()) {
+      }
+      if (!listenAfter || terminal || cue === "phrase") {
+        showRetryChoice(candidate);
         return;
       }
-
       await new Promise<void>((resolve) =>
-        window.setTimeout(resolve, SHORT_WORD_CAPTURE_CONFIG.acousticSettleMs),
+        window.setTimeout(
+          resolve,
+          cue === "remind" ? 500 : SHORT_WORD_CAPTURE_CONFIG.acousticSettleMs,
+        ),
       );
-      if (!isCurrent()) {
-        return;
-      }
-
-      await startRetryRecognition(
-        candidate,
-        retryPhraseRef.current ? t("session.readWholePhrasePrompt") : undefined,
-      );
-    } catch (error) {
-      if (!isCurrent()) return;
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        "name" in error &&
-        (error as { name?: unknown }).name === "AbortError"
-      ) {
-        return;
-      }
-      console.error("[RETRY TTS PLAYBACK]", error);
-      if (isCurrent()) {
-        setIsReadingWord(false);
+      if (ownsPlayback())
         await startRetryRecognition(
           candidate,
-          retryPhraseRef.current
-            ? t("session.readWholePhrasePrompt")
-            : t("session.readWordOnScreenPrompt"),
+          phrase ? t("session.readWholePhrasePrompt") : undefined,
         );
-      }
+    } catch {
+      if (!ownsPlayback()) return;
+      dismissPhonicsCard();
+      setIsReadingWord(false);
+      cancelRetryRecognition({ retainStream: false });
+      setRetryFeedback(terminal ? "completed-retry" : "audio-unavailable");
+      setLatestTranscript(t("tutor.audioUnavailable"));
+    } finally {
+      if (generation === retryAttemptIdRef.current && mountedRef.current)
+        setIsReadingWord(false);
     }
   }
 
@@ -9894,11 +10215,10 @@ function ReadingSessionScreen({
       generation === retryAttemptIdRef.current;
     retryUnclearStreakRef.current = 0;
     guidedContrastRef.current = false;
-    retryHeardFailuresRef.current =
-      retryIncorrectCountsRef.current.get(retryCandidateKey(candidate)) ?? 0;
-    selectRetryPhrase(candidate);
+    contrastPendingRef.current = false;
+    retryPhraseRef.current = null;
+    setRetryPhrase(null);
     setRetryWordPosition(position);
-    retryHelpRoundsRef.current = 0;
     setRetryFeedback("waiting");
     setLatestTranscript("");
     setIsReadingWord(false);
@@ -9964,6 +10284,12 @@ function ReadingSessionScreen({
 
     const candidate = retryCandidatesRef.current[retryPositionRef.current];
     if (!candidate) return;
+    if (retryResolvedKeysRef.current.has(retryCandidateKey(candidate))) {
+      preventAssistantAudioResume();
+      speechPlayer.stop();
+      advanceRetryWord(candidate);
+      return;
+    }
     stopRetryRecognition();
     // A technical/manual skip is durable, but never a scored incorrect retry.
     retryProcessingRef.current = true;
@@ -10069,6 +10395,7 @@ function ReadingSessionScreen({
       const correctWordIds = Array.from(correctWordIdsRef.current).filter(
         (wordId) =>
           !mispronouncedWordIdsRef.current.has(wordId) &&
+          !parentTurnWordIdsRef.current.has(wordId) &&
           !skippedWordIdsRef.current.has(wordId),
       );
       const correctWordsList = correctWordIds
@@ -10093,16 +10420,19 @@ function ReadingSessionScreen({
           ? Math.round((correctWordsList.length / totalTracked) * 100)
           : null;
 
+      // The tutor can finish from a callback created on the first page.
+      // Use the last confirmed save even before React has rendered it.
+      const finalProgress = pageProgressRef.current;
       const updatedSummary: ReadingCompletionSummaryUI = {
         correct_words: correctWordsList,
         duration_minutes: durationMinutes,
         mispronounced_words: mispronouncedWordsList,
         skipped_words: skippedWordsList,
-        pages_explored: pageProgress?.persisted
-          ? pageProgress.completed_pages
+        pages_explored: finalProgress?.persisted
+          ? finalProgress.completed_pages
           : null,
-        selected_range_pages: pageProgress?.persisted
-          ? pageProgress.total_pages
+        selected_range_pages: finalProgress?.persisted
+          ? finalProgress.total_pages
           : null,
         practiced_words: wordsList.length,
         score,
@@ -10143,7 +10473,7 @@ function ReadingSessionScreen({
       // khi đã đưa được sự kiện vào hàng đợi.
       if (isOfflineFinish) {
         const scope = offlineReportScope();
-        const pg = page ?? offlineSessionCtxRef.current?.loadedPack.pages[0];
+        const pg = pageRef.current;
         if (!pg) throw new Error("Missing offline reading page");
         await enqueueOfflineSessionEvent({
           ...scope,
@@ -10315,7 +10645,7 @@ function ReadingSessionScreen({
           currentSnapshot.spokenWords.length > 0 ||
           currentSnapshot.statusByWordId.size > 0
         ) {
-          applyRealtimeSnapshot(finishPassageAlignment(engine));
+          applyRealtimeSnapshot(engine, finishPassageAlignment(engine));
         }
       }
       // Persist a comparison for every page with an actual transcript.
@@ -10670,7 +11000,9 @@ function ReadingSessionScreen({
         bookTitle={book.title}
         correctedCount={retryConfirmedWordIds.size}
         hasPractice={
-          retryConfirmedWordIds.size > 0 || unresolvedRetryWordIds.size > 0
+          hasAssistedRetry ||
+          retryConfirmedWordIds.size > 0 ||
+          unresolvedRetryWordIds.size > 0
         }
         savingOnly={
           uiState === "finishing" &&
@@ -10687,21 +11019,19 @@ function ReadingSessionScreen({
     // Keep the same scene through the lazy import and first /next request.
     return (
       <ReadingDynamicFallbackContext.Provider
-        value={{ ...dynamicFallbackContextValue, questionLoading: transition }}
+        value={dynamicFallbackContextValue}
       >
         <ReadingSubpanelErrorBoundary
-          fallback={(err, reset) => (
-            <ReadingSubpanelFallback
-              error={err}
-              onResetBoundary={reset}
-              panel="question"
-            />
+          key="question"
+          fallback={(_, reset) => (
+            <ReadingSubpanelFallback onResetBoundary={reset} panel="question" />
           )}
         >
           <ComprehensionQuestion
             child={child}
             initialLoading={transition}
             onComplete={completeReview}
+            onQuestionReady={warmReportModule}
             sessionId={sessionId}
           />
         </ReadingSubpanelErrorBoundary>
@@ -10728,12 +11058,9 @@ function ReadingSessionScreen({
         value={dynamicFallbackContextValue}
       >
         <ReadingSubpanelErrorBoundary
-          fallback={(err, reset) => (
-            <ReadingSubpanelFallback
-              error={err}
-              onResetBoundary={reset}
-              panel="complete"
-            />
+          key="complete"
+          fallback={(_, reset) => (
+            <ReadingSubpanelFallback onResetBoundary={reset} panel="complete" />
           )}
         >
           <SessionComplete
@@ -11564,11 +11891,7 @@ function ReadingSessionScreen({
           isPageTransitioning={uiState === "page-turn"}
           isPlayingSample={
             speechPlayer.isPlaying &&
-            (retryMode
-              ? !isReadingWord &&
-                !isPlayingPhonicsLesson &&
-                !isPlayingTutorAudio
-              : isPlayingPageSample)
+            (retryMode ? !isPlayingTutorAudio : isPlayingPageSample)
           }
           isSamplePaused={speechPlayer.isPaused}
           readingMode={readingMode}
@@ -11599,7 +11922,7 @@ function ReadingSessionScreen({
           onHelp={() => void requestTutor()}
           onPause={() => void pauseReading()}
           onRetryMicrophonePermission={retryRetryMicrophonePermission}
-          onRetryRead={retryCurrentWord}
+          onRetryRead={() => retryCurrentWord(true)}
           onRetrySave={() => void retryPendingRetryEvent()}
           retryRecording={
             retryMode &&
@@ -11679,7 +12002,7 @@ function ReadingSessionScreen({
               </DynamicPanelErrorBoundary>
             ) : null
           }
-          onSkipRetryWord={skipRetryWord}
+          onSkipRetryWord={() => skipRetryWord()}
           onToggleListening={() => void handleToggleListening()}
           onWordClick={handleWordClick}
           page={page}
@@ -11701,7 +12024,67 @@ function ReadingSessionScreen({
           isCompanionSpeaking={isCompanionSpeaking}
           comparisonResult={comparisonResult}
           sentenceReinforcementPanel={
-            activeSentenceReinforcement ? (
+            readingChoice && uiState === "reading" && !retryMode ? (
+              <div
+                data-testid="reading-tutor-choices"
+                role="group"
+                aria-labelledby="reading-tutor-heading"
+                className="flex flex-wrap items-center justify-center gap-2 rounded-card border border-border bg-cream p-3 text-ink"
+              >
+                <p
+                  id="reading-tutor-heading"
+                  className="w-full text-center text-base font-bold"
+                  role="status"
+                >
+                  {readingChoice === "silence"
+                    ? t("companion.pauseTitle")
+                    : readingChoice === "audio"
+                      ? t("tutor.audioUnavailable")
+                      : t("session.retryPausedOptions")}
+                </p>
+                <Button
+                  size="touch"
+                  fullWidth={false}
+                  variant="secondary"
+                  onClick={() => {
+                    if (speechPlayer.isPlaying || isReadingWord)
+                      stopAssistantAudio();
+                    else handleReadCurrentWord();
+                  }}
+                >
+                  {speechPlayer.isPlaying || isReadingWord
+                    ? t("controls.stopSample")
+                    : t("tutor.listenAction")}
+                </Button>
+                {readingChoice !== "silence" ? (
+                  <Button
+                    size="touch"
+                    fullWidth={false}
+                    onClick={() => chooseReading("retry")}
+                  >
+                    {t("session.retry")}
+                  </Button>
+                ) : null}
+                {readingChoice === "limit" ? (
+                  <Button
+                    size="touch"
+                    variant="secondary"
+                    fullWidth={false}
+                    onClick={() => chooseReading("continue")}
+                  >
+                    {t("session.continueReadingAction")}
+                  </Button>
+                ) : null}
+                <Button
+                  size="touch"
+                  variant="quiet"
+                  fullWidth={false}
+                  onClick={() => void pauseReading()}
+                >
+                  {t("session.pause")}
+                </Button>
+              </div>
+            ) : activeSentenceReinforcement ? (
               <div
                 role="status"
                 aria-live="polite"

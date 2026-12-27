@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AdminRevisionWordDTO } from "@/types/admin";
 import {
   normalizeVietnameseWord,
+  removePageWord,
   syncPageTextToWords,
   syncWordsToPageText,
   tokenizePageText,
@@ -142,6 +143,74 @@ describe("Vietnamese OCR page text and word synchronization", () => {
     expect(result.words).toBe(existing);
     expect(result.words.map((word) => word.bbox)).toEqual(
       existing.map((word) => word.bbox),
+    );
+  });
+});
+
+describe("explicit OCR box removal", () => {
+  const extra: AdminRevisionWordDTO = {
+    word_index: 0,
+    line_index: 0,
+    text: "O-",
+    normalized_text: "o",
+    bbox: [0.02, 0.2, 0.03, 0.04],
+    ocr_confidence: 0.4,
+  };
+  const withExtra = () => [
+    extra,
+    ...words().map((word) => ({ ...word, word_index: word.word_index + 1 })),
+  ];
+
+  it("removes an extra OCR box when the Admin already deleted its text, without deleting the next word", () => {
+    const existing = withExtra();
+    const draft = words()
+      .map((word) => word.text)
+      .join(" ");
+    const result = removePageWord(draft, existing, 0);
+    expect(result.status).toBe("synchronized");
+    if (result.status !== "synchronized") throw new Error("Expected sync");
+    expect(result.text).toBe(draft);
+    expect(result.words.map((word) => word.bbox)).toEqual(
+      words().map((word) => word.bbox),
+    );
+    expect(result.words.map((word) => word.word_index)).toEqual([0, 1, 2]);
+    expect(result.words[0]?.ocr_evidence).toEqual(words()[0]?.ocr_evidence);
+  });
+
+  it("can remove a box cleared by direct editing without losing already-correct draft text", () => {
+    const existing = withExtra();
+    existing[0] = { ...extra, text: "", normalized_text: "" };
+    const draft = words()
+      .map((word) => word.text)
+      .join(" ");
+    const result = removePageWord(draft, existing, 0);
+    expect(result.status).toBe("synchronized");
+    if (result.status !== "synchronized") throw new Error("Expected sync");
+    expect(result.text).toBe(draft);
+  });
+
+  it("removes the selected aligned word and its box, preserving line breaks and other geometry", () => {
+    const existing = withExtra();
+    const draft = `O- ${existing[1].text} ${existing[2].text}\n${existing[3].text}`;
+    const result = removePageWord(draft, existing, 0);
+    expect(result.status).toBe("synchronized");
+    if (result.status !== "synchronized") throw new Error("Expected sync");
+    expect(result.text).toBe(
+      `${existing[1].text} ${existing[2].text}\n${existing[3].text}`,
+    );
+    expect(result.words.map((word) => word.bbox)).toEqual(
+      words().map((word) => word.bbox),
+    );
+  });
+
+  it("refuses ambiguous alignment rather than shifting text into unrelated boxes", () => {
+    const existing = withExtra();
+    const draft = existing
+      .slice(2)
+      .map((word) => word.text)
+      .join(" ");
+    expect(removePageWord(draft, existing, 0).status).toBe(
+      "alignment-mismatch",
     );
   });
 });

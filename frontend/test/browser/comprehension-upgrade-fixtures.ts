@@ -648,6 +648,13 @@ export async function installComprehensionHarness(
       return respondJson(route, payload);
     }
 
+    if (urlPath.endsWith(`/questions/${questions[quizIndex]?.id}/clue`)) {
+      return respondJson(route, {
+        question_id: questions[quizIndex]!.id,
+        page_revision_id: ids.revision,
+        clue: quizIndex === 0 ? "Bé Thỏ thấy … đang tỏa nắng ấm." : null,
+      });
+    }
     if (urlPath.endsWith("/questions/skip")) {
       quizIndex = questions.length;
       return route.fulfill({ status: 204, headers: buildCorsHeaders(route) });

@@ -395,10 +395,10 @@
       "mildSpeakerBleedGuidance": "Có một ít tiếng nhạc loa lọt vào micro. Bé đeo tai nghe sẽ giúp điểm cao độ và nhịp điệu chính xác hơn nữa!"
     },
     "magicChant": {
-      "libraryBadge": "✨ Tức thì · Hát xong tự xóa",
-      "libraryCardTitle": "✨ Đồng Dao Phép Thuật 80 BPM · Vỗ Nhịp & Đọc Từ Cần Ôn (Hát xong tự xóa)",
-      "libraryCardDesc": "Chưa có bài hát phù hợp? Cú Mèo dệt vè đồng dao 80 BPM từ chữ bé cần ôn!",
-      "libraryOpenCta": "Mở Đồng Dao Phép Thuật",
+      "libraryBadge": "Đọc theo nhịp",
+      "libraryCardTitle": "Vỗ tay cùng Cú",
+      "libraryCardDesc": "Cú ghép các từ con đang ôn thành một bài đồng dao.",
+      "libraryOpenCta": "Cùng vỗ tay",
       "loadingTitle": "Cú Mèo đang gõ phách dệt đồng dao cho bé…",
       "loadingStage1": "Chọn từ cần ôn nhẹ…",
       "loadingStage2": "Gieo vần đồng dao 80 BPM…",

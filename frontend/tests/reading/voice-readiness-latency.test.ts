@@ -298,6 +298,27 @@ describe("time from tapping the microphone to voice readiness", () => {
     expect(synthesize.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
   });
 
+  it("warms only a neutral prompt while the current book is private", async () => {
+    vi.mocked(status.fetchVoiceEngineHealth).mockResolvedValue(healthy);
+    const service = speech.createSpeechService();
+    const synthesize = vi
+      .spyOn(service, "synthesize")
+      .mockResolvedValue(new Blob(["voice"]));
+    vi.spyOn(speech, "createSpeechService").mockReturnValue(service);
+    const opening = preloadReadingVoiceEngines({
+      bookId: "private",
+      pageId: "page-a",
+      pageRevisionId: "version-a",
+      isPrivateBook: true,
+      previewWords: ["Bé", "Mây"],
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    await opening;
+    expect(synthesize.mock.calls.map(([text]) => text)).toEqual([
+      "Đến lượt con đọc nhé.",
+    ]);
+  });
+
   it("never reuses private preview text after switching to a different book mid-probe", async () => {
     vi.mocked(status.fetchVoiceEngineHealth).mockImplementation(() =>
       delayed(healthy, 500),

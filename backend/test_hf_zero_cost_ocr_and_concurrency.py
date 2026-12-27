@@ -1085,6 +1085,7 @@ class TestHfZeroCostOcrAndConcurrency(unittest.TestCase):
 
         asyncio.run(_scenario())
 
+    @patch.dict("os.environ", {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     def test_concurrent_parent_post_ocr_429_rate_limit_serializes_without_stalling(
         self,
     ) -> None:

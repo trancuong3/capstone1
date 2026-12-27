@@ -2,8 +2,13 @@ import type { ComfortSample } from "./comfort-monitor";
 
 export const START_COMFORT_EDGE = 640;
 export const MAX_COMFORT_EDGE = 960;
+const PORTRAIT_EDGE = 864;
 export type ComfortEdge =
-  320 | 384 | typeof START_COMFORT_EDGE | typeof MAX_COMFORT_EDGE;
+  | 320
+  | 384
+  | typeof START_COMFORT_EDGE
+  | typeof PORTRAIT_EDGE
+  | typeof MAX_COMFORT_EDGE;
 
 /** Keep the extra detail for small/far faces. A nearby face can be
  * analyzed at 320 px and still clear the 40 px eye-span floor. Base the
@@ -25,12 +30,15 @@ export function nextComfortEdge(
   const spanAt320 = sample.scale * Math.min(1, sample.aspect) * 320;
   // The gap prevents switching back and forth when the reader moves slightly.
   if (!Number.isFinite(spanAt320)) return START_COMFORT_EDGE;
-  if (
-    sample.kind === "partial" &&
-    sample.edge === "distant" &&
-    spanAt320 < (previous === MAX_COMFORT_EDGE ? 19.5 : 17.5)
-  )
-    return MAX_COMFORT_EDGE;
+  if (sample.kind === "partial" && sample.edge === "distant") {
+    if (spanAt320 < (previous === MAX_COMFORT_EDGE ? 19.5 : 17.5))
+      return MAX_COMFORT_EDGE;
+    // In portrait mode, a direct drop to 360 × 640 can lose the eye
+    // line during an approach. Keep a 486 × 864 view at 9:16 until the
+    // next smaller view has enough detail. Capture never upsamples.
+    if (sample.aspect < 1 && spanAt320 < (previous === PORTRAIT_EDGE ? 27 : 24))
+      return PORTRAIT_EDGE;
+  }
   if (spanAt320 >= (previous === 320 ? 56 : 64)) return 320;
   // The 384 px tier is too small for some seated readers. Move back to
   // the native 640 px view before the old 40 px reliability gate is hit.

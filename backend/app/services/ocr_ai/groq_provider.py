@@ -7,7 +7,7 @@ import httpx
 
 from app.services.admin_ocr_chunking import OcrTextChunk
 from app.services.ocr_ai.exceptions import OcrProviderError
-from app.services.ocr_ai.prompts import SYSTEM_PROMPT, chunk_prompt, json_output_contract
+from app.services.ocr_ai.prompts import SYSTEM_PROMPT, TEXT_PROOFREAD_PROMPT, chunk_prompt, json_output_contract
 from app.services.ocr_ai.runtime import (
     detect_limit_zero,
     get_shared_ocr_ai_http_client,
@@ -60,31 +60,20 @@ class GroqOcrProvider:
         self,
         *,
         chunk: OcrTextChunk,
-        image_bytes: bytes,
-        image_mime_type: str,
+        image_bytes: bytes | None,
+        image_mime_type: str | None,
     ) -> ChunkCorrectionResult:
-        image_data = base64.b64encode(image_bytes).decode("ascii")
         output_contract = json_output_contract(chunk)
+        content: list[dict[str, object]] = [{"type": "text", "text": f"{chunk_prompt(chunk)}{output_contract}"}]
+        if image_bytes is not None:
+            image_data = base64.b64encode(image_bytes).decode("ascii")
+            content.append({"type": "image_url", "image_url": {"url": f"data:{image_mime_type};base64,{image_data}"}})
         payload = {
             "model": self.model,
             "temperature": 0,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": f"{chunk_prompt(chunk)}{output_contract}",
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:{image_mime_type};base64,{image_data}"
-                            },
-                        },
-                    ],
-                },
+                {"role": "system", "content": SYSTEM_PROMPT if image_bytes is not None else TEXT_PROOFREAD_PROMPT},
+                {"role": "user", "content": content},
             ],
             # Groq Qwen supports JSON mode for multimodal requests. Keep the
             # detailed schema validation local because provider-side strict

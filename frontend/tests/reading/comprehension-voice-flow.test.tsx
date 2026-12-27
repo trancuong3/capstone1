@@ -9,6 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComprehensionQuestion } from "@/components/reading/comprehension-question";
 import type { ReadingServices } from "@/hooks/use-reading-services";
 import { matchComprehensionVoiceInput } from "@/lib/reading/comprehension-voice-matcher";
+import * as wasmStt from "@/lib/reading/browser-wasm-stt";
+import * as voiceHealth from "@/lib/reading/voice-engine-status";
+import * as preloader from "@/lib/reading/voice-preloader";
 import {
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
@@ -255,6 +258,200 @@ describe("comprehension voice matcher (G24)", () => {
 });
 
 describe("hands-free voice comprehension quiz flow (G24)", () => {
+  async function openClueQuestion(
+    getClue = vi.fn().mockResolvedValue("Chú mèo thích nằm …"),
+  ) {
+    vi.useFakeTimers();
+    let now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const question = makeQuizQuestion(1, 1, "Chú mèo thích nằm ở đâu?", [
+      "Bên cửa sổ",
+      "Trên mái nhà",
+      "Dưới gầm bàn",
+    ]);
+    const submitAnswer = vi.fn().mockReturnValue(new Promise(() => {}));
+    const skipQuestion = vi.fn();
+    servicesHook.mockReturnValue({
+      comprehensionService: {
+        getQuestion: vi.fn().mockResolvedValue(question),
+        getClue,
+        submitAnswer,
+        skipQuestion,
+      },
+    } as unknown as ReadingServices);
+    render(
+      <ComprehensionQuestion
+        child={childFixture}
+        onComplete={vi.fn()}
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+    await tick(50);
+    now += 3_000;
+    speechPlayerMock.play.mockClear();
+    return {
+      getClue,
+      submitAnswer,
+      skipQuestion,
+      question,
+      advance: () => {
+        now += 3_000;
+      },
+    };
+  }
+
+  it.each(["expired", "ready", "unavailable"] as const)(
+    "checks STT availability during a question without speculative model downloads (%s)",
+    async (state) => {
+      const preload = vi
+        .spyOn(preloader, "preloadReadingVoiceEngines")
+        .mockResolvedValue();
+      const health: voiceHealth.VoiceEngineHealthSnapshot = {
+        default_mode: "local_only",
+        default_voice_id: "teacher",
+        local: {
+          available: true,
+          stt_ready: state === "ready",
+          tts_ready: true,
+        },
+        google: {
+          stt_configured: false,
+          tts_configured: false,
+          stt_cooldown: false,
+          tts_cooldown: false,
+        },
+      };
+      vi.spyOn(voiceHealth, "getVoiceEngineHealthForRouting").mockReturnValue(
+        state === "expired" ? null : health,
+      );
+      const refresh = vi
+        .spyOn(voiceHealth, "fetchVoiceEngineHealth")
+        .mockResolvedValue(health);
+      vi.spyOn(wasmStt, "detectBrowserWasmSttSupport").mockReturnValue({
+        ...wasmStt.detectBrowserWasmSttSupport(),
+        supported: true,
+      });
+      const client = wasmStt.getBrowserWasmSttClient();
+      vi.spyOn(client, "isReady").mockReturnValue(false);
+      const init = vi.spyOn(client, "init").mockResolvedValue();
+      // Keep the prompt playing. Starting to listen is a separate decision.
+      speechPlayerMock.play.mockImplementation(() => new Promise(() => {}));
+      const { question } = await openClueQuestion();
+      expect(screen.getByText(question.question.prompt)).toBeVisible();
+      expect(refresh).toHaveBeenCalledTimes(state === "expired" ? 1 : 0);
+      expect(init).toHaveBeenCalledTimes(state === "unavailable" ? 1 : 0);
+      expect(preload).toHaveBeenCalledWith(
+        expect.objectContaining({ warmWasmStt: false }),
+      );
+      expect(QuizRecognition.instances).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    "Con chưa biết ạ",
+    "Cô ơi, gợi ý cho con",
+    "Con không nhớ",
+    "Con bí rồi",
+    "Cho con một gợi ý",
+  ])(
+    "offers the reviewed clue for %s without grading or taking a lower answer",
+    async (words) => {
+      const { getClue, submitAnswer, skipQuestion, question, advance } =
+        await openClueQuestion();
+      act(() =>
+        lastRec().sayAlternatives([
+          { transcript: words, confidence: 0.92 },
+          { transcript: "đáp án B", confidence: 0.86 },
+        ]),
+      );
+      await tick(1000);
+      expect(submitAnswer).not.toHaveBeenCalled();
+      expect(skipQuestion).not.toHaveBeenCalled();
+      expect(getClue).toHaveBeenCalledTimes(1);
+      expect(getClue).toHaveBeenCalledWith(
+        TEST_SESSION_ID,
+        question.question.id,
+        question.question.page_revision_id,
+        expect.any(AbortSignal),
+      );
+      expect(screen.getByText(/Chú mèo thích nằm …/)).toBeVisible();
+      expect(speechPlayerMock.play).toHaveBeenCalledTimes(1);
+      expect(speechPlayerMock.play.mock.calls[0][0]).toContain(
+        "Chú mèo thích nằm …",
+      );
+      expect(speechPlayerMock.play.mock.calls[0][1]).toMatchObject({
+        ephemeral: true,
+      });
+      expect(speechPlayerMock.play.mock.calls[0][0]).not.toContain("cửa sổ");
+      advance();
+      act(() => lastRec().say("Con chọn bên cửa sổ"));
+      await tick(1000);
+      expect(submitAnswer).toHaveBeenCalledWith(
+        TEST_SESSION_ID,
+        question.question.id,
+        "Bên cửa sổ",
+      );
+    },
+  );
+
+  it.each([
+    ["đáp án A", "đáp án B"],
+    ["đáp án B", "đáp án C"],
+    ["chưa nghe rõ", "bỏ qua"],
+    ["Con không biết có phải đáp án A không", "đáp án B"],
+  ])(
+    "does not grade conflicting hypotheses or skip on a secondary guess (%s, %s)",
+    async (first, second) => {
+      const { submitAnswer, skipQuestion } = await openClueQuestion();
+      act(() =>
+        lastRec().sayAlternatives([
+          { transcript: first, confidence: 0.88 },
+          { transcript: second, confidence: 0.86 },
+        ]),
+      );
+      await tick(1_200);
+      expect(submitAnswer).not.toHaveBeenCalled();
+      expect(skipQuestion).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: /Trên mái nhà/ }));
+      expect(submitAnswer).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("aborts a late clue on a tap and never speaks over the selected answer", async () => {
+    let release!: (value: string) => void;
+    const { getClue, submitAnswer } = await openClueQuestion(
+      vi.fn().mockImplementation(
+        () =>
+          new Promise<string>((resolve) => {
+            release = resolve;
+          }),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Gợi ý/ }));
+    const signal = getClue.mock.calls[0][3] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /Bên cửa sổ/ }));
+    expect(signal.aborted).toBe(true);
+    release("Manh mối đã cũ");
+    await tick(100);
+    expect(screen.queryByText(/Manh mối đã cũ/)).toBeNull();
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(submitAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a silent quiz silent when a child taps to see a clue", async () => {
+    const { getClue, submitAnswer } = await openClueQuestion();
+    fireEvent.click(screen.getByRole("button", { name: /Tạm dừng nghe/ }));
+    const count = QuizRecognition.instances.length;
+    fireEvent.click(screen.getByRole("button", { name: /Gợi ý/ }));
+    await tick(500);
+    expect(getClue).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Chú mèo thích nằm …/)).toBeVisible();
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(QuizRecognition.instances).toHaveLength(count);
+    expect(submitAnswer).not.toHaveBeenCalled();
+  });
+
   it.each(["tab", "page", "android"] as const)(
     "waits for the %s to return before reading a late question, then listens only once",
     async (surface) => {
@@ -738,7 +935,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     expect(btnB).toBeDisabled();
     expect(speechPlayerMock.play).toHaveBeenLastCalledWith(
       expect.stringContaining("Bạn An"),
-      { coaching: true },
+      { coaching: true, ephemeral: true },
     );
     fireEvent.click(btnB);
     act(() => q1Rec.say("con chọn B"));
@@ -866,7 +1063,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     await tick(2_000);
     expect(speechPlayerMock.play).toHaveBeenLastCalledWith(
       expect.stringContaining("Chiếc ô"),
-      { coaching: true },
+      { coaching: true, ephemeral: true },
     );
     const correct = screen.getByRole("button", { name: /Chiếc ô/ });
     expect(correct).toBeDisabled();
@@ -933,6 +1130,12 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     // Question prompt MUST be dispatched before Choice B prefetch
     expect(callOrder[0]).toBe("play:Mi cầm gì che mưa?");
     expect(callOrder[1]).toBe("prefetch:Đáp án B: Quả táo");
+    expect(speechPlayerMock.play.mock.calls[0][1]).toMatchObject({
+      ephemeral: true,
+    });
+    expect(speechPlayerMock.prefetch.mock.calls[0][1]).toMatchObject({
+      ephemeral: true,
+    });
     expect(capturedSignal).toBeDefined();
     expect(capturedSignal?.aborted).toBe(false);
 

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createPlaywrightAuthFixtureHeaders } from "../../lib/auth/playwright-auth-fixture";
 import {
   book,
   child,
@@ -215,7 +216,9 @@ test("Parent empty catalog and detail route require a selected child", async ({
 test("Parent stored history → detail, report counts and words", async ({
   page,
 }) => {
-  const api = await installApiFixture(page);
+  // A Vietnamese syllable can be played. The default API label includes an
+  // acronym, which the tutor deliberately does not pronounce as a word.
+  const api = await installApiFixture(page, { practiceWord: "Mèo" });
   await page.goto(`/sessions?childId=${ids.child}`);
   await expect(page.getByText(book.title).first()).toBeVisible();
   await page.getByRole("link", { name: "Xem chi tiết", exact: true }).click();
@@ -228,12 +231,12 @@ test("Parent stored history → detail, report counts and words", async ({
   await expect(page.getByText("2 buổi", { exact: true })).toBeVisible();
   await page.goto(`/reports/difficult-words?childId=${ids.child}`);
   const wordPracticeButton = page.getByRole("button", {
-    name: /Luyện từ Mèo API/,
+    name: /Luyện từ Mèo/,
   });
   await expect(wordPracticeButton).toBeVisible();
   await wordPracticeButton.click();
   await expect(
-    page.getByRole("heading", { name: "Mèo API", exact: true }),
+    page.getByRole("heading", { name: "Mèo", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Nghe phát âm mẫu" }),
@@ -289,7 +292,7 @@ test("Admin catalog → metadata, unavailable pages retry, audit and health", as
   await expect(page.getByRole("heading", { name: book.title })).toBeVisible();
   await expect(page.getByText("Dữ liệu trang đang chờ bổ sung")).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "Chỉnh sửa metadata / vòng đời" }),
+    page.getByRole("link", { name: "Sửa thông tin sách" }),
   ).toBeVisible();
   api.adminPagesStatus = 200;
   await page.getByRole("button", { name: "Tải lại" }).click();
@@ -314,6 +317,7 @@ test("Admin OCR is read-only and can switch to a stored revision", async ({
   const api = await installApiFixture(page);
   await setRole(page, "admin");
   await page.goto(`/admin/books/${ids.book}/pages/${ids.page}`);
+  await page.getByTestId("review-advanced-toggle").click();
   await expect(
     page.getByRole("heading", { name: "Kiểm tra OCR · R2" }),
   ).toBeVisible();
@@ -333,12 +337,62 @@ test("Admin OCR is read-only and can switch to a stored revision", async ({
   expect(api.unexpected).toEqual([]);
 });
 
+test("Admin OCR opens the saved revision when a separate editor download is unavailable", async ({
+  page,
+}) => {
+  const api = await installApiFixture(page);
+  await setRole(page, "admin");
+  // The page already knows which editor it needs. Simulate an interrupted
+  // second download without blocking the Next.js route itself or the API.
+  await page.route(
+    /\/_next\/static\/chunks\/[^/?]*admin-ocr-review-screen[^/?]*\.js(?:\?.*)?$/,
+    (route) => route.abort("failed"),
+  );
+  await page.goto(`/admin/books/${ids.book}/pages/${ids.page}`);
+  await expect(page.getByTestId("review-advanced-toggle")).toBeVisible();
+  await page.getByTestId("review-advanced-toggle").click();
+  await expect(page.getByLabel("Nội dung trang")).toHaveValue("Văn bản đã lưu");
+  expect(api.workflowRequest).toBeNull();
+  expect(api.draftSaveRequest).toBeNull();
+  expect(api.verifyRequest).toBeNull();
+  expect(api.unexpected).toEqual([]);
+});
+
+test("Admin OCR draft rejects a mismatched browser actor", async ({ page }) => {
+  const api = await installApiFixture(page); // Keep the parent SDK cookie.
+  const exposed: string[] = [];
+  page.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+    if (
+      response.request().method() !== "OPTIONS" &&
+      /^\/(?:books|studio)\/admin\//.test(path) &&
+      response.ok()
+    ) {
+      exposed.push(path);
+    }
+  });
+  const fixtureToken = process.env.PLAYWRIGHT_AUTH_FIXTURE_TOKEN;
+  if (!fixtureToken) throw new Error("Missing isolated auth fixture token");
+  await page.setExtraHTTPHeaders(
+    createPlaywrightAuthFixtureHeaders("admin", fixtureToken),
+  );
+  await page.goto(`/admin/books/${ids.book}/pages/${ids.page}`);
+  await expect(page).toHaveURL(/\/admin\/login$/);
+  await expect(page.getByTestId("review-advanced-toggle")).toHaveCount(0);
+  expect(exposed).toEqual([]);
+  expect(api.workflowRequest).toBeNull();
+  expect(api.draftSaveRequest).toBeNull();
+  expect(api.verifyRequest).toBeNull();
+  expect(api.unexpected).toEqual([]);
+});
+
 test("Admin OCR draft → combined AI review → save → verify preserves bounding boxes", async ({
   page,
 }) => {
   const api = await installApiFixture(page);
   await setRole(page, "admin");
   await page.goto(`/admin/books/${ids.book}/pages/${ids.page}`);
+  await page.getByTestId("review-advanced-toggle").click();
   await expect(
     page.getByRole("heading", { name: "Kiểm tra OCR · R2" }),
   ).toBeVisible();
@@ -352,7 +406,12 @@ test("Admin OCR draft → combined AI review → save → verify preserves bound
   await expect(page.getByLabel("Nội dung trang")).toHaveValue("Văn bản đã lưu");
   expect(api.draftCreateSourceRevisionId).toBe(ids.revision);
 
-  await page.getByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }).click();
+  const quickReview = page.getByTestId("quick-page-review");
+  const safetyTab = page.getByRole("tab", { name: /An toàn/ });
+  const draftTab = page.getByRole("tab", { name: /Văn bản & Duyệt/ });
+  await quickReview
+    .getByRole("button", { name: "AI rà soát và duyệt trang" })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Rà soát đề xuất AI" }),
   ).toBeVisible();
@@ -370,8 +429,12 @@ test("Admin OCR draft → combined AI review → save → verify preserves bound
   const confirmSafety = page.getByRole("button", {
     name: "Xác nhận kết quả Safety",
   });
+  await expect(confirmSafety).toHaveCount(0);
+  await safetyTab.click();
   await expect(confirmSafety).toBeDisabled();
   expect(api.safetyDecisionRequest).toBeNull();
+  expect(api.verifyRequest).toBeNull();
+  await draftTab.click();
 
   await proposedChanges.first().check();
   await expect(applySelected).toBeEnabled();
@@ -390,6 +453,7 @@ test("Admin OCR draft → combined AI review → save → verify preserves bound
   expect(bboxStyle).toContain("width: 14%");
   expect(bboxStyle).toContain("height: 5%");
 
+  await safetyTab.click();
   const workflowCard = page.getByTestId("admin-ai-workflow");
   await expect(
     workflowCard
@@ -424,9 +488,14 @@ test("Admin OCR draft → combined AI review → save → verify preserves bound
     })
     .click();
   await expect(
-    page.getByText("Đã xác minh bản chữ", { exact: true }),
+    page.getByText(/^Đã xác minh bản chữ\. Sách chỉ hiển thị/),
   ).toBeVisible();
   expect(api.verifyRequest?.corrected_text).toBe("Văn bản đã sửa");
+  const finalWords = api.verifyRequest?.words as
+    Array<Record<string, unknown>> | undefined;
+  expect(finalWords?.map((word) => word.bbox)).toEqual(
+    savedWords?.map((word) => word.bbox),
+  );
   expect(api.verifyRequest?.proofread_audit).toMatchObject({
     mode: "AI_CHECKED",
     checked_text: "Văn bản đã sửa",

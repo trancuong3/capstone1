@@ -421,6 +421,8 @@
     "choiceStateWrong": "아직 아니에요",
     "heardTranscript": "방금 말한 내용: “{transcript}”",
     "voiceHintChip": "답을 누르거나 A, B, C 또는 보기 내용을 말해 보세요",
+    "askClue": "힌트",
+    "findClue": "이야기에서 질문에 나온 낱말을 찾고 답을 골라 보세요.",
     "skipQuestion": "이 문제 건너뛰기",
     "correctAnswerFeedback": "정답은 {answer}입니다."
   },
@@ -618,6 +620,6 @@
     "photoLabel": "책 페이지 원본 사진",
     "title": "종이책 읽기",
     "recognize": "사진을 보내 글자 인식하기",
-    "upload": "책 페이지만 촬영하세요. 아이가 읽기 전에 ViRead가 맞춤법과 내용, 이미지 전체를 확인합니다."
+    "upload": "책 페이지만 촬영하세요. ViRead가 맞춤법과 내용이 어린이에게 적합한지 확인합니다."
   }
 }

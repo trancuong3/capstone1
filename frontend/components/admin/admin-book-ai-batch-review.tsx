@@ -1,31 +1,47 @@
 "use client";
 
 import { LoaderCircle, Sparkles, X } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-
+import Link from "next/link";
 import {
-  AdminBatchSafetyConfirmation,
-  BatchPageLink,
-} from "@/components/admin/admin-batch-safety-confirmation";
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+
+import { BatchPageLink } from "@/components/admin/admin-batch-safety-confirmation";
+import { AdminBadge } from "@/components/admin/admin-ui";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
 import { StatusMessage } from "@/components/common/status-message";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
 import { useAdminServices } from "@/hooks/use-admin-services";
-import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import type { AdminBookService } from "@/lib/api/admin-book-service";
 import {
-  invalidateApiReadCache,
+  invalidateApiReadCacheByPrefix,
   registerCacheResetListener,
 } from "@/lib/api/read-cache";
-import { isServiceError } from "@/lib/api/service-error";
+import { withRequestDeadline } from "@/lib/api/request-deadline";
 import {
-  prepareBatchPage,
+  awaitPageApproval,
+  hasReviewConflict,
+  hasApprovedPageReceipt,
+  pageReviewOutcome,
+  receiptMatchesWorkflow,
+} from "@/lib/ocr/await-page-approval";
+import {
+  BatchTextConflict,
+  hasUnknownReview,
+  needsBatchReview,
   readBatchDraft,
-  type PreparedBatchPage,
 } from "@/lib/ocr/prepare-batch-review";
-import type { AdminPageListItemUI } from "@/types/admin";
+import type {
+  AdminPageListItemUI,
+  AdminPageRevisionDetailDTO,
+} from "@/types/admin";
 
 type BatchProgress = {
   readonly current: number;
@@ -35,29 +51,29 @@ type BatchProgress = {
   readonly totalChunks: number;
 };
 
-type BatchIssue = { pageId: string; pageNumber: number; message: string };
+type BatchIssue = {
+  pageId: string;
+  revisionId: string;
+  pageNumber: number;
+  kind: "warning" | "conflict" | "pending";
+  message: string;
+};
 
 interface BatchSession {
   readonly phase:
-    | "idle"
-    | "scanning"
-    | "stopped"
-    | "blocked"
-    | "ready"
-    | "approving"
-    | "approved";
-  readonly results: readonly PreparedBatchPage[];
+    "idle" | "scanning" | "stopped" | "blocked" | "approving" | "approved";
+  readonly total: number;
   readonly issues: readonly BatchIssue[];
   readonly progress: BatchProgress | null;
   readonly completedRunId: number;
-  readonly error?: string;
   readonly published?: boolean;
   readonly verifiedCount?: number;
+  readonly reviewed?: ReadonlyMap<string, string>;
 }
 
 const emptyBatchSession: BatchSession = {
   phase: "idle",
-  results: [],
+  total: 0,
   issues: [],
   progress: null,
   completedRunId: 0,
@@ -98,11 +114,132 @@ function updateBatchSession(key: string, patch: Partial<BatchSession>) {
   batchListeners.get(key)?.forEach((listener) => listener());
 }
 
+export function useBookReviewResult(bookId: string) {
+  const actor = useOptionalAiTaskCenter()?.actorId?.trim() || "anon";
+  const key = `${actor}:${bookId}`;
+  return useSyncExternalStore(
+    (listener) => subscribeBatchSession(key, listener),
+    () => getBatchSession(key),
+    () => emptyBatchSession,
+  );
+}
+
 interface BatchReviewProps {
   bookId: string;
+  bookTitle?: string;
   disabled?: boolean;
   items: readonly AdminPageListItemUI[];
   onCompleted: () => void;
+  onReloadPages?: () => void;
+  reloadAction?: ReactNode;
+}
+
+async function readPublication(
+  books: AdminBookService,
+  bookId: string,
+  bookTitle: string | undefined,
+  pageCount: number,
+  signal: AbortSignal,
+) {
+  const catalog = await withRequestDeadline(
+    () => books.list(bookTitle ? { search: bookTitle } : undefined),
+    signal,
+    15_000,
+  );
+  const match = catalog.find((item) => item.book.id === bookId);
+  if (
+    match &&
+    match.page_count === pageCount &&
+    match.verified_count === pageCount &&
+    !match.needs_review_count &&
+    !match.processing_count
+  )
+    return (
+      match.parent_catalog_eligible && match.book.lifecycle_status === "ACTIVE"
+    );
+  return undefined;
+}
+
+function BookAssessmentLink({ bookId }: { bookId: string }) {
+  const t = useTranslations("admin");
+  return (
+    <Link
+      href={`/admin/metadata-quality?tab=approval&bookId=${encodeURIComponent(bookId)}`}
+      className="inline-block whitespace-nowrap font-bold text-primary underline underline-offset-4"
+    >
+      {t("ocrReview.quick.inspect")}
+    </Link>
+  );
+}
+
+// A receipt proves a page was checked, not that the catalog grants access.
+// Reopening the book reads the current grant without resubmitting any page.
+function LibraryStatus({
+  bookId,
+  bookTitle,
+  pageCount,
+  reloadAction,
+  onReloadPages,
+}: Pick<
+  BatchReviewProps,
+  "bookId" | "bookTitle" | "reloadAction" | "onReloadPages"
+> & {
+  pageCount: number;
+}) {
+  const { books } = useAdminServices();
+  const t = useTranslations("admin");
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{
+    attempt: number;
+    published?: boolean;
+  }>();
+  const checking = result?.attempt !== attempt;
+  useEffect(() => {
+    const controller = new AbortController();
+    void readPublication(books, bookId, bookTitle, pageCount, controller.signal)
+      .catch(() => undefined)
+      .then((published) => {
+        if (!controller.signal.aborted) setResult({ attempt, published });
+      });
+    return () => controller.abort();
+  }, [attempt, books, bookId, bookTitle, pageCount]);
+  return (
+    <div
+      role="status"
+      className="order-last flex min-w-0 basis-full flex-wrap items-center gap-2 text-sm text-ink"
+    >
+      <span className="min-w-0 flex-1 basis-56">
+        {t(
+          checking
+            ? "books.aiBatch.approving"
+            : result?.published === undefined
+              ? "books.aiBatch.catalogUnknown"
+              : result.published
+                ? "books.aiBatch.published"
+                : "books.aiBatch.notPublished",
+        )}{" "}
+        {!checking && result?.published === false && (
+          <BookAssessmentLink bookId={bookId} />
+        )}
+      </span>
+      {checking ? null : result?.published ? (
+        reloadAction
+      ) : (
+        <Button
+          variant="outline"
+          size="admin"
+          type="button"
+          onClick={() => {
+            // A changed page count cannot be reconciled using the old list.
+            if (result?.published === undefined) onReloadPages?.();
+            setAttempt((value) => value + 1);
+          }}
+        >
+          {t("ocrReview.quick.checkAgain")}
+        </Button>
+      )}
+    </div>
+  );
 }
 
 export function AdminBookAiBatchReview(props: BatchReviewProps) {
@@ -113,14 +250,16 @@ export function AdminBookAiBatchReview(props: BatchReviewProps) {
 
 function BatchReview({
   bookId,
+  bookTitle,
   items,
   disabled,
   onCompleted,
+  onReloadPages,
+  reloadAction,
   sessionKey,
 }: BatchReviewProps & { sessionKey: string }) {
-  const { ocr, revisions } = useAdminServices();
+  const { ocr, books, revisions } = useAdminServices();
   const t = useTranslations("admin");
-  const tCommon = useTranslations("common");
   const { formatNumber } = useI18n();
   const [open, setOpen] = useState(false);
   const session = useSyncExternalStore(
@@ -128,7 +267,7 @@ function BatchReview({
     () => getBatchSession(sessionKey),
     () => emptyBatchSession,
   );
-  const { phase, results, issues, progress, completedRunId } = session;
+  const { phase, issues, progress, completedRunId } = session;
   const lastCompleted = useRef(completedRunId);
   useEffect(() => {
     if (completedRunId !== lastCompleted.current) {
@@ -142,8 +281,14 @@ function BatchReview({
       item.book_id === bookId && item.processing.lifecycle_status === "ACTIVE",
   );
   const pending = active
-    .filter((item) => item.processing.verification_status === "NEEDS_REVIEW")
+    .filter(needsBatchReview)
     .sort((left, right) => left.page_number - right.page_number);
+  // This count is for presentation only. A new click always re-reads legacy
+  // server evidence, even if the last run in this tab was successful.
+  const remaining = pending.filter(
+    ({ processing }) =>
+      session.reviewed?.get(processing.page_id) !== processing.page_revision_id,
+  ).length;
   const busy = phase === "scanning" || phase === "approving";
   const canRun =
     !disabled &&
@@ -151,34 +296,34 @@ function BatchReview({
     !active.some(
       (item) => item.processing.verification_status === "PROCESSING",
     );
-  const matchesReview =
-    canRun &&
-    pending.length === results.length &&
-    results.every(
-      (result, index) =>
-        result.snapshot.page_id === pending[index].processing.page_id &&
-        result.snapshot.page_revision_id ===
-          pending[index].processing.page_revision_id &&
-        result.pageNumber === pending[index].page_number,
+  const outstanding = new Map(
+    pending.map(({ processing }) => [
+      processing.page_id,
+      processing.page_revision_id,
+    ]),
+  );
+  const currentIssues = issues.filter(
+    (issue) => outstanding.get(issue.pageId) === issue.revisionId,
+  );
+  const manual = currentIssues.filter((issue) => issue.kind !== "pending");
+  const waiting = currentIssues.length - manual.length;
+  const hasWarning = manual.some((issue) => issue.kind === "warning");
+  const showResults = !open && phase === "blocked" && currentIssues.length > 0;
+  const checkLibrary =
+    !open &&
+    !busy &&
+    !disabled &&
+    active.length > 0 &&
+    active.every(
+      ({ processing: p }) =>
+        p.verification_status === "VERIFIED" &&
+        p.current_verified_revision_id === p.page_revision_id &&
+        (p.ocr_preview_metadata.ai_review_missing === false ||
+          (p.ocr_preview_metadata.ai_review_missing === undefined &&
+            session.reviewed?.get(p.page_id) === p.page_revision_id)) &&
+        p.ocr_preview_metadata.ai_review_warning !== true &&
+        p.ocr_preview_metadata.ai_review_conflict !== true,
     );
-
-  const aiProgress = useAiProgress({
-    active: phase === "scanning",
-    realPercent: progress
-      ? Math.max(
-          4,
-          Math.round(
-            (100 *
-              (progress.current -
-                1 +
-                progress.completedChunks / Math.max(1, progress.totalChunks))) /
-              progress.total,
-          ),
-        )
-      : null,
-    progressMode: "staged",
-    expectedDurationMs: 12_000,
-  });
 
   async function scan() {
     if (!canRun || batchControllers.has(sessionKey)) return;
@@ -189,14 +334,17 @@ function BatchReview({
     updateBatchSession(sessionKey, {
       ...emptyBatchSession,
       phase: "scanning",
+      total: pending.length,
       completedRunId: nextRunId - 1,
     });
-    const prepared: PreparedBatchPage[] = [];
+    let verifiedCount = 0;
+    const reviewed = new Map<string, string>();
     const problems: BatchIssue[] = [];
 
     for (const [index, item] of pending.entries()) {
       if (!isCurrent() || controller.signal.aborted) break;
-      const { page_id: pageId, page_revision_id: revisionId } = item.processing;
+      const { page_id: pageId } = item.processing;
+      let revisionId = item.processing.page_revision_id;
       const current = {
         current: index + 1,
         total: pending.length,
@@ -205,6 +353,14 @@ function BatchReview({
       updateBatchSession(sessionKey, {
         progress: { ...current, completedChunks: 0, totalChunks: 0 },
       });
+      const hold = (message: string, kind: BatchIssue["kind"] = "pending") =>
+        problems.push({
+          pageId,
+          revisionId,
+          pageNumber: item.page_number,
+          kind,
+          message,
+        });
       try {
         const detail = await ocr.getRevision(
           pageId,
@@ -212,101 +368,199 @@ function BatchReview({
           controller.signal,
         );
         if (!isCurrent() || controller.signal.aborted) break;
-        const { draft, tokens } = readBatchDraft(item, detail, t);
-        const workflow = await ocr.runCombinedWorkflow(
-          pageId,
-          revisionId,
-          draft,
-          detail.words,
-          ({ progress }) => {
-            if (!isCurrent() || controller.signal.aborted) return;
-            updateBatchSession(sessionKey, {
-              progress: {
-                ...current,
-                completedChunks: progress.completed_chunks,
-                totalChunks: progress.total_chunks,
-              },
-            });
-          },
+        // Another worker may finish this exact page while earlier pages run.
+        if (
+          (item.processing.verification_status === "NEEDS_REVIEW" ||
+            hasUnknownReview(item)) &&
+          detail.page_id === pageId &&
+          detail.page_revision_id === revisionId &&
+          hasApprovedPageReceipt(detail)
+        ) {
+          let reusable = true;
+          if (hasUnknownReview(item)) {
+            const latest = await ocr.getLatestWorkflow(
+              pageId,
+              revisionId,
+              controller.signal,
+            );
+            if (!isCurrent() || controller.signal.aborted) break;
+            if (
+              latest &&
+              (latest.page_id !== pageId ||
+                latest.book_id !== bookId ||
+                latest.page_revision_id !== revisionId)
+            ) {
+              hold(t("books.aiBatch.errors.revisionChanged"));
+              continue;
+            }
+            if (latest && pageReviewOutcome(latest) === "warning") {
+              hold(t("books.aiBatch.errors.safety"), "warning");
+              continue;
+            }
+            reusable =
+              !latest ||
+              (pageReviewOutcome(latest) === "clean" &&
+                receiptMatchesWorkflow(detail, latest));
+          }
+          if (reusable) {
+            reviewed.set(pageId, revisionId);
+            verifiedCount += 1;
+            continue;
+          }
+        }
+        let draft: string;
+        try {
+          draft = readBatchDraft(item, detail, t).draft;
+        } catch (cause) {
+          hold(
+            cause instanceof Error
+              ? cause.message
+              : t("books.aiBatch.errors.genericPage"),
+            cause instanceof BatchTextConflict ? "conflict" : "pending",
+          );
+          continue;
+        }
+        const runReview = (source: AdminPageRevisionDetailDTO) =>
+          ocr.runCombinedWorkflow(
+            pageId,
+            source.page_revision_id,
+            draft,
+            source.words,
+            ({ progress }) => {
+              if (!isCurrent() || controller.signal.aborted) return;
+              updateBatchSession(sessionKey, {
+                progress: {
+                  ...current,
+                  completedChunks: progress.completed_chunks,
+                  totalChunks: progress.total_chunks,
+                },
+              });
+            },
+            controller.signal,
+          );
+        let workflow = await runReview(detail);
+        if (!isCurrent() || controller.signal.aborted) break;
+        // Never overwrite an immutable verified edition. For a genuine AI
+        // correction, ask the server for a copy of that exact edition, then
+        // let the normal draft worker review it once with the original image.
+        if (
+          detail.verification_status === "VERIFIED" &&
+          workflow.book_id === bookId &&
+          workflow.page_id === pageId &&
+          workflow.page_revision_id === revisionId &&
+          !workflow.ocr_approved_at &&
+          pageReviewOutcome(workflow) === "clean" &&
+          workflow.candidate_text?.normalize("NFC").trim() !== draft
+        ) {
+          const next = await revisions.createDraft(pageId, revisionId);
+          if (!isCurrent() || controller.signal.aborted) break;
+          if (
+            next.page_id !== pageId ||
+            next.page_revision_id === revisionId ||
+            next.revision_no <= detail.revision_no ||
+            next.lifecycle_status !== "ACTIVE" ||
+            next.verification_status !== "NEEDS_REVIEW" ||
+            next.draft_text?.normalize("NFC").trim() !== draft ||
+            next.words.length !== detail.words.length ||
+            next.words.some(
+              (word, i) =>
+                word.word_index !== i ||
+                word.text !== detail.words[i].text ||
+                word.line_index !== detail.words[i].line_index ||
+                word.bbox.some((v, j) => v !== detail.words[i].bbox[j]),
+            )
+          ) {
+            hold(t("books.aiBatch.errors.revisionChanged"));
+            continue;
+          }
+          revisionId = next.page_revision_id;
+          workflow = await runReview(next);
+        }
+        if (!isCurrent() || controller.signal.aborted) break;
+        if (
+          workflow.book_id !== bookId ||
+          workflow.page_id !== pageId ||
+          workflow.page_revision_id !== revisionId
+        ) {
+          hold(t("books.aiBatch.errors.revisionChanged"));
+          continue;
+        }
+        // Only the server may approve a page. Never submit a human attestation
+        // on behalf of the administrator or infer approval from AI readiness.
+        const outcome = pageReviewOutcome(workflow);
+        if (outcome === "warning") {
+          hold(t("books.aiBatch.errors.safety"), "warning");
+          continue;
+        }
+        if (outcome !== "clean") {
+          if (hasReviewConflict(workflow)) {
+            hold(t("books.aiBatch.conflictHint"), "conflict");
+          } else hold(t("books.aiBatch.errors.workflowIncomplete"));
+          continue;
+        }
+        const approved = await awaitPageApproval(
+          ocr,
+          workflow,
           controller.signal,
         );
         if (!isCurrent() || controller.signal.aborted) break;
-        prepared.push(prepareBatchPage(item, tokens, workflow, t));
-      } catch (cause) {
+        if (approved) {
+          reviewed.set(pageId, revisionId);
+          verifiedCount += 1;
+        } else hold(t("books.aiBatch.errors.workflowIncomplete"));
+      } catch {
         if (!isCurrent() || controller.signal.aborted) break;
-        problems.push({
-          pageId,
-          pageNumber: item.page_number,
-          message:
-            isServiceError(cause) || cause instanceof Error
-              ? cause.message
-              : t("books.aiBatch.errors.genericPage"),
-        });
+        hold(t("books.aiBatch.errors.genericPage"));
       }
     }
 
     if (!isCurrent()) return;
-    batchControllers.delete(sessionKey);
     const stopped = controller.signal.aborted;
     const ready =
-      !stopped && prepared.length === pending.length && !problems.length;
+      !stopped && verifiedCount === pending.length && !problems.length;
+    // The worker writes approvals asynchronously. A successful page review
+    // alone does not prove the book is eligible for the child's catalog.
+    invalidateApiReadCacheByPrefix([
+      "/books/admin/catalog",
+      "/books/admin/pages/",
+      "/books/catalog",
+    ]);
+    let published: boolean | undefined;
+    if (ready) {
+      updateBatchSession(sessionKey, { phase: "approving", progress: null });
+      try {
+        published = await readPublication(
+          books,
+          bookId,
+          bookTitle,
+          active.length,
+          controller.signal,
+        );
+        if (!isCurrent()) return;
+      } catch {
+        // Keep a lost catalog response distinct from a rejected book.
+        if (!isCurrent()) return;
+      }
+    }
+    batchControllers.delete(sessionKey);
     updateBatchSession(sessionKey, {
-      phase: stopped ? "stopped" : ready ? "ready" : "blocked",
-      results: ready ? prepared : [],
+      phase: stopped ? "stopped" : ready ? "approved" : "blocked",
+      verifiedCount,
+      reviewed,
+      published,
       issues: problems,
       progress: null,
       completedRunId: nextRunId,
     });
   }
 
-  async function approve() {
-    if (
-      !matchesReview ||
-      phase !== "ready" ||
-      getBatchSession(sessionKey) !== session ||
-      batchControllers.has(sessionKey)
-    )
-      return;
-    const controller = new AbortController();
-    batchControllers.set(sessionKey, controller);
-    updateBatchSession(sessionKey, { phase: "approving" });
-    try {
-      const receipt = await revisions.verifyBatch(
-        bookId,
-        {
-          safety_confirmed: true,
-          pages: results.map((result) => result.snapshot),
-        },
-        controller.signal,
-      );
-      if (batchControllers.get(sessionKey) !== controller) return;
-      updateBatchSession(sessionKey, {
-        phase: "approved",
-        results: [],
-        published: receipt.parent_catalog_eligible,
-        verifiedCount: receipt.verified_count,
-        completedRunId: completedRunId + 1,
-      });
-    } catch (cause) {
-      if (batchControllers.get(sessionKey) !== controller) return;
-      // A lost response may follow a successful commit. Re-read before another run.
-      invalidateApiReadCache();
-      updateBatchSession(sessionKey, {
-        phase: "blocked",
-        results: [],
-        completedRunId: completedRunId + 1,
-        error: isServiceError(cause)
-          ? cause.message
-          : t("books.aiBatch.errors.revisionChanged"),
-      });
-    } finally {
-      if (batchControllers.get(sessionKey) === controller)
-        batchControllers.delete(sessionKey);
-    }
-  }
-
-  const reviewing = phase === "ready" && matchesReview;
-  const blocked = phase === "blocked" || (phase === "ready" && !matchesReview);
+  const retrySummary = t("books.aiBatch.pendingSummary", {
+    count: formatNumber(waiting),
+  });
+  const summary = t("books.aiBatch.summary", {
+    approved: formatNumber(session.verifiedCount ?? 0),
+    total: formatNumber(session.total),
+  });
   return (
     <>
       <Button
@@ -314,11 +568,11 @@ function BatchReview({
         disabled={!busy && !canRun}
         onClick={() => {
           setOpen(true);
-          if (!busy && !reviewing) void scan();
+          if (!busy) void scan();
         }}
         size="admin"
         type="button"
-        variant={reviewing || busy ? "primary" : "outline"}
+        variant="primary"
       >
         {busy ? (
           <LoaderCircle
@@ -328,24 +582,50 @@ function BatchReview({
         ) : (
           <Sparkles aria-hidden="true" className="size-4 shrink-0" />
         )}
-        {reviewing
-          ? t("books.aiBatch.safetyTitle")
-          : t("books.detail.toggleAiBatchBtn")}
-        {pending.length > 0 ? (
-          <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-extrabold text-warning tabular-nums">
-            {formatNumber(pending.length)}
+        {t("books.detail.toggleAiBatchBtn")}
+        {remaining > 0 ? (
+          <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-xs font-bold tabular-nums">
+            {formatNumber(remaining)}
           </span>
         ) : null}
       </Button>
+      {showResults ? (
+        <Button
+          aria-haspopup="dialog"
+          onClick={() => setOpen(true)}
+          type="button"
+          size="admin"
+          variant="outline"
+        >
+          {t(
+            hasWarning
+              ? "books.aiBatch.warningTitle"
+              : manual.length
+                ? "books.aiBatch.conflictTitle"
+                : "books.aiBatch.waitingTitle",
+          )}
+        </Button>
+      ) : null}
+      {checkLibrary ? (
+        <LibraryStatus
+          key={JSON.stringify([
+            bookTitle,
+            ...active.map(({ processing }) => processing.page_revision_id),
+          ])}
+          bookId={bookId}
+          bookTitle={bookTitle}
+          pageCount={active.length}
+          onReloadPages={onReloadPages}
+          reloadAction={reloadAction}
+        />
+      ) : (
+        reloadAction
+      )}
       <Modal
         isOpen={open && phase !== "idle"}
         maxWidth="lg"
         onClose={() => setOpen(false)}
-        title={
-          reviewing
-            ? t("books.aiBatch.safetyTitle")
-            : t("books.aiBatch.heading")
-        }
+        title={t("books.aiBatch.heading")}
         tone="paper"
       >
         <div className="space-y-4">
@@ -354,26 +634,24 @@ function BatchReview({
               <p className="text-sm text-muted">
                 {t("books.aiBatch.description")}
               </p>
-              <p className="text-sm font-bold text-ink">
-                {t("books.aiBatch.progressLine", {
+              <AiProgressBar
+                active
+                label={t("books.aiBatch.progressLine", {
                   pageNumber: formatNumber(progress.pageNumber),
                   current: formatNumber(progress.current),
                   total: formatNumber(progress.total),
                 })}
-              </p>
-              <AiProgressBar
-                active
-                detail={
-                  progress.totalChunks > 0
-                    ? t("books.aiBatch.progressChunkLine", {
-                        completed: formatNumber(progress.completedChunks),
-                        total: formatNumber(progress.totalChunks),
-                      })
-                    : t("books.aiBatch.progressPreparingLine")
-                }
-                elapsedSeconds={aiProgress.elapsedSeconds}
-                label={tCommon("aiProgress.proofreading")}
-                percent={aiProgress.percent}
+                percent={Math.min(
+                  99,
+                  Math.floor(
+                    (100 *
+                      (progress.current -
+                        1 +
+                        progress.completedChunks /
+                          Math.max(1, progress.totalChunks))) /
+                      progress.total,
+                  ),
+                )}
                 size="sm"
                 testId="ai-batch-review-progress"
               />
@@ -387,14 +665,6 @@ function BatchReview({
                 {t("books.aiBatch.stopButton")}
               </Button>
             </div>
-          ) : null}
-          {reviewing ? (
-            <AdminBatchSafetyConfirmation
-              bookId={bookId}
-              key={completedRunId}
-              onConfirm={() => void approve()}
-              results={results}
-            />
           ) : null}
           {phase === "approving" ? (
             <p
@@ -410,38 +680,52 @@ function BatchReview({
           ) : null}
           {phase === "approved" ? (
             <StatusMessage
-              title={t("books.aiBatch.doneTitle", {
-                count: formatNumber(session.verifiedCount ?? 0),
-              })}
-              tone={session.published ? "success" : "warning"}
+              title={summary}
+              tone={session.published ? "success" : "info"}
             >
-              {session.published
-                ? t("books.aiBatch.published")
-                : t("books.aiBatch.notPublished")}
+              {t(
+                session.published === undefined
+                  ? "books.aiBatch.catalogUnknown"
+                  : session.published
+                    ? "books.aiBatch.published"
+                    : "books.aiBatch.notPublished",
+              )}{" "}
+              {session.published === false && (
+                <BookAssessmentLink bookId={bookId} />
+              )}
             </StatusMessage>
           ) : null}
-          {blocked || phase === "stopped" ? (
+          {phase === "blocked" || phase === "stopped" ? (
             <>
               <StatusMessage
                 title={
                   phase === "stopped"
                     ? t("books.aiBatch.stoppedTitle")
-                    : t("books.aiBatch.blockedTitle")
+                    : issues.length === currentIssues.length
+                      ? summary
+                      : t("books.aiBatch.blockedTitle")
                 }
-                tone="warning"
+                tone={manual.length ? "warning" : "info"}
               >
                 {phase === "stopped"
                   ? t("books.aiBatch.stoppedMessage")
-                  : (session.error ??
-                    (issues.length
+                  : !currentIssues.length
+                    ? t("books.aiBatch.errors.revisionChanged")
+                    : manual.length
                       ? t("books.aiBatch.blockedMessage", {
-                          count: formatNumber(issues.length),
+                          count: formatNumber(manual.length),
                         })
-                      : t("books.aiBatch.errors.revisionChanged")))}
+                      : retrySummary}
+                {manual.length && waiting ? (
+                  <p className="mt-1">{retrySummary}</p>
+                ) : null}
               </StatusMessage>
-              {issues.length ? (
-                <ul className="divide-y divide-border rounded-xl border border-border px-4">
-                  {issues.map((issue) => (
+              {manual.length ? (
+                <ul
+                  aria-label={t("books.aiBatch.resultsAria")}
+                  className="divide-y divide-border rounded-xl border border-border px-4"
+                >
+                  {manual.map((issue) => (
                     <li className="space-y-1.5 py-3 text-sm" key={issue.pageId}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <strong>
@@ -451,24 +735,38 @@ function BatchReview({
                         </strong>
                         <BatchPageLink bookId={bookId} pageId={issue.pageId} />
                       </div>
+                      <AdminBadge
+                        tone={issue.kind === "warning" ? "danger" : "warning"}
+                        className="sm:whitespace-normal"
+                      >
+                        {t(
+                          issue.kind === "warning"
+                            ? "books.aiBatch.warningTitle"
+                            : "books.aiBatch.conflictTitle",
+                        )}
+                      </AdminBadge>
                       <p className="wrap-anywhere text-muted">
-                        {issue.message}
+                        {issue.kind === "warning"
+                          ? t("books.aiBatch.helpSafety")
+                          : issue.message}
                       </p>
                     </li>
                   ))}
                 </ul>
               ) : null}
-              <Button
-                disabled={!canRun}
-                onClick={() => void scan()}
-                size="admin"
-                type="button"
-                variant="outline"
-              >
-                {t("books.aiBatch.runButtonContinue", {
-                  count: formatNumber(pending.length),
-                })}
-              </Button>
+              {remaining > 0 ? (
+                <Button
+                  disabled={!canRun}
+                  onClick={() => void scan()}
+                  size="admin"
+                  type="button"
+                  variant="outline"
+                >
+                  {t("books.aiBatch.runButtonContinue", {
+                    count: formatNumber(remaining),
+                  })}
+                </Button>
+              ) : null}
             </>
           ) : null}
         </div>

@@ -31,11 +31,13 @@ import {
 import {
   hasHighConfidenceKeytermResult,
   hasUsableBrowserConfidence,
+  hasAlignedWordScores,
   hasUsableTranscript,
 } from "@/lib/reading/recognition-evidence";
 import {
   buildContrastiveKeyterms,
   classifyPracticePhraseTranscript,
+  normalizeShortWordTranscript,
   stripNonSpeechAnnotations,
   type RetryRecognitionStatus,
 } from "@/lib/reading/retry-word-recognition";
@@ -216,36 +218,35 @@ export interface ShortWordKeytermPass2Input {
   readonly transcript?: string | null;
   readonly browserStatus?: RetryRecognitionStatus | null;
   readonly hasNonSpeechTagOnly?: boolean;
+  readonly target?: string;
+  readonly browserTranscript?: string | null;
 }
 
 export function shouldAttemptShortWordKeytermPass2({
   status,
-  audioQuality,
   transcript,
   browserStatus,
+  browserTranscript,
   hasNonSpeechTagOnly,
+  target,
 }: ShortWordKeytermPass2Input): boolean {
-  const nonSpeechOnly =
-    hasNonSpeechTagOnly ??
-    Boolean(
-      transcript &&
-      transcript.trim() &&
-      !stripNonSpeechAnnotations(transcript).trim(),
-    );
-  if (nonSpeechOnly) return false;
-  if (status === "INCORRECT" && browserStatus === "CORRECT") {
-    return true;
-  }
-  if (status !== "NOT_RECOGNIZED" && status !== "UNCERTAIN") {
+  if (
+    !target ||
+    hasNonSpeechTagOnly ||
+    (status !== "NOT_RECOGNIZED" && status !== "UNCERTAIN") ||
+    browserStatus === "INCORRECT"
+  )
     return false;
-  }
-  if (audioQuality?.status === "SPEECH_DETECTED") {
-    return true;
-  }
-  if (browserStatus === "CORRECT") {
-    return true;
-  }
-  return status === "UNCERTAIN";
+  const word = normalizeShortWordTranscript(target);
+  if (!word) return false;
+  // Only disambiguate a word already heard without hints. A non-empty
+  // contradiction, a noise tag or voice activity alone must never supply it.
+  if (transcript?.trim())
+    return normalizeShortWordTranscript(transcript) === word;
+  return (
+    browserStatus === "CORRECT" &&
+    normalizeShortWordTranscript(browserTranscript ?? "") === word
+  );
 }
 
 export type ShortWordEvaluationSource =
@@ -280,7 +281,7 @@ export interface ShortWordEvaluationResult {
  * Evaluate a single isolated Vietnamese word/short phrase recording via:
  * 1) Non-blocking acoustic quality gate
  * 2) Pass 1 Server STT (`languageCode: "vi"`, no keyterms)
- * 3) Pass 2 keyterm corroboration ONLY if needed and backed by logprob >= -0.5 or browser speech
+ * 3) Pass 2 only for corroboration from a separate reading or complete, aligned word scores
  * 4) Browser transcript fallback ONLY on STT engine failure
  */
 export async function evaluateRecordedShortWord({
@@ -316,8 +317,22 @@ export async function evaluateRecordedShortWord({
   const browserStatus: RetryRecognitionStatus | null = usableBrowser
     ? classifyPracticePhraseTranscript(expectedWord, cleanBrowser, {
         contextPhrase,
+        uncalibrated: !browserConfidence,
       })
     : null;
+  function reconcileBrowser(
+    verdict: RetryRecognitionStatus,
+  ): RetryRecognitionStatus {
+    if (
+      (verdict === "CORRECT" &&
+        browserStatus === "INCORRECT" &&
+        (browserConfidence ?? 0) >= 0.75) ||
+      (verdict === "INCORRECT" && browserStatus === "CORRECT")
+    ) {
+      return "UNCERTAIN";
+    }
+    return verdict;
+  }
 
   // Thiếu tệp âm thanh vẫn có thể dùng kết quả trình duyệt đủ tin cậy. Tệp bị lỗi chất lượng
   // được xét riêng phía dưới.
@@ -399,10 +414,10 @@ export async function evaluateRecordedShortWord({
         const wasmStatus = classifyPracticePhraseTranscript(
           expectedWord,
           wasmText,
-          { contextPhrase },
+          { contextPhrase, uncalibrated: true },
         );
         return {
-          status: wasmStatus,
+          status: reconcileBrowser(wasmStatus),
           source: "BROWSER_WASM",
           transcript: wasmText,
           sttDurationMs: elapsedMs(),
@@ -445,9 +460,18 @@ export async function evaluateRecordedShortWord({
       : hasUsableTranscript(firstPass)
         ? classifyPracticePhraseTranscript(expectedWord, firstText, {
             contextPhrase,
+            uncalibrated: !hasAlignedWordScores(firstPass),
           })
         : "UNCERTAIN";
 
+    if (reconcileBrowser(firstStatus) !== firstStatus) {
+      return {
+        status: "UNCERTAIN",
+        source: "SERVER_STT",
+        transcript: firstText || cleanBrowser,
+        sttDurationMs: elapsedMs(),
+      };
+    }
     if (firstStatus === "CORRECT") {
       return {
         status: "CORRECT",
@@ -470,6 +494,8 @@ export async function evaluateRecordedShortWord({
     const shouldTryKeytermPass =
       !skipPass2ForUnavailableOrWasm &&
       shouldAttemptShortWordKeytermPass2({
+        target: expectedWord,
+        browserTranscript: cleanBrowser,
         status: firstStatus,
         audioQuality,
         transcript: firstText,
@@ -492,9 +518,12 @@ export async function evaluateRecordedShortWord({
           expectedWord,
           browserStatus,
         );
-        // Lần nhận dạng có gợi từ dễ thiên về đáp án. Chỉ nhận khi lời nghe được có thêm căn cứ
-        // hoặc độ tin cậy cao.
-        if (hasUsableTranscript(secondPass) && (corroborated || highConf)) {
+        if (
+          hasUsableTranscript(secondPass) &&
+          (corroborated || highConf) &&
+          normalizeShortWordTranscript(secondText) ===
+            normalizeShortWordTranscript(expectedWord)
+        ) {
           return {
             status: classifyPracticePhraseTranscript(expectedWord, secondText, {
               contextPhrase,
@@ -542,10 +571,10 @@ export async function evaluateRecordedShortWord({
         const wasmStatus = classifyPracticePhraseTranscript(
           expectedWord,
           wasmText,
-          { contextPhrase },
+          { contextPhrase, uncalibrated: true },
         );
         return {
-          status: wasmStatus,
+          status: reconcileBrowser(wasmStatus),
           source: "BROWSER_WASM",
           transcript: wasmText || null,
           sttDurationMs: elapsedMs(),

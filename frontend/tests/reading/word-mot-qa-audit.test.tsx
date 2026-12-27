@@ -326,7 +326,7 @@ describe("QA Audit Scenarios A & C — Short-word 'một' retry, green sync, imm
     }
   });
 
-  it("Scenario A1: retries missed word 'một' hands-free via Acoustic VAD in 1 read -> red to yellow to green", async () => {
+  it("records 'một' as assisted after the retry sample, preserving the missed first pass", async () => {
     const user = userEvent.setup();
     render(
       <ReadingScreen
@@ -384,7 +384,8 @@ describe("QA Audit Scenarios A & C — Short-word 'một' retry, green sync, imm
             metadata: expect.objectContaining({
               target_word: "một",
               recognized_text: "một",
-              resolution_status: "SELF_CORRECTED",
+              resolution_status: "ASSISTED",
+              assisted: true,
             }),
           }),
         );
@@ -393,8 +394,8 @@ describe("QA Audit Scenarios A & C — Short-word 'một' retry, green sync, imm
     );
 
     const motConfirmed = screen.getByRole("button", { name: "một" });
-    expect(motConfirmed.className).toContain("bg-green-200");
-    expect(motConfirmed).toHaveAccessibleDescription("Bé đã tự sửa đúng");
+    expect(motConfirmed.className).toContain("bg-sky");
+    expect(motConfirmed).toHaveAccessibleDescription("Đọc được sau hỗ trợ");
   });
 
   it("Scenario A2: reports show 'một' green (self-corrected) while keeping first-pass error & 80% accuracy immutable", async () => {

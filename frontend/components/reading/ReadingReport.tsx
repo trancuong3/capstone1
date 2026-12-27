@@ -22,6 +22,7 @@ type Props = {
     "alignment" | "summary" | "page_id" | "page_revision_id"
   > & {
     self_corrected_word_ids?: readonly string[];
+    assisted_word_ids?: readonly string[];
     transcript?: string;
   };
   sessionId: string;
@@ -109,7 +110,8 @@ function ReadingReportContent({ result, sessionId }: Props) {
   const wrongCount =
     metrics.find((metric) => metric.key === "substitution")?.count ?? 0;
   const uncertainCount =
-    snapshot?.filter((word) => word.status === "UNCERTAIN").length ?? 0;
+    snapshot?.filter((word) => word.status === "UNCERTAIN" && !word.assisted)
+      .length ?? 0;
 
   const repeatedWordCounts = (
     metrics.find((metric) => metric.key === "repeated")?.words ?? []

@@ -500,14 +500,21 @@ async function fetchRevisionForCompletedJob(
 }
 
 export interface AdminPageService {
-  list(bookId: string): Promise<readonly AdminPageListItemUI[]>;
+  list(
+    bookId: string,
+    signal?: AbortSignal,
+  ): Promise<readonly AdminPageListItemUI[]>;
   listOcrJobs?(
     bookId: string,
     signal?: AbortSignal,
   ): Promise<readonly AdminOcrJobDTO[]>;
   cancelOcrJob?(jobId: string, signal?: AbortSignal): Promise<AdminOcrJobDTO>;
   retryOcrJob?(jobId: string, signal?: AbortSignal): Promise<AdminOcrJobDTO>;
-  getImage(pageId: string, revisionId?: string): Promise<AdminPageImageUI>;
+  getImage(
+    pageId: string,
+    revisionId?: string,
+    signal?: AbortSignal,
+  ): Promise<AdminPageImageUI>;
   replaceImageAndReprocess(
     pageId: string,
     file: File,
@@ -631,7 +638,7 @@ export function createAdminPageService(options?: {
     return id;
   }
   return {
-    list: (bookId) =>
+    list: (bookId, signal) =>
       requestApi(
         `/books/admin/catalog/${encodeURIComponent(bookId)}/pages`,
         z
@@ -644,11 +651,13 @@ export function createAdminPageService(options?: {
             }),
           )
           .refine((items) => items.every((item) => item.book_id === bookId)),
+        signal,
+        { bypassCache: true },
       ),
     listOcrJobs: (bookId, signal) => listAdminBookOcrJobs(bookId, signal),
     cancelOcrJob: (jobId, signal) => cancelAdminOcrJob(jobId, signal),
     retryOcrJob: (jobId, signal) => retryAdminOcrJob(jobId, signal),
-    getImage: (pageId, revisionId) =>
+    getImage: (pageId, revisionId, signal) =>
       requestApi(
         `/books/admin/pages/${encodeURIComponent(pageId)}/image${revisionId ? `?revision_id=${encodeURIComponent(revisionId)}` : ""}`,
         z
@@ -676,6 +685,8 @@ export function createAdminPageService(options?: {
               image.page_id === pageId &&
               (!revisionId || image.page_revision_id === revisionId),
           ),
+        signal,
+        { bypassCache: true },
       ),
     reload: (pageId) =>
       requestApi(

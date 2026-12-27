@@ -52,6 +52,7 @@ async function installDifficultWordsE2EFixture(
       normalized_word: string;
       browser_transcript: string;
       context_phrase: string;
+      assisted: boolean;
     }>,
   };
   const micMode = options?.micMode ?? "synthetic";
@@ -272,11 +273,13 @@ async function installDifficultWordsE2EFixture(
       const requestId = extractField("request_id");
       const browserTranscript = extractField("browser_transcript");
       const contextPhrase = extractField("context_phrase");
+      const assisted = extractField("assisted") === "true";
       fixtureState.evaluateRequests.push({
         request_id: requestId,
         normalized_word: norm,
         browser_transcript: browserTranscript,
         context_phrase: contextPhrase,
+        assisted,
       });
 
       if (fixtureState.failEvaluateRemaining > 0) {
@@ -293,9 +296,15 @@ async function installDifficultWordsE2EFixture(
               .toLocaleLowerCase("vi")
               .includes(norm.toLocaleLowerCase("vi"));
       const assessmentStatus = isCorrect ? "CORRECT" : "INCORRECT";
+      const assistedMatch = assisted && isCorrect;
       if (wordEntry) {
         wordEntry.practice_attempts_count = count;
-        if (isCorrect) {
+        if (assistedMatch) {
+          wordEntry.practice_assisted_count =
+            (wordEntry.practice_assisted_count ?? 0) + 1;
+          if (wordEntry.practice_status === "NOT_PRACTICED")
+            wordEntry.practice_status = "IN_PROGRESS";
+        } else if (isCorrect) {
           wordEntry.practice_correct_count =
             (wordEntry.practice_correct_count ?? 0) + 1;
           wordEntry.consecutive_correct_count = 1;
@@ -323,10 +332,10 @@ async function installDifficultWordsE2EFixture(
           : browserTranscript || "cò",
         confidence: null,
         audio_duration_ms: 820,
-        assessment_version: 1,
+        assessment_version: assistedMatch ? 3 : 1,
         evidence_word_ids: [ids.revision],
         persistence_backend: "READING_EVENT",
-        resolved_in_session: isCorrect,
+        resolved_in_session: isCorrect && !assistedMatch,
         started_at: now,
         completed_at: now,
         feedback_message: isCorrect
@@ -334,12 +343,13 @@ async function installDifficultWordsE2EFixture(
           : "Con nghe lại rồi đọc theo nhé!",
         word_progress: {
           normalized_word: norm,
-          practice_status: isCorrect ? "COMPLETED" : "NEEDS_MORE_PRACTICE",
+          practice_status: wordEntry?.practice_status ?? "NEEDS_MORE_PRACTICE",
           practice_attempts_count: count,
           practice_correct_count: wordEntry?.practice_correct_count ?? 0,
+          practice_assisted_count: wordEntry?.practice_assisted_count ?? 0,
           practice_incorrect_count: wordEntry?.practice_incorrect_count ?? 0,
           practice_uncertain_count: 0,
-          consecutive_correct_count: isCorrect ? 1 : 0,
+          consecutive_correct_count: wordEntry?.consecutive_correct_count ?? 0,
           required_consecutive_correct: 1,
           last_practiced_at: now,
           last_practice_status: assessmentStatus,
@@ -989,14 +999,17 @@ test("Hands-free short-word sensitivity & zero-extra-tap auto-advance loop in re
   await expect(page.getByText(/2\/2 từ đã đọc đúng \(100%\)/)).toBeVisible();
 });
 
-test("AUTO-DW-01: hands-free ladder (wrong -> context phrase -> 'đánh vần giúp con' -> partial syllable -> full word -> auto-advance & reload persist)", async ({
+test("AUTO-DW-01: retry, ask for spelling, finish the syllable and preserve assisted progress on reload", async ({
   page,
 }) => {
-  await installDifficultWordsE2EFixture(page, {
-    micMode: "synthetic",
-    speechMode: "scripted",
-    evaluateMode: "scripted",
-  });
+  const { fixtureState, wordListA } = await installDifficultWordsE2EFixture(
+    page,
+    {
+      micMode: "synthetic",
+      speechMode: "scripted",
+      evaluateMode: "scripted",
+    },
+  );
 
   await page.goto(`/reports/difficult-words?childId=${ids.child}`);
   await page.getByRole("button", { name: "Luyện cùng bé" }).click();
@@ -1004,10 +1017,17 @@ test("AUTO-DW-01: hands-free ladder (wrong -> context phrase -> 'đánh vần gi
     page.getByRole("heading", { name: "có", exact: true }),
   ).toBeVisible();
 
-  // Attempt 1: wrong pronunciation "cò" -> switches to context phrase "có một bông" on attempt 2
+  // One clear mismatch allows an independent retry, without a phrase prompt.
   await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toBeVisible({
     timeout: 10_000,
   });
+  const microphoneTurns = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { __dwSpeech: { count: () => number } }
+      ).__dwSpeech.count(),
+    );
+  const firstTurn = await microphoneTurns();
   await page.waitForTimeout(300);
   await page.evaluate(() => {
     (
@@ -1015,10 +1035,16 @@ test("AUTO-DW-01: hands-free ladder (wrong -> context phrase -> 'đánh vần gi
     ).__dwSpeech.say("cò");
   });
   await page.getByRole("button", { name: "Dừng ghi âm" }).click();
-  const phrasePrompt = page.getByTestId("practice-phrase-prompt");
-  await expect(phrasePrompt).toHaveText("có một bông");
-  await expect(phrasePrompt).toBeVisible({
-    timeout: 10_000,
+  await expect
+    .poll(microphoneTurns, { timeout: 10_000 })
+    .toBeGreaterThan(firstTurn);
+  await expect(page.getByTestId("practice-phrase-prompt")).toHaveCount(0);
+  expect(fixtureState.evaluateRequests).toHaveLength(1);
+  expect(fixtureState.evaluateRequests[0]).toMatchObject({
+    browser_transcript: "cò",
+    assisted: false,
+    // The original source sentence is still attached for recognition.
+    context_phrase: "Bé có một bông hoa.",
   });
 
   // Attempt 2: ask "đánh vần giúp con" -> runs phonics steps & reopens mic
@@ -1037,9 +1063,6 @@ test("AUTO-DW-01: hands-free ladder (wrong -> context phrase -> 'đánh vần gi
     ).__dwSpeech.say("đánh vần giúp con");
   });
   await page.getByRole("button", { name: "Dừng ghi âm" }).click();
-  await expect(page.getByText(/Cô đánh vần từng bước tiếng/i)).toBeVisible({
-    timeout: 10_000,
-  });
 
   // Attempt 3: partial syllable ("cờ o") -> SPELLING_STEP_ONLY (must stay on "có")
   await expect
@@ -1068,22 +1091,16 @@ test("AUTO-DW-01: hands-free ladder (wrong -> context phrase -> 'đánh vần gi
     ).__dwSpeech.say("cờ o");
   });
   await page.getByRole("button", { name: "Dừng ghi âm" }).click();
-  await expect(
-    page.getByText(/Con đánh vần đúng nhịp rồi! Giờ con đọc trọn tiếng/i),
-  ).toBeVisible({ timeout: 10_000 });
-
-  // Attempt 4: full word "có" -> CORRECT -> auto-advances to word #2 ("ngập ngừng") with autoStart=true
   await expect
-    .poll(
-      () =>
-        page.evaluate(() =>
-          (
-            window as unknown as { __dwSpeech: { count: () => number } }
-          ).__dwSpeech.count(),
-        ),
-      { timeout: 10_000 },
-    )
+    .poll(microphoneTurns, { timeout: 10_000 })
     .toBeGreaterThan(countBeforeAttempt3);
+  await expect(
+    page.getByRole("heading", { name: "có", exact: true }),
+  ).toBeVisible();
+  expect(fixtureState.evaluateRequests).toHaveLength(1);
+  expect(fixtureState.ttsRequests).toContain("Con thử đọc trọn tiếng nhé.");
+
+  // A whole word after spelling is assisted, even when pronounced correctly.
   await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toBeVisible({
     timeout: 10_000,
   });
@@ -1100,6 +1117,19 @@ test("AUTO-DW-01: hands-free ladder (wrong -> context phrase -> 'đánh vần gi
   });
   await page.getByRole("button", { name: "Dừng ghi âm" }).click();
 
+  await expect(page.getByTestId("word-mastery-outcome")).toHaveAttribute(
+    "data-mastery-outcome",
+    "CORRECT_AFTER_SPELLING",
+  );
+  expect(fixtureState.evaluateRequests).toHaveLength(2);
+  expect(fixtureState.evaluateRequests[1]).toMatchObject({
+    browser_transcript: "có",
+    assisted: true,
+  });
+  expect(wordListA[0]).toMatchObject({
+    practice_correct_count: 0,
+    practice_assisted_count: 1,
+  });
   await expect(
     page.getByRole("heading", { name: "ngập ngừng", exact: true }),
   ).toBeVisible({ timeout: 10_000 });
@@ -1129,9 +1159,9 @@ test("AUTO-DW-01: hands-free ladder (wrong -> context phrase -> 'đánh vần gi
   });
 
   await page.getByRole("button", { name: "Quay về danh sách" }).click();
-  await expect(page.getByText(/2\/2 từ đã đọc đúng \(100%\)/)).toBeVisible();
+  await expect(page.getByText(/1\/2 từ đã đọc đúng \(50%\)/)).toBeVisible();
   await page.reload();
-  await expect(page.getByText(/2\/2 từ đã đọc đúng \(100%\)/)).toBeVisible();
+  await expect(page.getByText(/1\/2 từ đã đọc đúng \(50%\)/)).toBeVisible();
 });
 
 test("AUTO-DW-02: max attempts advances, voice 'từ tiếp theo'/'dừng luyện', offline evaluate idempotent request_id, and 100% celebration", async ({

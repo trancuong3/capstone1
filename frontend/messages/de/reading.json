@@ -421,6 +421,8 @@
     "choiceStateWrong": "Noch nicht ganz",
     "heardTranscript": "Du hast gesagt: „{transcript}“",
     "voiceHintChip": "Tippe auf eine Antwort, sag A, B, C oder lies die Option vor",
+    "askClue": "Tipp",
+    "findClue": "Suche ein Wort aus der Frage im Text. Wähle dann deine Antwort.",
     "skipQuestion": "Diese Frage überspringen",
     "correctAnswerFeedback": "Die richtige Antwort ist {answer}."
   },
@@ -618,6 +620,6 @@
     "photoLabel": "Originalfoto der Buchseite",
     "title": "Ein gedrucktes Buch lesen",
     "recognize": "Foto zur Texterkennung senden",
-    "upload": "Fotografiere nur die Buchseite. ViRead prüft Rechtschreibung, Inhalt und das gesamte Bild, bevor Kinder die Seite lesen können."
+    "upload": "Fotografiere nur die Buchseite. ViRead prüft die Rechtschreibung und ob der Text für Kinder geeignet ist."
   }
 }

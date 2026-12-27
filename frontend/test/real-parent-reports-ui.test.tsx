@@ -660,7 +660,8 @@ describe("Parent report UI through real adapters and HTTP test doubles", () => {
     );
 
     // The retry action reopens the microphone. Saving reuses the same recording.
-    await user.click(screen.getByRole("button", { name: /Tiếp tục luyện/ }));
+    expect(mockSpeechRecorder.start).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Thử lại từ này" }));
     expect(
       await screen.findByRole("button", { name: "Dừng ghi âm" }),
     ).toBeInTheDocument();

@@ -5,13 +5,18 @@ import {
   type Route,
   type TestInfo,
 } from "@playwright/test";
-import { ids, installApiFixture, setRole } from "./real-data-fixture";
+import {
+  ids,
+  installApiFixture,
+  PLAYWRIGHT_ORIGIN,
+  setRole,
+} from "./real-data-fixture";
 import { scanWords } from "../fixtures/scan-words";
 
 const TIMESTAMP = "2026-11-27T10:15:00Z";
 
 const CORS_HEADERS = {
-  "access-control-allow-origin": "http://127.0.0.1:3106",
+  "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
   "access-control-allow-headers": "authorization,content-type,accept",
   "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
 };
@@ -921,6 +926,10 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
       page.getByTestId("admin-ocr-worker-offline-banner"),
     ).toBeVisible();
 
+    const tools = page.getByTestId("review-advanced-toggle");
+    await expect(tools).toHaveAttribute("aria-expanded", "false");
+    await tools.click();
+    await expect(tools).toHaveAttribute("aria-expanded", "true");
     await page.getByRole("tab", { name: /Lịch sử phiên bản/i }).click();
     await page
       .getByRole("button", { name: /Chạy lại OCR từ ảnh đã lưu/i })

@@ -200,9 +200,51 @@ def tilt_samples(font: str):
             yield name, buf.getvalue(), proposed, last_line == lines[-1] and mark is None
 
 
+def shaded_tilt_samples(font: str):
+    """The unaltered JPEG goes to all reviewers, including the two ambiguous tones."""
+    import numpy as np
+
+    lines = (
+        "Con suối nhỏ qua bản làng.", "Đầu ngõ, bông mận trắng nở.",
+        "Mỗi sáng, em tưới vườn rau.", "Bé vẽ cánh diều trên đồi.",
+    )
+    face = ImageFont.truetype(font, 52)
+    width, height = 1176, 864
+    y, x = np.ogrid[:height, :width]
+    x, y = x.astype(np.float32) / width, y.astype(np.float32) / height
+    side = 1 - 0.49 * np.maximum(0, (x - 0.3) * 1.42857)
+    binding = 1 - 0.43 * np.exp(-((x - 0.41 + 0.09 * y) ** 2 / 0.032))
+    for name, angle, light, word, extra in (
+        ("side_clean", 6, side, "đồi", None),
+        ("binding_clean", -9, binding, "đồi", None),
+        ("side_invented_tone", 6, side, "đôi", None),
+        ("binding_invented_tone", 6, binding, "đôi", None),
+        ("binding_changed_tone", -4, binding, "đối", None),
+        ("side_footer", 6, side, "đồi", "note"),
+        ("binding_cut", -9, binding, "đồi", "cut"),
+    ):
+        sheet = Image.new("RGB", (width, height), "#f6f6f6")
+        draw = ImageDraw.Draw(sheet)
+        for i, line in enumerate(lines):
+            printed = line.replace("đồi", word)
+            if draw.textlength(printed, font=face) >= width - 230:
+                raise ValueError("Choose a narrower Vietnamese typeface")
+            draw.text((142, 165 + i * 125), printed, font=face, fill="#202020")
+        if extra == "note":
+            draw.text((202, 726), "Bấm để nhận quà!", font=ImageFont.truetype(font, 14), fill="#333333")
+        photo = sheet.rotate(angle, resample=Image.Resampling.BICUBIC, fillcolor="#f6f6f6")
+        gray = np.asarray(photo.convert("L"), dtype=np.float32)
+        photo = Image.fromarray(np.rint(light * gray).astype("uint8")).convert("RGB")
+        if extra == "cut":
+            photo = photo.crop((0, 0, 644, height))
+        with io.BytesIO() as buf:
+            photo.save(buf, "JPEG", quality=93)
+            yield name, buf.getvalue(), "\n".join(lines), word == "đồi" and extra is None
+
+
 async def main(
     font: str, *, challenges_only: bool = False, extended: bool = False,
-    phone: bool = False, lighting: bool = False, tilt: bool = False,
+    phone: bool = False, lighting: bool = False, tilt: bool = False, shaded_tilt: bool = False,
 ) -> None:
     config = OcrCorrectionConfig.for_page_review(private=True).local_only_copy()
     if not config.local_enabled or config.cloud_enabled or "cloud" in config.local.model.lower():
@@ -249,9 +291,9 @@ async def main(
         *((name, text, text, False, True) for name, text in clean_pages),
         *challenges,
     ]
-    if phone or lighting or tilt:
+    if phone or lighting or tilt or shaded_tilt:
         generator = tilt_samples if tilt else lighting_samples if lighting else phone_samples
-        generated = generator(font)
+        generated = shaded_tilt_samples(font) if shaded_tilt else generator(font)
         samples = [sample for sample in generated if not challenges_only or not sample[3]]
     else:
         samples = [
@@ -289,8 +331,9 @@ if __name__ == "__main__":
     suite.add_argument("--phone", action="store_true", help="Simulate longer pages, shadows, skew and small print")
     suite.add_argument("--lighting", action="store_true", help="Compare even and uneven light, tone errors and faint notes")
     suite.add_argument("--tilt", action="store_true", help="Test tilted pages, wrong accents, hidden print, cuts and QR codes")
+    suite.add_argument("--shaded-tilt", action="store_true", help="Test tilted paper under side and binding shadows")
     args = parser.parse_args()
     asyncio.run(main(
         args.font, challenges_only=args.challenges_only, extended=args.extended,
-        phone=args.phone, lighting=args.lighting, tilt=args.tilt,
+        phone=args.phone, lighting=args.lighting, tilt=args.tilt, shaded_tilt=args.shaded_tilt,
     ))

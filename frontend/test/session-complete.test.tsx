@@ -66,6 +66,39 @@ describe("SessionComplete component", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("keeps the word-practice link above the report while the report loads or fails", async () => {
+    const report = vi
+      .spyOn(comparisonService, "getSessionReports")
+      .mockRejectedValueOnce(new Error("report unavailable"));
+    try {
+      render(
+        <SessionComplete
+          booksHref="/books"
+          bookId={TEST_SESSION_ID}
+          child={childFixture}
+          sessionId={TEST_SESSION_ID}
+          summary={{ ...baseSummary, mispronounced_words: ["mèo"] }}
+        />,
+      );
+      const link = screen.getByTestId("practice-difficult-words-cta");
+      const reportFollowsLink = () =>
+        link.compareDocumentPosition(
+          screen.getByTestId("session-primary-reading-report"),
+        ) & Node.DOCUMENT_POSITION_FOLLOWING;
+      expect(reportFollowsLink()).toBeTruthy();
+      expect(
+        await screen.findByRole("button", { name: "Thử tải lại báo cáo" }),
+      ).toBeVisible();
+      expect(reportFollowsLink()).toBeTruthy();
+      expect(link).toHaveAttribute(
+        "href",
+        `/reports/difficult-words?childId=${childFixture.id}`,
+      );
+    } finally {
+      report.mockRestore();
+    }
+  });
+
   it("renders helpful message when no words were captured by STT", async () => {
     const user = userEvent.setup();
     render(

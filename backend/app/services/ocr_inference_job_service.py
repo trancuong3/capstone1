@@ -34,6 +34,7 @@ from app.services.ocr_text_utils import (  # noqa: F401
     normalize_text_tokens,
     normalize_word,
 )
+from app.services.ocr_ai.review_mode import final_text_only
 from app.services.parent_private_book_post_ocr import (
     align_edited_text_to_words as _shared_align_edited_text_to_words,
     build_empty_text_findings,
@@ -951,9 +952,6 @@ async def run_parent_submission_post_ocr(
                         box = [0.0, 0.0, 1.0, 1.0]
                     word_boxes.append((box[0], box[1], box[2], box[3]))
 
-                orchestrator = proofread_orchestrator or OcrCorrectionOrchestrator(
-                    OcrCorrectionConfig.from_environment_for_private_book()
-                )
                 uncertain_set: set[int] = set()
 
                 def _on_event(evt: dict[str, object]) -> None:
@@ -978,6 +976,9 @@ async def run_parent_submission_post_ocr(
 
                 async def _invoke_proofread() -> str:
                     uncertain_set.clear()
+                    orchestrator = proofread_orchestrator or OcrCorrectionOrchestrator(
+                        OcrCorrectionConfig.from_environment_for_private_book()
+                    )
                     return await orchestrator.correct(
                         proofread_input_text,
                         image_bytes,
@@ -987,7 +988,11 @@ async def run_parent_submission_post_ocr(
                         word_normalizer=normalize_word,
                     )
 
-                proofread_text = await _run_with_transient_retry(_invoke_proofread, max_attempts=3)
+                # The mandatory review below checks the final text as-is.
+                proofread_text = (
+                    proofread_input_text if final_text_only()
+                    else await _run_with_transient_retry(_invoke_proofread, max_attempts=3)
+                )
                 proofread_text = normalize_private_book_text(proofread_text)
                 if not proofread_text:
                     raise OcrOrchestrationError("EMPTY_PROOFREAD_OUTPUT")
@@ -1081,7 +1086,7 @@ async def run_parent_submission_post_ocr(
                 locked.CandidateHash = new_candidate_hash
                 locked.RetryAfter = None
                 locked.SpellingAcceptedAt = (
-                    now if should_auto_accept_spelling(suggestions, uncertain_set) else None
+                    now if not final_text_only() and should_auto_accept_spelling(suggestions, uncertain_set) else None
                 )
                 locked.OptimisticLockVersion = int(locked.OptimisticLockVersion or 1) + 1
                 locked.UpdatedAt = now
@@ -1215,8 +1220,8 @@ async def run_parent_submission_post_ocr(
                                 "finding_id": workflow_id.hex, "source": "RULE",
                                 "category": review.reason, "severity": "HIGH" if has_high_safety else "MEDIUM",
                                 "content_type": "DESCRIPTION", "excerpt": "",
-                                "explanation": "Chưa xác minh được đầy đủ chữ và hình ảnh của trang này.",
-                                "recommendation": "Hãy kiểm tra lại ảnh và nội dung rồi gửi lại.",
+                                "explanation": "Trang chưa đạt đủ điều kiện để bé đọc.",
+                                "recommendation": "Hãy kiểm tra lại chính tả và nội dung trước khi gửi lại.",
                             })
                 except Exception as exc:
                     error_code = (
@@ -1283,7 +1288,7 @@ async def run_parent_submission_post_ocr(
                 else:
                     scope = build_tool_check_scope(
                         chunks_checked=chunks_checked, total_chunks=total_chunks,
-                        requires_admin_visual_review=True, local_ai_enforced=local_ai_enforced,
+                        requires_admin_visual_review=not final_text_only(), local_ai_enforced=local_ai_enforced,
                     )
                 tool_check_status = (
                     "PASSED"
@@ -1346,6 +1351,8 @@ async def run_parent_submission_post_ocr(
                     await db.rollback()
                     return {"status": "STALE_DISCARDED", "submission_id": str(submission_id)}
                 locked.ToolCheckStatus = tool_check_status
+                if is_clean and final_text_only() and not locked.ProofreadSuggestionsJson:
+                    locked.SpellingAcceptedAt = now
                 locked.ToolCheckInputHash = snapshot_candidate_hash
                 locked.ToolCheckSuitability = suitability
                 locked.ToolCheckScopeJson = scope
@@ -3842,6 +3849,9 @@ class OcrInferenceJobService:
                             cleanup_path = candidate_path
                             cleanup_bucket = getattr(job, "ImageBucket", None)
 
+            # Cleanup may roll back its own metadata update and expire this row.
+            # Only return the cancellation receipt after the commit succeeds.
+            payload = self.serialize_job(job)
             await self.db.commit()
             if job.JobKind == JOB_KIND_LOCAL_SCAN:
                 await self._cleanup_local_scan_temp_object(job)
@@ -3861,8 +3871,10 @@ class OcrInferenceJobService:
                 except Exception:
                     pass
         else:
+            # The worker finished first, or a previous cancellation already won.
+            payload = self.serialize_job(job)
             await self.db.rollback()
-        return self.serialize_job(job)
+        return payload
 
     @staticmethod
     def serialize_job(

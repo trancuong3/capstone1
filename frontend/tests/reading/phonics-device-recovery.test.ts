@@ -99,7 +99,12 @@ describe("phonics device recovery", () => {
       await replay;
       expect(onStepChange.mock.calls).toEqual(expectedSteps);
       expect(onEnded).toHaveBeenCalledTimes(2);
-      expect(device.stream).toHaveBeenCalledOnce();
+      // Private lessons never use the shared stream cache, even on replay.
+      expect(device.stream).toHaveBeenCalledTimes(2);
+      expect(device.stream).toHaveBeenLastCalledWith(
+        expect.any(Array),
+        expect.objectContaining({ gender, speed: 0.9 }),
+      );
       expect(device.synthesizePhonics).not.toHaveBeenCalled();
       expect(device.synthesize).not.toHaveBeenCalled();
       expect(serverPhonics).not.toHaveBeenCalled();
@@ -116,17 +121,19 @@ describe("phonics device recovery", () => {
     const plan = buildPhonicsLesson("mốt");
     if (!plan.supported || !player)
       throw new Error("Expected supported lesson");
-    device.stream.mockRejectedValueOnce(new Error("Model download failed"));
+    device.init.mockRejectedValueOnce(new Error("Model download failed"));
     const onPlay = vi.fn();
 
     await expect(
       player.playPhonicsLesson(plan, { isPrivateBook: true, onPlay }),
     ).rejects.toThrow();
     expect(player.getState()).toBe("error");
-    expect(device.stream).toHaveBeenCalledExactlyOnceWith(
-      expect.any(Array),
+    expect(device.init).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ gender: "male" }),
     );
+    expect(device.stream).not.toHaveBeenCalled();
+    expect(device.synthesizePhonics).not.toHaveBeenCalled();
+    expect(device.synthesize).not.toHaveBeenCalled();
     expect(onPlay).not.toHaveBeenCalled();
     expect(serverPhonics).not.toHaveBeenCalled();
     expect(device.browserSpeak).not.toHaveBeenCalled();

@@ -93,6 +93,7 @@ export class AudioQualityMonitor {
   private startedAt: number | null = null;
   private previousAt = 0;
   private candidateMs = 0;
+  private candidateStartedAt: number | null = null;
   private quietMs = 0;
   private frames = 0;
   private invalid = false;
@@ -256,6 +257,10 @@ export class AudioQualityMonitor {
     let speaking = isStationaryFanNoise ? false : this.snapshot.isSpeaking;
     if (this.candidateMs >= this.profile.candidateOnsetMs) speaking = true;
     if (this.quietMs >= this.profile.hangoverMs) speaking = false;
+    // Keep a confirmed burst's original onset until its hangover ends.
+    // An isolated unconfirmed click still loses its timestamp at the first gap.
+    if (active) this.candidateStartedAt ??= nowMs;
+    else if (!speaking) this.candidateStartedAt = null;
     const speechDurationMs = isStationaryFanNoise
       ? 0
       : this.snapshot.speechDurationMs + (speaking && active ? elapsed : 0);
@@ -272,6 +277,13 @@ export class AudioQualityMonitor {
       isSpeaking: speaking,
     };
     return this.getSnapshot();
+  }
+
+  /** First live frame of this burst, in the analyser clock. Not proof of speech. */
+  getSpeechCandidateStart(): number | null {
+    return this.invalid || this.snapshot.clipped
+      ? null
+      : this.candidateStartedAt;
   }
 
   getSnapshot(): AudioQualitySnapshot {

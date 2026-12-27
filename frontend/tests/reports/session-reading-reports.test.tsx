@@ -285,6 +285,54 @@ describe("SessionReadingReports", () => {
     );
   });
 
+  it.each(["saved", "fallback"])(
+    "distinguishes assisted reading from self-correction and unclear audio on the %s passage",
+    async (mode) => {
+      if (mode === "fallback")
+        comparisonApi.getReadingPage.mockRejectedValueOnce(
+          new Error("offline"),
+        );
+      comparisonApi.getSessionReports.mockResolvedValueOnce({
+        session_id: SESSION_ID,
+        total: 1,
+        reports: [
+          {
+            ...report,
+            assisted_word_ids: [historicalPage.words[1].word_id],
+            summary: {
+              ...report.summary,
+              assessment_version: 1,
+              initial_assessment: historicalPage.words.map((word, index) => ({
+                word_id: word.word_id,
+                word_index: word.word_index,
+                text: word.text,
+                status: (
+                  ["UNCERTAIN", "OMISSION", "CORRECT", "UNCERTAIN"] as const
+                )[index],
+                ...(index === 0 ? { assisted: true as const } : {}),
+              })),
+            },
+          },
+        ],
+      });
+      render(<SessionReadingReports sessionId={SESSION_ID} />);
+      for (const [i, state] of [
+        "assisted",
+        "assisted",
+        "correct",
+        "uncertain",
+      ].entries()) {
+        const el = await screen.findByText(historicalPage.words[i].text, {
+          exact: true,
+        });
+        await waitFor(() =>
+          expect(el).toHaveAttribute("data-reading-state", state),
+        );
+      }
+      expect(screen.queryByText(/Tự sửa đúng 1 từ/)).not.toBeInTheDocument();
+    },
+  );
+
   it("shows a saved immediate self-correction on the exact word", async () => {
     comparisonApi.getSessionReports.mockResolvedValueOnce({
       session_id: SESSION_ID,

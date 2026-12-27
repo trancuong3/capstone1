@@ -421,6 +421,8 @@
     "choiceStateWrong": "Not quite",
     "heardTranscript": "You said: “{transcript}”",
     "voiceHintChip": "Tap an answer, say A, B, C, or read the option aloud",
+    "askClue": "Hint",
+    "findClue": "Find a word from the question in the story, then choose your answer.",
     "skipQuestion": "Skip this question",
     "correctAnswerFeedback": "The correct answer is {answer}."
   },
@@ -618,6 +620,6 @@
     "photoLabel": "Original page photo",
     "title": "Read a printed book",
     "recognize": "Send a photo for text recognition",
-    "upload": "Photograph only the page. ViRead checks spelling, content and the full image before children can read it."
+    "upload": "Photograph only the page. ViRead checks spelling and whether the text is suitable for children."
   }
 }

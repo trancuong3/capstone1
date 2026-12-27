@@ -183,7 +183,14 @@ class ProfileRepository:
         if profile is None:
             return False
 
+        from app.repositories.word_illustration_repository import WordIllustrationRepository
+        from app.services.games.word_illustration_service import remove_discarded
+
+        records = []
+        if isinstance(self.db, AsyncSession):
+            records = await WordIllustrationRepository(self.db).discard_for_parent(profile_id)
         await self.db.delete(profile)
         await self.db.commit()
         invalidate_cached_role(profile_id)
+        await remove_discarded(records)
         return True

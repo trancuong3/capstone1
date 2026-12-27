@@ -272,6 +272,9 @@ describe("real Parent report services", () => {
       `http://127.0.0.1:8000/system/difficult-words/${childId}/practice/${attemptId}/evaluate-audio`,
     );
     expect(fetchMock.mock.calls[1][1]?.body).toBeInstanceOf(FormData);
+    expect((fetchMock.mock.calls[1][1]?.body as FormData).has("assisted")).toBe(
+      false,
+    );
 
     fetchMock.mockResolvedValueOnce(
       Response.json({
@@ -345,6 +348,43 @@ describe("real Parent report services", () => {
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
       `http://127.0.0.1:8000/system/difficult-words/${childId}/practice/evaluate`,
     );
+
+    const afterSample = {
+      ...completedPayload,
+      assessment_version: 3,
+      resolved_in_session: false,
+      word_progress: {
+        ...completedPayload.word_progress,
+        practice_status: "IN_PROGRESS",
+        practice_correct_count: 0,
+        practice_assisted_count: 1,
+        consecutive_correct_count: 0,
+      },
+    };
+    for (const direct of [true, false]) {
+      fetchMock.mockResolvedValueOnce(Response.json(afterSample));
+      const base = {
+        audio: new Blob(["practice"], { type: "audio/webm" }),
+        assisted: true,
+      };
+      const api = createDifficultWordService();
+      const response = direct
+        ? await api.evaluatePracticeWord!(childId, {
+            ...base,
+            request_id: completionId,
+            normalized_word: "mèo",
+            display_text: "Mèo",
+          })
+        : await api.evaluateAudio(childId, attemptId, {
+            ...base,
+            completion_request_id: completionId,
+          });
+      expect(
+        (fetchMock.mock.calls.at(-1)?.[1]?.body as FormData).get("assisted"),
+      ).toBe("true");
+      expect(response.word_progress.practice_assisted_count).toBe(1);
+      expect(response.resolved_in_session).toBe(false);
+    }
 
     const groups = groupDifficultWordsByBook([
       {

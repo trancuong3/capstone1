@@ -20,7 +20,7 @@
     "invalidTransition": "Thao tác này không còn phù hợp với trạng thái hiện tại. Hãy tải lại trang rồi thử lại."
   },
   "backend": {
-    "scanSaveReviewRequired": "Trang chưa được lưu. Cần kiểm tra lại chính tả, nội dung và hình ảnh của trang trước khi thêm vào sách của bé.",
+    "scanSaveReviewRequired": "Trang chưa được lưu. Cần kiểm tra lại chính tả và nội dung trước khi thêm vào sách của bé.",
     "scanSaveReviewUnavailable": "Trang chưa được lưu vì hệ thống chưa hoàn tất kiểm tra an toàn. Bạn có thể chọn sách đã được duyệt trong lúc chờ.",
     "scanSaveCheckFraming": "Trang chưa được lưu. Kiểm tra các mép ảnh; nếu chữ có thể bị cắt, hãy chụp lại toàn bộ trang và chừa khoảng trống quanh chữ.",
     "copyrightScannerNotConfigured": "Chưa có công cụ quét bản quyền tự động. Hãy xác nhận quyền sử dụng trước khi phê duyệt.",
@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "Tệp tải lên bị rỗng hoặc bị hỏng không thể đọc được.",
     "uploadedDocumentNoText": "Không phát hiện được chữ trong tài liệu tải lên. Hãy kiểm tra chất lượng bản scan hoặc nội dung tệp.",
     "uploadedDocumentNoPages": "Không tạo được trang đọc hợp lệ nào từ tài liệu này.",
+    "docxEmojiRenderingUnavailable": "DOCX có biểu tượng emoji mà hệ thống chưa thể dựng đầy đủ. Hãy xuất sang PDF hoặc tải ảnh từng trang.",
     "serverDocxFontMissing": "Hệ thống tạm thời chưa hỗ trợ tạo tệp tài liệu này. Vui lòng thử lại sau.",
     "serverPdfEngineUnavailable": "Hệ thống tạm thời chưa sẵn sàng xử lý tệp PDF. Ba mẹ hãy thử tải ảnh trang sách hoặc thử lại sau nhé.",
     "difficultWordStorageUnavailable": "Tính năng lưu lịch sử luyện từ hiện chưa sẵn sàng. Ba mẹ và bé vui lòng thử lại sau nhé.",

@@ -138,7 +138,7 @@ for (const [name, mime, sha] of files) {
   });
 }
 for (const name of [
-  "comfort-vision-worker.mjs?v=17",
+  "comfort-vision-worker.mjs?v=18",
   "vision_bundle.mjs",
   "wasm/vision_wasm_module_internal.js",
 ]) {

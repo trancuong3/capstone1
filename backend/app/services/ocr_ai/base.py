@@ -16,7 +16,7 @@ class OcrCorrectionProvider(Protocol):
         self,
         *,
         chunk: OcrTextChunk,
-        image_bytes: bytes,
-        image_mime_type: str,
+        image_bytes: bytes | None,
+        image_mime_type: str | None,
     ) -> ChunkCorrectionResult:
         ...

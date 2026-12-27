@@ -16,8 +16,7 @@
  *      (+ Step 5 `context_phrase` when practicing `"mốt"` inside `"hai mươi mốt"`).
  *  - Refuses to guess/fabricate phonics for foreign words, numbers, acronyms, or OCR-broken
  *    strings (`supported: false` -> UI displays `"Chưa có mẫu đánh vần"` while keeping `Nghe từ`).
- *  - Distinguishes 4 durable reading/practice outcomes without overwriting first-pass assessment:
- *      `FIRST_PASS_CORRECT` | `CORRECT_AFTER_HINT` | `CORRECT_AFTER_SPELLING` | `NEEDS_PRACTICE`.
+ *  - Distinguishes a child's own correction from a first pass and from a guided retry.
  */
 
 import {
@@ -34,6 +33,7 @@ import {
 
 export type ReadingWordMasteryOutcome =
   | "FIRST_PASS_CORRECT"
+  | "SELF_CORRECTED"
   | "CORRECT_AFTER_HINT"
   | "CORRECT_AFTER_SPELLING"
   | "NEEDS_PRACTICE";
@@ -42,6 +42,7 @@ export const READING_MASTERY_LABELS: Readonly<
   Record<ReadingWordMasteryOutcome, string>
 > = {
   FIRST_PASS_CORRECT: "Đọc đúng ngay lần đầu",
+  SELF_CORRECTED: "Con tự sửa đúng rồi",
   CORRECT_AFTER_HINT: "Đọc đúng sau gợi ý",
   CORRECT_AFTER_SPELLING: "Đọc đúng sau đánh vần",
   NEEDS_PRACTICE: "Cần luyện lại",
@@ -414,7 +415,8 @@ const SAC_VOWEL_MAP: Readonly<Record<string, string>> = {
 function applySacForCheckedRhyme(untonedRhyme: string, coda: string): string {
   const nucleus = coda ? untonedRhyme.slice(0, -coda.length) : untonedRhyme;
   let targetIdx = 0;
-  for (let i = 0; i < nucleus.length; i += 1) {
+  // In ươ the tone belongs on ơ, as in “nước” and “mướp”.
+  for (let i = nucleus.length - 1; i >= 0; i -= 1) {
     if ("ăâêôơư".includes(nucleus[i])) {
       targetIdx = i;
       break;
@@ -444,6 +446,37 @@ function stripOuterPunctuationPreservingNfc(raw: string): string {
     .normalize("NFC")
     .trim()
     .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+}
+
+// Technical strings must be checked before outer punctuation or separators
+// disappear. Never turn "A.I." or a malformed OCR token into ordinary words.
+function hasAmbiguousPhonicsNotation(raw: string): boolean {
+  if (/[^\p{L}\p{N}\s.,;:!?…"'“”‘’«»()–—-]/u.test(raw)) return true;
+  if (/[\p{L}\p{N}][.:][\p{L}\p{N}]/u.test(raw)) return true;
+  return (raw.match(/\p{L}+/gu) ?? []).some(
+    (word) =>
+      (word.normalize("NFD").match(/[\u0300\u0301\u0303\u0309\u0323]/gu)
+        ?.length ?? 0) > 1,
+  );
+}
+
+// Whole-word controls may use existing Vietnamese renderings for these
+// common loanwords. Do not pass unknown tokens to letter-by-letter fallback.
+const WHOLE_WORD_LOANS = new Set([
+  "robot",
+  "camera",
+  "micro",
+  "video",
+  "internet",
+]);
+
+function hasWholeWordReading(raw: string, clean: string): boolean {
+  if (/^(?:0|[1-9][0-9]{0,5})$/u.test(clean)) {
+    return !/[-–—]/u.test(raw);
+  }
+  return (
+    clean !== clean.toUpperCase() && WHOLE_WORD_LOANS.has(clean.toLowerCase())
+  );
 }
 
 function hasForeignLetters(token: string): boolean {
@@ -509,6 +542,10 @@ function isOrthographicallyValidVietnamese(
   if ((onset === "gh" || onset === "ngh") && !"eêi".includes(firstVowel)) {
     return false;
   }
+  if (onset === "k" && !"eêiy".includes(firstVowel)) return false;
+  if (onset === "c" && "eêiy".includes(firstVowel)) return false;
+  if ((onset === "g" || onset === "ng") && "eêi".includes(firstVowel))
+    return false;
   if (onset === "q") return false; // bare 'q' without 'u' is invalid
   return true;
 }
@@ -602,6 +639,17 @@ export function buildPhonicsLesson(
     };
   }
 
+  if (hasAmbiguousPhonicsNotation(rawNfc)) {
+    return {
+      supported: false,
+      rawText: rawNfc,
+      cleanPhrase,
+      reason: "NUMBER_OR_SYMBOL",
+      message: "Chưa có mẫu đánh vần",
+      canPlayWholeWord: false,
+    };
+  }
+
   if (/\d/u.test(cleanPhrase)) {
     return {
       supported: false,
@@ -609,7 +657,7 @@ export function buildPhonicsLesson(
       cleanPhrase,
       reason: "NUMBER_OR_SYMBOL",
       message: "Chưa có mẫu đánh vần",
-      canPlayWholeWord: true,
+      canPlayWholeWord: hasWholeWordReading(rawNfc, cleanPhrase),
     };
   }
 
@@ -647,7 +695,9 @@ export function buildPhonicsLesson(
         cleanPhrase,
         reason: "UNVERIFIED_PROPER_NOUN",
         message: "Chưa có mẫu đánh vần",
-        canPlayWholeWord: true,
+        canPlayWholeWord:
+          hasWholeWordReading(rawNfc, cleanPhrase) ||
+          buildPhonicsLesson(rawNfc).supported,
       };
     }
   }
@@ -662,7 +712,7 @@ export function buildPhonicsLesson(
         cleanPhrase,
         reason: sliceIsAllUpper ? "ACRONYM" : "FOREIGN_OR_NON_VIETNAMESE",
         message: "Chưa có mẫu đánh vần",
-        canPlayWholeWord: true,
+        canPlayWholeWord: hasWholeWordReading(rawNfc, cleanPhrase),
       };
     }
     const parts = decomposeVietnameseSyllable(slice.normalized);
@@ -673,7 +723,7 @@ export function buildPhonicsLesson(
         cleanPhrase,
         reason: sliceIsAllUpper ? "ACRONYM" : "FOREIGN_OR_NON_VIETNAMESE",
         message: "Chưa có mẫu đánh vần",
-        canPlayWholeWord: true,
+        canPlayWholeWord: hasWholeWordReading(rawNfc, cleanPhrase),
       };
     }
     const { coda } = splitVietnameseRhyme(parts.rhyme);
@@ -691,7 +741,7 @@ export function buildPhonicsLesson(
         cleanPhrase,
         reason: sliceIsAllUpper ? "ACRONYM" : "FOREIGN_OR_NON_VIETNAMESE",
         message: "Chưa có mẫu đánh vần",
-        canPlayWholeWord: true,
+        canPlayWholeWord: hasWholeWordReading(rawNfc, cleanPhrase),
       };
     }
   }

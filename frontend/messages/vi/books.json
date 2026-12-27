@@ -22,7 +22,7 @@
     "loadErrorBody": "Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.",
     "retry": "Thử lại",
     "updatingTitle": "Thư viện đang được cập nhật",
-    "updatingDescription": "Các câu chuyện phù hợp sẽ xuất hiện tại đây khi sẵn sàng.",
+    "updatingDescription": "Tủ sách chỉ hiện sách đã được duyệt cho bé. Ba mẹ mở “Sách của tôi” để xem tình trạng sách đã tải lên.",
     "emptyFilteredTitle": "Không tìm thấy cuốn sách phù hợp",
     "emptyFilteredDescription": "Thử tên sách, tác giả hoặc lớp khác nhé.",
     "clearFilter": "Xóa bộ lọc",
@@ -494,7 +494,7 @@
     "reviewReasons": {
       "TEXT_CONTENT": "Nội dung cần xem xét thêm về mức phù hợp với trẻ. Ba mẹ hãy đối chiếu văn bản và gửi Admin xem xét.",
       "IMAGE_REVIEW": "Chưa xác minh đầy đủ hình ảnh trang. Ba mẹ hãy kiểm tra ảnh gốc có rõ, đủ bốn mép và gửi Admin xem xét.",
-      "TEXT_QUALITY": "Cần đối chiếu chất lượng chữ hoặc bố cục với ảnh gốc. Hãy kiểm tra nội dung, chính tả và các dòng bị thiếu hoặc trùng.",
+      "TEXT_QUALITY": "Hãy kiểm tra chính tả và các dòng bị thiếu hoặc trùng.",
       "RIGHTS_DECLARATION": "Căn cứ sử dụng nội dung chưa rõ. Ba mẹ hãy kiểm tra khai báo nguồn và quyền sử dụng."
     },
     "reasonNeedsAdminReview": "Hệ thống phát hiện điểm cần người lớn xem xét trước khi thêm trang vào sách.",

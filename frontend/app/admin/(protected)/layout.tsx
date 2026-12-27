@@ -19,6 +19,9 @@ export default async function ProtectedAdminLayout({
   // công việc theo đúng tài khoản quản trị vừa xác định.
   return (
     <AiTaskCenterProvider
+      // A server refresh can change the verified admin without changing route.
+      // Never preserve a pending OCR request or other private UI across actors.
+      key={identity.id}
       actorId={identity.id}
       actorRole="admin"
       autoSyncOnMount

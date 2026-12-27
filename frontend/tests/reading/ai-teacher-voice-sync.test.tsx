@@ -2374,14 +2374,31 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
       const offlinePreview = player.play(offlinePhrase, options);
       void offlinePreview.catch(() => {});
       await vi.advanceTimersByTimeAsync(20);
-      expect(synthMock).toHaveBeenCalledWith(
-        offlinePhrase,
-        expect.objectContaining({ timeoutMs: 4_500 }),
-      );
+      // The first fallback initialized the device engine. An unavailable
+      // worker must not delay this warm preview.
+      expect(device.isReady()).toBe(true);
+      expect(synthMock).not.toHaveBeenCalled();
       expect(player.getState()).toBe("playing");
       device.audio[1].finish();
       await offlinePreview;
       expect(device.synthesize).toHaveBeenCalledTimes(2);
+      expect(device.browserSpeak).not.toHaveBeenCalled();
+
+      // Simulate a cold device after eviction and keep coverage of the
+      // shorter server time budget for a cached preview.
+      device.isReady.mockReturnValue(false);
+      const coldPhrase = "Cùng đọc thêm một câu nhé.";
+      const coldPreview = player.play(coldPhrase, options);
+      void coldPreview.catch(() => {});
+      await vi.advanceTimersByTimeAsync(20);
+      expect(synthMock).toHaveBeenCalledWith(
+        coldPhrase,
+        expect.objectContaining({ timeoutMs: 4_500 }),
+      );
+      expect(player.getState()).toBe("playing");
+      device.audio[2].finish();
+      await coldPreview;
+      expect(device.synthesize).toHaveBeenCalledTimes(3);
       expect(device.browserSpeak).not.toHaveBeenCalled();
     } finally {
       player.dispose();

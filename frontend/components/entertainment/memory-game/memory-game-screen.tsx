@@ -21,6 +21,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import playStyles from "@/components/entertainment/play-learn.module.css";
+import { ActivityArt } from "@/components/common/activity-art";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -63,7 +64,10 @@ import {
   createMemoryGameService,
   type MemoryGameService,
 } from "@/lib/api/memory-game-service";
-import { createAdaptiveLearningService } from "@/lib/api/adaptive-learning-service";
+import {
+  StoryWordIcon,
+  useStoryPractice,
+} from "@/components/entertainment/story-practice";
 import { isServiceError } from "@/lib/api/service-error";
 import {
   TTS_MIC_COOLDOWN_MS,
@@ -372,38 +376,15 @@ function MemoryRound({
 
   const activeNotebook =
     notebookData && notebookData.child_id === childId ? notebookData : null;
-  const [fetchedDueFocusWords, setFetchedDueFocusWords] = useState<string[]>(
-    [],
-  );
   const [ephemeralCreativeCleared, setEphemeralCreativeCleared] =
     useState(false);
 
-  useEffect(() => {
-    if (!childId || urlFocusWords.length > 0) return;
-    const controller = new AbortController();
-    void createAdaptiveLearningService()
-      .getRecommendations(childId, teacherPersona.gender, {
-        signal: controller.signal,
-      })
-      .then((recs) => {
-        if (!controller.signal.aborted && recs.child_id === childId) {
-          setFetchedDueFocusWords(
-            (recs.focus_difficult_words ?? []).slice(0, 5),
-          );
-        }
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [childId, teacherPersona.gender, urlFocusWords.length]);
-
-  const effectiveDueFocusWords = useMemo(
-    () =>
-      (urlFocusWords.length > 0 ? urlFocusWords : fetchedDueFocusWords).slice(
-        0,
-        5,
-      ),
-    [fetchedDueFocusWords, urlFocusWords],
+  const storyPractice = useStoryPractice(
+    childId,
+    teacherPersona.gender,
+    urlFocusWords,
   );
+  const effectiveDueFocusWords = storyPractice.words;
   const notebookBonusWords = useMemo(() => {
     if (!activeNotebook) return [];
     const raw = activeNotebook.storytelling_words?.length
@@ -2455,7 +2436,9 @@ function MemoryRound({
             className={playStyles.memoryCard}
             data-testid="memory-quick-play-card"
           >
-            <div aria-hidden="true" className={playStyles.memoryCover} />
+            <div aria-hidden="true" className={playStyles.memoryCover}>
+              <ActivityArt game="MEMORY_GAME" />
+            </div>
             <div className="flex min-w-0 flex-col gap-2">
               <p className="text-lg font-extrabold text-ink sm:text-xl">
                 {t("memoryGame.quickPlayDifficultHint", { grade: child.grade })}
@@ -3767,7 +3750,8 @@ function MemoryRound({
                             className="size-3.5 text-amber-700"
                           />
                         )}
-                        ⭐ {word}
+                        <StoryWordIcon practice={storyPractice} word={word} />{" "}
+                        {word}
                       </button>
                     );
                   })}

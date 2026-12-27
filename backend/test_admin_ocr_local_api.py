@@ -90,6 +90,16 @@ class AdminOcrCorrectionApiTests(unittest.TestCase):
             )
         return response, download, provider, corrector
 
+    @patch.dict("os.environ", {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
+    def test_admin_spelling_uses_only_current_text_and_word_positions(self):
+        response, download, _provider, corrector = self._post()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"corrected_text": "Ngày xưa."})
+        download.assert_not_called()
+        self.assertEqual(corrector.correct.await_args.args[:2], ("ngay xua.", None))
+        self.assertEqual(len(corrector.correct.await_args.args[2]), 2)
+
+    @patch.dict("os.environ", {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     def test_admin_contract_sends_bbox_and_returns_orchestrated_result(self):
         response, download, provider, corrector = self._post()
 

@@ -40,6 +40,8 @@ export type RetryFeedback =
   | "correct"
   | "incorrect"
   | "not-recognized"
+  | "awaiting-choice"
+  | "completed-retry"
   | "input-quiet"
   | "input-noise"
   | "input-clipped"
@@ -571,26 +573,38 @@ export function ReadingLayout({
                               : retryFeedback === "processing"
                                 ? t("layout.retryStatusChecking")
                                 : retryFeedback === "correct"
-                                  ? t("layout.retryStatusSelfCorrected")
-                                  : retryFeedback === "incorrect"
-                                    ? t("layout.retryStatusIncorrect")
-                                    : retryFeedback === "not-recognized"
+                                  ? currentWordId &&
+                                    assistedWordIds?.has(currentWordId)
+                                    ? t("wordStates.assisted")
+                                    : t("layout.retryStatusSelfCorrected")
+                                  : retryFeedback === "completed-retry"
+                                    ? t("session.continueReadingAction")
+                                    : retryFeedback === "awaiting-choice"
                                       ? t("layout.retryStatusUnclear")
-                                      : retryFeedback ===
-                                          "microphone-unavailable"
-                                        ? t("layout.retryStatusMicError")
-                                        : retryFeedback === "speech-unavailable"
-                                          ? t(
-                                              "layout.retryStatusSttUnavailable",
-                                            )
+                                      : retryFeedback === "incorrect"
+                                        ? t("layout.retryStatusIncorrect")
+                                        : retryFeedback === "not-recognized"
+                                          ? t("layout.retryStatusUnclear")
                                           : retryFeedback ===
-                                              "audio-unavailable"
-                                            ? t(
-                                                "layout.retryStatusTtsUnavailable",
-                                              )
-                                            : retryFeedback === "save-error"
-                                              ? t("layout.retryStatusSaveError")
-                                              : t("layout.retryStatusDefault")}
+                                              "microphone-unavailable"
+                                            ? t("layout.retryStatusMicError")
+                                            : retryFeedback ===
+                                                "speech-unavailable"
+                                              ? t(
+                                                  "layout.retryStatusSttUnavailable",
+                                                )
+                                              : retryFeedback ===
+                                                  "audio-unavailable"
+                                                ? t(
+                                                    "layout.retryStatusTtsUnavailable",
+                                                  )
+                                                : retryFeedback === "save-error"
+                                                  ? t(
+                                                      "layout.retryStatusSaveError",
+                                                    )
+                                                  : t(
+                                                      "layout.retryStatusDefault",
+                                                    )}
                     </p>
 
                     <p
@@ -631,7 +645,9 @@ export function ReadingLayout({
                     onClick={onSkipRetryWord}
                     className="min-h-11 shrink-0 rounded-control border border-border bg-white px-3.5 py-2 text-xs font-semibold text-ink hover:bg-canvas disabled:cursor-not-allowed disabled:opacity-55"
                   >
-                    {t("layout.skipWord")}
+                    {retryFeedback === "completed-retry"
+                      ? t("session.continueReadingAction")
+                      : t("layout.skipWord")}
                   </button>
                 ) : null}
                 {retryFeedback === "microphone-unavailable" &&
@@ -647,6 +663,7 @@ export function ReadingLayout({
                 ) : null}
                 {(inputHint ||
                   retryFeedback === "incorrect" ||
+                  retryFeedback === "awaiting-choice" ||
                   retryFeedback === "not-recognized" ||
                   retryFeedback === "audio-unavailable" ||
                   retryFeedback === "speech-unavailable") &&
@@ -822,6 +839,7 @@ export function ReadingLayout({
           isListening={isMicRecording}
           isPlayingSample={isPlayingSample}
           retryMode={retryMode}
+          retryCompleted={retryMode && retryFeedback === "completed-retry"}
           onFinish={onFinish}
           onHelp={onHelp}
           onPause={onPause}

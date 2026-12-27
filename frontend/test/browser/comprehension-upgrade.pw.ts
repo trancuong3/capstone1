@@ -178,6 +178,31 @@ test.describe("Tier 1 — Comprehension Feature Coverage (Touch, Voice, Highligh
     expect(harness.apiState.unexpected).toEqual([]);
   });
 
+  test("T1.6: a spoken request for a clue stays ungraded and returns to the same question", async ({
+    page,
+  }) => {
+    const harness = await installComprehensionHarness(page, {
+      holdAnswers: true,
+    });
+    await harness.waitForListening({ minInstances: 1 });
+    const clue = "Bé Thỏ thấy … đang tỏa nắng ấm.";
+    const start = await harness.speech.count();
+    await harness.speech.say("Cô ơi, con chưa biết ạ");
+    await expect(page.getByText(clue, { exact: true })).toBeVisible();
+    await expect(page.getByText(harness.questions[0]!.prompt)).toBeVisible();
+    expect(harness.pendingAnswerCount()).toBe(0);
+    expect(harness.answerRequests).toHaveLength(0);
+    await harness.waitForListening({ minInstances: start + 1 });
+    await harness.speech.say("mặt trời");
+    const pending = await harness.waitForPendingAnswer();
+    expect(pending.questionId).toBe(harness.questions[0]!.id);
+    expect(pending.answer).toBe("Ông mặt trời to tròn");
+    expect(harness.pendingAnswerCount()).toBe(1);
+    harness.releasePendingAnswer();
+    await expect.poll(() => harness.answerRequests.length).toBe(1);
+    await assertNoHorizontalOverflow(page);
+  });
+
   test("T1.4: Spoken full option text & natural partial phrases ('chim nhỏ', 'mặt trời', 'hoa hồng') select matching options", async ({
     page,
   }) => {

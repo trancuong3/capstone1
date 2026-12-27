@@ -164,6 +164,7 @@
     "micEmptyAudioError": "マイクから音声が検出されませんでした。もう一度お試しください。",
     "mastery": {
       "FIRST_PASS_CORRECT": "1回目で正解",
+      "SELF_CORRECTED": "自分で直せたね",
       "CORRECT_AFTER_HINT": "ヒントの後に正解",
       "CORRECT_AFTER_SPELLING": "音節分解の後に正解",
       "NEEDS_PRACTICE": "要練習"

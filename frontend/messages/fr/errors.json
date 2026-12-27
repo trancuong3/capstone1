@@ -20,7 +20,7 @@
     "invalidTransition": "Cette action n'est plus valide pour l'etat actuel. Veuillez recharger la page et reessayer."
   },
   "backend": {
-    "scanSaveReviewRequired": "La page n’a pas été enregistrée. Il faut vérifier l’orthographe, le contenu et les images avant de l’ajouter aux livres de l’enfant.",
+    "scanSaveReviewRequired": "Page non enregistrée. L’orthographe et le contenu doivent être vérifiés avant l’ajout au livre.",
     "scanSaveReviewUnavailable": "La page n’a pas été enregistrée, car les vérifications de sécurité n’ont pas pu être terminées. Choisissez un livre approuvé en attendant.",
     "scanSaveCheckFraming": "La page n’a pas été enregistrée. Vérifiez les bords de la photo ; si du texte risque d’être coupé, reprenez la page entière en laissant un espace autour du texte.",
     "copyrightScannerNotConfigured": "La vérification automatique des droits d'auteur est indisponible. Confirmez les droits avant d'approuver.",
@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "Le fichier téléchargé est vide ou corrompu et ne peut pas être lu.",
     "uploadedDocumentNoText": "Aucun texte détecté dans le document téléchargé. Veuillez vérifier la qualité de la numérisation ou le contenu du fichier.",
     "uploadedDocumentNoPages": "Impossible d'extraire des pages lisibles de ce document.",
+    "docxEmojiRenderingUnavailable": "Ce DOCX contient des émojis qui ne peuvent pas être reproduits fidèlement. Exportez-le en PDF ou importez les images des pages.",
     "serverDocxFontMissing": "L'export du document est temporairement indisponible. Réessayez plus tard.",
     "serverPdfEngineUnavailable": "Le traitement des PDF est temporairement indisponible. Importez des photos ou réessayez plus tard.",
     "difficultWordStorageUnavailable": "L'enregistrement de l'historique des mots est temporairement indisponible. Réessayez plus tard.",

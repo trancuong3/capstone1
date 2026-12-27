@@ -164,6 +164,7 @@
     "micEmptyAudioError": "No se detectó audio. Inténtenlo de nuevo.",
     "mastery": {
       "FIRST_PASS_CORRECT": "Correcto al primer intento",
+      "SELF_CORRECTED": "Lo corregiste sin ayuda",
       "CORRECT_AFTER_HINT": "Correcto tras una pista",
       "CORRECT_AFTER_SPELLING": "Correcto tras fonética",
       "NEEDS_PRACTICE": "Necesita práctica"

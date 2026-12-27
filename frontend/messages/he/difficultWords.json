@@ -164,6 +164,7 @@
     "micEmptyAudioError": "לא זוהה אודיו מהמיקרופון. הורים, אנא נסו שוב עבור הילד.",
     "mastery": {
       "FIRST_PASS_CORRECT": "נכון בניסיון הראשון",
+      "SELF_CORRECTED": "הצלחת לתקן לבד",
       "CORRECT_AFTER_HINT": "נכון לאחר רמז",
       "CORRECT_AFTER_SPELLING": "נכון לאחר פוניקה",
       "NEEDS_PRACTICE": "דורש תרגול"

@@ -10,17 +10,6 @@ function DynamicAdminLoading({ labelKey }: { labelKey: string }) {
   return <AdminLoading label={t(labelKey)} />;
 }
 
-export const DynamicAdminOcrReviewScreen = dynamic(
-  () =>
-    import("@/components/admin/admin-ocr-review-screen").then(
-      (mod) => mod.AdminOcrReviewScreen,
-    ),
-  {
-    ssr: false,
-    loading: () => <DynamicAdminLoading labelKey="dynamicLoading.ocrReview" />,
-  },
-);
-
 export const DynamicAdminBookContentQualityScreen = dynamic(
   () =>
     import("@/components/admin/admin-book-content-quality-screen").then(

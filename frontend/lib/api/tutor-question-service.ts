@@ -134,6 +134,22 @@ export function createComprehensionService(): ComprehensionService {
       };
     },
 
+    async getClue(sessionId, questionId, revisionId, signal) {
+      const result = await requestApi(
+        `${sessionPath(sessionId)}/${encodeURIComponent(questionId)}/clue`,
+        z
+          .object({
+            question_id: z.literal(questionId),
+            page_revision_id: z.literal(revisionId),
+            clue: z.string().trim().min(1).max(240).nullable(),
+          })
+          .strict(),
+        signal,
+        { bypassCache: true, maxRetries: 0, timeoutMs: 4_000 },
+      );
+      return result.clue;
+    },
+
     async skipQuestion(sessionId, questionId) {
       await requestApi(
         `${sessionPath(sessionId)}/${encodeURIComponent(questionId)}/skip`,

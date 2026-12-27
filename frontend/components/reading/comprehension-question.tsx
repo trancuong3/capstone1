@@ -64,6 +64,7 @@ import { EchoGuard } from "@/lib/reading/echo-guard";
 import { InteractivePromptSelector } from "@/lib/reading/interactive-prompts";
 import { parseVoiceIntent } from "@/lib/reading/voice-intent";
 import {
+  fetchVoiceEngineHealth,
   getFreshVoiceEngineHealth,
   getVoiceEngineHealthForRouting,
 } from "@/lib/reading/voice-engine-status";
@@ -84,6 +85,7 @@ interface ComprehensionQuestionProps {
   child: ChildProfileDTO;
   initialLoading?: ReactNode;
   onComplete: () => void;
+  onQuestionReady?: () => void;
   sessionId: string;
 }
 
@@ -230,6 +232,7 @@ function extractSpeechAlternatives(
 type ResolvedSpeechAlternative =
   | { readonly kind: "empty" }
   | { readonly kind: "echo_blocked" }
+  | { readonly kind: "clue"; readonly transcript: string }
   | { readonly kind: "skip"; readonly transcript: string }
   | {
       readonly kind: "analysis";
@@ -262,54 +265,61 @@ function resolveBestSpeechAlternative(
     return { kind: "echo_blocked" };
   }
 
-  let fallbackClarification: {
-    readonly transcript: string;
-    readonly analysis: ComprehensionVoiceAnalysis;
-  } | null = null;
+  let recognizedChoice: Extract<
+    ComprehensionVoiceAnalysis,
+    { type: "CHOICE" }
+  > | null = null;
+  let chosenTranscript = "";
+  let clarification: ResolvedSpeechAlternative | undefined;
 
   for (let i = 0; i < alts.length; i += 1) {
-    const candidate = alts[i];
+    const { transcript } = alts[i];
     if (
       i > 0 &&
-      !echoGuard.evaluate({
-        text: candidate.transcript,
-        receivedAt: now,
-        onsetAt,
-      }).accept
-    ) {
+      !echoGuard.evaluate({ text: transcript, receivedAt: now, onsetAt }).accept
+    )
+      continue;
+    if (i === 0 && asksForReadingClue(transcript))
+      return { kind: "clue", transcript };
+    if (isSkipQuestionVoiceCommand(transcript)) {
+      if (i === 0) return { kind: "skip", transcript };
       continue;
     }
-    if (isSkipQuestionVoiceCommand(candidate.transcript)) {
-      return { kind: "skip", transcript: candidate.transcript };
+    const analysis = analyzeComprehensionVoiceInput(transcript, choices);
+    if (analysis.type === "NONE") continue;
+    if (analysis.type === "STOP" || analysis.type === "REPLAY") {
+      if (i === 0) return { kind: "analysis", transcript, analysis };
+      continue;
     }
-    const analysis = analyzeComprehensionVoiceInput(
-      candidate.transcript,
-      choices,
-    );
-    if (i === 0 && analysis.type !== "NONE") {
-      return { kind: "analysis", transcript: candidate.transcript, analysis };
+    if (analysis.type !== "CHOICE") {
+      if (i === 0) return { kind: "analysis", transcript, analysis };
+      clarification ??= { kind: "analysis", transcript, analysis };
+      continue;
     }
-    if (
-      i > 0 &&
-      (analysis.type === "CHOICE" ||
-        analysis.type === "REPLAY" ||
-        analysis.type === "STOP")
-    ) {
-      return { kind: "analysis", transcript: candidate.transcript, analysis };
+    if (recognizedChoice && recognizedChoice.choice.id !== analysis.choice.id) {
+      return {
+        kind: "analysis",
+        transcript: alts[0].transcript,
+        analysis: {
+          type: "AMBIGUOUS",
+          candidates: [recognizedChoice.choice, analysis.choice],
+          clarificationPrompt:
+            "Mình chưa nghe rõ. Con nói lại hoặc chạm vào đáp án nhé.",
+        },
+      };
     }
-    if (i > 0 && analysis.type !== "NONE" && !fallbackClarification) {
-      fallbackClarification = { transcript: candidate.transcript, analysis };
+    if (!recognizedChoice) {
+      recognizedChoice = analysis;
+      chosenTranscript = transcript;
     }
   }
-
-  if (fallbackClarification) {
+  if (recognizedChoice)
     return {
       kind: "analysis",
-      transcript: fallbackClarification.transcript,
-      analysis: fallbackClarification.analysis,
+      transcript: chosenTranscript,
+      analysis: recognizedChoice,
     };
-  }
-  return { kind: "none", transcript: alts[0].transcript };
+  return clarification ?? { kind: "none", transcript: alts[0].transcript };
 }
 
 function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
@@ -358,6 +368,29 @@ function prefersReducedMotion(): boolean {
   );
 }
 
+function asksForReadingClue(transcript: string): boolean {
+  const normalized = transcript
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  // A literal choice can itself contain words such as "không biết".
+  // Keep the request anchored to the child, not an arbitrary story fragment.
+  const request = normalized.replace(/^(?:cô|thầy)(?: ơi)? /u, "");
+  return (
+    /^(?:(?:con|em|bé) )?(?:(?:không|chưa|chẳng) (?:biết|nhớ|hiểu|chắc)|bí rồi|bí quá|chịu rồi)(?: |$)/u.test(
+      request,
+    ) ||
+    /^(?:(?:cho|giúp) (?:(?:con|em|bé) )?)?(?:một |xin )?(?:gợi ý|manh mối)(?: |$)/u.test(
+      request,
+    ) ||
+    /^(?:con|em|bé) (?:cần|muốn|xin) (?:một )?(?:gợi ý|manh mối)(?: |$)/u.test(
+      request,
+    )
+  );
+}
+
 function isSkipQuestionVoiceCommand(transcript: string): boolean {
   if (parseVoiceIntent(transcript).type === "SKIP") {
     return true;
@@ -377,6 +410,7 @@ export function ComprehensionQuestion({
   child,
   initialLoading,
   onComplete,
+  onQuestionReady,
   sessionId,
 }: ComprehensionQuestionProps) {
   const t = useTranslations("reading");
@@ -410,6 +444,7 @@ export function ComprehensionQuestion({
   const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
   const [voicePausedByUser, setVoicePausedByUser] = useState(false);
   const [feedbackNote, setFeedbackNote] = useState<string | null>(null);
+  const [cluePending, setCluePending] = useState(false);
   const [skipping, setSkipping] = useState(false);
   const turnLocked = isSubmitting || result !== null || skipping;
 
@@ -418,6 +453,7 @@ export function ComprehensionQuestion({
   const playbackSeqRef = useRef(0);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const prefetchAbortRef = useRef<AbortController | null>(null);
+  const clueAbortRef = useRef<AbortController | null>(null);
   const remindTimerRef = useRef<number | null>(null);
   const voiceSettleTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
@@ -435,6 +471,7 @@ export function ComprehensionQuestion({
   } | null>(null);
   const choiceButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const voicePausedRef = useRef(false);
+  const warmedFallbackRef = useRef(false);
   // Android can stop audio before WebView reports a visibility change.
   const suspendedRef = useRef<VoicePhase | null>(null);
   const voicePhaseRef = useRef<VoicePhase>("idle");
@@ -495,6 +532,9 @@ export function ComprehensionQuestion({
 
   const stopAllVoice = useCallback(() => {
     flowGenRef.current += 1;
+    clueAbortRef.current?.abort();
+    clueAbortRef.current = null;
+    setCluePending(false);
     prefetchAbortRef.current?.abort();
     prefetchAbortRef.current = null;
     stopVoiceRecognition();
@@ -507,9 +547,11 @@ export function ComprehensionQuestion({
   useEffect(() => {
     mountedRef.current = true;
     lockSessionVoice(sessionId);
-    void preloadReadingVoiceEngines();
+    void preloadReadingVoiceEngines({ warmWasmStt: false });
     const cleanupVoice = () => {
       flowGenRef.current += 1;
+      clueAbortRef.current?.abort();
+      clueAbortRef.current = null;
       prefetchAbortRef.current?.abort();
       prefetchAbortRef.current = null;
       clearRemindTimer();
@@ -558,7 +600,12 @@ export function ComprehensionQuestion({
       const id = `quiz-tts-${(playbackSeqRef.current += 1)}`;
       echoGuard.playbackStarted(id, spokenText, performance.now());
       try {
-        await speechPlayerRef.current.play(spokenText, { coaching: true });
+        // Prompts, clues and feedback can quote family books. They must stay
+        // out of persistent coaching storage and shared device caches.
+        await speechPlayerRef.current.play(spokenText, {
+          coaching: true,
+          ephemeral: true,
+        });
         return mountedRef.current && gen === flowGenRef.current;
       } catch {
         return mountedRef.current && gen === flowGenRef.current;
@@ -608,6 +655,65 @@ export function ComprehensionQuestion({
   const readQuestionAloudRef = useRef<
     (value: ComprehensionQuestionViewModelUI) => Promise<void>
   >(async () => undefined);
+
+  const showClue = useCallback(async () => {
+    const active = activeQuestionRef.current;
+    if (!active || turnLockedRef.current || isAway() || clueAbortRef.current)
+      return;
+    stopAllVoice();
+    const gen = flowGenRef.current;
+    const controller = new AbortController();
+    clueAbortRef.current = controller;
+    const stillCurrent = () =>
+      !controller.signal.aborted &&
+      mountedRef.current &&
+      gen === flowGenRef.current &&
+      !turnLockedRef.current &&
+      !isAway() &&
+      activeQuestionRef.current === active;
+    setVoicePhase(voicePausedRef.current ? "paused" : "reading");
+    setLastHeardTranscript(null);
+    setFeedbackNote(null);
+    setCluePending(true);
+    let excerpt: string | null | undefined;
+    try {
+      excerpt = await comprehensionService.getClue?.(
+        sessionId,
+        active.question.id,
+        active.question.page_revision_id,
+        controller.signal,
+      );
+    } catch (error) {
+      if (!stillCurrent()) return;
+      if (
+        isServiceError(error) &&
+        [401, 403, 404, 409, 410].includes(error.status)
+      ) {
+        activeQuestionRef.current = null;
+        stopAllVoice();
+        setLoadState({ status: "error" });
+        return;
+      }
+      // A brief network problem must never become a wrong answer.
+    } finally {
+      if (clueAbortRef.current === controller) {
+        clueAbortRef.current = null;
+        setCluePending(false);
+      }
+    }
+    if (!stillCurrent()) return;
+    const message = excerpt ?? t("comprehension.findClue");
+    setFeedbackNote(message);
+    if (voicePausedRef.current || !hasQuizVoiceCapabilities()) {
+      setVoicePhase(voicePausedRef.current ? "paused" : "idle");
+      return;
+    }
+    const spokenClue =
+      excerpt ?? "Con tìm một từ trong câu hỏi ở bài vừa đọc rồi thử chọn nhé.";
+    await speakGuarded(spokenClue, gen, { adaptPersona: false });
+    if (stillCurrent() && !voicePausedRef.current)
+      startVoiceListenRef.current(active, gen);
+  }, [comprehensionService, isAway, sessionId, speakGuarded, stopAllVoice, t]);
 
   // The answer is already saved. Only the explanation and its clock may
   // restart on return. Neither can trigger another submission or recording.
@@ -1010,6 +1116,10 @@ export function ComprehensionQuestion({
             const transcript = resolved.transcript;
             setLastHeardTranscript(transcript);
 
+            if (resolved.kind === "clue") {
+              void showClue();
+              return;
+            }
             if (resolved.kind === "skip") {
               void skipQuestions("current");
               return;
@@ -1204,6 +1314,7 @@ export function ComprehensionQuestion({
       isAway,
       prompts,
       sessionId,
+      showClue,
       speakGuarded,
       speechService,
       stopAllVoice,
@@ -1229,17 +1340,23 @@ export function ComprehensionQuestion({
       silenceReminderCountRef.current = 0;
       setVoicePhase("reading");
 
-      if (process.env.NODE_ENV !== "test") {
+      if (
+        !isAndroidNativeSpeechAvailable() &&
+        detectBrowserWasmSttSupport().supported &&
+        !getBrowserWasmSttClient().isReady()
+      ) {
         const routingHealth = getVoiceEngineHealthForRouting();
-        const localSttReady = Boolean(
-          routingHealth?.local.available && routingHealth.local.stt_ready,
-        );
-        if (
-          !isAndroidNativeSpeechAvailable() &&
-          !localSttReady &&
-          detectBrowserWasmSttSupport().supported &&
-          !getBrowserWasmSttClient().isReady()
+        if (!routingHealth) {
+          // A long quiz can outlive the health cache. Refresh it while the
+          // question plays. The listening phase still handles real outages.
+          void fetchVoiceEngineHealth().catch(() => null);
+        } else if (
+          routingHealth.local.available &&
+          routingHealth.local.stt_ready
         ) {
+          warmedFallbackRef.current = false;
+        } else if (!warmedFallbackRef.current) {
+          warmedFallbackRef.current = true;
           void getBrowserWasmSttClient()
             .init()
             .catch(() => undefined);
@@ -1293,6 +1410,7 @@ export function ComprehensionQuestion({
               }
               await player.prefetch!(phrase, {
                 coaching: true,
+                ephemeral: true,
                 signal: prefetchController.signal,
               });
             }
@@ -1317,6 +1435,7 @@ export function ComprehensionQuestion({
                   sessionId,
                   voiceId: locked?.voiceId ?? getEffectiveVoiceId(),
                   speed: locked?.speed ?? getSpeechPreferences().speed,
+                  ephemeral: true,
                   signal: prefetchController.signal,
                 });
               } catch {
@@ -1398,6 +1517,10 @@ export function ComprehensionQuestion({
       revealRef.current = null;
     };
   }, [comprehensionService, loadKey, sessionId]);
+
+  useEffect(() => {
+    if (loadState.status === "ready") onQuestionReady?.();
+  }, [loadState.status, onQuestionReady]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -1760,7 +1883,7 @@ export function ComprehensionQuestion({
               <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
                 <span
                   className={cn(
-                    "inline-flex min-w-0 flex-1 items-center gap-1.5 text-sm font-semibold",
+                    "inline-flex min-w-0 grow basis-full items-center gap-1.5 text-sm font-semibold sm:basis-56",
                     result ? "text-emerald-950" : "text-muted",
                   )}
                   role="status"
@@ -1775,6 +1898,20 @@ export function ComprehensionQuestion({
                       ? feedbackNote
                       : t("comprehension.voiceHintChip")}
                 </span>
+                {!result && comprehensionService.getClue ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="compact"
+                    fullWidth={false}
+                    className="min-h-11 rounded-full px-4 text-sm"
+                    disabled={turnLocked || cluePending}
+                    onClick={() => void showClue()}
+                    aria-busy={cluePending}
+                  >
+                    {t("comprehension.askClue")}
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant={result ? "primary" : "outline"}

@@ -651,10 +651,10 @@
       "edge": 640,
       "adaptive": true,
       "reduced": 981,
-      "sizePolicy": "d79d7b9b81a6a5d23aef38995abe9f7154024dd9dd9f3fda7928fa5a1ac9c17c",
+      "sizePolicy": "610c71599023e9068431d54d413d5fdf230293c1cccb746105bd072d7cb1af6b",
       "revision": "candidate",
       "browser": "153.0.8010.12",
-      "detector": "5b7e66cd4d3f817b4b87d36a9ab2b025c6ed26f2895e131f60efa9a6ddcd5697",
+      "detector": "3593113339b52f248addfe60b1e5b5bc8755a061e13a708fcd6d9407c928bb0f",
       "controller": "292f31d8ddc9d3ab776ab39b9e3d549a5d163847938f08774f4c662f525964ca",
       "unexpectedRequests": 0,
       "combined": {
@@ -695,8 +695,8 @@
           "p95": 1.39
         },
         "detectMs": {
-          "p50": 36.9,
-          "p95": 59.7
+          "p50": 37.9,
+          "p95": 85
         }
       },
       "videos": [
@@ -739,8 +739,8 @@
             "p95": 0.86
           },
           "detectMs": {
-            "p50": 36.8,
-            "p95": 63
+            "p50": 39.2,
+            "p95": 88.3
           }
         },
         {
@@ -783,8 +783,8 @@
             "p95": 0.76
           },
           "detectMs": {
-            "p50": 36.1,
-            "p95": 52.9
+            "p50": 35.9,
+            "p95": 78.6
           }
         },
         {
@@ -827,8 +827,8 @@
             "p95": 1.63
           },
           "detectMs": {
-            "p50": 38,
-            "p95": 59
+            "p50": 39.4,
+            "p95": 89
           }
         },
         {
@@ -870,8 +870,8 @@
             "p95": 1.84
           },
           "detectMs": {
-            "p50": 38.1,
-            "p95": 63.2
+            "p50": 37.4,
+            "p95": 80.2
           }
         }
       ]
@@ -1503,10 +1503,10 @@
       "edge": 640,
       "adaptive": true,
       "reduced": 1159,
-      "sizePolicy": "d79d7b9b81a6a5d23aef38995abe9f7154024dd9dd9f3fda7928fa5a1ac9c17c",
+      "sizePolicy": "610c71599023e9068431d54d413d5fdf230293c1cccb746105bd072d7cb1af6b",
       "revision": "candidate",
       "browser": "153.0.8010.12",
-      "detector": "5b7e66cd4d3f817b4b87d36a9ab2b025c6ed26f2895e131f60efa9a6ddcd5697",
+      "detector": "3593113339b52f248addfe60b1e5b5bc8755a061e13a708fcd6d9407c928bb0f",
       "controller": "292f31d8ddc9d3ab776ab39b9e3d549a5d163847938f08774f4c662f525964ca",
       "unexpectedRequests": 0,
       "combined": {
@@ -1545,8 +1545,8 @@
           "p95": 1
         },
         "detectMs": {
-          "p50": 37,
-          "p95": 72
+          "p50": 42.6,
+          "p95": 107.4
         }
       },
       "videos": [
@@ -1588,8 +1588,8 @@
             "p95": 0.72
           },
           "detectMs": {
-            "p50": 38.5,
-            "p95": 71.4
+            "p50": 42.8,
+            "p95": 76.9
           }
         },
         {
@@ -1630,8 +1630,8 @@
             "p95": 0.71
           },
           "detectMs": {
-            "p50": 41.8,
-            "p95": 100.1
+            "p50": 45,
+            "p95": 130.3
           }
         },
         {
@@ -1672,8 +1672,8 @@
             "p95": 1.02
           },
           "detectMs": {
-            "p50": 34.5,
-            "p95": 48.2
+            "p50": 41.1,
+            "p95": 114.2
           }
         },
         {
@@ -1714,17 +1714,17 @@
             "p95": 1.36
           },
           "detectMs": {
-            "p50": 37.9,
-            "p95": 110.4
+            "p50": 42.2,
+            "p95": 133.1
           }
         }
       ]
     }
   },
   "small_face": {
-    "detector": "5b7e66cd4d3f817b4b87d36a9ab2b025c6ed26f2895e131f60efa9a6ddcd5697",
+    "detector": "3593113339b52f248addfe60b1e5b5bc8755a061e13a708fcd6d9407c928bb0f",
     "controller": "292f31d8ddc9d3ab776ab39b9e3d549a5d163847938f08774f4c662f525964ca",
-    "sizePolicy": "d79d7b9b81a6a5d23aef38995abe9f7154024dd9dd9f3fda7928fa5a1ac9c17c",
+    "sizePolicy": "610c71599023e9068431d54d413d5fdf230293c1cccb746105bd072d7cb1af6b",
     "initialEyeSpanPx": 26,
     "frameWidthPx": 640,
     "approachMs": 5200,

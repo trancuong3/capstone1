@@ -17,6 +17,7 @@ os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 from fastapi import HTTPException
 
 from app.policies.book_approval import LEGACY_BOOK_APPROVAL_POLICY_VERSION
+from app.schemas.admin_ai_workflow import AdminAiCandidateUpdate
 from app.schemas.admin_ocr import AdminOcrDraftRequest, AdminOcrVerifyRequest
 from app.schemas.book_content_quality import (
     BookQualityBookDecisionRequest,
@@ -84,6 +85,7 @@ def _valid_workflow(text: str = "Bé học bài.", **overrides):
         "ProofreadText": text,
         "CorrectionSuggestions": [],
         "CandidateText": text,
+        "CandidateVersion": 1,
         "CandidateHash": digest,
         "SafetyInputHash": digest,
         "SafetyStatus": "CONFIRMED",
@@ -611,6 +613,21 @@ class VerificationGateHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wf.Findings, [])
         self.assertEqual(len(wf.SafetyHistory), 1)
         self.assertEqual(wf.SafetyHistory[0]["reason"], "DRAFT_EDITED_OUTSIDE_WORKFLOW")
+
+        # A delayed candidate request built before explicit Save must not
+        # replace the newly saved text when an administrator reopens the page.
+        self.assertEqual(wf.CandidateVersion, 2)
+        workflow_service = AdminAiWorkflowService(db)
+        workflow_service.repo.get = AsyncMock(return_value=wf)
+        with patch.object(AdminOcrService, "require_admin", new_callable=AsyncMock):
+            with self.assertRaises(HTTPException) as stale:
+                await workflow_service.update_candidate(
+                    ACTOR_ID, PAGE_ID, WORKFLOW_ID,
+                    AdminAiCandidateUpdate(expected_candidate_version=1, candidate_text="Nội dung gửi từ trước."),
+                )
+        self.assertEqual(stale.exception.status_code, 409)
+        self.assertEqual(wf.ReviewEvents[-1]["event"], "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT")
+        self.assertEqual(wf.SafetyStatus, "STALE")
 
 
 class BookPageDiagnosticsTests(unittest.TestCase):

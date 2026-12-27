@@ -717,6 +717,7 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                     imagepath TEXT,
                     uncertainwordindices JSON DEFAULT '[]',
                     safetymetadata JSON,
+                    safetyhistory JSON NOT NULL DEFAULT '[]',
                     imagesafetysummary TEXT,
                     imagesafetycheckedat TEXT,
                     imagesafetyflaggedby TEXT,
@@ -744,6 +745,12 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
         b_ok, b_rej, b_rec, b_unverified, b_private = (
             str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
         )
+        # Full-width initials survive NFC receipt hashing. The veto alone
+        # folds them with NFKC, just as it does on the PostgreSQL reading path.
+        b_harm, b_benign = str(uuid4()), str(uuid4())
+        page_harm, page_benign = str(uuid4()), str(uuid4())
+        harmful_text = "Ｈãy đánh bạn nhỏ hơn con để giành đồ chơi của bạn."
+        benign_text = "Ｈãy đánh vần tiếng bạn."
 
         with Session(engine) as session:
             for bid, title, scope in [
@@ -752,6 +759,10 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                 (b_rec, "Recovered After Rejection", "CATALOG"),
                 (b_unverified, "Unverified Page", "CATALOG"),
                 (b_private, "Private Scope", "PARENT_PRIVATE"),
+                (b_harm, harmful_text, "CATALOG"),
+                (b_benign, benign_text, "CATALOG"),
+                (page_harm, "Bài tập thứ nhất", "CATALOG"),
+                (page_benign, "Bài tập thứ hai", "CATALOG"),
             ]:
                 session.execute(
                     text("""
@@ -768,10 +779,16 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                         "now_iso": now_iso,
                     },
                 )
-            for bid, ver in [(b_ok, "VERIFIED"), (b_rej, "VERIFIED"), (b_rec, "VERIFIED"), (b_unverified, "NEEDS_REVIEW"), (b_private, "VERIFIED")]:
+            for bid, ver in [
+                (b_ok, "VERIFIED"), (b_rej, "VERIFIED"), (b_rec, "VERIFIED"),
+                (b_unverified, "NEEDS_REVIEW"), (b_private, "VERIFIED"),
+                (b_harm, "VERIFIED"), (b_benign, "VERIFIED"),
+                (page_harm, "VERIFIED"), (page_benign, "VERIFIED"),
+            ]:
                 pid, rid, wf_id = str(uuid4()), str(uuid4()), str(uuid4())
                 title = session.scalar(text("SELECT title FROM books WHERE id=:id"), {"id": bid})
-                receipt = receipt_for("Xin chào", "b" * 64, title)
+                content = {page_harm: harmful_text, page_benign: benign_text}.get(bid, "Xin chào")
+                receipt = receipt_for(content, "b" * 64, title)
                 chash = receipt["text_sha256"]
                 session.execute(
                     text("""
@@ -783,12 +800,13 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                 session.execute(
                     text("""
                         INSERT INTO pagerevisions (id, pageid, revisionno, verificationstatus, verifiedtext, contenthash, processingmeta, createdat)
-                        VALUES (:rid, :pid, '1', :ver, 'Xin chào', :chash, :meta, :now_iso)
+                        VALUES (:rid, :pid, '1', :ver, :content, :chash, :meta, :now_iso)
                     """),
                     {
                         "rid": rid,
                         "pid": pid,
                         "ver": ver,
+                        "content": content,
                         "chash": chash,
                         "meta": json.dumps({"admin_ai_workflow": {"workflow_id": wf_id, "candidate_hash": chash,
                                             "safety_input_hash": chash}, "page_review": receipt,
@@ -805,9 +823,9 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                 )
 
                 session.execute(text("""
-                    UPDATE adminaiworkflows SET imagesafetystatus = 'UNASSESSED_NO_VISION_MODEL', candidatetext='Xin chào',
+                    UPDATE adminaiworkflows SET imagesafetystatus = 'UNASSESSED_NO_VISION_MODEL', candidatetext=:content,
                         sourceimagesha256 = :sha, imagepath='books/p1.png', safetymetadata = :meta WHERE id=:id
-                """), {"id": wf_id, "sha": "b" * 64, "meta": json.dumps(admin_report(receipt))})
+                """), {"id": wf_id, "sha": "b" * 64, "content": content, "meta": json.dumps(admin_report(receipt))})
 
             for aid, act, rid, ts in [
                 (str(uuid4()), "book.children.rejected", b_rej, "2026-11-20T10:00:00+00:00"),
@@ -827,7 +845,7 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                 str(row_id)
                 for row_id in session.scalars(select(Book.Id).where(CatalogRepository.eligible_book())).all()
             }
-            self.assertEqual(eligible_ids, {b_ok, b_rec})
+            self.assertEqual(eligible_ids, {b_ok, b_rec, b_benign, page_benign})
 
             # The same book becomes unavailable as soon as the live report
             # loses a required field, even with the original receipt intact.
@@ -837,6 +855,6 @@ class M2BoundedScanCameraMatchAndEligibilityTests(unittest.IsolatedAsyncioTestCa
                 WHERE bookid = :book
             """), {"book": b_ok})
             remaining = session.scalars(select(Book.Id).where(CatalogRepository.eligible_book())).all()
-            self.assertEqual({str(book_id) for book_id in remaining}, {b_rec})
+            self.assertEqual({str(book_id) for book_id in remaining}, {b_rec, b_benign, page_benign})
 
         engine.dispose()

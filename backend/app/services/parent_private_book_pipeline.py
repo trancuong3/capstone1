@@ -36,6 +36,7 @@ from app.services.book_quality_analyzer import (
     content_fingerprint,
     duplicate_page_finding,
 )
+from app.services.ocr_ai.review_mode import complete_review_scope, final_text_only
 from app.services.ocr_ai.page_review import (
     UNAVAILABLE, book_context, complete_text_report, current_review, review_page, reviewed_scope,
 )
@@ -372,6 +373,10 @@ async def process_submission_stages(
     ocr_text = row.OcrText
     ocr_words = list(row.OcrWordsJson or [])
     candidate_text = row.CandidateText
+    if final_text_only() and candidate_text:
+        # A resumed job must keep the filtered/edited candidate and its boxes.
+        ocr_text = candidate_text
+        ocr_words = list(row.CandidateWordsJson or ocr_words)
     candidate_hash = row.CandidateHash
     uncertain = bool(row.UncertainWordIndicesJson)
     owner_id = row.OwnerParentId
@@ -643,19 +648,21 @@ async def process_submission_stages(
             uncertain_global.update(int(i) for i in indices)
 
         try:
-            orchestrator = (
-                hooks.proofread_orchestrator_factory()
-                if hooks.proofread_orchestrator_factory is not None
-                else _default_proofread_orchestrator()
-            )
-            corrected_text = await orchestrator.correct(
-                ocr_text or "",
-                image_bytes,
-                word_boxes,
-                on_provider_event=on_event,
-                on_uncertain_tokens=on_uncertain,
-                word_normalizer=normalize_word,
-            )
+            if final_text_only():
+                # review_page checks spelling and suitability on this exact
+                # candidate. A second transcription could change its meaning.
+                corrected_text = ocr_text or ""
+            else:
+                orchestrator = (
+                    hooks.proofread_orchestrator_factory()
+                    if hooks.proofread_orchestrator_factory is not None
+                    else _default_proofread_orchestrator()
+                )
+                corrected_text = await orchestrator.correct(
+                    ocr_text or "", image_bytes, word_boxes,
+                    on_provider_event=on_event, on_uncertain_tokens=on_uncertain,
+                    word_normalizer=normalize_word,
+                )
             corrected_text = _normalize_text(corrected_text)
             if not corrected_text:
                 raise OcrOrchestrationError("EMPTY_PROOFREAD_OUTPUT")
@@ -715,7 +722,7 @@ async def process_submission_stages(
         locked.CandidateHash = new_candidate_hash
         # Auto-accept spelling only if there are zero suggested diffs and zero uncertain words;
         # otherwise parent reviews suggestions & accepts before adding.
-        if not suggestions and not uncertain_global:
+        if not final_text_only() and not suggestions and not uncertain_global:
             locked.SpellingAcceptedAt = now
         else:
             locked.SpellingAcceptedAt = None
@@ -973,7 +980,7 @@ async def process_submission_stages(
         else:
             scope = build_tool_check_scope(
                 chunks_checked=safety_result["chunks_completed"], total_chunks=safety_result["chunks_total"],
-                requires_admin_visual_review=True, local_ai_enforced=local_ai_enforced,
+                requires_admin_visual_review=not final_text_only(), local_ai_enforced=local_ai_enforced,
             )
             reason = "UNCERTAIN_SPELLING" if uncertain else review.reason
             has_high_safety = has_high_safety or reason in {"CHECK_IMAGE", "CHECK_CONTENT"}
@@ -983,8 +990,10 @@ async def process_submission_stages(
                 "finding_id": hashlib.sha256(f"PAGE:{reason}:{captured_sha}".encode()).hexdigest()[:32],
                 "source": "RULE", "category": reason, "severity": "MEDIUM",
                 "content_type": "DESCRIPTION", "excerpt": "",
-                "explanation": "Chưa xác minh được đầy đủ chữ và hình ảnh của trang này.",
-                "recommendation": "Đối chiếu ảnh với văn bản và gửi lại phiên bản rõ, đúng, phù hợp với trẻ.",
+                "explanation": "Chưa xác minh được chính tả hoặc độ an toàn của toàn bộ nội dung."
+                if final_text_only() else "Chưa xác minh được đầy đủ chữ và hình ảnh của trang này.",
+                "recommendation": "Kiểm tra lại câu chữ và gửi bản đã sửa."
+                if final_text_only() else "Đối chiếu ảnh với văn bản và gửi lại phiên bản rõ, đúng, phù hợp với trẻ.",
             })
 
         return await _persist_tool_check_result(
@@ -1144,8 +1153,7 @@ async def _persist_tool_check_result(
         suitability == "SUITABLE"
         and len(findings) == 0
         and not policy_blocked
-        and scope.get("requires_admin_visual_review") is False
-        and scope.get("image_visual_safety_checked") is True
+        and complete_review_scope(scope)
         and scope.get("covers_all_chunks") is True
         and current_review(
             scope.get("page_review"), image_sha256=locked.SourceSha256,
@@ -1153,6 +1161,8 @@ async def _persist_tool_check_result(
         )
     )
     if is_clean:
+        if final_text_only() and not locked.UncertainWordIndicesJson and not locked.ProofreadSuggestionsJson:
+            locked.SpellingAcceptedAt = now
         locked.ToolCheckStatus = "PASSED"
         locked.WorkflowStatus = "PASSED_READY_TO_ADD"
     else:

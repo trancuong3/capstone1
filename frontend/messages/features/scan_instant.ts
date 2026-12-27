@@ -3,7 +3,7 @@ export { scanInstantVi } from "./scan_instant.vi";
 
 export const scanInstantEn = {
   preparing: "ViRead is getting your new page ready.",
-  reviewing: "Checking spelling, content and images…",
+  reviewing: "Checking spelling and content…",
   stopWaiting: "Stop waiting",
   stopped: "The edit has no confirmed result yet. Choose an approved book.",
   continueLast: "Continue your last approved reading",
@@ -19,13 +19,13 @@ export const scanInstantEn = {
     "Some letters or accents are unclear. Place the page in good light, hold the camera level and tap the text to focus.",
   retakePage: "Retake the whole page",
   checkPrint:
-    "Parents can compare the words and accents with the printed page and submit the text again for review.",
+    "Parents can correct spelling errors and submit the text for review again.",
   parentReview: "Review text as a parent",
   parentDraft:
     "Parent draft. All changes must pass a new AI review before reading.",
   recheck: "Check again with AI",
   retry: "Try the checks again",
-  approved: "Spelling, content and images checked",
+  approved: "Spelling and content checked",
   readNowCta: "Read along with AI now",
   saveToMyBooksCta: "Save to My Books",
   autoOcrCalmNotice:

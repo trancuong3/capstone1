@@ -1,3 +1,4 @@
+import { createHash, webcrypto } from "node:crypto";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -172,6 +173,14 @@ describe("F10 mobile screens (< 768px)", () => {
   });
 
   it("renders BookDetailScreen on mobile with single-mounted controls, bottom-sheet report modal, and >= 44px targets", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static createObjectURL = vi.fn(() => "blob:reviewed-page-fixture");
+        static revokeObjectURL = vi.fn();
+      },
+    );
     apiFetchFixture.mockImplementation(async (input) => {
       const path = new URL(String(input)).pathname;
       if (path === `/profiles/children/${TEST_CHILD_ID}`) {
@@ -182,6 +191,30 @@ describe("F10 mobile screens (< 768px)", () => {
       }
       if (path === `/books/catalog/${TEST_BOOK_ID}/preview`) {
         return Response.json([pagePreviewFixture, secondPage]);
+      }
+      // Keep this QR selection test on the successful preview path. An
+      // unhandled image request switches the button to its retry label.
+      for (const page of [pagePreviewFixture, secondPage]) {
+        if (
+          path ===
+            `/books/catalog/${TEST_BOOK_ID}/pages/${page.page_id}/image` &&
+          new URL(String(input)).searchParams.get("revision_id") ===
+            page.current_verified_revision_id
+        ) {
+          const bytes = Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            "base64",
+          );
+          return new Response(bytes, {
+            headers: {
+              "Content-Type": "image/png",
+              "X-ViRead-Page-Revision": page.current_verified_revision_id,
+              "X-ViRead-Image-SHA256": createHash("sha256")
+                .update(bytes)
+                .digest("hex"),
+            },
+          });
+        }
       }
       throw new Error(`Unexpected route: ${path}`);
     });

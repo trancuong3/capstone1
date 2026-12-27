@@ -513,6 +513,7 @@ class TestOcrPipelineHardening(unittest.TestCase):
         self.assertIsNone(_valid_bbox([0.8, 0.8, 0.5, 0.5]))
         self.assertIsNone(_valid_bbox([-0.1, 0.1, 0.2, 0.2]))
 
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     def test_post_ocr_transient_429_503_retries_and_recovers_and_cloud_config_auto_enables_on_render(self):
         async def _scenario() -> None:
             now = datetime.now(timezone.utc)
@@ -1006,6 +1007,12 @@ class TestOcrPipelineHardening(unittest.TestCase):
             self.assertIn("ollama", [p.family for p in ChildSafetyOrchestrator(cfg).providers])
 
     def test_no_ai_provider_configured_fails_fast_without_retry(self):
+        self._no_provider_fails_fast(image_review=True)
+
+    def test_no_ai_provider_leaves_final_text_unapproved_without_retry(self):
+        self._no_provider_fails_fast(image_review=False)
+
+    def _no_provider_fails_fast(self, *, image_review: bool):
         async def _scenario() -> None:
             self.assertIsNone(OcrConfigurationError("local ollama model missing").code)
             self.assertEqual(
@@ -1088,13 +1095,22 @@ class TestOcrPipelineHardening(unittest.TestCase):
                     attempts += 1
                     raise OcrConfigurationError("NO_AI_PROVIDER_CONFIGURED")
 
+            class _UnconfiguredSafety:
+                async def analyze(self, checked):
+                    nonlocal attempts
+                    attempts += 1
+                    if checked != text:
+                        raise AssertionError("Unexpected safety input")
+                    raise OcrConfigurationError("NO_AI_PROVIDER_CONFIGURED")
+
             with patch(
                 "app.services.ocr_inference_job_service.AsyncSessionLocal",
                 lambda: _DummySessionCtx(self.state),
-            ):
+            ), patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": str(image_review)}):
                 res = await run_parent_submission_post_ocr(
                     sub.Id,
                     proofread_orchestrator=_UnconfiguredProofread(),
+                    safety_orchestrator=_UnconfiguredSafety(),
                     download_bytes=lambda _path: img_bytes,
                 )
 
@@ -1102,10 +1118,17 @@ class TestOcrPipelineHardening(unittest.TestCase):
             self.assertEqual(res["status"], "CHECK_FAILED")
             self.assertEqual(res["error_code"], "NO_AI_PROVIDER_CONFIGURED")
             self.assertEqual(sub.WorkflowStatus, "CHECK_FAILED")
-            self.assertEqual(sub.ProofreadErrorCode, "NO_AI_PROVIDER_CONFIGURED")
+            self.assertIsNone(sub.SpellingAcceptedAt)
+            if image_review:
+                self.assertEqual(sub.ProofreadErrorCode, "NO_AI_PROVIDER_CONFIGURED")
+            else:
+                self.assertEqual(res["stage"], "TOOL_CHECK")
+                self.assertEqual(sub.ToolCheckErrorCode, "NO_AI_PROVIDER_CONFIGURED")
+                self.assertEqual(sub.CandidateText, text)
 
         asyncio.run(_scenario())
 
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     def test_post_ocr_skips_started_provider_events_and_build_scope_defaults(self):
         async def _scenario() -> None:
             now = datetime.now(timezone.utc)

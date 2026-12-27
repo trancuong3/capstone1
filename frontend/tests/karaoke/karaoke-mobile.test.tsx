@@ -400,8 +400,12 @@ describe("Karaoke Library & Player Mobile UI (< 768px)", () => {
     });
     expect(backToLib.className).toContain("min-h-11");
     expect(backToLib.className).toContain("w-auto");
-    // Compact mobile pill replaces bulky SelectedChildIdentity card
-    expect(screen.getByText("Bé Hát · Lớp 2")).toBeInTheDocument();
+    // The compact header shows the alias and exposes the grade to screen readers.
+    const profile = screen.getByRole("link", { name: "Bé Hát · Lớp 2" });
+    expect(profile).toBeVisible();
+    expect(profile).toHaveTextContent(/^Bé Hát$/);
+    expect(profile).toHaveAttribute("href", "/dashboard?focus=child-selection");
+    expect(profile.className).toContain("min-h-11");
     expect(screen.queryByText(/Đang chọn bé:/)).toBeNull();
 
     await waitFor(() => {

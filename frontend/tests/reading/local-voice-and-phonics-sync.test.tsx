@@ -305,13 +305,14 @@ function makeAttemptDto(
   wordText: string,
   status: DifficultWordPracticeAttemptDTO["assessment_status"],
   transcript: string | null,
+  attemptNumber = 1,
 ): DifficultWordPracticeAttemptDTO {
   return {
-    attempt_id: "44444444-4444-4444-8444-444444444444",
+    attempt_id: `44444444-4444-4444-8444-${String(attemptNumber).padStart(12, "0")}`,
     child_id: TEST_CHILD_ID,
     normalized_word: wordText.toLowerCase(),
     display_text: wordText,
-    attempt_number: 1,
+    attempt_number: attemptNumber,
     state: "COMPLETED",
     assessment_status: status,
     recognition_source: "SERVER_STT",
@@ -332,9 +333,9 @@ function makeAttemptDto(
       normalized_word: wordText.toLowerCase(),
       practice_status:
         status === "CORRECT" ? "IN_PROGRESS" : "NEEDS_MORE_PRACTICE",
-      practice_attempts_count: 1,
+      practice_attempts_count: attemptNumber,
       practice_correct_count: status === "CORRECT" ? 1 : 0,
-      practice_incorrect_count: status === "INCORRECT" ? 1 : 0,
+      practice_incorrect_count: attemptNumber - (status === "CORRECT" ? 1 : 0),
       practice_uncertain_count: 0,
       consecutive_correct_count: status === "CORRECT" ? 1 : 0,
       required_consecutive_correct: 2,
@@ -600,7 +601,7 @@ describe("ReadingScreen in-place step-by-step phonics ('mốt' & unsupported wor
   });
 });
 
-describe("DifficultWordPracticePanel phonics, voice commands & 4 mastery outcomes", () => {
+describe("DifficultWordPracticePanel phonics, voice commands & mastery outcomes", () => {
   it("supports Nghe đánh vần & voice commands ('Đánh vần giúp con', 'Đọc lại'), rejects intermediate 'ô tờ ốt', and labels 'Đọc đúng sau đánh vần'", async () => {
     const motWord = makeWordDto("mốt");
     evaluatePracticeWordMock.mockResolvedValueOnce(
@@ -680,7 +681,39 @@ describe("DifficultWordPracticePanel phonics, voice commands & 4 mastery outcome
     );
   }, 15_000);
 
-  it("distinguishes 'Đọc đúng ngay lần đầu', 'Đọc đúng sau gợi ý', 'Cần luyện lại', and 'Chưa có mẫu đánh vần' ('pizza')", async () => {
+  it("counts a completed sample as assistance when the child chooses to listen first", async () => {
+    const word = makeWordDto("mốt");
+    const user = userEvent.setup();
+    evaluatePracticeWordMock.mockResolvedValueOnce(
+      makeAttemptDto("mốt", "CORRECT", "mốt"),
+    );
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn(async () => {})}
+        onSelectWord={vi.fn()}
+        word={word}
+        words={[word]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Nghe phát âm mẫu/ }));
+    expect(speechPlayerMock.play).toHaveBeenCalledWith(
+      "mốt",
+      expect.objectContaining({ wordSample: true }),
+    );
+    await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+    await waitFor(() =>
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce(),
+    );
+    await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+    expect(await screen.findByTestId("word-mastery-outcome")).toHaveTextContent(
+      "Đọc đúng sau gợi ý",
+    );
+    expect(evaluatePracticeWordMock.mock.calls.at(-1)?.[1].assisted).toBe(true);
+  });
+
+  it("distinguishes first-pass, self-correction, guided retries and unsupported words", async () => {
     const motWord = makeWordDto("mốt");
     const user = userEvent.setup();
 
@@ -708,11 +741,11 @@ describe("DifficultWordPracticePanel phonics, voice commands & 4 mastery outcome
     );
     unmountA();
 
-    // Case B: Incorrect once -> Correct ("Đọc đúng sau gợi ý")
+    // A clear mismatch gives the child a turn to self-correct without a hint.
     speechRecorderMock.start.mockClear();
     evaluatePracticeWordMock
       .mockResolvedValueOnce(makeAttemptDto("mốt", "INCORRECT", "một"))
-      .mockResolvedValueOnce(makeAttemptDto("mốt", "CORRECT", "mốt"));
+      .mockResolvedValueOnce(makeAttemptDto("mốt", "CORRECT", "mốt", 2));
     const { unmount: unmountB } = render(
       <DifficultWordPracticePanel
         child={childFixture}
@@ -733,16 +766,20 @@ describe("DifficultWordPracticePanel phonics, voice commands & 4 mastery outcome
     );
     await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
     expect(await screen.findByTestId("word-mastery-outcome")).toHaveTextContent(
-      "Đọc đúng sau gợi ý",
+      "Con tự sửa đúng rồi",
     );
+    expect(evaluatePracticeWordMock.mock.calls.at(-1)?.[1].assisted).toBe(
+      false,
+    );
+    expect(speechPlayerMock.playPhonicsLesson).not.toHaveBeenCalled();
     unmountB();
 
     // Case C: 3 wrong attempts -> "Cần luyện lại"
     speechRecorderMock.start.mockClear();
     evaluatePracticeWordMock
       .mockResolvedValueOnce(makeAttemptDto("mốt", "INCORRECT", "một"))
-      .mockResolvedValueOnce(makeAttemptDto("mốt", "INCORRECT", "mót"))
-      .mockResolvedValueOnce(makeAttemptDto("mốt", "INCORRECT", "một"));
+      .mockResolvedValueOnce(makeAttemptDto("mốt", "INCORRECT", "mót", 2))
+      .mockResolvedValueOnce(makeAttemptDto("mốt", "INCORRECT", "một", 3));
     const { unmount: unmountC } = render(
       <DifficultWordPracticePanel
         child={childFixture}
@@ -771,7 +808,8 @@ describe("DifficultWordPracticePanel phonics, voice commands & 4 mastery outcome
     );
     unmountC();
 
-    // Case D: Unsupported loanword "pizza" -> shows "Chưa có mẫu đánh vần" while preserving "Nghe từ"
+    // No vetted reading exists for this loanword. Never guess its pronunciation.
+    speechPlayerMock.play.mockClear();
     const pizzaWord = makeWordDto("pizza");
     render(
       <DifficultWordPracticePanel
@@ -786,6 +824,11 @@ describe("DifficultWordPracticePanel phonics, voice commands & 4 mastery outcome
     expect(screen.getByTestId("phonics-lesson-unsupported")).toHaveTextContent(
       "Chưa có mẫu đánh vần",
     );
-    expect(screen.getByRole("button", { name: /Nghe từ/ })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: /Nghe từ|Nghe phát âm mẫu|Bắt đầu luyện/,
+      }),
+    ).toBeNull();
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
   }, 20_000);
 });

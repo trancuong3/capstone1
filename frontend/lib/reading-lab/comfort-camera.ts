@@ -52,7 +52,7 @@ const VIDEO_START_TIMEOUT_MS = 20_000;
 const PERMISSION_TIMEOUT_MS = 45_000;
 // Lab and book share the same verified worker and HTTP cache. A session
 // still owns its detector, camera permission, calibration and cleanup.
-const MODEL_WORKER = "/reading-comfort/v1/comfort-vision-worker.mjs?v=17";
+const MODEL_WORKER = "/reading-comfort/v1/comfort-vision-worker.mjs?v=18";
 
 /** Called only from the two-consent start button. The returned disposer is
  * synchronous, including during model startup or a browser permission dialog.

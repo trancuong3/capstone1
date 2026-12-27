@@ -51,6 +51,23 @@ class ReadingPracticeStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.pages[0].initial_assessment[0].status, "MISPRONUNCIATION")
         repo.create_reading_event.assert_not_awaited()
 
+    async def test_assisted_training_is_terminal_without_claiming_self_correction_on_reload(self):
+        for events in (
+            [retry(Metadata={"retry_attempt": 1, "resolution_status": "ASSISTED"})],
+            [retry(Type="READ_EXAMPLE"), retry()],
+        ):
+            with self.subTest(events=events):
+                service, repo = self.make_service()
+                repo.events_for_session.return_value = events
+                repo.comparison_reports.return_value[0].Summary["initial_assessment"][1].update(
+                    status="UNCERTAIN", assisted=True,
+                )
+                state = await service.get_practice_state(SESSION_ID, content_fixture.PARENT_ID)
+                self.assertEqual(len(state.words), 1)
+                self.assertEqual(state.words[0].resolution_status, "ASSISTED")
+                self.assertIs(state.pages[0].initial_assessment[1].assisted, True)
+                repo.create_reading_event.assert_not_awaited()
+
     async def test_third_incorrect_attempt_remains_unresolved_on_reload(self):
         service, repo = self.make_service()
         repo.events_for_session.return_value = [retry("FAILED", index) for index in (1, 2, 3)]

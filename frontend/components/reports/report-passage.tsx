@@ -24,6 +24,7 @@ type PageResult = Pick<
   "summary" | "alignment" | "page_id" | "page_revision_id"
 > & {
   readonly self_corrected_word_ids?: readonly string[];
+  readonly assisted_word_ids?: readonly string[];
 };
 
 export function hasSavedWordPassage(result: PageResult): boolean {
@@ -65,6 +66,7 @@ export function ReportPassage({
   const t = useTranslations("reading");
   const tr = useTranslations("reports");
   const selfCorrectedWordIds = new Set(result.self_corrected_word_ids);
+  const assistedWordIds = new Set(result.assisted_word_ids);
   if (
     page &&
     page.page_id === result.page_id &&
@@ -85,6 +87,8 @@ export function ReportPassage({
           word.status !== "MISPRONUNCIATION" ||
           word.self_corrected ||
           selfCorrectedWordIds.has(id) ||
+          word.assisted ||
+          assistedWordIds.has(id) ||
           entry.spoken_index !== index ||
           !entry.book_word ||
           !entry.spoken_word
@@ -108,6 +112,7 @@ export function ReportPassage({
           page={page}
           readOnly
           selfCorrectedWordIds={selfCorrectedWordIds}
+          assistedWordIds={assistedWordIds}
         />
         {pairs.size > 0 ? (
           <aside className="mt-3 rounded-control border border-primary/20 bg-sky p-3 text-base leading-relaxed text-ink">
@@ -133,6 +138,7 @@ export function ReportPassage({
     comparisonResult: result,
     readOnly: true,
     selfCorrectedWordIds,
+    assistedWordIds,
   };
   const stateFor = wordStateForPage(evidence);
   const fluencyFor = reportWordFluencyForPage(evidence);
@@ -208,8 +214,15 @@ export function ReportLegend({
         result.self_corrected_word_ids?.length ||
         snapshot?.some((word) => word.self_corrected),
       );
+    if (key === "assisted")
+      return Boolean(
+        result.assisted_word_ids?.length ||
+        snapshot?.some((word) => word.assisted),
+      );
     if (key === "uncertain")
-      return snapshot?.some((word) => word.status === "UNCERTAIN");
+      return snapshot?.some(
+        (word) => word.status === "UNCERTAIN" && !word.assisted,
+      );
     return metrics.some(
       (metric) =>
         metric.count > 0 &&
@@ -228,7 +241,9 @@ export function ReportLegend({
           key={legend.key}
           className={`rounded-control border px-3 py-1 ${legend.swatchClassName}`}
         >
-          {legend.key === "repeated" || legend.key === "hesitation"
+          {legend.key === "assisted" ||
+          legend.key === "repeated" ||
+          legend.key === "hesitation"
             ? readingT(`wordStates.${legend.key}`)
             : t(`sessions.readingReports.legend.${legend.key}`)}
         </li>

@@ -164,6 +164,7 @@
     "micEmptyAudioError": "Kein Audiosignal vom Mikrofon empfangen. Bitte versuchen Sie es erneut.",
     "mastery": {
       "FIRST_PASS_CORRECT": "Beim ersten Versuch richtig gelesen",
+      "SELF_CORRECTED": "Du hast dich selbst verbessert",
       "CORRECT_AFTER_HINT": "Nach Hinweis richtig gelesen",
       "CORRECT_AFTER_SPELLING": "Nach Phonics-Hilfe richtig gelesen",
       "NEEDS_PRACTICE": "Benötigt Übung"

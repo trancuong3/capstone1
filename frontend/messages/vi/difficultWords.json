@@ -123,7 +123,7 @@
     "promptListeningWord": "Bé đọc từ trên màn hình một lần nhé.",
     "promptEvaluating": "Đang kiểm tra giọng đọc của bé...",
     "promptPhraseFailed": "Từ này chưa luyện xong. Bé có thể luyện lại sau.",
-    "promptLoopPaused": "{prefix}Mình tạm nghỉ một nhịp nhé. Bé muốn tiếp tục thử hay nhờ ba mẹ giúp?",
+    "promptLoopPaused": "{prefix}Con có thể nghe mẫu, thử lại hoặc tạm nghỉ.",
     "promptPaused": "Đã tạm dừng. Khi sẵn sàng, bé bấm Tiếp tục luyện nhé.",
     "promptIdle": "Bấm Bắt đầu luyện, nghe hướng dẫn rồi đọc từ trên màn hình.",
     "heardFinalPrefix": "Máy nghe được: ",
@@ -164,6 +164,7 @@
     "micEmptyAudioError": "Không thu được âm thanh từ micro. Ba mẹ hãy thử lại giúp bé nhé.",
     "mastery": {
       "FIRST_PASS_CORRECT": "Đọc đúng ngay lần đầu",
+      "SELF_CORRECTED": "Con tự sửa đúng rồi",
       "CORRECT_AFTER_HINT": "Đọc đúng sau gợi ý",
       "CORRECT_AFTER_SPELLING": "Đọc đúng sau đánh vần",
       "NEEDS_PRACTICE": "Cần luyện lại"

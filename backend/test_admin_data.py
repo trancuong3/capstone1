@@ -170,10 +170,14 @@ class AdminCatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_revision_words_and_verified_text_are_real_but_metadata_is_private(self):
         repo = catalog_repo()
         repo.words.return_value = [SimpleNamespace(WordIndex=0, LineIndex=0, Text="Stored", NormalizedText="stored", BoundingBox={"x": .1, "y": .2, "width": .3, "height": .1}, OCRConfidence=.8)]
-        result = await AdminCatalogService(repository=repo).revision(PAGE, REVISION)
-        self.assertEqual(result.draft_text, "Stored verified text")
-        self.assertEqual(result.words[0].bbox, (.1, .2, .3, .1))
-        self.assertEqual(result.ocr_metadata, {})
+        for setting, required in (("false", False), ("true", True)):
+            with self.subTest(setting=setting), patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": setting}):
+                result = await AdminCatalogService(repository=repo).revision(PAGE, REVISION)
+                self.assertEqual(result.draft_text, "Stored verified text")
+                self.assertEqual(result.words[0].bbox, (.1, .2, .3, .1))
+                # Only the public mode flag may leave the server, even for a
+                # legacy revision whose OCR diagnostics contain private data.
+                self.assertEqual(result.ocr_metadata, {"image_review_required": required})
 
     async def test_pixel_bbox_is_not_guessed_as_normalized(self):
         repo = catalog_repo()

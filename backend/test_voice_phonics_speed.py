@@ -103,6 +103,49 @@ class VoiceWorkerPhonicsSpeedTests(unittest.IsolatedAsyncioTestCase):
         self.vw.clear_base_wav_cache()
         self.vw._TTS_MEM_CACHE.clear()
 
+    def test_pcm_headroom_keeps_peak_ratios_instead_of_flat_topping(self) -> None:
+        raw = np.array([0, .13, .78, 1.02, 1.07782, .99, -.88, -1.03779, 0], dtype=np.float32)
+        original = raw.copy()
+        expected = raw * (.98 / max(abs(raw)))
+        for pcm in (
+            self.vw.apply_speed_preserve_pitch(raw, 1.0),
+            np.frombuffer(self.vw._float32_to_pcm16_bytes(raw), dtype="<i2") / 32767,
+            np.frombuffer(self.vw.encode_wav_bytes(raw, 48000)[-2 * raw.size:], dtype="<i2") / 32767,
+        ):
+            self.assertLessEqual(np.max(np.abs(pcm)), .981)
+            np.testing.assert_allclose(pcm, expected, rtol=0, atol=2 / 32767)
+        np.testing.assert_array_equal(raw, original)
+        for quieter in (raw * .7, raw * .0001, np.zeros_like(raw)):
+            np.testing.assert_array_equal(
+                self.vw.apply_speed_preserve_pitch(quieter, 1.0), quieter
+            )
+
+    def test_invalid_synth_samples_cannot_turn_into_a_burst_or_a_cache_entry(self) -> None:
+        for bad in (np.nan, np.inf, -np.inf):
+            raw = np.array([.2, bad, .3], dtype=np.float32)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.vw.apply_speed_preserve_pitch(raw, 1.0)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.vw.encode_wav_bytes(raw, 48000)
+
+    def test_fallback_changes_duration_without_changing_pitch_or_cutting_the_tail(self) -> None:
+        with patch.object(self.vw, "librosa", None):
+            for rate, fundamental in ((48000, 196), (24000, 247), (16000, 135)):
+                timebase = np.arange(rate, dtype=np.float64) / rate
+                theta = 2 * np.pi * fundamental * timebase
+                signal = (.55 * np.sin(theta) + .22 * np.sin(2 * theta)).astype(np.float32)
+                # Endpoints include real speech energy. Do not pad the end with silence.
+                for speed in (.70, .85, 1.15, 1.3):
+                    with self.subTest(rate=rate, speed=speed):
+                        audio = self.vw.apply_speed_preserve_pitch(signal, speed, rate)
+                        self.assertEqual(len(audio), round(rate / speed))
+                        self.assertTrue(np.all(np.isfinite(audio)))
+                        spectrum = np.abs(np.fft.rfft(audio * np.hanning(len(audio))))
+                        hz = np.argmax(spectrum) * rate / len(audio)
+                        self.assertAlmostEqual(hz, fundamental, delta=1.5)
+                        self.assertGreater(np.max(np.abs(audio[-rate // 100:])), .38)
+                        self.assertLess(np.max(np.abs(np.diff(audio))), .14)
+
     async def test_post_tts_phonics_serves_memory_and_disk_cache_without_acquiring_semaphore(
         self,
     ) -> None:

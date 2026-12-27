@@ -516,7 +516,14 @@ class TestAsyncScanPageOcrJobsAndMatchPageCache(unittest.TestCase):
 
 
 class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
     def test_parent_post_ocr_uses_private_book_config_and_canonical_shapes(self):
+        self._check_private_book_shapes(text_only=False)
+
+    def test_parent_post_ocr_preserves_final_text_without_rewriting(self):
+        self._check_private_book_shapes(text_only=True)
+
+    def _check_private_book_shapes(self, *, text_only):
         from app.models import ParentBookPageSubmission
         from app.services.ocr_ai.config import OcrCorrectionConfig
         from app.services.ocr_inference_job_service import (
@@ -587,8 +594,11 @@ class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
             async def rollback(self):
                 return None
 
+        rewrite_calls = []
+
         class _Proofread:
             async def correct(self, text, _img, _boxes, **_kw):
+                rewrite_calls.append(text)
                 return "Con mèo nhỏ"
 
         from tests.page_review_fixtures import checked_chunk, simulate_private_review, text_report
@@ -619,10 +629,11 @@ class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
                 self.assertIsNone(cfg.gemini_api_key)
 
             with (
+                patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false" if text_only else "true"}),
                 patch("app.services.ocr_inference_job_service.AsyncSessionLocal", side_effect=lambda: _FakeSession()),
                 patch(
                     "app.repositories.parent_private_book_repository.ParentPrivateBookRepository.list_committed_page_texts",
-                    AsyncMock(return_value=[(1, "Con mèo nhỏ")]),
+                    AsyncMock(return_value=[(1, "Con meo nhỏ" if text_only else "Con mèo nhỏ")]),
                 ),
             ):
                 res = await run_parent_submission_post_ocr(
@@ -633,15 +644,22 @@ class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
                 )
 
             self.assertEqual(res["status"], "NEEDS_ADMIN_REVIEW")
-            # ProofreadSuggestionsJson matches {word_index, original, suggested, uncertain}
-            self.assertEqual(
-                sub.ProofreadSuggestionsJson,
-                [{"word_index": 1, "original": "meo", "suggested": "mèo", "uncertain": False}],
-            )
-            # Has suggestions -> SpellingAcceptedAt MUST remain None
+            if text_only:
+                self.assertEqual(rewrite_calls, [])
+                self.assertEqual(sub.CandidateText, "Con meo nhỏ")
+                self.assertEqual(sub.ProofreadSuggestionsJson, [])
+            else:
+                self.assertEqual(rewrite_calls, ["Con meo nhỏ"])
+                self.assertEqual(
+                    sub.ProofreadSuggestionsJson,
+                    [{"word_index": 1, "original": "meo", "suggested": "mèo", "uncertain": False}],
+                )
+            # No spelling receipt for this duplicate page.
             self.assertIsNone(sub.SpellingAcceptedAt)
             # Full ToolCheckScopeJson fields present
-            self.assertEqual(sub.ToolCheckScopeJson["modality"], "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD")
+            self.assertEqual(sub.ToolCheckScopeJson["modality"], "TEXT_ONLY" if text_only else "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD")
+            self.assertIs(sub.ToolCheckScopeJson["image_visual_safety_checked"], False)
+            self.assertIs(sub.ToolCheckScopeJson["requires_admin_visual_review"], not text_only)
             self.assertTrue(sub.ToolCheckScopeJson["covers_all_chunks"])
             self.assertEqual(sub.ToolCheckScopeJson["copyright_scanner_status"], "NOT_CONFIGURED")
             # Duplicate page & OTHER rights declaration findings present

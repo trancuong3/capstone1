@@ -248,14 +248,17 @@ describe("karaoke wizard rendering and explicit workflow", () => {
       );
       await screen.findByRole("alert");
       expect(
+        screen.queryByLabelText("Chọn file nhạc MP3"),
+      ).not.toBeInTheDocument();
+      expect(
         screen.queryByRole("button", { name: "Tạo karaoke" }),
       ).not.toBeInTheDocument();
       expect(service.create).not.toHaveBeenCalled();
     },
   );
-  // Dịch vụ AI lỗi vẫn phải mở được editor thủ công.
+  // Lỗi tùy chọn AI không chặn nhập nhanh hoặc trình sửa thủ công.
   it.each([0, 404, 500, 502, 503, 504])(
-    "opens manual editor on optional capabilities %s",
+    "keeps quick import and the manual editor available on optional capabilities %s",
     async (status) => {
       const { service } = makeWizardFixture();
       service.getProcessingCapabilities.mockRejectedValue(error(status));
@@ -264,7 +267,14 @@ describe("karaoke wizard rendering and explicit workflow", () => {
           <KaraokeWorkspaceScreen />
         </KaraokeServicesProvider>,
       );
-      await screen.findByText(/Tự động tạo karaoke hiện chưa sẵn sàng/);
+      await screen.findByLabelText("Chọn file nhạc MP3");
+      expect(
+        screen.queryByRole("button", { name: "Tách giọng nâng cao" }),
+      ).not.toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Chỉnh sửa nâng cao" }),
+      );
+      await screen.findByRole("button", { name: "Tạo bản nháp" });
       expect(service.startProcessing).not.toHaveBeenCalled();
       expect(service.create).not.toHaveBeenCalled();
     },

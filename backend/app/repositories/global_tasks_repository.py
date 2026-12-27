@@ -29,6 +29,7 @@ from app.models import (
     SmartStudioJob,
 )
 
+from app.repositories.book_repository import review_history_warning
 from app.repositories.ocr_inference_job_repository import pending_scan_review
 from app.repositories.optional_reads import RowReader, read_optional_sources
 
@@ -635,14 +636,34 @@ class GlobalTasksRepository:
                         AdminAiWorkflow.Attempts,
                         AdminAiWorkflow.ErrorCode,
                         AdminAiWorkflow.OcrApprovedAt,
-                        # WAITING_FOR_REVIEW cards validate the current safety
-                        # verdict against the exact candidate before describing
-                        # the review hold. Keep those inputs loaded, not OCR
-                        # text/images or provider payloads.
+                        # READY_FOR_ADMIN_REVIEW also represents a committed
+                        # approval. Validate its version, hashes and safety
+                        # flags without lazy-loading raw OCR or image data.
+                        AdminAiWorkflow.OcrApprovedBy,
+                        AdminAiWorkflow.FinalApprovedTextHash,
+                        AdminAiWorkflow.SafetyConfirmedAt,
+                        AdminAiWorkflow.SafetyConfirmedBy,
+                        AdminAiWorkflow.SafetyInputHash,
+                        AdminAiWorkflow.SafetyStatus,
+                        AdminAiWorkflow.Suitability,
+                        AdminAiWorkflow.Findings,
+                        AdminAiWorkflow.UncertainWordIndices,
+                        AdminAiWorkflow.SourceImageSha256,
+                        AdminAiWorkflow.ImageSafetyStatus,
+                        AdminAiWorkflow.ImageSafetyImageSha256,
+                        AdminAiWorkflow.CandidateVersion,
                         AdminAiWorkflow.SafetyMetadata,
                         AdminAiWorkflow.CandidateHash,
                         raiseload=True,
-                    )
+                    ),
+                    with_expression(
+                        AdminAiWorkflow.OriginalOcrClear,
+                        case(
+                            (AdminAiWorkflow.OcrApprovedAt.is_(None), False),
+                            (review_history_warning(AdminAiWorkflow, original_only=True).is_(False), True),
+                            else_=False,
+                        ),
+                    ),
                 )
                 .where(AdminAiWorkflow.ActorId == actor_id)
                 .order_by(AdminAiWorkflow.UpdatedAt.desc(), AdminAiWorkflow.CreatedAt.desc())

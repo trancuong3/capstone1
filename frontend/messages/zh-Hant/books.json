@@ -22,7 +22,7 @@
     "loadErrorBody": "發生錯誤。請家長稍後再試。",
     "retry": "重試",
     "updatingTitle": "圖書庫更新中",
-    "updatingDescription": "準備就緒的故事將顯示在這裡。",
+    "updatingDescription": "這裡只會顯示已核准供孩子閱讀的書。請到「我的書籍」查看已上傳書籍的審核狀態。",
     "emptyFilteredTitle": "找不到符合的書籍",
     "emptyFilteredDescription": "請嘗試其他書名、作者或年級。",
     "clearFilter": "清除篩選條件",
@@ -494,7 +494,7 @@
     "reviewReasons": {
       "TEXT_CONTENT": "內容是否適合兒童需要進一步核查。請檢查文字並請管理員審核。",
       "IMAGE_REVIEW": "頁面圖片尚未完整核實。請檢查原圖是否清晰、是否包含四個邊緣，並請管理員審核。",
-      "TEXT_QUALITY": "需要對照原圖核查文字品質或版面。請核對文字、拼寫以及缺失或重複的行。",
+      "TEXT_QUALITY": "請檢查不確定的字詞，必要時修改草稿。",
       "RIGHTS_DECLARATION": "內容使用依據不明確。請檢查來源和使用權限聲明。"
     },
     "reasonNeedsAdminReview": "系統發現有內容需要先經過審核複核，才能新增到書中。",

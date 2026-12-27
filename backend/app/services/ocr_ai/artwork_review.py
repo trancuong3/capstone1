@@ -11,10 +11,11 @@ from fastapi import HTTPException
 from app.services.ocr_ai.child_safety import ChildSafetyOrchestrator, content_hash, normalize_safety_text
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.page_review import (
-    MATRIX_CHECK, _details_match, _needs_review, _print_key, _views, complete_text_report,
+    MATRIX_CHECK, _details_match, _needs_review, _print_key, _views, complete_text_report, validate_source_file,
 )
-from app.services.ocr_ai.page_vision import PageVision
-from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER
+from app.services.ocr_ai.page_vision import AmbiguousReview, PageVision, ReviewUnavailable
+from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS
+from app.services.ocr_ai.review_mode import IMAGE_NOT_CHECKED, UPLOADED_COVER_POLICY, final_text_only
 
 ART_POLICY = "viread-artwork-review-4"
 
@@ -25,14 +26,19 @@ def reviewed_artwork(asset: Any, *, require_active: bool = True) -> bool:
     sha = getattr(asset, "AssetHash", None)
     receipt = metadata.get("artwork_review") if isinstance(metadata, dict) else None
     role = getattr(asset, "AssetRole", None)
-    return bool(
-        isinstance(receipt, dict) and receipt.get("policy") == ART_POLICY
+    if not (
+        isinstance(receipt, dict)
         and receipt.get("role") == role and role in {"COVER", "PAGE_ILLUSTRATION"}
         and (not require_active or (getattr(asset, "ModerationStatus", None) == "APPROVED"
                                    and getattr(asset, "IsActive", False) is True))
         and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha)
         and receipt.get("image_sha256") == sha
-        and receipt.get("image_safety") == "SAFE"
+    ):
+        return False
+    if receipt.get("policy") == UPLOADED_COVER_POLICY:
+        return role == "COVER" and final_text_only() and receipt.get("image_safety") == IMAGE_NOT_CHECKED
+    return bool(
+        receipt.get("policy") == ART_POLICY and receipt.get("image_safety") == "SAFE"
         and receipt.get("matrix_check") == MATRIX_CHECK
         and type(receipt.get("views")) is int and receipt["views"] > 0
         and isinstance(receipt.get("vision_model"), str) and receipt["vision_model"].strip()
@@ -42,7 +48,7 @@ def reviewed_artwork(asset: Any, *, require_active: bool = True) -> bool:
              and (role == "COVER" or getattr(asset, "TextFreeVerified", False) is True))
             or (
                 role == "COVER" and receipt.get("text") == "REVIEWED"
-                and receipt.get("print_reader") == PRINT_READER
+                and receipt.get("print_reader") in VERIFIED_PRINT_READERS
                 and receipt.get("spelling") == "CORRECT" and receipt.get("text_safety") == "SUITABLE"
                 and type(receipt.get("text_chunks")) is int and receipt["text_chunks"] > 0
                 and isinstance(receipt.get("text_sha256"), str)
@@ -55,6 +61,7 @@ def reviewed_artwork(asset: Any, *, require_active: bool = True) -> bool:
 async def check_artwork(
     data: bytes, *, private: bool, role: str, allow_text: bool = False,
     config: OcrCorrectionConfig | None = None, vision: PageVision | None = None,
+    propagate_outages: bool = False,
 ) -> dict[str, Any] | None:
     """Only a complete decision for bytes that will actually be served may be persisted."""
     if role not in {"COVER", "PAGE_ILLUSTRATION"}:
@@ -115,11 +122,29 @@ async def check_artwork(
                     text_sha256=content_hash(entire), text_chunks=safety["chunks_total"],
                 )
             return receipt
+    except AmbiguousReview:
+        # An ambiguous model reply is a completed hold, not an outage.
+        return None
+    except (ReviewUnavailable, TimeoutError):
+        if propagate_outages:
+            raise
+        return None
     except Exception:
         return None
 
 
 async def require_cover_review(data: bytes, *, private: bool, allow_text: bool) -> dict[str, Any]:
+    # Only uploaded and extracted covers use allow_text. Generated artwork
+    # continues through its own review, independent of the reading workflow.
+    if allow_text and final_text_only():
+        try:
+            await asyncio.to_thread(validate_source_file, data)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="Không đọc được tệp bìa. ViRead vẫn giữ bìa cũ.") from exc
+        return {
+            "policy": UPLOADED_COVER_POLICY, "role": "COVER",
+            "image_sha256": hashlib.sha256(data).hexdigest(), "image_safety": IMAGE_NOT_CHECKED,
+        }
     receipt = await check_artwork(data, private=private, role="COVER", allow_text=allow_text)
     if not receipt:
         raise HTTPException(

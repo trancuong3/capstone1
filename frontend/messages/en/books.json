@@ -22,7 +22,7 @@
     "loadErrorBody": "An error occurred. Please try again later.",
     "retry": "Retry",
     "updatingTitle": "Library updating",
-    "updatingDescription": "Ready stories will appear here once available.",
+    "updatingDescription": "Only books approved for your child appear here. Check the status of your uploads in “My books”.",
     "emptyFilteredTitle": "No matching books found",
     "emptyFilteredDescription": "Try a different title, author, or grade.",
     "clearFilter": "Clear filters",
@@ -494,7 +494,7 @@
     "reviewReasons": {
       "TEXT_CONTENT": "The content needs further review for suitability for children. Check the text and ask an admin to review.",
       "IMAGE_REVIEW": "The page image has not been fully verified. Check that the original is clear and includes all four edges, and ask an admin to review.",
-      "TEXT_QUALITY": "Text quality or layout needs to be checked against the original image. Check the text, spelling, and missing or repeated lines.",
+      "TEXT_QUALITY": "Check any uncertain words and correct the draft if needed.",
       "RIGHTS_DECLARATION": "The basis for using the content is unclear. Check the source and permission declaration."
     },
     "reasonNeedsAdminReview": "Safety review flagged points that need adult review before adding this page.",

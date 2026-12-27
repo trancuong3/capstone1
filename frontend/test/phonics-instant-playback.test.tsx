@@ -496,119 +496,136 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
     playback.dispose();
   });
 
-  it("prefetchPhonics populates SHARED_WASM_PHONICS_STEPS_CACHE across new TtsPlayback mounts without disturbing playback state", async () => {
-    const lesson = buildPhonicsLesson("bông");
-    expect(lesson.supported).toBe(true);
-    if (!lesson.supported) return;
+  it.each([null, 1, 2])(
+    "reuses the contiguous prefix and plays all steps after prefetch stopped at %s",
+    async (prefix) => {
+      const lesson = buildPhonicsLesson("bông");
+      expect(lesson.supported).toBe(true);
+      if (!lesson.supported) return;
 
-    setVoicePolicyPreferences({
-      providerMode: "local_only",
-      allowGoogleTtsFallback: false,
-    });
-    setCachedVoiceEngineHealth(makeHostedNoLiveHealth());
-    markHostedLocalUnconfigured();
+      setVoicePolicyPreferences({
+        providerMode: "local_only",
+        allowGoogleTtsFallback: false,
+      });
+      setCachedVoiceEngineHealth(makeHostedNoLiveHealth());
+      markHostedLocalUnconfigured();
 
-    vi.spyOn(browserWasmTts, "detectBrowserWasmTtsSupport").mockReturnValue({
-      supported: true,
-      worker: true,
-      wasm: true,
-      simd: true,
-      indexedDb: true,
-      subtleCrypto: true,
-    });
-
-    const synthesizePhonicsStreamMock = vi.fn(
-      async (
-        steps: readonly {
-          readonly index: number;
-          readonly kind?: string;
-          readonly pauseAfterMs: number;
-        }[],
-        opts: {
-          readonly priority?: "high" | "low";
-          readonly onStepReady: (evt: BrowserWasmPhonicsStepEvent) => void;
-        },
-      ) => {
-        for (let i = 0; i < steps.length; i += 1) {
-          opts.onStepReady({
-            stepIndex: steps[i]!.index,
-            sequenceIndex: i,
-            totalSteps: steps.length,
-            wavBuffer: makeWavBuffer(20 + i),
-            sampleRate: 22050,
-            durationSeconds: 0.2,
-            pauseAfterMs: steps[i]!.pauseAfterMs,
-            synthMs: 15,
-            gender: "female",
-          });
-        }
-      },
-    );
-
-    vi.spyOn(browserWasmTts, "getBrowserWasmTtsClient").mockReturnValue({
-      isReady: () => true,
-      synthesizePhonicsStream: synthesizePhonicsStreamMock,
-      synthesizePhonics: vi.fn(),
-      synthesize: vi.fn(),
-    } as unknown as browserWasmTts.BrowserWasmTtsClient);
-
-    const mockSpeech: SpeechService = {
-      synthesize: vi.fn(),
-      synthesizePhonics: vi.fn(),
-      transcribe: vi.fn(),
-    };
-    const mockStudio: VoiceStudioService = {
-      listVoices: vi.fn(),
-      synthesizeTimed: vi.fn(),
-    };
-
-    const firstInstance = new TtsPlayback(mockSpeech, mockStudio);
-    expect(firstInstance.getState()).toBe("idle");
-    await firstInstance.prefetchPhonics(lesson);
-    expect(firstInstance.getState()).toBe("idle");
-    expect(synthesizePhonicsStreamMock).toHaveBeenCalledTimes(1);
-    expect(synthesizePhonicsStreamMock).toHaveBeenCalledWith(
-      expect.any(Array),
-      expect.objectContaining({ priority: "low" }),
-    );
-    firstInstance.dispose();
-
-    // Brand-new TtsPlayback instance (simulating component remount) MUST hit shared cache with ZERO synthesis calls!
-    const secondInstance = new TtsPlayback(mockSpeech, mockStudio);
-    const playAudioSpy = vi
-      .spyOn(
-        secondInstance as unknown as {
-          playAudio: (
-            op: unknown,
-            source: Blob,
-            tl: unknown,
-            off: number,
-            onStart: (d: number) => void,
-          ) => Promise<number>;
-        },
-        "playAudio",
-      )
-      .mockImplementation(async (_op, _src, _tl, _off, onStart) => {
-        onStart(0.2);
-        return 0.2;
+      vi.spyOn(browserWasmTts, "detectBrowserWasmTtsSupport").mockReturnValue({
+        supported: true,
+        worker: true,
+        wasm: true,
+        simd: true,
+        indexedDb: true,
+        subtleCrypto: true,
       });
 
-    const stepIndices: number[] = [];
-    const onPlay = vi.fn();
-    const onEnded = vi.fn();
-    await secondInstance.playPhonicsLesson(lesson, {
-      onStepChange: (idx) => stepIndices.push(idx),
-      onPlay,
-      onEnded,
-    });
+      const synthesizePhonicsStreamMock = vi.fn(
+        async (
+          steps: readonly {
+            readonly index: number;
+            readonly kind?: string;
+            readonly pauseAfterMs: number;
+          }[],
+          opts: {
+            readonly priority?: "high" | "low";
+            readonly onStepReady: (evt: BrowserWasmPhonicsStepEvent) => void;
+          },
+        ) => {
+          for (let i = 0; i < steps.length; i += 1) {
+            if (opts.priority === "low" && prefix !== null && i === prefix) {
+              throw new DOMException("prefetch interrupted", "AbortError");
+            }
+            opts.onStepReady({
+              stepIndex: steps[i]!.index,
+              sequenceIndex: i,
+              totalSteps: steps.length,
+              wavBuffer: makeWavBuffer(20 + i),
+              sampleRate: 22050,
+              durationSeconds: 0.2,
+              pauseAfterMs: steps[i]!.pauseAfterMs,
+              synthMs: 15,
+              gender: "female",
+            });
+          }
+        },
+      );
 
-    expect(synthesizePhonicsStreamMock).toHaveBeenCalledTimes(1);
-    expect(playAudioSpy).toHaveBeenCalledTimes(lesson.steps.length);
-    expect(stepIndices).toEqual(lesson.steps.map((s) => s.index));
-    expect(onPlay).toHaveBeenCalledTimes(1);
-    expect(onEnded).toHaveBeenCalledTimes(1);
-    secondInstance.dispose();
-  });
+      vi.spyOn(browserWasmTts, "getBrowserWasmTtsClient").mockReturnValue({
+        isReady: () => true,
+        synthesizePhonicsStream: synthesizePhonicsStreamMock,
+        synthesizePhonics: vi.fn(),
+        synthesize: vi.fn(),
+      } as unknown as browserWasmTts.BrowserWasmTtsClient);
+
+      const mockSpeech: SpeechService = {
+        synthesize: vi.fn(),
+        synthesizePhonics: vi.fn(),
+        transcribe: vi.fn(),
+      };
+      const mockStudio: VoiceStudioService = {
+        listVoices: vi.fn(),
+        synthesizeTimed: vi.fn(),
+      };
+
+      const firstInstance = new TtsPlayback(mockSpeech, mockStudio);
+      expect(firstInstance.getState()).toBe("idle");
+      await firstInstance.prefetchPhonics(lesson);
+      expect(firstInstance.getState()).toBe("idle");
+      expect(synthesizePhonicsStreamMock).toHaveBeenCalledTimes(1);
+      expect(synthesizePhonicsStreamMock).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({ priority: "low" }),
+      );
+      firstInstance.dispose();
+
+      // A new player must reuse every cached step and synthesize only the missing tail.
+      const secondInstance = new TtsPlayback(mockSpeech, mockStudio);
+      const playAudioSpy = vi
+        .spyOn(
+          secondInstance as unknown as {
+            playAudio: (
+              op: unknown,
+              source: Blob,
+              tl: unknown,
+              off: number,
+              onStart: (d: number) => void,
+            ) => Promise<number>;
+          },
+          "playAudio",
+        )
+        .mockImplementation(async (_op, _src, _tl, _off, onStart) => {
+          onStart(0.2);
+          return 0.2;
+        });
+
+      const stepIndices: number[] = [];
+      const onPlay = vi.fn();
+      const onEnded = vi.fn();
+      await secondInstance.playPhonicsLesson(lesson, {
+        onStepChange: (idx) => stepIndices.push(idx),
+        onPlay,
+        onEnded,
+      });
+
+      const missing = prefix !== null && prefix < lesson.steps.length;
+      expect(synthesizePhonicsStreamMock).toHaveBeenCalledTimes(
+        missing ? 2 : 1,
+      );
+      if (missing) {
+        expect(synthesizePhonicsStreamMock.mock.calls[1][1].priority).toBe(
+          "high",
+        );
+        expect(
+          synthesizePhonicsStreamMock.mock.calls[1][0].map((s) => s.index),
+        ).toEqual(lesson.steps.slice(prefix).map((s) => s.index));
+      }
+      expect(playAudioSpy).toHaveBeenCalledTimes(lesson.steps.length);
+      expect(stepIndices).toEqual(lesson.steps.map((s) => s.index));
+      expect(onPlay).toHaveBeenCalledTimes(1);
+      expect(onEnded).toHaveBeenCalledTimes(1);
+      secondInstance.dispose();
+    },
+  );
 
   it("bypasses shared WASM and backend phonics caches when ephemeral: true", async () => {
     const lesson = buildPhonicsLesson("mèo");
@@ -1055,6 +1072,114 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
       finishPhonics();
       await Promise.resolve();
     });
+  });
+
+  it("keeps the current word playing on a double tap, but switches immediately to another word", async () => {
+    const activePage = makePage(["Giấy", "trắng"], 1);
+    servicesHook.mockReturnValue(createReadingServices(activePage));
+    let finishFirst!: () => void;
+    speechPlayerMock.play.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishFirst = resolve;
+        }),
+    );
+    render(
+      <ReadingScreen
+        initialUiState="reading"
+        reconnectMode="recover"
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+    const first = await screen.findByRole("button", { name: "Giấy" });
+    await act(async () => fireEvent.click(first));
+    await waitFor(() => expect(speechPlayerMock.play).toHaveBeenCalledOnce());
+    await act(async () => fireEvent.click(first));
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "trắng" })),
+    );
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+    expect(speechPlayerMock.play.mock.calls[1][0]).toBe("trắng");
+    await act(async () => finishFirst());
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(first));
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(3);
+  });
+
+  it("lets a pending spelling request finish when its launch button is tapped twice", async () => {
+    servicesHook.mockReturnValue(
+      createReadingServices(makePage(["Giấy", "trắng"], 1)),
+    );
+    let finish!: () => void;
+    speechPlayerMock.playPhonicsLesson.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render(
+      <ReadingScreen
+        initialUiState="reading"
+        reconnectMode="recover"
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+    await screen.findByLabelText("Trang sách 1");
+    const spell = screen.getByRole("button", { name: "Nghe đánh vần" });
+    await act(async () => fireEvent.click(spell));
+    await waitFor(() =>
+      expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledOnce(),
+    );
+    const stops = speechPlayerMock.stop.mock.calls.length;
+    await act(async () => fireEvent.click(spell));
+    expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledOnce();
+    expect(speechPlayerMock.stop).toHaveBeenCalledTimes(stops);
+    await act(async () => finish());
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+  });
+
+  it("never arms an idle microphone when switching from spelling to word playback", async () => {
+    const activePage = makePage(["Giấy", "trắng"], 1);
+    servicesHook.mockReturnValue(createReadingServices(activePage));
+    let finishSpelling!: () => void;
+    speechPlayerMock.playPhonicsLesson.mockImplementationOnce(
+      async (_lesson, opts) => {
+        opts?.onPlay?.(1);
+        await new Promise<void>((resolve) => {
+          finishSpelling = resolve;
+        });
+      },
+    );
+    render(
+      <ReadingScreen
+        initialUiState="reading"
+        reconnectMode="recover"
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+    await screen.findByLabelText("Trang sách 1");
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "Nghe đánh vần" })),
+    );
+    await waitFor(() =>
+      expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledOnce(),
+    );
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "trắng" })),
+    );
+    await waitFor(() =>
+      expect(speechPlayerMock.play).toHaveBeenCalledWith(
+        "trắng",
+        expect.objectContaining({ wordSample: true }),
+      ),
+    );
+    await act(async () => finishSpelling());
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    expect(speechRecorderMock.prepare).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("button", { name: /Dừng nhận diện giọng nói/ }),
+    ).toBeNull();
   });
 
   it("ReadingScreen starts explicit phonics in under a second during a stalled mic handoff", async () => {

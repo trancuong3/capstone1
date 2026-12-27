@@ -176,11 +176,20 @@ export async function installReadingExperience(
       },
     ],
   });
-  const corrected = () =>
-    options.terminal === "correct" ||
-    events.some(
+  const confirmed = () =>
+    events.find(
       (event) => event.Status === "CONFIRMED" || event.status === "CONFIRMED",
     );
+  const assisted = () => {
+    const event = confirmed();
+    const metadata = (event?.Metadata ?? event?.metadata) as
+      Record<string, unknown> | undefined;
+    return (
+      metadata?.assisted === true || metadata?.resolution_status === "ASSISTED"
+    );
+  };
+  const corrected = () =>
+    options.terminal === "correct" || (Boolean(confirmed()) && !assisted());
   const failed = () =>
     failedBefore +
     events.filter(
@@ -339,11 +348,13 @@ export async function installReadingExperience(
                 word_id: readingWords[1].word_id,
                 retry_attempt_count: failedBefore + events.length,
                 incorrect_retry_count: failed(),
-                resolution_status: corrected()
-                  ? "SELF_CORRECTED"
-                  : options.terminal || failed() >= 3
-                    ? "UNRESOLVED"
-                    : "RETRYING",
+                resolution_status: assisted()
+                  ? "ASSISTED"
+                  : corrected()
+                    ? "SELF_CORRECTED"
+                    : options.terminal || failed() >= 3
+                      ? "UNRESOLVED"
+                      : "RETRYING",
               },
             ]
           : [],
@@ -358,6 +369,7 @@ export async function installReadingExperience(
         score: initial ? 67 : null,
         correct_words: initial ? ["Bé", "đọc"] : [],
         mispronounced_words: initial ? ["mèo"] : [],
+        assisted_words: assisted() ? ["mèo"] : [],
         skipped_words: [],
         transcripts: initial ? ["Bé chó đọc"] : [],
         spoken_words: initial ? ["Bé", "chó", "đọc"] : [],
@@ -686,6 +698,7 @@ export async function installReadingExperience(
     events,
     receivedEvents,
     comparisons,
+    assessment,
     unexpected,
     imageRequests: () => imageRequests,
     sttCalls: () => sttCalls,

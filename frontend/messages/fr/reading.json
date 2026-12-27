@@ -421,6 +421,8 @@
     "choiceStateWrong": "Pas tout à fait",
     "heardTranscript": "Tu as dit : « {transcript} »",
     "voiceHintChip": "Touche une réponse, dis A, B, C ou lis l'option à voix haute",
+    "askClue": "Indice",
+    "findClue": "Retrouve un mot de la question dans le texte, puis choisis ta réponse.",
     "skipQuestion": "Passer cette question",
     "correctAnswerFeedback": "La bonne réponse est {answer}."
   },
@@ -618,6 +620,6 @@
     "photoLabel": "Photo originale de la page",
     "title": "Lire un livre papier",
     "recognize": "Envoyer une photo pour lire le texte",
-    "upload": "Photographiez uniquement la page. ViRead vérifie l’orthographe, le contenu et l’image entière avant la lecture par l’enfant."
+    "upload": "Photographiez uniquement la page. ViRead vérifie l’orthographe et si le texte convient aux enfants."
   }
 }

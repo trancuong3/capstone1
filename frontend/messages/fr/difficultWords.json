@@ -164,6 +164,7 @@
     "micEmptyAudioError": "Aucun son détecté par le microphone. Veuillez réessayer pour l'enfant.",
     "mastery": {
       "FIRST_PASS_CORRECT": "Correct dès le premier essai",
+      "SELF_CORRECTED": "Tu as trouvé la bonne réponse sans aide",
       "CORRECT_AFTER_HINT": "Correct après indice",
       "CORRECT_AFTER_SPELLING": "Correct après phonétique",
       "NEEDS_PRACTICE": "Nécessite de l'entraînement"

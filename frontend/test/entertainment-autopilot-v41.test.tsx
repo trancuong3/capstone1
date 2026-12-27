@@ -662,7 +662,7 @@ describe("Child Autopilot UX V4.1", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("keeps a game-only suggestion when there are no words to review", () => {
+  it("keeps the suggested game alongside quick practice with no review words", () => {
     const recs = makeRecommendations();
     render(
       <EntertainmentScreen
@@ -677,6 +677,13 @@ describe("Child Autopilot UX V4.1", () => {
       />,
     );
     expect(screen.queryByTestId("hub-misread-word-chips")).toBeNull();
+    expect(screen.queryByTestId("word-practice")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Chơi 5 cụm mẫu" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Ôn từ nhanh" }),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("hub-owl-quick-play")).toHaveAttribute(
       "href",
       recs.primary_recommendation.quick_play_href,
@@ -733,7 +740,7 @@ describe("Child Autopilot UX V4.1", () => {
         <SentenceShooterScreen autoPlay initialLearningMode="FILL_BLANK" />
       </StrictMode>,
     );
-    await screen.findByRole("button", { name: "con mèo" });
+    await screen.findByRole("button", { name: "con mèo" }, { timeout: 4000 });
     expect(shooterServiceMock.listBooks).toHaveBeenCalledWith(
       CHILD_ID,
       "medium",

@@ -91,6 +91,34 @@ async function seedBrowserSession(
   return accessToken;
 }
 
+function adminShellFixture(pathname: string) {
+  if (pathname === "/health") {
+    return {
+      ocr: {
+        mode: "local",
+        ready: true,
+        workers: [{ online: true, ready: true, status: "ready" }],
+      },
+    };
+  }
+  if (pathname === "/studio/capabilities")
+    return { feature_flags: {}, providers: [] };
+  if (pathname === "/studio/admin/tasks" || pathname === "/studio/tasks")
+    return {
+      actor_id: ADMIN_ID,
+      actor_role: "admin",
+      portal: "admin",
+      active_count: 0,
+      waiting_review_count: 0,
+      failed_count: 0,
+      completed_count: 0,
+      worker_online: true,
+      recommended_poll_ms: null,
+      tasks: [],
+    };
+  return undefined;
+}
+
 function attachHealthMonitors(page: Page) {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
@@ -196,6 +224,10 @@ interface MockWorkflowOptions {
     | "CONCERN_FLAGGED"
     | "RIGHTS_REVIEWED";
   preloadWorkflow?: boolean;
+  printDispute?: boolean;
+  finalTextOnly?: boolean;
+  autoApprove?: boolean;
+  approveAfterReads?: number;
 }
 
 function buildWords(text: string) {
@@ -224,8 +256,40 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
   const rightsStatus = opts.rightsStatus ?? "RIGHTS_REVIEWED";
   let revisionStatus: "NEEDS_REVIEW" | "VERIFIED" = "NEEDS_REVIEW";
   let draftText = originalText;
+  let checksAfterReview = 0;
+  let submitted = false;
+  const receipt = {
+    image_review_required: !opts.finalTextOnly,
+    page_review: {
+      status: "APPROVED",
+      spelling: "CORRECT",
+      text_safety: "SUITABLE",
+      image_safety: opts.finalTextOnly ? "NOT_CHECKED" : "SAFE",
+      ...(opts.finalTextOnly
+        ? {
+            policy: "viread-final-text-1",
+            text_model: "fixture",
+            text_chunks: 1,
+            context_sha256: sha256("Bài đọc"),
+          }
+        : {}),
+      text_sha256: sha256(proofreadText),
+      image_sha256: IMAGE_SHA,
+    },
+    admin_ai_workflow: {
+      workflow_id: WORKFLOW_ID,
+      candidate_hash: sha256(proofreadText),
+      safety_input_hash: sha256(proofreadText),
+      source_image_sha256: IMAGE_SHA,
+      safety_status: "AUTO_CONFIRMED",
+      image_safety_status: opts.finalTextOnly
+        ? "NOT_CHECKED"
+        : "AI_CONFIRMED_SAFE",
+    },
+  };
 
   const makeWorkflow = (overrides: Record<string, unknown> = {}) => {
+    const held = opts.printDispute && !(opts.finalTextOnly && submitted);
     const candidateText =
       (overrides.candidate_text as string | undefined) ?? proofreadText;
     const candidateHash = sha256(candidateText);
@@ -269,8 +333,25 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
         chunks_completed: 1,
         all_chunks_completed: true,
         text_safety_status: opts.safetyStatus ?? "CONFIRMED",
-        image_safety_status:
-          opts.imageSafetyStatus ?? "UNASSESSED_NO_VISION_MODEL",
+        content_hash: candidateHash,
+        ...(held
+          ? {
+              page_review_status: "REVIEW_REQUIRED",
+              page_review_reason: "READERS_DISAGREE",
+              ...(opts.finalTextOnly ? { readers_rechecked: true } : {}),
+            }
+          : {}),
+        ...(opts.autoApprove && !held
+          ? {
+              page_review_status: "APPROVED",
+              image_safety_status:
+                receipt.admin_ai_workflow.image_safety_status,
+              page_review: receipt.page_review,
+            }
+          : {
+              image_safety_status:
+                opts.imageSafetyStatus ?? "UNASSESSED_NO_VISION_MODEL",
+            }),
       },
       candidate_history: [],
       safety_history: [],
@@ -297,6 +378,12 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
           : null,
       source_image_sha256: IMAGE_SHA,
       all_chunks_completed: true,
+      image_review_required: !opts.finalTextOnly,
+      text_recheck_available: Boolean(opts.finalTextOnly && held),
+      page_review_complete:
+        (opts.autoApprove && !held) ||
+        (opts.suitability === "SUITABLE" &&
+          opts.imageSafetyStatus === "ADMIN_CONFIRMED_SAFE"),
       findings: opts.findings ?? [],
       provider_events: opts.providerEvents ?? [],
       ocr_approved_at: null,
@@ -317,7 +404,36 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
     const pathname = url.pathname;
     const method = req.method();
 
+    if (method === "GET") {
+      const shell = adminShellFixture(pathname);
+      if (shell) return route.fulfill({ json: shell });
+      if (pathname === `/books/admin/catalog/${BOOK_ID}/ocr-jobs`)
+        return route.fulfill({ json: [] });
+    }
+
     if (pathname === "/e2e-assets/page-1.png") {
+      // A readable synthetic source lets us check that the simplified
+      // comparison does not obscure the text under a layer of word boxes.
+      if (opts.printDispute || opts.autoApprove) {
+        return route.fulfill({
+          status: 200,
+          contentType: "image/svg+xml",
+          body: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1200">
+            <rect width="800" height="1200" fill="#fffcf3"/>
+            <path d="M0 0H800V380Q400 360 0 480Z" fill="#d5efec"/>
+            <circle cx="615" cy="126" r="62" fill="#ffd36d"/>
+            <path d="M0 355Q180 213 450 310T800 265V456H0Z" fill="#9ed9bc"/>
+            <path d="M0 301Q228 406 430 353T800 367V456H0Z" fill="#65b396"/>
+            <g transform="translate(355 268)">
+              <path d="M-105 -70L-99 -162L-28 -113Q0 -120 32 -112L103 -165L105 -70Q158 80 0 86Q-158 80 -105 -70Z" fill="#ea9d46"/>
+              <g fill="#303d44"><circle cx="-46" cy="-28" r="8"/><circle cx="46" cy="-28" r="8"/></g>
+              <path d="M-9 0H9L0 9ZM-30 17Q-16 41 0 11Q16 41 30 17" fill="none" stroke="#553d30" stroke-width="6" stroke-linecap="round"/>
+            </g>
+            <g font-family="Arial, sans-serif" fill="#183e45"><text x="65" y="550" font-size="31" font-weight="bold">BÀI ĐỌC 1</text>
+            <text x="65" y="650" font-size="52">Con mèo nhỏ đi học</text></g>
+          </svg>`,
+        });
+      }
       return route.fulfill({
         status: 200,
         contentType: "image/png",
@@ -410,6 +526,16 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
       pathname === `/books/admin/pages/${PAGE_ID}/revisions/${REV_ID}` &&
       method === "GET"
     ) {
+      // The workflow may return READY before its server-side promotion commits.
+      if (
+        workflow &&
+        opts.autoApprove &&
+        (!opts.finalTextOnly || submitted) &&
+        ++checksAfterReview >= (opts.approveAfterReads ?? 2)
+      ) {
+        revisionStatus = "VERIFIED";
+        draftText = proofreadText;
+      }
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -421,7 +547,13 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
           lifecycle_status: "ACTIVE",
           draft_text: draftText,
           words: buildWords(draftText),
-          ocr_metadata: { source_image_sha256: IMAGE_SHA },
+          ocr_metadata:
+            revisionStatus === "VERIFIED" && opts.autoApprove
+              ? receipt
+              : {
+                  source_image_sha256: IMAGE_SHA,
+                  image_review_required: !opts.finalTextOnly,
+                },
           created_at: NOW,
           verified_at: revisionStatus === "VERIFIED" ? NOW : null,
           verified_by: revisionStatus === "VERIFIED" ? ADMIN_ID : null,
@@ -478,8 +610,9 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
       pathname === `/books/admin/pages/${PAGE_ID}/ai-workflows` &&
       method === "POST"
     ) {
+      submitted = true;
       workflow = makeWorkflow();
-      draftText = workflow.candidate_text ?? draftText;
+      if (!opts.autoApprove) draftText = workflow.candidate_text ?? draftText;
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -658,6 +791,7 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
       });
     }
 
+    console.warn("Unmocked OCR fixture request", method, pathname);
     return route.fulfill({
       status: 404,
       contentType: "application/json",
@@ -667,7 +801,7 @@ async function setupOcrStateMock(page: Page, opts: MockWorkflowOptions = {}) {
 }
 
 test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
-  test("E2E 1: AI proofreading + Child Safety clean + Admin image confirmation -> Verify -> VERIFIED", async ({
+  test("E2E 1: one click checks spelling, text and images and waits for server approval", async ({
     page,
     context,
   }, testInfo) => {
@@ -677,48 +811,202 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
     await setupOcrStateMock(page, {
       rightsStatus: "RIGHTS_REVIEWED",
       imageSafetyStatus: "UNASSESSED_NO_VISION_MODEL",
+      safetyStatus: "PROVISIONAL",
+      autoApprove: true,
       preloadWorkflow: false,
     });
 
     await page.goto(`/admin/books/${BOOK_ID}/pages/${PAGE_ID}`);
     await expect(
-      page.getByRole("heading", { name: /Kiểm tra OCR · R1/ }),
+      page.getByRole("heading", { name: /Duyệt trang [0-9]+/ }),
     ).toBeVisible();
 
-    // Run combined AI workflow (Proofreading + Child Safety)
-    await page.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }).click();
-    await expect(page.getByTestId("admin-ai-workflow")).toBeVisible();
-
-    // Accept AI suggestions first
-    await page
-      .getByRole("button", { name: "Chọn tất cả", exact: true })
-      .click();
-    await page.getByRole("button", { name: "Xác nhận lựa chọn gợi ý" }).click();
-
-    // Image safety panel is visible and blocks Verify until Admin reviews the image
-    await expect(page.getByTestId("image-safety-review-panel")).toBeVisible();
-    const verifyBtn = page.getByRole("button", {
-      name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const { origin, pathname } = new URL(request.url());
+      if (
+        origin === API_BASE &&
+        ["POST", "PATCH", "PUT"].includes(request.method())
+      )
+        writes.push(pathname);
     });
-    await expect(verifyBtn).toBeDisabled();
-
-    // Admin manually confirms image safety
-    await page
-      .getByPlaceholder("Ví dụ: Ảnh minh họa rõ nét, phù hợp học sinh tiểu học")
-      .fill("Ảnh minh họa rõ nét, an toàn cho học sinh tiểu học");
-    await page.getByRole("button", { name: /Xác nhận ảnh an toàn/ }).click();
-    await expect(page.getByTestId("image-safety-status")).toContainText(
-      "Admin đã xác nhận ảnh an toàn",
+    await expect(page.getByTestId("admin-ai-workflow")).toHaveCount(0);
+    await expect(page.getByRole("tablist")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /XÁC NHẬN VÀ LƯU|Lưu bản nháp/ }),
+    ).toHaveCount(0);
+    await expect(page.getByTestId("review-advanced-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "false",
     );
-
-    // Now Verify button unlocks and Admin verifies explicitly
-    await expect(verifyBtn).toBeEnabled();
-    await verifyBtn.click();
-
-    await expect(page.getByText(/Đã xác minh bản chữ/).first()).toBeVisible();
+    await captureScreenshot(page, testInfo.project.name, "ocr-ready");
+    await page
+      .getByRole("button", { name: "AI rà soát và duyệt trang" })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Đã duyệt trang" }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Nội dung trang")).toHaveValue(
+      "Con mèo nhỏ đi học",
+    );
+    await expect(page.getByLabel("Nội dung trang")).toBeDisabled();
+    expect(writes).toEqual([`/books/admin/pages/${PAGE_ID}/ai-workflows`]);
     await assertNoHorizontalOverflow(page, "E2E 1");
     await captureScreenshot(page, testInfo.project.name, "e2e1-ocr-verified");
     monitor.assertClean("E2E 1");
+  });
+
+  for (const reconnect of [false, true]) {
+    test(`E2E 10: delayed approval after ${reconnect ? "reconnection" : "manual refresh"} without starting AI again`, async ({
+      page,
+      context,
+    }, testInfo) => {
+      await page.setExtraHTTPHeaders(authFixtureHeaders("admin"));
+      await seedBrowserSession(context, "admin");
+      const monitor = attachHealthMonitors(page);
+      await setupOcrStateMock(page, {
+        rightsStatus: "RIGHTS_REVIEWED",
+        safetyStatus: "PROVISIONAL",
+        autoApprove: true,
+        approveAfterReads: 6,
+        preloadWorkflow: false,
+      });
+      await page.goto(`/admin/books/${BOOK_ID}/pages/${PAGE_ID}`);
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        const { origin, pathname } = new URL(request.url());
+        if (
+          origin === API_BASE &&
+          ["POST", "PUT", "PATCH"].includes(request.method())
+        )
+          writes.push(pathname);
+      });
+      await page
+        .getByRole("button", { name: "AI rà soát và duyệt trang" })
+        .click();
+      const refresh = page.getByRole("button", { name: "Tải lại kết quả" });
+      await expect(refresh).toBeVisible({ timeout: 18000 });
+      await expect(
+        page.getByRole("heading", { name: "Đã duyệt trang" }),
+      ).toHaveCount(0);
+      await assertNoHorizontalOverflow(page, "E2E 10");
+      if (reconnect) {
+        await context.setOffline(true);
+        await expect
+          .poll(() => page.evaluate(() => navigator.onLine))
+          .toBe(false);
+        await context.setOffline(false);
+      } else {
+        await captureScreenshot(page, testInfo.project.name, "ocr-refresh");
+        await refresh.click();
+      }
+      await expect(
+        page.getByRole("heading", { name: "Đã duyệt trang" }),
+      ).toBeVisible();
+      expect(writes).toEqual([`/books/admin/pages/${PAGE_ID}/ai-workflows`]);
+      monitor.assertClean("E2E 10");
+    });
+  }
+
+  test("Final text review resolves an old print dispute in one action", async ({
+    page,
+    context,
+  }, testInfo) => {
+    await page.setExtraHTTPHeaders(authFixtureHeaders("admin"));
+    await seedBrowserSession(context, "admin");
+    const monitor = attachHealthMonitors(page);
+    await setupOcrStateMock(page, {
+      originalText: "Con mèo nhỏ đi học",
+      proofreadText: "Con mèo nhỏ đi học",
+      suitability: "SUITABLE",
+      safetyStatus: "PROVISIONAL",
+      preloadWorkflow: true,
+      finalTextOnly: true,
+      printDispute: true,
+      autoApprove: true,
+    });
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (
+        url.origin === API_BASE &&
+        ["POST", "PATCH", "PUT"].includes(request.method())
+      )
+        writes.push(url.pathname);
+    });
+    await page.goto(`/admin/books/${BOOK_ID}/pages/${PAGE_ID}`);
+    const card = page.getByTestId("quick-page-review");
+    await expect(
+      card.getByRole("heading", { name: "Duyệt lại phần chữ" }),
+    ).toBeVisible();
+    await expect(card.getByText("Chính tả", { exact: true })).toBeVisible();
+    await expect(card.getByText("Nội dung", { exact: true })).toBeVisible();
+    await expect(card.getByText("Hình ảnh", { exact: true })).toHaveCount(0);
+    await expect(card).not.toContainText(
+      /Đối chiếu ảnh và chữ|Đọc lại ảnh đã lưu/,
+    );
+    await assertNoHorizontalOverflow(page, "Final text review");
+    await captureScreenshot(page, testInfo.project.name, "ocr-text-review");
+    await card.getByRole("button", { name: "Kiểm tra và duyệt chữ" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Đã duyệt trang" }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Nội dung trang")).toHaveValue(
+      "Con mèo nhỏ đi học",
+    );
+    await expect(card).not.toContainText("AI đã kiểm tra ảnh");
+    expect(writes).toEqual([`/books/admin/pages/${PAGE_ID}/ai-workflows`]);
+    await captureScreenshot(page, testInfo.project.name, "ocr-text-approved");
+    monitor.assertClean("Final text review");
+  });
+
+  test("E2E 9: Unchanged OCR result leads to help instead of a verification loop", async ({
+    page,
+    context,
+  }, testInfo) => {
+    await page.setExtraHTTPHeaders(authFixtureHeaders("admin"));
+    await seedBrowserSession(context, "admin");
+    const monitor = attachHealthMonitors(page);
+    await setupOcrStateMock(page, {
+      originalText: "Con mèo nhỏ đi học",
+      proofreadText: "Con mèo nhỏ đi học",
+      suitability: "SUITABLE",
+      safetyStatus: "PROVISIONAL",
+      imageSafetyStatus: "UNASSESSED_NO_VISION_MODEL",
+      preloadWorkflow: true,
+      printDispute: true,
+    });
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.origin === API_BASE && request.method() === "POST")
+        writes.push(url.pathname);
+    });
+    await page.goto(`/admin/books/${BOOK_ID}/pages/${PAGE_ID}`);
+    await expect(
+      page.getByRole("heading", { name: "Đối chiếu ảnh và chữ" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Kiểm tra lại và duyệt" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Chưa xác nhận được bản chữ" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Kiểm tra lại và duyệt" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Đọc lại ảnh đã lưu" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Xem hoặc thay ảnh" }),
+    ).toBeVisible();
+    await assertNoHorizontalOverflow(page, "E2E 9");
+    await captureScreenshot(page, testInfo.project.name, "ocr-compare");
+    await page.getByLabel("Nội dung trang").fill("Con mèo nhỏ đi chơi");
+    await expect(
+      page.getByRole("button", { name: "AI rà soát và duyệt trang" }),
+    ).toBeEnabled();
+    expect(writes).toEqual([`/books/admin/pages/${PAGE_ID}/ai-workflows`]);
+    monitor.assertClean("E2E 9");
   });
 
   test("E2E 2: Cloud failure -> Ollama local fallback provenance visible, never auto-verifies", async ({
@@ -755,12 +1043,22 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
     });
 
     await page.goto(`/admin/books/${BOOK_ID}/pages/${PAGE_ID}`);
-    await page.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }).click();
+    await page
+      .getByRole("button", { name: "AI rà soát và duyệt trang" })
+      .click();
 
+    await expect(page.getByTestId("quick-page-review")).toContainText(
+      "Kiểm tra chưa hoàn tất",
+    );
+    await expect(page.getByRole("button", { name: "Xem lý do" })).toHaveCount(
+      0,
+    );
+    await page.getByTestId("review-advanced-toggle").click();
+    await page.getByRole("tab", { name: /An toàn/ }).click();
     const workflowCard = page.getByTestId("admin-ai-workflow");
     await expect(workflowCard).toBeVisible();
     await expect(workflowCard).not.toContainText(/ollama/i);
-    // Must stay NEEDS_REVIEW (AI never auto-verifies)
+    // No full image receipt. A fallback response alone cannot verify the page.
     await expect(page.getByText("Đã xác minh bản chữ")).toHaveCount(0);
 
     await assertNoHorizontalOverflow(page, "E2E 2");
@@ -798,6 +1096,11 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
     });
 
     await page.goto(`/admin/books/${BOOK_ID}/pages/${PAGE_ID}`);
+    await expect(
+      page.getByRole("heading", { name: "Cảnh báo không phù hợp" }),
+    ).toBeVisible();
+    await captureScreenshot(page, testInfo.project.name, "ocr-warning");
+    await page.getByRole("button", { name: "Xem cảnh báo" }).click();
     await expect(page.getByTestId("admin-ai-workflow")).toBeVisible();
     // Verify stays disabled even though image is confirmed safe
     await expect(
@@ -864,6 +1167,8 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
     });
 
     await page.goto(`/admin/books/${BOOK_ID}/pages/${PAGE_ID}`);
+    await page.getByTestId("review-advanced-toggle").click();
+    await page.getByRole("tab", { name: /An toàn/ }).click();
     await expect(page.getByTestId("admin-ai-workflow")).toBeVisible();
     const verifyBtn = page.getByRole("button", {
       name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
@@ -871,10 +1176,12 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
     await expect(verifyBtn).toBeEnabled();
 
     // Edit text in editor -> candidate sync marks safety STALE / hash_match=false
+    await page.getByRole("tab", { name: /Văn bản/ }).click();
     const editor = page.getByLabel("Nội dung trang");
-    await editor.fill("Con mèo nhỏ đi chợ mới");
+    await editor.fill("Con mèo nhỏ đi chợ");
+    await page.getByRole("tab", { name: /An toàn/ }).click();
     await expect(
-      page.getByText(/Chưa khớp \/ cần quét lại|cần quét lại/i).first(),
+      page.getByText(/Chưa khớp|cần quét lại|chờ quét lại/i).first(),
     ).toBeVisible();
     await expect(verifyBtn).toBeDisabled();
 
@@ -892,7 +1199,7 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
             body: JSON.stringify({
               page_revision_id: revId,
               workflow_id: workflowId,
-              corrected_text: "Con mèo nhỏ đi chợ mới",
+              corrected_text: "Con mèo nhỏ đi chợ",
               words: [],
             }),
           },
@@ -999,6 +1306,8 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
       const pathname = url.pathname;
       const method = req.method();
 
+      const shell = method === "GET" && adminShellFixture(pathname);
+      if (shell) return route.fulfill({ json: shell });
       if (pathname === "/books/admin/metadata-quality" && method === "GET") {
         return route.fulfill({
           status: 200,
@@ -1237,11 +1546,7 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
         });
       }
 
-      return route.fulfill({
-        status: 404,
-        contentType: "application/json",
-        body: JSON.stringify({ detail: "Not found" }),
-      });
+      throw new Error(`Unmocked quality request: ${method} ${pathname}`);
     });
 
     await page.goto("/admin/metadata-quality?tab=approval");
@@ -1294,7 +1599,9 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
     });
     await expect(approveBtn).toBeEnabled();
     await approveBtn.click();
-    await expect(page.getByText(/Admin đã phê duyệt/).first()).toBeVisible();
+    await expect(
+      page.getByRole("dialog").getByText("Admin đã phê duyệt", { exact: true }),
+    ).toBeVisible();
 
     await assertNoHorizontalOverflow(page, "E2E 5 & 7");
     await captureScreenshot(

@@ -29,6 +29,10 @@ const summarySchema = z.object({
           "OMISSION",
           "UNCERTAIN",
         ]),
+        assisted: z
+          .boolean()
+          .transform((value) => value || undefined)
+          .optional(),
         self_corrected: z
           .boolean()
           .transform((value) => value || undefined)
@@ -87,6 +91,7 @@ const comparisonSchema = z.object({
   alignment: z.array(alignmentSchema),
   summary: summarySchema,
   self_corrected_word_ids: z.array(z.string()).optional(),
+  assisted_word_ids: z.array(z.string()).optional(),
 });
 
 const readingPageWordSchema = z.object({
@@ -123,6 +128,7 @@ export interface ComparisonPageReference {
     readonly repeated?: boolean;
     readonly hesitated?: boolean;
     readonly status: "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN";
+    readonly assisted?: true;
     readonly self_corrected?: true;
   }[];
 }

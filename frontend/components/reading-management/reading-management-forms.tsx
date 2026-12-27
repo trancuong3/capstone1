@@ -123,6 +123,8 @@ export function ReadingManagementForms({
   onSubmitReminder,
 }: ReadingManagementFormsProps) {
   const t = useTranslations("reports");
+  const planDaysHintId = useId();
+  const noPlanDays = planDays.length === 0;
   const reminderDaysHintId = useId();
   const noReminderDays = reminderDays.length === 0;
 
@@ -216,7 +218,11 @@ export function ReadingManagementForms({
               onChange={(event) => setPlanTimezone(event.target.value)}
             />
           </label>
-          <fieldset className="min-w-0 sm:col-span-2">
+          <fieldset
+            className="min-w-0 sm:col-span-2"
+            aria-invalid={noPlanDays}
+            aria-describedby={noPlanDays ? planDaysHintId : undefined}
+          >
             <legend className="mb-1.5 text-label font-semibold text-ink">
               {t("readingManagement.modal.readingDaysLabel")}
             </legend>
@@ -247,6 +253,15 @@ export function ReadingManagementForms({
                 </label>
               ))}
             </div>
+            {noPlanDays ? (
+              <p
+                id={planDaysHintId}
+                role="alert"
+                className="mt-2 text-xs font-semibold text-danger"
+              >
+                {t("readingManagement.validation.selectReadingDay")}
+              </p>
+            ) : null}
           </fieldset>
           <label className={labelClass}>
             {t("readingManagement.modal.startFromLabel")}
@@ -274,7 +289,7 @@ export function ReadingManagementForms({
               fullWidth={false}
               size="compact"
               type="submit"
-              disabled={Boolean(busyKey)}
+              disabled={Boolean(busyKey) || noPlanDays}
             >
               {editingPlanId
                 ? t("readingManagement.modal.savePlan")

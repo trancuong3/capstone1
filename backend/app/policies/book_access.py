@@ -15,9 +15,15 @@ from uuid import UUID
 
 from sqlalchemy import String, and_, cast, exists, func, literal, not_, or_, select, true
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import quoted_name
+from sqlalchemy.sql.functions import Function
 
-from app.services.ocr_ai.page_review import ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES
-from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER
+from app.services.ocr_ai.page_review import (
+    ADMIN_CORRECTION_POLICY, ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES,
+)
+from app.services.ocr_ai.peer_safety import SQL_PATTERN as PEER_HARM_INSTRUCTIONS
+from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS
+from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED, final_text_only
 
 from app.database.config import APP_ENVIRONMENT, SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.diagnostic_logging import log_diagnostic
@@ -133,6 +139,31 @@ def has_current_page_review():
     def digest(value):
         return func.encode(func.sha256(func.convert_to(value, "UTF8")), "hex")
 
+    def urges_harm(value):
+        # Match the Python/offline veto's NFKC folding without changing the
+        # stored bytes, receipt digests or exact candidate comparison.
+        # Quote the function name to use PostgreSQL's ordinary two-argument
+        # call. The keyword form treats NFKC as a column in SQLite.
+        folded = Function(quoted_name("normalize", True), value, "NFKC", type_=String())
+        return folded.regexp_match(PEER_HARM_INSTRUCTIONS)
+
+    full_evidence = and_(
+        func.jsonb_contains(review, func.jsonb_build_object(
+            "image_safety", "SAFE", "matrix_check", MATRIX_CHECK,
+        )),
+        func.jsonb_typeof(review["views"]) == "number",
+        func.jsonb_typeof(review["vision_model"]) == "string",
+        review["views"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
+        func.length(func.btrim(review["vision_model"].as_string())) > 0,
+    )
+    final_text = and_(
+        func.jsonb_contains(review, func.jsonb_build_object(
+            "policy", FINAL_TEXT_POLICY, "image_safety", IMAGE_NOT_CHECKED,
+        )),
+        func.jsonb_typeof(review["text_model"]) == "string",
+        func.length(func.btrim(review["text_model"].as_string())) > 0,
+    ) if final_text_only() else False
+
     return and_(
         PageRevision.VerifiedText.is_not(None),
         func.length(func.btrim(PageRevision.VerifiedText)) > 0,
@@ -140,26 +171,40 @@ def has_current_page_review():
         sha.regexp_match("^[0-9a-f]{64}$"),
         ~unsafe_image_flag(PageRevision.Id, sha),
         func.jsonb_contains(review, func.jsonb_build_object(
-            "status", "APPROVED", "image_safety", "SAFE", "spelling", "CORRECT",
-            "text_safety", "SUITABLE", "matrix_check", MATRIX_CHECK,
+            "status", "APPROVED", "spelling", "CORRECT", "text_safety", "SUITABLE",
         )),
         review["image_sha256"].as_string() == sha,
         review["text_sha256"].as_string() == digest(PageRevision.VerifiedText),
-        func.jsonb_typeof(review["views"]) == "number",
+        # Old hashes can still match the exact command that a model misclassified.
+        ~urges_harm(PageRevision.VerifiedText),
         func.jsonb_typeof(review["text_chunks"]) == "number",
-        func.jsonb_typeof(review["vision_model"]) == "string",
-        review["views"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
         review["text_chunks"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
-        func.length(func.btrim(review["vision_model"].as_string())) > 0,
         exists(
             select(checked_book.Id).where(
                 checked_book.Id == BookPage.BookId,
                 review["context_sha256"].as_string() == digest(context),
+                ~urges_harm(context),
                 or_(
-                    func.jsonb_contains(review, func.jsonb_build_object(
-                        "policy", POLICY, "transcription_matches", True, "print_reader", PRINT_READER,
-                    )),
+                    final_text,
                     and_(
+                        full_evidence,
+                        func.jsonb_contains(review, func.jsonb_build_object(
+                            "policy", POLICY, "transcription_matches", True,
+                        )),
+                        func.jsonb_typeof(review["print_reader"]) == "string",
+                        review["print_reader"].as_string().in_(VERIFIED_PRINT_READERS),
+                    ),
+                    and_(
+                        full_evidence,
+                        checked_book.VisibilityScope == VISIBILITY_CATALOG,
+                        func.jsonb_contains(review, func.jsonb_build_object(
+                            "policy", ADMIN_CORRECTION_POLICY, "transcription_matches", False,
+                            "print_reader", PRINT_READER, "correction", "ORTHOGRAPHY_ONLY",
+                            "source_safety", "SAFE",
+                        )),
+                    ),
+                    and_(
+                        full_evidence,
                         checked_book.VisibilityScope == VISIBILITY_PARENT_PRIVATE,
                         review["story_sha256"].as_string().regexp_match("^[0-9a-f]{64}$"),
                         func.jsonb_contains(review, func.jsonb_build_object(

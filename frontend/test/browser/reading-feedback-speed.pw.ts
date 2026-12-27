@@ -57,8 +57,24 @@ test("a reader can hold the explanation and continue without recording another a
   });
   const pace = page.getByRole("checkbox", { name: "Tự chuyển câu" });
   await expect(pace).toBeChecked();
-  if (testInfo.project.name === "mobile")
-    await page.setViewportSize({ width: 320, height: 568 });
+  if (testInfo.project.name === "mobile") {
+    const hint = page.getByText("Chạm đáp án hoặc nói", { exact: false });
+    await expect(hint).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Gợi ý", exact: true }),
+    ).toBeVisible();
+    for (const width of [390, 360, 320]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+      const lines = await hint.evaluate(async (element) => {
+        await document.fonts.ready;
+        return Math.round(
+          element.getBoundingClientRect().height /
+            parseFloat(getComputedStyle(element).lineHeight),
+        );
+      });
+      expect(lines, `answer hint at ${width}px`).toBeLessThanOrEqual(3);
+    }
+  }
   await pace.uncheck();
   await page.screenshot({
     path: testInfo.outputPath("question.png"),
