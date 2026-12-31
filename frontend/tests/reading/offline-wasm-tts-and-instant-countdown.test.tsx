@@ -459,107 +459,127 @@ describe("Offline WASM Vietnamese TTS, sticky unconfigured latch & countdown sta
     expect(inferRegionFromVoiceId("custom_mien_nam_female")).toBe("south");
   });
 
-  it("arms standby calibration during 3s countdown, promotes at 0ms, and latches WS LOCAL_VOICE_UNCONFIGURED", async () => {
-    vi.stubGlobal(
-      "MediaStream",
-      class MockMediaStream {
-        constructor(public tracks: MediaStreamTrack[]) {}
-        getAudioTracks() {
-          return this.tracks;
-        }
-        getTracks() {
-          return this.tracks;
-        }
-      },
-    );
-    const mockTrack = {
-      readyState: "live",
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    } as unknown as MediaStreamTrack;
-    const mockGain = { gain: { value: 0 }, connect: vi.fn() };
-    const mockProcessor = {
-      onaudioprocess: null as ((e: unknown) => void) | null,
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    };
-    vi.stubGlobal(
-      "AudioContext",
-      class StandbyAudioCtx {
-        state = "running";
-        sampleRate = 16_000;
-        destination = {};
-        createMediaStreamSource = () => ({
-          connect: vi.fn(),
-          disconnect: vi.fn(),
-        });
-        createGain = () => mockGain;
-        createScriptProcessor = () => mockProcessor;
-        resume = vi.fn(async () => undefined);
-        close = vi.fn(async () => undefined);
-      },
-    );
+  it.each([true, false])(
+    "arms standby calibration during 3s countdown, promotes at 0ms, and latches WS LOCAL_VOICE_UNCONFIGURED only with network permission (%s)",
+    async (permitted) => {
+      setVoicePolicyPreferences({
+        providerMode: permitted ? "local_with_google_fallback" : "local_only",
+        allowGoogleSttFallback: permitted,
+        allowGoogleTtsFallback: false,
+      });
+      vi.stubGlobal(
+        "MediaStream",
+        class MockMediaStream {
+          constructor(public tracks: MediaStreamTrack[]) {}
+          getAudioTracks() {
+            return this.tracks;
+          }
+          getTracks() {
+            return this.tracks;
+          }
+        },
+      );
+      const mockTrack = {
+        readyState: "live",
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      } as unknown as MediaStreamTrack;
+      const mockGain = { gain: { value: 0 }, connect: vi.fn() };
+      const mockProcessor = {
+        onaudioprocess: null as ((e: unknown) => void) | null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      vi.stubGlobal(
+        "AudioContext",
+        class StandbyAudioCtx {
+          state = "running";
+          sampleRate = 16_000;
+          destination = {};
+          createMediaStreamSource = () => ({
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+          });
+          createGain = () => mockGain;
+          createScriptProcessor = () => mockProcessor;
+          resume = vi.fn(async () => undefined);
+          close = vi.fn(async () => undefined);
+        },
+      );
 
-    const sockets: Array<{
-      onmessage: ((e: { data: string }) => void) | null;
-      onopen: (() => void) | null;
-    }> = [];
-    vi.stubGlobal(
-      "WebSocket",
-      class StandbyWs {
-        static OPEN = 1;
-        static CONNECTING = 0;
-        readyState = 1;
-        onopen: (() => void) | null = null;
-        onmessage: ((e: { data: string }) => void) | null = null;
-        onerror: (() => void) | null = null;
-        onclose: (() => void) | null = null;
-        constructor() {
-          sockets.push(this);
-        }
-        send() {}
-        close() {}
-      },
-    );
+      const sockets: Array<{
+        onmessage: ((e: { data: string }) => void) | null;
+        onopen: (() => void) | null;
+      }> = [];
+      vi.stubGlobal(
+        "WebSocket",
+        class StandbyWs {
+          static OPEN = 1;
+          static CONNECTING = 0;
+          readyState = 1;
+          onopen: (() => void) | null = null;
+          onmessage: ((e: { data: string }) => void) | null = null;
+          onerror: (() => void) | null = null;
+          onclose: (() => void) | null = null;
+          constructor() {
+            sockets.push(this);
+          }
+          send() {}
+          close() {}
+        },
+      );
 
-    const rec = new LocalSegmentSpeechRecognition(
-      { transcribe: vi.fn() } as unknown as SpeechService,
-      () => ({ sessionId: "s-standby", pageId: "p-1" }),
-      async () => ({ wsUrl: "wss://api.test/voice/stt-stream", token: "tok" }),
-    );
-    const onResult = vi.fn();
-    rec.onresult = onResult;
+      const resolveSocket = vi.fn(async () => ({
+        wsUrl: "wss://api.test/voice/stt-stream",
+        token: "tok",
+      }));
+      const rec = new LocalSegmentSpeechRecognition(
+        { transcribe: vi.fn() } as unknown as SpeechService,
+        () => ({ sessionId: "s-standby", pageId: "p-1" }),
+        resolveSocket,
+      );
+      const onResult = vi.fn();
+      rec.onresult = onResult;
 
-    const ok = await rec.armStandby(mockTrack);
-    expect(ok).toBe(true);
-    // Simulate ambient room noise while countdown runs -> must NOT trigger speech or onresult
-    const internal = rec as unknown as {
-      consumeSamples16k: (chunk: Float32Array) => void;
-      preRoll: Float32Array;
-      inSpeech: boolean;
-    };
-    internal.consumeSamples16k(new Float32Array(320).fill(0.08));
-    expect(internal.inSpeech).toBe(false);
-    expect(internal.preRoll.length).toBe(0);
-    expect(onResult).not.toHaveBeenCalled();
+      const ok = await rec.armStandby(mockTrack);
+      expect(ok).toBe(true);
+      // Simulate ambient room noise while countdown runs -> must NOT trigger speech or onresult
+      const internal = rec as unknown as {
+        consumeSamples16k: (chunk: Float32Array) => void;
+        preRoll: Float32Array;
+        inSpeech: boolean;
+      };
+      internal.consumeSamples16k(new Float32Array(320).fill(0.08));
+      expect(internal.inSpeech).toBe(false);
+      expect(internal.preRoll.length).toBe(0);
+      expect(onResult).not.toHaveBeenCalled();
 
-    // Countdown hits 0 -> promotes instantaneously
-    rec.start(mockTrack);
-    expect(await rec.whenAudioGraphReady(0)).toBe(true);
-    expect(internal.preRoll.length).toBe(0);
+      // Countdown hits 0 -> promotes instantaneously
+      rec.start(mockTrack);
+      expect(await rec.whenAudioGraphReady(0)).toBe(true);
+      expect(internal.preRoll.length).toBe(0);
 
-    await vi.waitFor(() => {
-      expect(sockets.length).toBeGreaterThan(0);
-    });
-    sockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: "error",
-        code: "LOCAL_VOICE_UNCONFIGURED",
-      }),
-    });
-    expect(isPermanentlyHostedLocalUnconfigured()).toBe(true);
-    rec.abort();
-  });
+      if (!permitted) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        expect(resolveSocket).not.toHaveBeenCalled();
+        expect(sockets).toHaveLength(0);
+        expect(isPermanentlyHostedLocalUnconfigured()).toBe(false);
+        rec.abort();
+        return;
+      }
+      await vi.waitFor(() => {
+        expect(sockets.length).toBeGreaterThan(0);
+      });
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          type: "error",
+          code: "LOCAL_VOICE_UNCONFIGURED",
+        }),
+      });
+      expect(isPermanentlyHostedLocalUnconfigured()).toBe(true);
+      rec.abort();
+    },
+  );
 
   it("gates background WASM TTS warmup behind healthy server TTS vs offline/unconfigured", async () => {
     resetVoicePreloaderForTests();

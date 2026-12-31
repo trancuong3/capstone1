@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { z } from "zod";
 
 const { getSession, initialize, fetchMock } = vi.hoisted(() => ({
@@ -213,6 +214,7 @@ describe("coalesced browser auth and bounded user-scoped read cache", () => {
   });
 
   it("maps LOCAL_TTS_*, LOCAL_STT_*, and GOOGLE_* errors to concise Vietnamese with X-Request-ID", async () => {
+    allowFixtureSpeechUpload();
     const cases = [
       {
         code: "LOCAL_TTS_UNAVAILABLE",

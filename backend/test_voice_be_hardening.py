@@ -277,6 +277,7 @@ class TestTtsCacheConcurrencyFormatAndPrivacy(unittest.IsolatedAsyncioTestCase):
             pages={
                 priv_page: {
                     "page_id": priv_page,
+                    "revision_id": priv_rev,
                     "book_id": priv_book,
                     "page_lifecycle_status": "ACTIVE",
                     "visibility_scope": "PARENT_PRIVATE",
@@ -1145,7 +1146,7 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(cue, ALLOWED_COACHING_PHRASES)
 
-        # 5. CATALOG phonics lookup falls back read-only to shared COACHING phonics (never PRIVATE)
+        # 5. Book-scoped phonics may not use a shared COACHING clip without the authorized book identity.
         lookup_scopes: list[str] = []
         fake_entry = SimpleNamespace(
             Id=uuid4(),
@@ -1197,8 +1198,8 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
                 speed=0.9,
                 require_word_timings=True,
             )
-            self.assertIsNotNone(hit)
-            self.assertEqual(lookup_scopes, ["CATALOG", "COACHING"])
+            self.assertIsNone(hit)
+            self.assertEqual(lookup_scopes, ["CATALOG"])
 
             # PRIVATE must NEVER fall back to COACHING (Invariant #48)
             lookup_scopes.clear()

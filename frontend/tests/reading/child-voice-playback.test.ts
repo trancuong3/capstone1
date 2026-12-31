@@ -5,6 +5,7 @@ import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
 import { PlaybackEchoReference } from "@/lib/reading/playback-echo-reference";
 import {
   lockSessionVoice,
+  releaseSessionVoiceLock,
   resetVoiceLockAndPolicyForTests,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
@@ -81,6 +82,52 @@ afterEach(() => {
 });
 
 describe("child guidance playback", () => {
+  it("keeps an unbound scan on the same speaker after its first server clip", async () => {
+    releaseSessionVoiceLock("child-voice");
+    setSpeechPreferences({ voiceId: "local_central_ngoc_tran" });
+    setCachedVoiceEngineHealth({
+      local: { available: true, tts_ready: true },
+      google: { tts_configured: false },
+    } as never);
+    device.isReady.mockReturnValue(true);
+    const synthesizeTimed = vi
+      .fn<VoiceStudioService["synthesizeTimed"]>()
+      .mockImplementationOnce(async (words) => ({
+        audio: new Blob([makeDeviceSpeech().wavBuffer], { type: "audio/wav" }),
+        resolvedVoiceId: "local_central_ngoc_tran",
+        durationSeconds: 0.25,
+        words: words.map((_, index) => ({
+          index,
+          start: index / (4 * words.length),
+          end: (index + 1) / (4 * words.length),
+        })),
+      }))
+      .mockRejectedValueOnce(new Error("Missing next clip"));
+    const p = player({}, { synthesizeTimed });
+    const onEnded = vi.fn();
+    const outcome = p
+      .playWithWordTimings(
+        Array.from({ length: 801 }, () => "bé"),
+        {
+          ephemeral: true,
+          isPrivateBook: true,
+          onEnded,
+          onWordChange: vi.fn(),
+        },
+      )
+      .catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(synthesizeTimed).toHaveBeenCalledTimes(2);
+    expect(synthesizeTimed.mock.calls[0][1]?.voiceId).toBe(
+      "local_central_ngoc_tran",
+    );
+    expect(device.synthesize).not.toHaveBeenCalled();
+    expect(device.browserSpeak).not.toHaveBeenCalled();
+    expect(device.audio).toHaveLength(1);
+    expect(await outcome).toBeInstanceOf(Error);
+    expect(onEnded).not.toHaveBeenCalled();
+  });
+
   it.each(["sample", "spelling"])(
     "separates cold fallback setup from the first sound budget for %s",
     async (kind) => {
@@ -157,6 +204,88 @@ describe("child guidance playback", () => {
     }
   });
 
+  it("prepares the reference during sound but never matches an interrupted or unfinished clip", async () => {
+    const spoken = Float32Array.from(
+      { length: 4_000 },
+      (_, i) => 0.18 * Math.sin(0.095 * i + i * i * 2e-6),
+    );
+    const decode = vi.fn(async () => ({
+      numberOfChannels: 1,
+      getChannelData: () => spoken,
+    }));
+    vi.stubGlobal(
+      "OfflineAudioContext",
+      class {
+        decodeAudioData = decode;
+      },
+    );
+    vi.spyOn(Blob.prototype, "arrayBuffer").mockResolvedValue(
+      new ArrayBuffer(48),
+    );
+    const p = player();
+    const first = p.play("giấy", { deviceOnly: true, wordSample: true });
+    const stopped = first.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(8);
+    expect(device.audio[0]?.paused).toBe(false);
+    expect(decode).toHaveBeenCalledOnce();
+    expect(p.matchesRecentPlayback(spoken)).toBe(false);
+    p.stopForListening();
+    await vi.advanceTimersByTimeAsync(200);
+    await stopped;
+    expect(p.matchesRecentPlayback(spoken)).toBe(false);
+    const second = p.play("giấy", { deviceOnly: true, wordSample: true });
+    await vi.advanceTimersByTimeAsync(200);
+    await second;
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(p.matchesRecentPlayback(spoken)).toBe(true);
+  });
+
+  it("remembers naturally ended page audio for echo rejection and forgets it on a page change", async () => {
+    const spoken = Float32Array.from(
+      { length: 19000 },
+      (_, i) => Math.sin(0.096 * i + i * i * 1e-6) * 0.17,
+    );
+    const remember = PlaybackEchoReference.prototype.remember;
+    const save = vi
+      .spyOn(PlaybackEchoReference.prototype, "remember")
+      .mockImplementation(function (this: PlaybackEchoReference, blob: Blob) {
+        return remember.call(this, blob, async () => spoken);
+      });
+    const p = player();
+    const done = p.playWithWordTimings(["Bé", "đọc", "sách"], {
+      text: "Bé đọc sách.",
+      deviceOnly: true,
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    await done;
+    expect(save).toHaveBeenCalledOnce();
+    expect(p.matchesRecentPlayback(spoken)).toBe(true);
+    p.setCacheContext(null);
+    expect(p.matchesRecentPlayback(spoken)).toBe(false);
+  });
+
+  it("retains a completed spelling clip through the microphone handoff, never across a page change", async () => {
+    const reply = Float32Array.from(
+      { length: 14000 },
+      (_, i) => Math.sin(0.096 * i + i * i * 2e-6) * 0.12,
+    );
+    const remember = PlaybackEchoReference.prototype.remember;
+    const save = vi
+      .spyOn(PlaybackEchoReference.prototype, "remember")
+      .mockImplementation(function (this: PlaybackEchoReference, blob: Blob) {
+        return remember.call(this, blob, async () => reply);
+      });
+    const p = player();
+    const done = p.playPhonicsLesson(lesson("giấy"), { isPrivateBook: true });
+    await vi.advanceTimersByTimeAsync(2500);
+    await done;
+    expect(save).toHaveBeenCalled();
+    p.stopForListening();
+    expect(p.matchesRecentPlayback(reply)).toBe(true);
+    p.setCacheContext(null);
+    expect(p.matchesRecentPlayback(reply)).toBe(false);
+  });
+
   it("keeps the word reference through a spoken turn cue but clears both on stop", async () => {
     const word = Float32Array.from(
       { length: 8000 },
@@ -186,6 +315,9 @@ describe("child guidance playback", () => {
     await vi.advanceTimersByTimeAsync(1000);
     await prompt;
     expect(save).toHaveBeenCalledTimes(2);
+    expect(p.matchesRecentPlayback(cue)).toBe(true);
+    expect(p.matchesRecentPlayback(word)).toBe(true);
+    p.stopForListening();
     expect(p.matchesRecentPlayback(cue)).toBe(true);
     expect(p.matchesRecentPlayback(word)).toBe(true);
     p.stop();

@@ -2,6 +2,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReadingScreen } from "@/components/reading/reading-screen";
+import { setVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import type { ReadingServices } from "@/hooks/use-reading-services";
 import { resetBrowserWasmSttForTests } from "@/lib/reading/browser-wasm-stt";
 import { encodeFloat32ToWav16kBlob } from "@/lib/reading/local-segment-speech-recognition";
@@ -200,6 +202,7 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
   }
 
   beforeEach(() => {
+    allowFixtureSpeechUpload();
     previousSpeechRecognition = Object.getOwnPropertyDescriptor(
       window,
       "SpeechRecognition",
@@ -826,6 +829,73 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
       );
     },
   );
+
+  it("device-only never opens Web Speech when the local recorder fails", async () => {
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleSttFallback: false,
+    });
+    const opened = vi.fn();
+    vi.stubGlobal(
+      "SpeechRecognition",
+      class {
+        start = opened;
+        stop = vi.fn();
+        abort = vi.fn();
+      },
+    );
+    speechRecorderMock.start.mockRejectedValue(new Error("No MediaRecorder"));
+    renderReading();
+    await acceptRetry();
+    await waitFor(() =>
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce(),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(opened).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", stopMic)).not.toBeInTheDocument();
+    expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+    expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+  });
+
+  it("device-only cancels a scheduled Web Speech retry when access is revoked", async () => {
+    const opened = vi.fn(),
+      aborted = vi.fn();
+    let last: { onend?: (() => void) | null } | undefined;
+    vi.stubGlobal(
+      "SpeechRecognition",
+      class {
+        onend: (() => void) | null = null;
+        start = () => {
+          last = { onend: this.onend };
+          opened();
+        };
+        abort = aborted;
+        stop = vi.fn();
+      },
+    );
+    speechRecorderMock.start.mockRejectedValue(new Error("No MediaRecorder"));
+    renderReading();
+    await acceptRetry();
+    await waitFor(() => expect(opened).toHaveBeenCalledOnce());
+    vi.useFakeTimers();
+    act(() => {
+      last?.onend?.();
+      setVoicePolicyPreferences({
+        providerMode: "local_only",
+        allowGoogleSttFallback: false,
+      });
+      setVoicePolicyPreferences({
+        providerMode: "local_with_google_fallback",
+        allowGoogleSttFallback: true,
+      });
+    });
+    await tick(800);
+    expect(opened).toHaveBeenCalledOnce();
+    expect(aborted).toHaveBeenCalled();
+    expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+  });
 
   it("keeps the browser deadline when SpeechRecognition ends and restarts early", async () => {
     class EarlyEndingRecognition {

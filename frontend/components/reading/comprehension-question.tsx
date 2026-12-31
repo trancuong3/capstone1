@@ -47,6 +47,7 @@ import {
   resolveLocalFirstSpeechRecognitionConstructor,
 } from "@/lib/reading/local-segment-speech-recognition";
 import { isAndroidNativeSpeechAvailable } from "@/lib/reading/native-speech-bridge";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
 import {
   getActiveSessionVoiceLock,
   getEffectiveTeacherPersona,
@@ -95,6 +96,7 @@ type QuestionLoadState =
   | { status: "error" };
 
 type VoicePhase = "idle" | "reading" | "listening" | "paused";
+type MicPause = "manual" | "silence" | null;
 
 export type ComprehensionChoiceVisualState =
   "default" | "checking" | "correct" | "wrong";
@@ -127,6 +129,9 @@ interface BrowserSpeechRecognition {
   onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
   onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
+  oncapturechange?: ((ready: boolean) => void) | null;
+  hasPendingUploads?: () => boolean;
+  hasPendingSpeech?: () => boolean;
   start(): void;
   stop(): void;
   abort?: () => void;
@@ -322,6 +327,38 @@ function resolveBestSpeechAlternative(
   return clarification ?? { kind: "none", transcript: alts[0].transcript };
 }
 
+type HeardReply = Extract<ResolvedSpeechAlternative, { transcript: string }>;
+
+function resolveSpeechBatch(
+  replies: readonly HeardReply[],
+  choices: readonly ComprehensionChoiceUI[],
+  stillSpeaking: boolean,
+): HeardReply | null {
+  // Some recognizers report "A" and "à không, con chọn B" in a single
+  // callback. Only interpret a complete utterance. Stop always wins.
+  const stop = replies.find(
+    (reply) => reply.kind === "analysis" && reply.analysis.type === "STOP",
+  );
+  if (stop) return stop;
+  if (stillSpeaking || !replies.length) return null;
+  if (replies.length === 1) return replies[0];
+  const conflict = replies.find(
+    (reply) =>
+      reply.kind === "analysis" &&
+      (reply.analysis.type === "AMBIGUOUS" ||
+        reply.analysis.type === "CONFLICT"),
+  );
+  if (conflict) return conflict;
+  const transcript = replies.map((reply) => reply.transcript).join(" ");
+  if (asksForReadingClue(transcript)) return { kind: "clue", transcript };
+  if (isSkipQuestionVoiceCommand(transcript))
+    return { kind: "skip", transcript };
+  const analysis = analyzeComprehensionVoiceInput(transcript, choices);
+  return analysis.type === "NONE"
+    ? { kind: "none", transcript }
+    : { kind: "analysis", transcript, analysis };
+}
+
 function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
   if (typeof window === "undefined") return null;
   const win = window as unknown as {
@@ -346,14 +383,19 @@ function hasBrowserAudioOrVoiceApi(): boolean {
 }
 
 const REMIND_SILENCE_MS = 10_000;
-const SECOND_REMIND_SILENCE_MS = 12_000;
-const MAX_SILENCE_REMINDERS = 2;
+const PAUSE_AFTER_REMINDER_MS = 12_000;
 const BARE_LETTER_SETTLE_MS = 850;
 const REVEAL_MS = 2_000;
 const MAX_REVEAL_MS = 6_000;
 
 function hasQuizVoiceCapabilities(): boolean {
   if (typeof window === "undefined") return false;
+  if (
+    !canSendSpeech() &&
+    !isInjectedTestSpeechRecognition(getSpeechRecognitionCtor())
+  ) {
+    return detectBrowserWasmSttSupport().supported;
+  }
   return (
     Boolean(getSpeechRecognitionCtor()) ||
     isAndroidNativeSpeechAvailable() ||
@@ -442,7 +484,7 @@ export function ComprehensionQuestion({
     null,
   );
   const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
-  const [voicePausedByUser, setVoicePausedByUser] = useState(false);
+  const [micPaused, setMicPaused] = useState(false);
   const [feedbackNote, setFeedbackNote] = useState<string | null>(null);
   const [cluePending, setCluePending] = useState(false);
   const [skipping, setSkipping] = useState(false);
@@ -470,7 +512,11 @@ export function ComprehensionQuestion({
     timer?: AbortController;
   } | null>(null);
   const choiceButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const voicePausedRef = useRef(false);
+  const voicePausedRef = useRef<MicPause>(null);
+  const setMicPause = useCallback((reason: MicPause) => {
+    voicePausedRef.current = reason;
+    setMicPaused(reason !== null);
+  }, []);
   const warmedFallbackRef = useRef(false);
   // Android can stop audio before WebView reports a visibility change.
   const suspendedRef = useRef<VoicePhase | null>(null);
@@ -518,6 +564,7 @@ export function ComprehensionQuestion({
       rec.onresult = null;
       rec.onerror = null;
       rec.onend = null;
+      if ("oncapturechange" in rec) rec.oncapturechange = null;
       try {
         if (typeof rec.abort === "function") {
           rec.abort();
@@ -563,6 +610,7 @@ export function ComprehensionQuestion({
         rec.onresult = null;
         rec.onerror = null;
         rec.onend = null;
+        if ("oncapturechange" in rec) rec.oncapturechange = null;
         try {
           if (typeof rec.abort === "function") {
             rec.abort();
@@ -924,14 +972,17 @@ export function ComprehensionQuestion({
       ) {
         return;
       }
+      setVoicePhase("idle");
       const rawCtor = getSpeechRecognitionCtor();
       const freshHealth =
         getVoiceEngineHealthForRouting() ?? getFreshVoiceEngineHealth();
       const localSttReady = Boolean(
-        freshHealth?.local.available && freshHealth.local.stt_ready,
+        canSendSpeech() &&
+        freshHealth?.local.available &&
+        freshHealth.local.stt_ready,
       );
       const needsWasmWarmup =
-        !isAndroidNativeSpeechAvailable() &&
+        (!canSendSpeech() || !isAndroidNativeSpeechAvailable()) &&
         !isInjectedTestSpeechRecognition(rawCtor) &&
         !localSttReady &&
         detectBrowserWasmSttSupport().supported &&
@@ -981,7 +1032,6 @@ export function ComprehensionQuestion({
         rec.lang = "vi-VN";
         rec.maxAlternatives = QUIZ_MAX_ALTERNATIVES;
         recognitionRef.current = rec;
-        setVoicePhase("listening");
 
         let processedUpTo = -1;
         let fatalError = false;
@@ -1018,17 +1068,25 @@ export function ComprehensionQuestion({
           return true;
         };
 
-        const armReminder = () => {
+        let capturing = false;
+        let deadline = 0;
+        let remainingMs: number | undefined;
+        const armReminder = (remaining?: number) => {
           clearRemindTimer();
-          if (silenceReminderCountRef.current >= MAX_SILENCE_REMINDERS) return;
+          remainingMs = undefined;
+          if (!capturing) return;
           const delayMs =
-            silenceReminderCountRef.current === 0
+            remaining ??
+            (silenceReminderCountRef.current === 0
               ? REMIND_SILENCE_MS
-              : SECOND_REMIND_SILENCE_MS;
+              : PAUSE_AFTER_REMINDER_MS);
+          deadline = Date.now() + delayMs;
           remindTimerRef.current = window.setTimeout(() => {
             if (
               !mountedRef.current ||
               gen !== flowGenRef.current ||
+              recognitionRef.current !== rec ||
+              !capturing ||
               isAway() ||
               voicePausedRef.current ||
               turnLockedRef.current ||
@@ -1036,7 +1094,24 @@ export function ComprehensionQuestion({
             ) {
               return;
             }
-            silenceReminderCountRef.current += 1;
+            // A real word can start just before the deadline. Give both
+            // speech capture and the in-flight recognition time to finish.
+            if (
+              rec.hasPendingSpeech?.() ||
+              rec.hasPendingUploads?.() ||
+              voiceSettleTimerRef.current !== null
+            ) {
+              armReminder(500);
+              return;
+            }
+            if (silenceReminderCountRef.current > 0) {
+              setMicPause("silence");
+              setVoicePhase("paused");
+              setLastHeardTranscript(null);
+              stopAllVoice();
+              return;
+            }
+            silenceReminderCountRef.current = 1;
             stopVoiceRecognition();
             setVoicePhase("reading");
             void speakGuarded(prompts.next("quizRemind"), gen).then((ok) => {
@@ -1052,7 +1127,44 @@ export function ComprehensionQuestion({
           }, delayMs);
         };
 
-        armReminder();
+        const captureChanged = (ready: boolean) => {
+          if (
+            !mountedRef.current ||
+            recognitionRef.current !== rec ||
+            gen !== flowGenRef.current ||
+            voicePausedRef.current ||
+            isAway() ||
+            turnLockedRef.current ||
+            activeQuestionRef.current?.question.id !== boundQuestionId ||
+            capturing === ready
+          )
+            return;
+          capturing = ready;
+          if (ready) {
+            setVoicePhase("listening");
+            armReminder(remainingMs);
+          } else {
+            remainingMs = Math.max(0, deadline - Date.now());
+            clearRemindTimer();
+            setVoicePhase("idle");
+          }
+        };
+
+        const signalsCapture = "oncapturechange" in rec;
+        if (signalsCapture) rec.oncapturechange = captureChanged;
+        const startCapture = () => {
+          insideStart = true;
+          try {
+            rec.start();
+            // Synchronous recognition adapters have no separate ready event.
+            if (!signalsCapture) captureChanged(true);
+          } catch {
+            stopVoiceRecognition();
+            setVoicePhase("idle");
+          } finally {
+            insideStart = false;
+          }
+        };
 
         rec.onresult = (event) => {
           if (
@@ -1065,6 +1177,7 @@ export function ComprehensionQuestion({
           ) {
             return;
           }
+          let stillSpeaking = false;
           // Check interim provisional highlight (only previews, NEVER submits!)
           for (let idx = event.results.length - 1; idx >= 0; idx -= 1) {
             const item = event.results[idx];
@@ -1072,6 +1185,7 @@ export function ComprehensionQuestion({
             if (!isItemFencedIn(item)) continue;
             const interimText = item[0]?.transcript?.trim() ?? "";
             if (interimText) {
+              stillSpeaking = true;
               // Cancel any pending bare-letter settle timer as soon as the child speaks again
               clearVoiceSettleTimer();
               armReminder();
@@ -1091,6 +1205,7 @@ export function ComprehensionQuestion({
             break;
           }
 
+          const replies: HeardReply[] = [];
           const start = Math.max(event.resultIndex ?? 0, processedUpTo + 1);
           for (let idx = start; idx < event.results.length; idx += 1) {
             const item = event.results[idx];
@@ -1102,112 +1217,122 @@ export function ComprehensionQuestion({
               if (seenFinalTurnIds.has(turnKey)) continue;
               seenFinalTurnIds.add(turnKey);
             }
-            clearVoiceSettleTimer();
-            const resolved = resolveBestSpeechAlternative(
+            const reply = resolveBestSpeechAlternative(
               item,
               value.choices,
               echoGuard,
             );
-            if (resolved.kind === "empty" || resolved.kind === "echo_blocked") {
-              continue;
-            }
-            armReminder();
-            networkErrorStreak = 0;
-            const transcript = resolved.transcript;
-            setLastHeardTranscript(transcript);
-
-            if (resolved.kind === "clue") {
-              void showClue();
-              return;
-            }
-            if (resolved.kind === "skip") {
-              void skipQuestions("current");
-              return;
-            }
-
-            if (resolved.kind === "none") {
-              setPreviewChoiceId(null);
-              continue;
-            }
-
-            const { analysis } = resolved;
-            if (analysis.type === "STOP") {
-              setPreviewChoiceId(null);
-              setLastHeardTranscript(null);
-              voicePausedRef.current = true;
-              setVoicePausedByUser(true);
-              setVoicePhase("paused");
-              stopAllVoice();
-              return;
-            }
-            if (analysis.type === "REPLAY") {
-              setPreviewChoiceId(null);
-              setLastHeardTranscript(null);
-              void readQuestionAloudRef.current(value);
-              return;
-            }
-            if (
-              analysis.type === "CONFLICT" ||
-              analysis.type === "AMBIGUOUS" ||
-              analysis.type === "NEGATED"
-            ) {
-              setPreviewChoiceId(null);
-              const promptMsg = adaptTextToTeacherPersona(
-                analysis.clarificationPrompt,
-                getEffectiveTeacherPersona().gender,
-              );
-              setFeedbackNote(promptMsg);
-              stopVoiceRecognition();
-              setVoicePhase("reading");
-              void speakGuarded(promptMsg, gen).then((ok) => {
-                if (
-                  ok &&
-                  mountedRef.current &&
-                  !voicePausedRef.current &&
-                  activeQuestionRef.current?.question.id === boundQuestionId
-                ) {
-                  startVoiceListenRef.current(value, gen);
-                }
-              });
-              return;
-            }
-            if (analysis.type === "CHOICE") {
-              setPreviewChoiceId(analysis.choice.id);
-              const meaningfulWords = transcript
-                .toLowerCase()
-                .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
-                .split(/\s+/u)
-                .filter((w) => w && !SETTLE_IGNORED_POLITE.has(w));
-              // Bare single-letter utterance ("A", "A ạ") waits 850ms so cross-segment
-              // self-correction ("A" -> "à không, con chọn B") can retract cleanly.
-              const settleMs =
-                analysis.matchedBy === "letter" && meaningfulWords.length <= 1
-                  ? BARE_LETTER_SETTLE_MS
-                  : 0;
-              if (settleMs > 0) {
-                const targetVal = analysis.choice.value;
-                setSettlingChoiceId(analysis.choice.id);
-                voiceSettleTimerRef.current = window.setTimeout(() => {
-                  voiceSettleTimerRef.current = null;
-                  setSettlingChoiceId(null);
-                  if (
-                    !mountedRef.current ||
-                    gen !== flowGenRef.current ||
-                    turnLockedRef.current ||
-                    activeQuestionRef.current?.question.id !== boundQuestionId
-                  ) {
-                    return;
-                  }
-                  void submitAnswer(targetVal);
-                }, settleMs);
-              } else {
-                setSettlingChoiceId(null);
-                void submitAnswer(analysis.choice.value);
-              }
-              return;
-            }
-            setPreviewChoiceId(null);
+            if ("transcript" in reply) replies.push(reply);
           }
+
+          const resolved = resolveSpeechBatch(
+            replies,
+            value.choices,
+            stillSpeaking,
+          );
+          if (!resolved) return;
+          clearVoiceSettleTimer();
+          armReminder();
+          networkErrorStreak = 0;
+          const transcript = resolved.transcript;
+          setLastHeardTranscript(transcript);
+
+          if (resolved.kind === "clue") {
+            void showClue();
+            return;
+          }
+          if (resolved.kind === "skip") {
+            void skipQuestions("current");
+            return;
+          }
+
+          if (resolved.kind === "none") {
+            setPreviewChoiceId(null);
+            return;
+          }
+
+          const { analysis } = resolved;
+          if (analysis.type === "STOP") {
+            setPreviewChoiceId(null);
+            setLastHeardTranscript(null);
+            setMicPause("manual");
+            setVoicePhase("paused");
+            stopAllVoice();
+            return;
+          }
+          if (analysis.type === "REPLAY") {
+            setPreviewChoiceId(null);
+            setLastHeardTranscript(null);
+            void readQuestionAloudRef.current(value);
+            return;
+          }
+          if (
+            analysis.type === "CONFLICT" ||
+            analysis.type === "AMBIGUOUS" ||
+            analysis.type === "NEGATED"
+          ) {
+            setPreviewChoiceId(null);
+            const promptMsg = adaptTextToTeacherPersona(
+              analysis.clarificationPrompt,
+              getEffectiveTeacherPersona().gender,
+            );
+            setFeedbackNote(promptMsg);
+            stopVoiceRecognition();
+            setVoicePhase("reading");
+            void speakGuarded(promptMsg, gen).then((ok) => {
+              if (
+                ok &&
+                mountedRef.current &&
+                !voicePausedRef.current &&
+                activeQuestionRef.current?.question.id === boundQuestionId
+              ) {
+                startVoiceListenRef.current(value, gen);
+              }
+            });
+            return;
+          }
+          if (analysis.type === "CHOICE") {
+            setPreviewChoiceId(analysis.choice.id);
+            const meaningfulWords = transcript
+              .toLowerCase()
+              .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
+              .split(/\s+/u)
+              .filter((w) => w && !SETTLE_IGNORED_POLITE.has(w));
+            // Bare single-letter utterance ("A", "A ạ") waits 850ms so cross-segment
+            // self-correction ("A" -> "à không, con chọn B") can retract cleanly.
+            const settleMs =
+              analysis.matchedBy === "letter" && meaningfulWords.length <= 1
+                ? BARE_LETTER_SETTLE_MS
+                : 0;
+            if (settleMs > 0) {
+              const targetVal = analysis.choice.value;
+              setSettlingChoiceId(analysis.choice.id);
+              voiceSettleTimerRef.current = window.setTimeout(() => {
+                voiceSettleTimerRef.current = null;
+                setSettlingChoiceId(null);
+                if (
+                  !mountedRef.current ||
+                  gen !== flowGenRef.current ||
+                  turnLockedRef.current ||
+                  activeQuestionRef.current?.question.id !== boundQuestionId
+                ) {
+                  return;
+                }
+                // The child can start correcting a letter before the
+                // recognizer has produced even its first partial result.
+                if (rec.hasPendingSpeech?.() || rec.hasPendingUploads?.()) {
+                  setPreviewChoiceId(null);
+                  return;
+                }
+                void submitAnswer(targetVal);
+              }, settleMs);
+            } else {
+              setSettlingChoiceId(null);
+              void submitAnswer(analysis.choice.value);
+            }
+            return;
+          }
+          setPreviewChoiceId(null);
         };
 
         rec.onerror = (event) => {
@@ -1224,6 +1349,7 @@ export function ComprehensionQuestion({
             stopVoiceRecognition();
             setVoicePhase("idle");
           } else if (event.error === "network") {
+            captureChanged(false);
             networkErrorStreak += 1;
             if (networkErrorStreak >= 3) {
               fatalError = true;
@@ -1235,6 +1361,7 @@ export function ComprehensionQuestion({
 
         rec.onend = () => {
           if (recognitionRef.current !== rec) return;
+          captureChanged(false);
           if (fatalError || insideStart) {
             stopVoiceRecognition();
             setVoicePhase("idle");
@@ -1264,15 +1391,7 @@ export function ComprehensionQuestion({
               ) {
                 return;
               }
-              insideStart = true;
-              try {
-                rec.start();
-              } catch {
-                stopVoiceRecognition();
-                setVoicePhase("idle");
-              } finally {
-                insideStart = false;
-              }
+              startCapture();
             };
             if (backoffMs > 0) {
               clearRestartTimer();
@@ -1286,15 +1405,7 @@ export function ComprehensionQuestion({
           }
         };
 
-        insideStart = true;
-        try {
-          rec.start();
-        } catch {
-          recognitionRef.current = null;
-          setVoicePhase("idle");
-        } finally {
-          insideStart = false;
-        }
+        startCapture();
       };
 
       if (needsWasmWarmup) {
@@ -1314,6 +1425,7 @@ export function ComprehensionQuestion({
       isAway,
       prompts,
       sessionId,
+      setMicPause,
       showClue,
       speakGuarded,
       speechService,
@@ -1324,8 +1436,9 @@ export function ComprehensionQuestion({
   );
 
   const readQuestionAloud = useCallback(
-    async (value: ComprehensionQuestionViewModelUI) => {
-      if (!mountedRef.current || voicePausedRef.current) return;
+    async (value: ComprehensionQuestionViewModelUI, replayOnly = false) => {
+      if (!mountedRef.current || (voicePausedRef.current && !replayOnly))
+        return;
       if (isAway()) {
         suspendedRef.current = "reading";
         return;
@@ -1337,16 +1450,23 @@ export function ComprehensionQuestion({
 
       stopAllVoice();
       const gen = flowGenRef.current;
-      silenceReminderCountRef.current = 0;
       setVoicePhase("reading");
 
       if (
-        !isAndroidNativeSpeechAvailable() &&
+        !replayOnly &&
+        (!canSendSpeech() || !isAndroidNativeSpeechAvailable()) &&
         detectBrowserWasmSttSupport().supported &&
         !getBrowserWasmSttClient().isReady()
       ) {
         const routingHealth = getVoiceEngineHealthForRouting();
-        if (!routingHealth) {
+        if (!canSendSpeech()) {
+          if (!warmedFallbackRef.current) {
+            warmedFallbackRef.current = true;
+            void getBrowserWasmSttClient()
+              .init()
+              .catch(() => undefined);
+          }
+        } else if (!routingHealth) {
           // A long quiz can outlive the health cache. Refresh it while the
           // question plays. The listening phase still handles real outages.
           void fetchVoiceEngineHealth().catch(() => null);
@@ -1459,13 +1579,19 @@ export function ComprehensionQuestion({
           { adaptPersona: false },
         );
         if (!ok) {
-          if (mountedRef.current) setReadingChoiceId(null);
+          if (mountedRef.current && gen === flowGenRef.current)
+            setReadingChoiceId(null);
           return;
         }
       }
 
       if (!mountedRef.current || gen !== flowGenRef.current) return;
       setReadingChoiceId(null);
+      // Replaying a question after an idle break is a speaker-only action.
+      if (replayOnly) {
+        setVoicePhase("paused");
+        return;
+      }
       if (!(await speakGuarded(prompts.next("quizAskChoice"), gen))) return;
 
       if (mountedRef.current && gen === flowGenRef.current) {
@@ -1583,8 +1709,7 @@ export function ComprehensionQuestion({
         !document.hasFocus()
       )
         return;
-      voicePausedRef.current = true;
-      setVoicePausedByUser(true);
+      setMicPause(voicePausedRef.current ?? "manual");
       setVoicePhase("paused");
       resume();
     };
@@ -1609,7 +1734,7 @@ export function ComprehensionQuestion({
       window.removeEventListener("pointerdown", resumeSilently, true);
       window.removeEventListener("keydown", resumeSilently, true);
     };
-  }, [showFeedback, stopAllVoice]);
+  }, [setMicPause, showFeedback, stopAllVoice]);
 
   useEffect(() => {
     if (!readingChoiceId) return;
@@ -1642,15 +1767,14 @@ export function ComprehensionQuestion({
   }
 
   const handleToggleVoicePause = () => {
-    if (voicePausedByUser) {
-      voicePausedRef.current = false;
-      setVoicePausedByUser(false);
+    if (micPaused) {
+      if (voicePhaseRef.current === "reading") stopAllVoice();
+      setMicPause(null);
       if (loadState.status === "ready" && !turnLockedRef.current) {
         startVoiceListen(loadState.value, flowGenRef.current);
       }
     } else {
-      voicePausedRef.current = true;
-      setVoicePausedByUser(true);
+      setMicPause("manual");
       setVoicePhase("paused");
       setLastHeardTranscript(null);
       stopAllVoice();
@@ -1685,40 +1809,25 @@ export function ComprehensionQuestion({
         child={child}
         mobileLabel={t("session.mobileLabel")}
       />
-      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 sm:gap-5">
-        <div className="rounded-2xl border border-primary/20 bg-linear-to-br from-sky via-cream to-[#fff1bf] px-4 py-3.5 shadow-xs sm:px-6 sm:py-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
-            <div className="flex min-w-0 flex-1 basis-64 items-center gap-2 sm:gap-4">
-              <ReadingReviewOwl className="h-auto w-18 shrink-0 sm:w-24" />
-              <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-                <h1 className="text-lg leading-tight font-extrabold tracking-tight text-balance text-primary-hover sm:text-[26px]">
-                  {t("comprehension.heading")}
-                </h1>
-                {voiceStatusPill}
-              </div>
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-2.5 sm:gap-4">
+        <div className="rounded-2xl border border-primary/20 bg-linear-to-br from-sky via-cream to-[#fff1bf] px-3 py-2 shadow-xs sm:px-6 sm:py-4">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-4">
+            <ReadingReviewOwl className="h-auto w-12 shrink-0 sm:w-20" />
+            <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <h1 className="basis-full text-base leading-tight font-extrabold tracking-tight text-balance text-primary-hover sm:basis-auto sm:text-[24px]">
+                {t("comprehension.heading")}
+              </h1>
+              {loadState.status === "ready" && (
+                <p className="rounded-full bg-purple/85 px-2 py-1 text-xs font-extrabold text-purple-ink sm:px-3 sm:text-sm">
+                  {loadState.value.progress_label}
+                </p>
+              )}
+              {voiceStatusPill}
             </div>
-            {loadState.status === "ready" && (
-              <Button
-                type="button"
-                variant="secondary"
-                fullWidth={false}
-                size="touch"
-                className="mx-auto rounded-full sm:mx-0"
-                disabled={turnLocked}
-                onClick={() => void skipQuestions("remaining")}
-              >
-                {t("comprehension.skipToReport")}
-              </Button>
-            )}
-            {skipFailed && (
-              <StatusMessage tone="error">
-                {tCommon("states.error")}
-              </StatusMessage>
-            )}
           </div>
           <div
             aria-hidden="true"
-            className="mt-3 grid w-full gap-1.5"
+            className="mt-2 grid w-full gap-1.5 sm:mt-3"
             style={{
               gridTemplateColumns: `repeat(${questionTotal ?? 5}, minmax(0, 1fr))`,
             }}
@@ -1780,107 +1889,82 @@ export function ComprehensionQuestion({
           </div>
         ) : (
           <>
-            <div className="rounded-2xl border border-primary/20 bg-gradient-to-b from-cream via-cream/75 to-white p-4 shadow-sm sm:p-6">
-              <div className="flex flex-col gap-3 border-b border-border/75 pb-3.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="inline-flex w-fit items-center rounded-full border border-purple-ink/15 bg-purple/85 px-3.5 py-1.5 text-sm font-extrabold text-purple-ink">
-                    {loadState.value.progress_label}
-                  </p>
-                  <VoiceEngineBadge compact />
-                  <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-2 text-sm font-bold text-primary-hover focus-within:outline-2 focus-within:outline-primary">
-                    <input
-                      type="checkbox"
-                      checked={autoNext}
-                      className="size-5 shrink-0 accent-primary"
-                      onChange={(event) =>
-                        changePace(event.currentTarget.checked)
-                      }
-                    />
-                    {t("comprehension.autoNext")}
-                  </label>
-                </div>
-                <div
-                  className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
-                  data-testid="comprehension-audio-toolbar"
-                >
-                  <ReadingVoiceSettings
-                    childId={child.id}
-                    disabled={turnLocked || voicePhase === "listening"}
-                    fallbackNotice={speechPlayer.fallbackNotice}
-                    isPreviewing={
-                      speechPlayer.isPlaying && !speechPlayer.isPaused
-                    }
-                    onPreview={(sample) => {
-                      if (isAway()) return;
-                      stopAllVoice();
-                      return speechPlayer.play(sample, {
-                        coaching: true,
-                        cacheScope: "COACHING",
-                        isPrivateBook: false,
-                        bypassSessionLock: true,
-                        utteranceKind: "voice_preview",
-                      });
-                    }}
-                    onStopPreview={stopAllVoice}
-                    triggerClassName="h-11 min-h-11 w-auto shrink-0 flex-row gap-1.5 rounded-full border border-border bg-white px-3 py-0 text-xs font-bold text-ink shadow-2xs hover:border-primary/40 hover:bg-sky/45 sm:px-3.5 sm:text-sm"
-                    triggerFullWidth={false}
-                    triggerIconClassName="size-4 shrink-0 lg:size-4"
-                  />
-                  <button
-                    type="button"
-                    disabled={turnLocked}
-                    onClick={() => {
-                      if (isAway()) return;
-                      voicePausedRef.current = false;
-                      setVoicePausedByUser(false);
-                      setLastHeardTranscript(null);
-                      void readQuestionAloud(loadState.value);
-                    }}
-                    className="inline-flex h-11 min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-primary/25 bg-sky/75 px-3 text-xs font-bold text-primary-hover shadow-2xs transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3.5 sm:text-sm"
-                  >
-                    <Volume2 aria-hidden="true" className="size-4 shrink-0" />
-                    {t("comprehension.replayAudio")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={turnLocked}
-                    onClick={handleToggleVoicePause}
-                    aria-pressed={voicePausedByUser}
-                    className={cn(
-                      "inline-flex h-11 min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-bold shadow-2xs transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3.5 sm:text-sm",
-                      voicePausedByUser
-                        ? "border-amber-400 bg-warning-surface text-ink hover:bg-amber-200/80"
-                        : "border-primary/35 bg-white text-ink hover:bg-cream",
-                    )}
-                  >
-                    {voicePausedByUser ? (
-                      <>
-                        <Mic
-                          aria-hidden="true"
-                          className="size-4 shrink-0 text-amber-900"
-                        />
-                        {t("comprehension.enableVoice")}
-                      </>
-                    ) : (
-                      <>
-                        <MicOff
-                          aria-hidden="true"
-                          className="size-4 shrink-0 text-primary"
-                        />
-                        {t("comprehension.pauseVoice")}
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
+            <div className="rounded-2xl border border-primary/20 bg-gradient-to-b from-cream via-cream/75 to-white px-2.5 py-3 shadow-sm min-[360px]:px-3 sm:p-5">
               <p
-                className="viread-learning-content mt-4 text-[22px] leading-snug font-extrabold text-ink sm:mt-5 sm:text-[28px] sm:leading-[1.3]"
+                className="viread-learning-content text-[22px] leading-snug font-extrabold text-ink sm:text-[28px] sm:leading-[1.3]"
                 dir="ltr"
                 lang="vi"
               >
                 {loadState.value.question.prompt}
               </p>
-              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="mt-3 flex flex-wrap items-center gap-1 min-[360px]:gap-1.5 sm:gap-2"
+                data-testid="comprehension-audio-toolbar"
+              >
+                <button
+                  type="button"
+                  disabled={turnLocked}
+                  onClick={() => {
+                    if (isAway()) return;
+                    const replayOnly = voicePausedRef.current === "silence";
+                    if (!replayOnly) setMicPause(null);
+                    setLastHeardTranscript(null);
+                    void readQuestionAloud(loadState.value, replayOnly);
+                  }}
+                  className="inline-flex min-h-11 min-w-[72px] max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-primary/25 bg-sky/75 px-2 text-xs min-[375px]:px-3 font-bold text-primary-hover shadow-2xs transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3.5 sm:text-sm"
+                >
+                  <Volume2
+                    aria-hidden="true"
+                    className="hidden size-4 shrink-0 min-[360px]:block"
+                  />
+                  {t("comprehension.replayAudio")}
+                </button>
+                <button
+                  type="button"
+                  disabled={turnLocked}
+                  onClick={handleToggleVoicePause}
+                  aria-pressed={micPaused}
+                  className={cn(
+                    "inline-flex min-h-11 min-w-[72px] max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border px-1.5 text-xs font-bold shadow-2xs min-[360px]:px-2 min-[375px]:px-3 transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3.5 sm:text-sm",
+                    micPaused
+                      ? "border-amber-400 bg-warning-surface text-ink hover:bg-amber-200/80"
+                      : "border-primary/35 bg-white text-ink hover:bg-cream",
+                  )}
+                >
+                  {micPaused ? (
+                    <>
+                      <Mic
+                        aria-hidden="true"
+                        className="hidden size-4 shrink-0 min-[360px]:block text-amber-900"
+                      />
+                      {t("comprehension.enableVoice")}
+                    </>
+                  ) : (
+                    <>
+                      <MicOff
+                        aria-hidden="true"
+                        className="hidden size-4 shrink-0 min-[360px]:block text-primary"
+                      />
+                      {t("comprehension.pauseVoice")}
+                    </>
+                  )}
+                </button>
+                {!result && comprehensionService.getClue ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="compact"
+                    fullWidth={false}
+                    className="min-h-11 min-w-[72px] rounded-full px-2.5 text-sm min-[375px]:px-4"
+                    disabled={turnLocked || cluePending}
+                    onClick={() => void showClue()}
+                    aria-busy={cluePending}
+                  >
+                    {t("comprehension.askClue")}
+                  </Button>
+                ) : null}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 sm:mt-3">
                 <span
                   className={cn(
                     "inline-flex min-w-0 grow basis-full items-center gap-1.5 text-sm font-semibold sm:basis-56",
@@ -1896,47 +1980,14 @@ export function ComprehensionQuestion({
                     ? t("comprehension.choiceStateChecking")
                     : result
                       ? feedbackNote
-                      : t("comprehension.voiceHintChip")}
+                      : voicePhase === "listening"
+                        ? t("comprehension.voiceHintChip", {
+                            letters: loadState.value.choices
+                              .map(choiceLetterForSpeech)
+                              .join(", "),
+                          })
+                        : t("comprehension.touchHintChip")}
                 </span>
-                {!result && comprehensionService.getClue ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="compact"
-                    fullWidth={false}
-                    className="min-h-11 rounded-full px-4 text-sm"
-                    disabled={turnLocked || cluePending}
-                    onClick={() => void showClue()}
-                    aria-busy={cluePending}
-                  >
-                    {t("comprehension.askClue")}
-                  </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant={result ? "primary" : "outline"}
-                  size="compact"
-                  fullWidth={false}
-                  className="min-h-11 rounded-full px-4 text-sm"
-                  disabled={!result && turnLocked}
-                  onClick={
-                    result
-                      ? continueAfterFeedback
-                      : () => void skipQuestions("current")
-                  }
-                >
-                  {result
-                    ? questionPosition !== undefined &&
-                      questionTotal !== undefined &&
-                      questionPosition < questionTotal
-                      ? t("comprehension.nextQuestion")
-                      : t("comprehension.finish")
-                    : t("comprehension.skipQuestion")}
-                  <SkipForward
-                    aria-hidden="true"
-                    className="viread-rtl-flip size-4"
-                  />
-                </Button>
                 {lastHeardTranscript && voicePhase !== "paused" ? (
                   <span
                     className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary/25 bg-sky/55 px-3 py-1 text-xs font-bold text-ink"
@@ -1956,7 +2007,16 @@ export function ComprehensionQuestion({
               </div>
             </div>
 
-            <div className="space-y-3">
+            <div
+              className={cn(
+                "grid gap-2 sm:gap-3",
+                loadState.value.choices.length === 4 &&
+                  loadState.value.choices.every(
+                    ({ label }) => label.length <= 6 && !/\s/u.test(label),
+                  ) &&
+                  "grid-cols-2 sm:grid-cols-1",
+              )}
+            >
               {loadState.value.choices.map((choice) => {
                 const selected = selectedAnswer === choice.value;
                 const choiceState = resolveChoiceVisualState({
@@ -1984,7 +2044,7 @@ export function ComprehensionQuestion({
                     data-reading-choice={beingRead ? "true" : undefined}
                     data-preview-choice={previewing ? "true" : undefined}
                     className={cn(
-                      "group flex min-h-[68px] w-full items-center gap-3.5 rounded-2xl border-2 px-4 py-3.5 text-start text-body font-semibold transition-[transform,box-shadow] duration-150 ease-out focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary sm:min-h-[76px] sm:gap-4 sm:px-5 sm:py-4",
+                      "group flex min-h-14 w-full items-center gap-2 rounded-2xl border-2 px-2.5 py-2 text-start text-body font-semibold transition-[transform,box-shadow] duration-150 ease-out focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary sm:min-h-[76px] sm:gap-4 sm:px-5 sm:py-4",
                       // Hover only applies to answers that can still be chosen.
                       "enabled:cursor-pointer enabled:hover:border-primary enabled:hover:font-semibold enabled:hover:shadow-md",
                       choiceState === "default" &&
@@ -2012,7 +2072,7 @@ export function ComprehensionQuestion({
                   >
                     <span
                       className={cn(
-                        "flex size-10 shrink-0 items-center justify-center rounded-xl text-base font-extrabold sm:size-11 sm:text-lg",
+                        "flex size-8 shrink-0 items-center justify-center rounded-xl text-base font-extrabold sm:size-11 sm:text-lg",
                         choiceState === "checking"
                           ? "bg-amber-500 text-amber-950 shadow-2xs"
                           : choiceState === "correct"
@@ -2028,7 +2088,7 @@ export function ComprehensionQuestion({
                     </span>
                     <span
                       className={cn(
-                        "viread-learning-content min-w-0 flex-1 text-start text-[17px] leading-snug font-bold sm:text-[19px]",
+                        "viread-learning-content min-w-0 wrap-anywhere flex-1 text-start text-[17px] leading-snug font-bold sm:text-[19px]",
                         choiceState === "correct"
                           ? "text-emerald-950"
                           : choiceState === "wrong"
@@ -2126,6 +2186,84 @@ export function ComprehensionQuestion({
                 </span>
               </div>
             ) : null}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-2 text-sm font-bold text-primary-hover focus-within:outline-2 focus-within:outline-primary">
+                <input
+                  type="checkbox"
+                  checked={autoNext}
+                  className="size-5 shrink-0 accent-primary"
+                  onChange={(event) => changePace(event.currentTarget.checked)}
+                />
+                {t("comprehension.autoNext")}
+              </label>
+              <Button
+                type="button"
+                variant={result ? "primary" : "outline"}
+                size="compact"
+                fullWidth={false}
+                className="min-h-11 rounded-full px-4 text-sm"
+                disabled={!result && turnLocked}
+                onClick={
+                  result
+                    ? continueAfterFeedback
+                    : () => void skipQuestions("current")
+                }
+              >
+                {result
+                  ? questionPosition !== undefined &&
+                    questionTotal !== undefined &&
+                    questionPosition < questionTotal
+                    ? t("comprehension.nextQuestion")
+                    : t("comprehension.finish")
+                  : t("comprehension.skipQuestion")}
+                <SkipForward
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+              <ReadingVoiceSettings
+                childId={child.id}
+                disabled={turnLocked || voicePhase === "listening"}
+                fallbackNotice={speechPlayer.fallbackNotice}
+                isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
+                onPreview={(sample) => {
+                  if (isAway()) return;
+                  stopAllVoice();
+                  return speechPlayer.play(sample, {
+                    coaching: true,
+                    cacheScope: "COACHING",
+                    isPrivateBook: false,
+                    bypassSessionLock: true,
+                    utteranceKind: "voice_preview",
+                  });
+                }}
+                onStopPreview={stopAllVoice}
+                triggerClassName="h-11 min-h-11 w-auto shrink-0 flex-row gap-1.5 rounded-full border border-border bg-white px-3 py-0 text-xs font-bold text-ink shadow-2xs hover:border-primary/40 hover:bg-sky/45 sm:px-3.5 sm:text-sm"
+                triggerFullWidth={false}
+                triggerIconClassName="size-4 shrink-0 lg:size-4"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                fullWidth={false}
+                size="touch"
+                className="rounded-full"
+                disabled={turnLocked}
+                onClick={() => void skipQuestions("remaining")}
+              >
+                {t("comprehension.skipToReport")}
+              </Button>
+              {skipFailed && (
+                <StatusMessage tone="error">
+                  {tCommon("states.error")}
+                </StatusMessage>
+              )}
+              <div className="basis-full">
+                <VoiceEngineBadge compact />
+              </div>
+            </div>
           </>
         )}
       </div>

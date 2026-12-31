@@ -494,6 +494,38 @@ class AiTeacherVoiceSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Thầy giáo AI", pic_mod.title_vi)
         self.assertNotIn("Cô giáo AI", pic_mod.title_vi)
 
+    async def test_concurrent_voice_preferences_refresh_only_the_owned_child_before_comparing(
+        self,
+    ) -> None:
+        from sqlalchemy.dialects import postgresql
+        from app.api.routes.profile import ChildProfileRepository
+
+        parent_id, child_id = uuid4(), uuid4()
+        current = {"voice_id": "local_central_ngoc_tran", "updated_at": 300}
+        child = SimpleNamespace(
+            Id=child_id, ParentId=parent_id, Settings={"voice_preferences": current, "keep": True}
+        )
+        db = SimpleNamespace(
+            execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: child)),
+            commit=AsyncMock(), rollback=AsyncMock(), refresh=AsyncMock(),
+        )
+        repo = ChildProfileRepository(db)  # type: ignore[arg-type]
+        result = await repo.update_voice_preferences(
+            child_id, parent_id, {"voice_id": "local_north_truc_ly", "updated_at": 200}
+        )
+        self.assertEqual(result.Settings, {"voice_preferences": current, "keep": True})
+        statement = db.execute.await_args.args[0]
+        compiled = statement.compile(dialect=postgresql.dialect())
+        self.assertIn(child_id, compiled.params.values())
+        self.assertIn(parent_id, compiled.params.values())
+        self.assertIn("FOR UPDATE OF childprofiles", str(compiled))
+        self.assertTrue(statement.get_execution_options().get("populate_existing"))
+
+        # Normal profile reads do not contend with a parent changing the teacher voice.
+        await repo.get_by_id_and_parent(child_id, parent_id)
+        read = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+        self.assertNotIn("FOR UPDATE", str(read))
+
     async def test_out_of_order_voice_preferences_patch_does_not_overwrite_newer_timestamp(
         self,
     ) -> None:
@@ -543,6 +575,27 @@ class AiTeacherVoiceSyncTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(fake_child.Settings["voice_preferences"]["gender"], "male")
         self.assertEqual(fake_child.Settings["voice_preferences"]["updated_at"], 2000)
+        # A duplicate timestamp is not a new selection. A legacy zero
+        # timestamp must not override an already versioned preference.
+        saved_settings = fake_child.Settings
+        for old_stamp in (0, 2000):
+            with self.subTest(updated_at=old_stamp):
+                fake_child.Settings = saved_settings
+                await repo.update_voice_preferences(
+                    child_id,
+                    parent_id,
+                    {
+                        "voice_id": "local_south_thuc_doan",
+                        "gender": "female",
+                        "region": "south",
+                        "speed": 1.0,
+                        "updated_at": old_stamp,
+                    },
+                )
+                self.assertEqual(
+                    fake_child.Settings["voice_preferences"]["voice_id"], "local_north_thien_minh"
+                )
+                self.assertEqual(fake_child.Settings["voice_preferences"]["updated_at"], 2000)
 
     def test_google_male_voice_markers_and_extended_coaching_phrases(self) -> None:
         from app.services.adaptive_learning_service import AdaptiveLearningService
@@ -854,7 +907,7 @@ class OfflineZeroErrorVoiceRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status_empty, "NO_CLEAR_AUDIO")
         self.assertEqual(source_empty, "BROWSER_SPEECH")
 
-    async def test_private_book_phonics_reuses_coaching_cache_fallback(self) -> None:
+    async def test_private_book_phonics_keeps_the_authorized_cache_scope(self) -> None:
         from app.repositories.tts_audio_cache_repository import TtsAudioCacheRepository
 
         fake_db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
@@ -887,7 +940,7 @@ class OfflineZeroErrorVoiceRegressionTests(unittest.IsolatedAsyncioTestCase):
                 speed=0.9,
             )
             kwargs = real_repo.get_best_active_entries.await_args.kwargs
-            self.assertIs(kwargs["include_coaching_fallback"], True)
+            self.assertIs(kwargs["include_coaching_fallback"], False)
 
             await svc.lookup_cached_audio(
                 target=private_target,

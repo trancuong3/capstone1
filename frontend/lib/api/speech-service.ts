@@ -19,14 +19,13 @@ import {
   extractSpeechProviderCode,
 } from "@/lib/api/speech-error";
 import { withRequestDeadline } from "@/lib/api/request-deadline";
+import { withSpeechUploadPermission } from "@/lib/reading/device-stt-policy";
 import {
-  approveSessionVoiceSwitch,
-  clearPendingSessionVoiceSwitch,
+  captureSessionVoiceSwitch,
   DEFAULT_LOCAL_VOICE_ID,
   getActiveSessionVoiceLock,
   getEffectiveVoiceId,
   getVoicePolicyPreferences,
-  hasPendingSessionVoiceSwitch,
   inferModelVersionForVoiceId,
   isSyntheticClientVoiceSessionId,
   type VoiceProviderMode,
@@ -38,6 +37,7 @@ import {
 } from "@/lib/reading/speech-preferences";
 import {
   getSynthesizedAudioMeta,
+  matchesRequestedVoice,
   setSynthesizedAudioMeta,
 } from "@/lib/reading/synthesized-audio-meta";
 import {
@@ -308,12 +308,14 @@ async function speechRequest(
   capabilityCode: "STT_UNAVAILABLE" | "TTS_UNAVAILABLE",
   init: RequestInit,
   signal?: AbortSignal,
+  beforeSend?: () => void,
 ): Promise<Response> {
   const token = await accessToken(capabilityCode, signal);
   signal?.throwIfAborted();
   const headers = new Headers(init.headers);
   headers.set("Accept", headers.get("Accept") ?? "*/*");
   headers.set("Authorization", `Bearer ${token}`);
+  beforeSend?.();
   try {
     const fetchPromise = fetch(`${getApiBaseUrl()}${path}`, {
       ...init,
@@ -468,13 +470,19 @@ export function createSpeechService(): SpeechService {
         effectiveVoiceId;
       const cacheVoiceId =
         resolvedRequestVoiceId ?? effectiveVoiceId ?? DEFAULT_LOCAL_VOICE_ID;
+      const voiceChange = captureSessionVoiceSwitch(sessionId, cacheVoiceId);
       const cacheModelVersion =
         activeLock && activeLock.voiceId === cacheVoiceId
           ? activeLock.modelVersion
           : inferModelVersionForVoiceId(cacheVoiceId, policy.modelVersion);
       const browserCacheKey = canUseBrowserCache
         ? buildTtsBrowserCacheKey({
-            kind: options.wordSample ? "wordSample" : "short",
+            kind: options.phonicsStep
+              ? "phonicsStep"
+              : options.wordSample
+                ? "wordSample"
+                : "short",
+            source: options,
             textOrTokens: normalizedText,
             voiceId: cacheVoiceId,
             modelVersion: cacheModelVersion,
@@ -487,7 +495,14 @@ export function createSpeechService(): SpeechService {
       if (browserCacheKey) {
         const cachedAudio = await getCachedTtsAudio(browserCacheKey);
         options.signal?.throwIfAborted();
-        if (cachedAudio && cachedAudio.size > 0) {
+        if (
+          cachedAudio &&
+          cachedAudio.size > 0 &&
+          matchesRequestedVoice(
+            cacheVoiceId,
+            getSynthesizedAudioMeta(cachedAudio),
+          )
+        ) {
           const voiceGender = resolveVoiceGender(cacheVoiceId, null);
           const storedCachedSpeed =
             getSynthesizedAudioMeta(cachedAudio)?.cachedSpeed ?? null;
@@ -558,7 +573,7 @@ export function createSpeechService(): SpeechService {
               },
               signal,
             );
-          let sentLockUpdate = hasPendingSessionVoiceSwitch(sessionId);
+          let sentLockUpdate = voiceChange.pending();
           let response: Response;
           try {
             response = await sendShortTts(sentLockUpdate);
@@ -571,17 +586,14 @@ export function createSpeechService(): SpeechService {
                 resolvedRequestVoiceId,
                 effectiveVoiceId,
                 globalSelectionUpdatedAt: speechMeta.globalSelectionUpdatedAt,
-              })
+              }) &&
+              voiceChange.approveRetry()
             ) {
-              approveSessionVoiceSwitch(sessionId);
               sentLockUpdate = true;
               response = await sendShortTts(true);
             } else {
               throw error;
             }
-          }
-          if (sentLockUpdate && sessionId) {
-            clearPendingSessionVoiceSwitch(sessionId);
           }
           const contentType = response.headers.get("content-type") ?? "";
           if (!contentType.toLowerCase().startsWith("audio/")) {
@@ -605,7 +617,9 @@ export function createSpeechService(): SpeechService {
           const resolvedVoiceId =
             response.headers.get("x-resolved-voice-id")?.trim() || null;
           const usedFallbackVoice =
-            response.headers.get("x-voice-fallback") === "1";
+            response.headers.get("x-voice-fallback") === "1" ||
+            !matchesRequestedVoice(cacheVoiceId, { resolvedVoiceId });
+          if (sentLockUpdate && !usedFallbackVoice) voiceChange.acknowledge();
           const ttsCacheHeader =
             response.headers.get("x-tts-cache")?.trim().toUpperCase() || null;
           const headerProvider =
@@ -673,6 +687,7 @@ export function createSpeechService(): SpeechService {
             void putCachedTtsAudio({
               key: browserCacheKey,
               audio,
+              resolvedVoiceId,
               scope: effectiveScope,
               cacheControl: response.headers.get("cache-control"),
               isPrivateBook: options.isPrivateBook,
@@ -731,6 +746,7 @@ export function createSpeechService(): SpeechService {
         effectiveVoiceId;
       const cacheVoiceId =
         resolvedRequestVoiceId ?? effectiveVoiceId ?? DEFAULT_LOCAL_VOICE_ID;
+      const voiceChange = captureSessionVoiceSwitch(sessionId, cacheVoiceId);
       const cacheModelVersion =
         activeLock && activeLock.voiceId === cacheVoiceId
           ? activeLock.modelVersion
@@ -738,6 +754,7 @@ export function createSpeechService(): SpeechService {
       const browserCacheKey = canUseBrowserCache
         ? buildTtsBrowserCacheKey({
             kind: "phonics",
+            source: options,
             textOrTokens: JSON.stringify(
               steps.map((s) => [
                 s.id,
@@ -759,6 +776,7 @@ export function createSpeechService(): SpeechService {
         if (
           cached &&
           cached.audio.size > 0 &&
+          matchesRequestedVoice(cacheVoiceId, cached) &&
           cached.stepTimings.length === steps.length
         ) {
           const resolvedId = cached.resolvedVoiceId ?? cacheVoiceId;
@@ -834,7 +852,7 @@ export function createSpeechService(): SpeechService {
               },
               signal,
             );
-          let sentLockUpdate = hasPendingSessionVoiceSwitch(sessionId);
+          let sentLockUpdate = voiceChange.pending();
           let response: Response;
           try {
             response = await sendPhonicsTts(sentLockUpdate);
@@ -849,17 +867,14 @@ export function createSpeechService(): SpeechService {
                 resolvedRequestVoiceId,
                 effectiveVoiceId,
                 globalSelectionUpdatedAt: speechMeta.globalSelectionUpdatedAt,
-              })
+              }) &&
+              voiceChange.approveRetry()
             ) {
-              approveSessionVoiceSwitch(sessionId);
               sentLockUpdate = true;
               response = await sendPhonicsTts(true);
             } else {
               throw error;
             }
-          }
-          if (sentLockUpdate && sessionId) {
-            clearPendingSessionVoiceSwitch(sessionId);
           }
           let payload: unknown;
           try {
@@ -898,9 +913,12 @@ export function createSpeechService(): SpeechService {
             .toLowerCase()
             .startsWith("elevenlabs");
           const phonicsUsedFallback =
-            (Boolean(resolvedRequestVoiceId) &&
-              parsed.data.resolved_voice_id !== resolvedRequestVoiceId) ||
+            response.headers.get("x-voice-fallback") === "1" ||
+            !matchesRequestedVoice(cacheVoiceId, {
+              resolvedVoiceId: parsed.data.resolved_voice_id,
+            }) ||
             (!resolvedRequestVoiceId && phonicsProvider === "google");
+          if (sentLockUpdate && !phonicsUsedFallback) voiceChange.acknowledge();
           const cachedSpeed =
             parsed.data.cached_speed ??
             parsePositiveSpeedHeader(
@@ -1122,11 +1140,19 @@ export function createSpeechService(): SpeechService {
         return await Promise.race([
           interrupted,
           (async () => {
-            const response = await speechRequest(
-              "/voice/speech-to-text",
-              "STT_UNAVAILABLE",
-              { method: "POST", body: form },
+            const response = await withSpeechUploadPermission(
               controller.signal,
+              (permitted, beforeSend) =>
+                speechRequest(
+                  "/voice/speech-to-text",
+                  "STT_UNAVAILABLE",
+                  { method: "POST", body: form },
+                  permitted,
+                  beforeSend,
+                ),
+              audio,
+              mode,
+              allowGoogleStt,
             );
             const payload: unknown = await raceWithSignal(
               response.json(),

@@ -1030,7 +1030,7 @@ export class BrowserWasmTtsClient {
     if (!caps.supported) {
       throw new Error("Browser WASM TTS is not supported on this device");
     }
-    const worker = new Worker("/workers/sherpa-tts-worker.js?v=4");
+    const worker = new Worker("/workers/sherpa-tts-worker.js?v=5");
     worker.onmessage = (event: MessageEvent) => {
       const msg = event.data as {
         type?: string;
@@ -1334,6 +1334,7 @@ export class BrowserWasmTtsClient {
       readonly pauseAfterMs: number;
     }[],
     options: {
+      unitCacheScope?: string | null;
       gender?: VoiceGender;
       region?: VoiceRegion;
       speed?: number;
@@ -1367,6 +1368,7 @@ export class BrowserWasmTtsClient {
     return this.postRequest<BrowserWasmPhonicsResult>(
       {
         type: "synthesize_phonics",
+        unitCacheScope: options.unitCacheScope ?? null,
         steps: normalizedSteps,
         gender,
         region: options.region ?? "north",
@@ -1385,6 +1387,7 @@ export class BrowserWasmTtsClient {
       readonly pauseAfterMs: number;
     }[],
     options: {
+      unitCacheScope?: string | null;
       gender?: VoiceGender;
       region?: VoiceRegion;
       speed?: number;
@@ -1480,6 +1483,7 @@ export class BrowserWasmTtsClient {
       this.pending.set(id, job);
       worker.postMessage({
         type: "synthesize_phonics_stream",
+        unitCacheScope: options.unitCacheScope ?? null,
         id,
         steps: normalizedSteps,
         gender,

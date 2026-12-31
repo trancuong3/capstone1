@@ -7,8 +7,10 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import { DifficultWordPracticePanel } from "@/components/reports/difficult-word-practice-panel";
+import * as glossary from "@/lib/api/vocabulary-notebook-service";
 import type { AudioQualitySnapshot } from "@/lib/reading/audio-quality";
 import * as browserWasmStt from "@/lib/reading/browser-wasm-stt";
 import * as localRecognition from "@/lib/reading/local-segment-speech-recognition";
@@ -54,7 +56,10 @@ const {
       >(async () => {}),
       prefetch: vi.fn(async () => {}),
       playWithWordTimings: vi.fn(async () => {}),
-      matchesRecentPlayback: vi.fn(() => false),
+      matchesRecentPlayback: vi.fn<(pcm?: Float32Array | null) => boolean>(
+        () => false,
+      ),
+      stopForListening: vi.fn(),
       pause: vi.fn(),
       resume: vi.fn(async () => {}),
       stop: vi.fn(),
@@ -162,10 +167,12 @@ function makeAttempt(
 
 describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop breaker", () => {
   beforeEach(() => {
+    window.localStorage.removeItem("viread.voice-policy.v2");
     speechPlayerMock.play.mockReset().mockResolvedValue(undefined);
     speechPlayerMock.stop.mockClear();
     speechPlayerMock.prefetch.mockClear();
     speechPlayerMock.matchesRecentPlayback.mockReset().mockReturnValue(false);
+    speechPlayerMock.stopForListening.mockClear();
     speechRecorderMock.getStream.mockReset().mockReturnValue(null);
     speechRecorderMock.prepare.mockReset().mockResolvedValue(undefined);
     speechRecorderMock.start.mockReset().mockResolvedValue(undefined);
@@ -191,11 +198,14 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     });
     resetVoiceEngineStatus();
     resetVoiceLockAndPolicyForTests();
+    // The original evaluation scenarios use a fake remote scorer and no decoder.
+    allowFixtureSpeechUpload();
     browserWasmStt.resetBrowserWasmSttForTests();
     resetAndroidNativeSpeechBridgeForTests();
   });
 
   afterEach(() => {
+    window.localStorage.removeItem("viread.voice-policy.v2");
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
@@ -203,6 +213,1370 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     resetVoiceLockAndPolicyForTests();
     browserWasmStt.resetBrowserWasmSttForTests();
     resetAndroidNativeSpeechBridgeForTests();
+  });
+
+  describe("leaving word practice", () => {
+    function openPractice(
+      autoStart = false,
+      onAttemptCompleted = vi.fn(),
+      onClose = vi.fn(),
+    ) {
+      const next = vi.fn();
+      render(
+        <DifficultWordPracticePanel
+          autoStart={autoStart}
+          child={childFixture}
+          onAttemptCompleted={onAttemptCompleted}
+          onClose={onClose}
+          onProgressSaved={vi.fn(async () => {})}
+          onSelectWord={next}
+          word={wordItem}
+          words={[wordItem]}
+        />,
+      );
+      return next;
+    }
+
+    it.each([
+      "sentence",
+      "skip",
+      "silent",
+      "empty",
+      "decoder unavailable",
+      "batch only",
+      "sending allowed",
+      "skip after silent recorder",
+      "skip after empty recorder",
+      "skip after undecodable recording",
+      "skip after no audio",
+      "live started inside a two-word prompt",
+    ] as const)(
+      "never acts on a live speaker copy when the rest of the capture is uncertain: %s",
+      async (scenario) => {
+        if (scenario !== "sending allowed")
+          setVoicePolicyPreferences({ providerMode: "local_only" });
+        const segment = Object.assign(
+          Object.create(
+            localRecognition.LocalSegmentSpeechRecognition.prototype,
+          ),
+          {
+            start: vi.fn(),
+            stop: vi.fn(() => segment.onend?.()),
+            abort: vi.fn(),
+            getEpoch: () => 1,
+            takeShortTurnPlaybackMatch: vi.fn(() =>
+              scenario.startsWith("skip after") ? 0 : 12200,
+            ),
+          },
+        );
+        vi.spyOn(
+          localRecognition,
+          "resolveLocalFirstSpeechRecognitionConstructor",
+        ).mockReturnValue(
+          class {
+            constructor() {
+              return segment;
+            }
+          } as never,
+        );
+        speechRecorderMock.getStream.mockReturnValue({
+          getAudioTracks: () => [{}],
+        } as never);
+        if (
+          scenario === "silent" ||
+          scenario === "skip after silent recorder" ||
+          scenario === "skip after no audio"
+        )
+          speechRecorderMock.getQuality.mockReturnValue({
+            ...speechRecorderMock.getQuality(),
+            status: scenario === "skip after no audio" ? "NO_AUDIO" : "SILENCE",
+          });
+        if (scenario === "empty" || scenario === "skip after empty recorder")
+          speechRecorderMock.stop.mockResolvedValueOnce(new Blob([]));
+        const raw = new Float32Array(16000);
+        raw.fill(0.013, 500, 4800);
+        raw.fill(-0.1, 4800, 13000);
+        if (scenario === "live started inside a two-word prompt") {
+          // The live input missed the first word. Compression prevents a
+          // direct match on either part of the decoded recording.
+          raw.fill(0);
+          raw.fill(0.023, 800, 3500);
+          raw.fill(-0.077, 5100, 10700);
+          const frames = raw.slice(4000);
+          speechPlayerMock.matchesRecentPlayback.mockImplementation(
+            (pcm, coverage?: "complete") =>
+              pcm?.length === frames.length &&
+              pcm[1300] === frames[1300] &&
+              coverage !== "complete",
+          );
+          Object.assign(segment, {
+            active: true,
+            stopping: false,
+            usingBrowserFallback: false,
+            shortTurnFrames: [frames],
+            capturedSamples: frames.length,
+            getContext: () => ({
+              matchesRecentPlayback: speechPlayerMock.matchesRecentPlayback,
+              checkWholeShortTurn: true,
+            }),
+            takeShortTurnPlaybackMatch:
+              localRecognition.LocalSegmentSpeechRecognition.prototype
+                .takeShortTurnPlaybackMatch,
+          });
+        }
+        vi.spyOn(shortWordAudio, "prepareShortWordAudio").mockImplementation(
+          async (blob, inspect) => {
+            const unavailable =
+              scenario === "decoder unavailable" ||
+              scenario === "skip after undecodable recording";
+            if (!unavailable) inspect?.(raw);
+            return Object.assign(blob, {
+              pcm16k: unavailable ? null : raw,
+            }) as never;
+          },
+        );
+        const decode = vi
+          .fn()
+          .mockResolvedValue({ text: "một trăm hai mươi mốt", decodeMs: 20 });
+        vi.spyOn(browserWasmStt, "detectBrowserWasmSttSupport").mockReturnValue(
+          {
+            supported: true,
+            worker: true,
+            wasm: true,
+            simd: true,
+            indexedDb: true,
+            subtleCrypto: true,
+            isSecureContext: true,
+            reason: null,
+          },
+        );
+        vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue({
+          isReady: () => true,
+          transcribeSamples: decode,
+          transcribeBlob: decode,
+        } as unknown as browserWasmStt.BrowserWasmSttClient);
+        evaluatePracticeWordMock.mockResolvedValue(
+          makeAttempt("CORRECT", "một"),
+        );
+        const user = userEvent.setup();
+        const progress = vi.fn();
+        const close = vi.fn();
+        const next = openPractice(false, progress, close);
+        await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+        await waitFor(() => expect(segment.start).toHaveBeenCalledOnce());
+        const now = performance.now() + 2100;
+        vi.spyOn(performance, "now").mockReturnValue(now);
+        if (scenario !== "batch only") {
+          await act(async () =>
+            segment.onresult({
+              resultIndex: 0,
+              results: [
+                {
+                  isFinal: true,
+                  epoch: 1,
+                  fromWasm: true,
+                  length: 1,
+                  onsetAt: now - 170,
+                  0: {
+                    transcript:
+                      scenario === "sentence" || scenario === "sending allowed"
+                        ? "một trăm hai mươi mốt"
+                        : "bỏ qua",
+                    confidence: 0,
+                  },
+                },
+              ],
+            }),
+          );
+        }
+        await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+        await waitFor(() => expect(segment.stop).toHaveBeenCalled());
+        expect.soft(next).not.toHaveBeenCalled();
+        expect.soft(close).not.toHaveBeenCalled();
+        expect.soft(screen.queryByText("Nghe chưa rõ")).toBeInTheDocument();
+        expect.soft(evaluatePracticeWordMock).not.toHaveBeenCalled();
+        expect.soft(progress).not.toHaveBeenCalled();
+        expect.soft(speechRecorderMock.start).toHaveBeenCalledOnce();
+        expect.soft(decode).not.toHaveBeenCalled();
+        expect(
+          screen.queryByRole("button", { name: /Nghe lại giọng bé/ }),
+        ).not.toBeInTheDocument();
+      },
+    );
+
+    it.each(["vâng", "đánh vần", "bỏ qua", "nghe lại"] as const)(
+      "redecodes only the earlier voice before using a trailing narration transcript of %s",
+      async (tail) => {
+        setVoicePolicyPreferences({ providerMode: "local_only" });
+        const segment = Object.assign(
+          Object.create(
+            localRecognition.LocalSegmentSpeechRecognition.prototype,
+          ),
+          {
+            start: vi.fn(),
+            stop: vi.fn(() => segment.onend?.()),
+            abort: vi.fn(),
+            getEpoch: () => 1,
+          },
+        );
+        vi.spyOn(
+          localRecognition,
+          "resolveLocalFirstSpeechRecognitionConstructor",
+        ).mockReturnValue(
+          class {
+            constructor() {
+              return segment;
+            }
+          } as never,
+        );
+        speechRecorderMock.getStream.mockReturnValue({
+          getAudioTracks: () => [{}],
+        } as never);
+        const decoded = new Float32Array(16_000);
+        decoded.fill(0.045, 1600, 5700);
+        decoded.fill(-0.15, 7500, 12500);
+        speechPlayerMock.matchesRecentPlayback.mockImplementation(
+          (pcm) => !!pcm?.some((x) => x < -0.1) && !pcm.some((x) => x > 0.01),
+        );
+        vi.spyOn(shortWordAudio, "prepareShortWordAudio").mockImplementation(
+          async (_, inspect) => {
+            inspect?.(decoded);
+            return Object.assign(new Blob(["synthetic"]), {
+              pcm16k: decoded,
+            }) as never;
+          },
+        );
+        vi.spyOn(browserWasmStt, "detectBrowserWasmSttSupport").mockReturnValue(
+          {
+            supported: true,
+            worker: true,
+            wasm: true,
+            simd: true,
+            indexedDb: true,
+            subtleCrypto: true,
+            isSecureContext: true,
+            reason: null,
+          },
+        );
+        const reply = tail === "nghe lại" ? "một" : "hai";
+        const decode = vi
+          .fn<
+            (pcm: Float32Array) => Promise<{ text: string; decodeMs: number }>
+          >()
+          .mockResolvedValue({ text: reply, decodeMs: 20 });
+        vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue({
+          isReady: () => true,
+          transcribeSamples: decode,
+          transcribeBlob: vi.fn(),
+        } as unknown as browserWasmStt.BrowserWasmSttClient);
+        evaluatePracticeWordMock.mockResolvedValue(
+          makeAttempt(reply === "một" ? "CORRECT" : "UNCERTAIN", reply),
+        );
+        const user = userEvent.setup();
+        const next = openPractice();
+        await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+        await waitFor(() => expect(segment.start).toHaveBeenCalledOnce());
+        const now = performance.now() + 2100;
+        vi.spyOn(performance, "now").mockReturnValue(now);
+        await act(async () =>
+          segment.onresult({
+            resultIndex: 0,
+            results: [
+              {
+                isFinal: true,
+                epoch: 1,
+                fromWasm: true,
+                length: 1,
+                onsetAt: now - 150,
+                0: { transcript: tail, confidence: 0 },
+              },
+            ],
+          }),
+        );
+        await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+        // A mismatched short word gets a second pass with silence on both sides.
+        // Both passes must contain only the reader, never the narration tail.
+        await waitFor(() =>
+          expect(evaluatePracticeWordMock).toHaveBeenCalledOnce(),
+        );
+        expect(decode).toHaveBeenCalledTimes(reply === "một" ? 1 : 2);
+        for (const [samples] of decode.mock.calls) {
+          expect(samples.filter((x) => x > 0.01)).toHaveLength(4100);
+          expect(samples.some((x) => x < -0.1)).toBe(false);
+        }
+        const clean = decode.mock.calls[0][0];
+        expect(next).not.toHaveBeenCalled();
+        expect(evaluatePracticeWordMock).toHaveBeenCalledOnce();
+        expect(evaluatePracticeWordMock.mock.calls[0][1]).toMatchObject({
+          audio: undefined,
+          browser_transcript: reply,
+          provider_mode: "local_only",
+          allow_google_stt: false,
+        });
+        if (reply === "một") {
+          const urls = vi.fn((blob: Blob) => "blob:test-" + blob.size);
+          vi.stubGlobal(
+            "URL",
+            class extends URL {
+              static createObjectURL = urls;
+              static revokeObjectURL = vi.fn();
+            },
+          );
+          vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(
+            undefined,
+          );
+          vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(
+            () => {},
+          );
+          const listen = await screen.findByRole("button", {
+            name: /Nghe lại giọng bé/,
+          });
+          await waitFor(() => expect(listen).toBeEnabled());
+          await user.click(listen);
+          const replay = urls.mock.calls.at(-1)?.[0];
+          expect(replay?.type).toBe("audio/wav");
+          const wav = new DataView(await replay!.arrayBuffer());
+          expect(wav.byteLength).toBe(44 + clean.length * 2);
+          for (let i = 0; i < clean.length; i++) {
+            if (wav.getInt16(44 + 2 * i, true) !== Math.round(clean[i] * 32767))
+              throw new Error("self playback differs from the isolated voice");
+          }
+        }
+      },
+    );
+
+    it.each([
+      "live",
+      "decoded",
+      "conditioned",
+      "earlier reader",
+      "later reader",
+    ] as const)(
+      "checks the full recording before dropping a turn or following its command: %s",
+      async (mode) => {
+        const reader = mode === "earlier reader" || mode === "later reader";
+        const raw = new Float32Array(16000);
+        raw.fill(0.06, 5500, 10200);
+        if (mode === "earlier reader") raw.fill(0.006, 400, 2300);
+        if (mode === "later reader") raw.fill(0.006, 13500, 15600);
+        const processed = new Float32Array(8800).fill(0.12);
+        const prepare = vi
+          .spyOn(shortWordAudio, "prepareShortWordAudio")
+          .mockImplementation(async (_blob, inspect) => {
+            inspect?.(raw);
+            return Object.assign(new Blob(["synthetic"]), {
+              pcm16k: processed,
+            }) as never;
+          });
+        speechPlayerMock.matchesRecentPlayback.mockImplementation(
+          (pcm) =>
+            (mode === "decoded" && pcm === raw) ||
+            (mode === "conditioned" && pcm === processed),
+        );
+        evaluatePracticeWordMock.mockResolvedValue(
+          makeAttempt("CORRECT", "một"),
+        );
+        const user = userEvent.setup();
+        const segment = Object.assign(
+          Object.create(
+            localRecognition.LocalSegmentSpeechRecognition.prototype,
+          ),
+          {
+            start: vi.fn(),
+            stop: vi.fn(() => segment.onend?.()),
+            abort: vi.fn(),
+            getEpoch: () => 1,
+            takeShortTurnPlaybackMatch: vi.fn(() =>
+              mode === "live" || reader ? 12800 : 0,
+            ),
+          },
+        );
+        const resolve = vi
+          .spyOn(
+            localRecognition,
+            "resolveLocalFirstSpeechRecognitionConstructor",
+          )
+          .mockReturnValue(
+            class {
+              constructor() {
+                return segment;
+              }
+            } as never,
+          );
+        speechRecorderMock.getStream.mockReturnValue({
+          getAudioTracks: () => [{}],
+        } as never);
+        const progress = vi.fn();
+        openPractice(false, progress);
+        await user.click(
+          screen.getByRole("button", { name: "Nghe phát âm mẫu" }),
+        );
+        speechPlayerMock.stop.mockClear();
+        await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+        await waitFor(() => expect(segment.start).toHaveBeenCalledOnce());
+        const context = resolve.mock.calls[0][2]?.();
+        expect.soft(speechPlayerMock.stopForListening).toHaveBeenCalledOnce();
+        expect.soft(speechPlayerMock.stop).not.toHaveBeenCalled();
+        expect
+          .soft(context?.matchesRecentPlayback)
+          .toBe(speechPlayerMock.matchesRecentPlayback);
+        expect.soft(context?.checkWholeShortTurn).toBe(true);
+        expect(context?.keyterms).toBeUndefined();
+        const now = performance.now() + 2100;
+        vi.spyOn(performance, "now").mockReturnValue(now);
+        await act(async () =>
+          segment.onresult({
+            resultIndex: 0,
+            results: [
+              {
+                isFinal: true,
+                length: 1,
+                epoch: 1,
+                onsetAt: now - 190,
+                0: {
+                  transcript: reader ? "một" : "đánh vần",
+                  confidence: 0.99,
+                },
+              },
+            ],
+          }),
+        );
+        speechPlayerMock.play.mockClear();
+        await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+        await waitFor(() => expect(segment.stop).toHaveBeenCalled());
+        expect(segment.takeShortTurnPlaybackMatch).toHaveBeenCalledOnce();
+        expect(
+          segment.takeShortTurnPlaybackMatch.mock.invocationCallOrder[0],
+        ).toBeLessThan(segment.stop.mock.invocationCallOrder[0]);
+        expect(prepare).toHaveBeenCalledOnce();
+        if (reader) {
+          await waitFor(() =>
+            expect(evaluatePracticeWordMock).toHaveBeenCalledOnce(),
+          );
+          const body = evaluatePracticeWordMock.mock.calls[0][1];
+          expect(body.browser_transcript).toBeFalsy();
+          const clip = body.audio as Blob;
+          expect(clip.type).toBe("audio/wav");
+          const wave = new DataView(await clip.arrayBuffer());
+          let speech = 0;
+          for (let i = 44; i < wave.byteLength; i += 2) {
+            const level = Math.abs(wave.getInt16(i, true));
+            if (level > 320)
+              throw new Error("speaker copy in the reader's clip");
+            if (level > 120) speech++;
+          }
+          expect(speech).toBe(mode === "earlier reader" ? 1900 : 2100);
+          return;
+        }
+        expect(speechPlayerMock.play).not.toHaveBeenCalled();
+        expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+        expect(progress).not.toHaveBeenCalled();
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each([
+      ["final WASM", "một"],
+      ["unmatched WASM", "mốt"],
+      ["uncalibrated interim", null],
+      ["stale session", null],
+      ["unsupported decoder", null],
+      ["decoder timeout", null],
+      ["empty output", null],
+      ["mixed origins", null],
+      ["local when capture began", "một"],
+    ] as const)(
+      "device-only practice keeps the recording private for %s",
+      async (mode, expected) => {
+        setVoicePolicyPreferences({ providerMode: "local_only" });
+        setCachedVoiceEngineHealth({
+          default_mode: "local_only",
+          default_voice_id: "local_north_truc_ly",
+          local: { available: true, stt_ready: true, tts_ready: true },
+          google: {
+            stt_configured: true,
+            tts_configured: false,
+            stt_cooldown: false,
+            tts_cooldown: false,
+          },
+        });
+        const segment = Object.assign(
+          Object.create(
+            localRecognition.LocalSegmentSpeechRecognition.prototype,
+          ),
+          {
+            start: vi.fn(),
+            stop: vi.fn(() => segment.onend?.()),
+            abort: vi.fn(),
+            getEpoch: () => 1,
+          },
+        );
+        vi.spyOn(
+          localRecognition,
+          "resolveLocalFirstSpeechRecognitionConstructor",
+        ).mockReturnValue(
+          class {
+            constructor() {
+              return segment;
+            }
+          } as never,
+        );
+        speechRecorderMock.getStream.mockReturnValue({
+          getAudioTracks: () => [{}],
+        } as never);
+        const canDecode = mode !== "unsupported decoder";
+        vi.spyOn(browserWasmStt, "detectBrowserWasmSttSupport").mockReturnValue(
+          {
+            supported: canDecode,
+            worker: canDecode,
+            wasm: true,
+            simd: true,
+            indexedDb: true,
+            subtleCrypto: true,
+            isSecureContext: true,
+            reason: null,
+          },
+        );
+        const decode = vi.fn(async () => {
+          if (mode === "decoder timeout")
+            throw new DOMException("timeout", "TimeoutError");
+          return { text: "", decodeMs: 25 };
+        });
+        vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue({
+          isReady: () => true,
+          transcribeSamples: decode,
+          transcribeBlob: decode,
+        } as unknown as browserWasmStt.BrowserWasmSttClient);
+        vi.spyOn(shortWordAudio, "prepareShortWordAudio").mockResolvedValue(
+          Object.assign(new Blob(["private-voice"], { type: "audio/wav" }), {
+            pcm16k: new Float32Array(3200).fill(0.05),
+          }) as never,
+        );
+        evaluatePracticeWordMock.mockResolvedValue(
+          makeAttempt("CORRECT", expected ?? "một"),
+        );
+        const user = userEvent.setup();
+        openPractice();
+        await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+        await waitFor(() => expect(segment.start).toHaveBeenCalledOnce());
+        if (mode === "local when capture began")
+          setVoicePolicyPreferences({
+            providerMode: "local_with_google_fallback",
+            allowGoogleSttFallback: true,
+          });
+        if (
+          expected ||
+          ["uncalibrated interim", "stale session", "mixed origins"].includes(
+            mode,
+          )
+        ) {
+          const onset = performance.now();
+          const item = {
+            isFinal: mode !== "uncalibrated interim",
+            fromWasm: true,
+            epoch: 1,
+            length: 1,
+            ...(mode === "stale session"
+              ? { sessionId: "session-from-another-child" }
+              : {}),
+            onsetAt: onset,
+            0: { transcript: expected ?? "một", confidence: 0 },
+          };
+          await act(async () =>
+            segment.onresult({
+              resultIndex: 0,
+              results:
+                mode === "mixed origins"
+                  ? [
+                      item,
+                      {
+                        ...item,
+                        fromWasm: false,
+                        0: { transcript: "hai", confidence: 0.97 },
+                      },
+                    ]
+                  : [item],
+            }),
+          );
+        }
+        await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+        if (expected) {
+          await waitFor(() =>
+            expect(evaluatePracticeWordMock).toHaveBeenCalledOnce(),
+          );
+          expect(evaluatePracticeWordMock.mock.calls[0][1]).toMatchObject({
+            audio: undefined,
+            audio_quality_status: "BROWSER_WASM_VERIFIED",
+            browser_transcript: expected,
+            browser_confidence: undefined,
+            provider_mode: "local_only",
+            allow_google_stt: false,
+          });
+          expect(decode).not.toHaveBeenCalled();
+        } else {
+          await waitFor(() =>
+            expect(
+              speechPlayerMock.play.mock.calls.some(([text]) =>
+                /chưa nghe rõ/iu.test(text),
+              ),
+            ).toBe(true),
+          );
+          expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+          if (mode === "unsupported decoder")
+            expect(decode).not.toHaveBeenCalled();
+          if (mode === "decoder timeout" || mode === "empty output")
+            expect(decode).toHaveBeenCalledOnce();
+          expect(screen.queryByTestId("word-mastery-outcome")).toBeNull();
+        }
+      },
+    );
+
+    it.each(["finish", "pagehide"] as const)(
+      "keeps the spelling trigger stable, switches to sample once and respects %s during fade",
+      async (action) => {
+        const user = userEvent.setup();
+        const old = Promise.withResolvers<void>();
+        const ramp = Promise.withResolvers<void>();
+        const fade = vi.fn(() => ramp.promise);
+        Object.assign(speechPlayerMock, { stopForSwitch: fade });
+        try {
+          speechPlayerMock.play.mockReturnValueOnce(old.promise);
+          openPractice();
+          const spell = await screen.findByRole("button", {
+            name: "Nghe đánh vần",
+          });
+          await user.click(spell);
+          await waitFor(() =>
+            expect(speechPlayerMock.play).toHaveBeenCalledOnce(),
+          );
+          speechPlayerMock.stop.mockClear();
+          expect(spell).toHaveAccessibleName("Nghe đánh vần");
+          expect(
+            screen.getByRole("button", { name: "Dừng đánh vần" }),
+          ).not.toBe(spell);
+          await user.click(spell);
+          expect(speechPlayerMock.stop).not.toHaveBeenCalled();
+          expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+          const sample = screen.getByRole("button", {
+            name: "Nghe phát âm mẫu",
+          });
+          expect(sample).toBeEnabled();
+          await user.click(sample);
+          await user.click(sample);
+          expect(fade).toHaveBeenCalledOnce();
+          await act(async () => old.resolve());
+          expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+          if (action === "pagehide") background("pagehide");
+          await act(async () => ramp.resolve());
+          expect(speechPlayerMock.play).toHaveBeenCalledTimes(
+            action === "finish" ? 2 : 1,
+          );
+          expect(speechRecorderMock.start).not.toHaveBeenCalled();
+          expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+        } finally {
+          Reflect.deleteProperty(speechPlayerMock, "stopForSwitch");
+        }
+      },
+    );
+    it("keeps self replay out of a pending manual switch until the spelling action is released", async () => {
+      const user = userEvent.setup();
+      evaluatePracticeWordMock.mockResolvedValueOnce(
+        makeAttempt("CORRECT", "một"),
+      );
+      openPractice();
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      await user.click(
+        await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+      );
+      const own = await screen.findByRole("button", {
+        name: /Nghe lại giọng bé/,
+      });
+      await waitFor(() => expect(own).toBeEnabled());
+      const original = Promise.withResolvers<void>(),
+        fade = Promise.withResolvers<void>();
+      const stopForSwitch = vi.fn(() => fade.promise);
+      Object.assign(speechPlayerMock, { stopForSwitch });
+      try {
+        speechPlayerMock.play.mockReturnValueOnce(original.promise);
+        await user.click(
+          screen.getByRole("button", { name: "Nghe phát âm mẫu" }),
+        );
+        await user.click(screen.getByRole("button", { name: "Nghe đánh vần" }));
+        expect(stopForSwitch).toHaveBeenCalledOnce();
+        expect(own).toBeDisabled();
+        await user.click(screen.getByRole("button", { name: "Dừng đánh vần" }));
+        await act(async () => {
+          original.resolve();
+          fade.resolve();
+        });
+        expect(own).toBeEnabled();
+        expect(
+          screen.queryByRole("button", { name: "Dừng đánh vần" }),
+        ).toBeNull();
+      } finally {
+        Reflect.deleteProperty(speechPlayerMock, "stopForSwitch");
+      }
+    });
+    it("keeps a device transcript off the legacy audio-only route and creates no empty practice attempt", async () => {
+      const user = userEvent.setup();
+      const legacy = {
+        startPractice: vi.fn(async () => ({ attempt_id: "test" })),
+        evaluateAudio: vi.fn(async () => makeAttempt("CORRECT", "một")),
+      };
+      Object.assign(difficultWordServiceMock, {
+        evaluatePracticeWord: undefined,
+        ...legacy,
+      });
+      setVoicePolicyPreferences({ providerMode: "local_only" });
+      vi.spyOn(browserWasmStt, "detectBrowserWasmSttSupport").mockReturnValue({
+        ...browserWasmStt.detectBrowserWasmSttSupport(),
+        supported: true,
+      });
+      const decode = vi.fn(async () => ({ text: "một", decodeMs: 23 }));
+      vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue({
+        isReady: () => true,
+        transcribeSamples: decode,
+        transcribeBlob: decode,
+      } as unknown as browserWasmStt.BrowserWasmSttClient);
+      vi.spyOn(shortWordAudio, "prepareShortWordAudio").mockResolvedValue(
+        Object.assign(new Blob(["private"], { type: "audio/wav" }), {
+          pcm16k: new Float32Array(3200).fill(0.05),
+        }) as never,
+      );
+      try {
+        openPractice();
+        await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+        await user.click(
+          await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+        );
+        await waitFor(() => expect(decode).toHaveBeenCalled());
+        expect(legacy.startPractice).not.toHaveBeenCalled();
+        expect(legacy.evaluateAudio).not.toHaveBeenCalled();
+        expect(screen.queryByTestId("word-mastery-outcome")).toBeNull();
+      } finally {
+        Object.assign(difficultWordServiceMock, {
+          evaluatePracticeWord: evaluatePracticeWordMock,
+        });
+        Reflect.deleteProperty(difficultWordServiceMock, "startPractice");
+        Reflect.deleteProperty(difficultWordServiceMock, "evaluateAudio");
+      }
+    });
+    function background(event: "pagehide" | "hidden" | "android") {
+      if (event === "hidden") {
+        const hidden = vi
+          .spyOn(document, "hidden", "get")
+          .mockReturnValue(true);
+        fireEvent(document, new Event("visibilitychange"));
+        hidden.mockReturnValue(false);
+        fireEvent(document, new Event("visibilitychange"));
+      } else if (event === "pagehide") {
+        fireEvent(window, new Event("pagehide"));
+        fireEvent(window, new Event("pageshow"));
+      } else {
+        fireEvent(document, new Event("viread:android-background"));
+        fireEvent(document, new Event("viread:android-foreground"));
+      }
+    }
+
+    it.each(["pagehide", "hidden", "android"] as const)(
+      "stops the whole spelling sequence on %s and waits for a fresh gesture",
+      async (event) => {
+        const user = userEvent.setup();
+        const pending = Promise.withResolvers<void>();
+        speechPlayerMock.play.mockReturnValueOnce(pending.promise);
+        const next = openPractice();
+        await user.click(
+          await screen.findByRole("button", { name: "Nghe đánh vần" }),
+        );
+        await waitFor(() =>
+          expect(speechPlayerMock.play).toHaveBeenCalledOnce(),
+        );
+        speechPlayerMock.stop.mockClear();
+        background(event);
+        await act(async () => pending.resolve());
+        expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+        expect(speechPlayerMock.stop).toHaveBeenCalled();
+        expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+          retainStream: false,
+        });
+        expect(speechRecorderMock.start).not.toHaveBeenCalled();
+        expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+        expect(next).not.toHaveBeenCalled();
+        expect(
+          screen.queryByRole("button", { name: "Dừng đánh vần" }),
+        ).toBeNull();
+        await user.click(
+          screen.getByRole("button", { name: "Nghe phát âm mẫu" }),
+        );
+        expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+        expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      },
+    );
+
+    it("discards a late microphone permission without giving an instruction", async () => {
+      const user = userEvent.setup();
+      const pending = Promise.withResolvers<void>();
+      speechRecorderMock.prepare.mockReturnValueOnce(pending.promise);
+      openPractice();
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      await waitFor(() =>
+        expect(speechRecorderMock.prepare).toHaveBeenCalledOnce(),
+      );
+      background("pagehide");
+      await act(async () => pending.resolve());
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+        retainStream: false,
+      });
+      expect(
+        screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+      ).toBeEnabled();
+      expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+    });
+
+    it.each(["prepare", "start"] as const)(
+      "ignores a late %s without cancelling the resumed microphone",
+      async (step) => {
+        const user = userEvent.setup();
+        const first = Promise.withResolvers<void>();
+        speechRecorderMock[step].mockReturnValueOnce(first.promise);
+        openPractice();
+        await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+        await waitFor(() =>
+          expect(speechRecorderMock[step]).toHaveBeenCalledOnce(),
+        );
+        background("pagehide");
+        await user.click(
+          screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+        );
+        await screen.findByRole("button", { name: /Dừng ghi âm/ });
+        speechRecorderMock.cancel.mockClear();
+        await act(async () => first.resolve());
+        expect(speechRecorderMock.cancel).not.toHaveBeenCalled();
+        expect(
+          screen.getByRole("button", { name: /Dừng ghi âm/ }),
+        ).toBeEnabled();
+        expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it("cancels a live listening window instead of grading the absence", async () => {
+      const user = userEvent.setup();
+      const next = openPractice();
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      await screen.findByRole("button", { name: /Dừng ghi âm/ });
+      speechRecorderMock.cancel.mockClear();
+      const calls = speechPlayerMock.play.mock.calls.length;
+      background("hidden");
+      expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+        retainStream: false,
+      });
+      expect(
+        screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+      ).toBeEnabled();
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+      expect(speechPlayerMock.play).toHaveBeenCalledTimes(calls);
+      expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["sample", "Nghe phát âm mẫu", "CORRECT_AFTER_HINT"],
+      ["lesson", "Nghe đánh vần", "CORRECT_AFTER_SPELLING"],
+      ["steps", "Nghe đánh vần", "CORRECT_AFTER_SPELLING"],
+    ] as const)(
+      "counts only audible help if %s playback is interrupted",
+      async (source, button, outcome) => {
+        const user = userEvent.setup();
+        const playback = Promise.withResolvers<void>();
+        const started = vi.fn(
+          (_input: unknown, options?: { onPlay?: () => void }) => {
+            options?.onPlay?.();
+            return playback.promise;
+          },
+        );
+        if (source === "lesson")
+          Object.assign(speechPlayerMock, { playPhonicsLesson: started });
+        else speechPlayerMock.play.mockImplementationOnce(started);
+        try {
+          openPractice();
+          await user.click(await screen.findByRole("button", { name: button }));
+          await waitFor(() => expect(started).toHaveBeenCalledOnce());
+          background("pagehide");
+          await act(async () => playback.resolve());
+          expect(speechRecorderMock.start).not.toHaveBeenCalled();
+          await user.click(
+            screen.getByRole("button", {
+              name: /Bắt đầu luyện|Tiếp tục luyện/,
+            }),
+          );
+          evaluatePracticeWordMock.mockResolvedValueOnce(
+            makeAttempt("CORRECT", "một"),
+          );
+          await user.click(
+            await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+          );
+          await waitFor(() =>
+            expect(evaluatePracticeWordMock).toHaveBeenCalledOnce(),
+          );
+          expect(evaluatePracticeWordMock.mock.calls[0][1].assisted).toBe(true);
+          expect(screen.getByTestId("word-mastery-outcome")).toHaveAttribute(
+            "data-mastery-outcome",
+            outcome,
+          );
+        } finally {
+          Reflect.deleteProperty(speechPlayerMock, "playPhonicsLesson");
+        }
+      },
+    );
+
+    it.each(["Nghe phát âm mẫu", "Nghe đánh vần"])(
+      "ignores late first audio for %s when the child has already resumed",
+      async (button) => {
+        const user = userEvent.setup();
+        const playback = Promise.withResolvers<void>();
+        speechPlayerMock.play.mockReturnValueOnce(playback.promise);
+        openPractice();
+        await user.click(await screen.findByRole("button", { name: button }));
+        await waitFor(() =>
+          expect(speechPlayerMock.play).toHaveBeenCalledOnce(),
+        );
+        const [, options] = speechPlayerMock.play.mock.calls[0];
+        background("pagehide");
+        await user.click(
+          screen.getByRole("button", { name: /Bắt đầu luyện|Tiếp tục luyện/ }),
+        );
+        const stop = await screen.findByRole("button", { name: /Dừng ghi âm/ });
+        await act(async () => {
+          options?.onPlay?.();
+          playback.resolve();
+        });
+        evaluatePracticeWordMock.mockResolvedValueOnce(
+          makeAttempt("CORRECT", "một"),
+        );
+        await user.click(stop);
+        await waitFor(() =>
+          expect(evaluatePracticeWordMock).toHaveBeenCalledOnce(),
+        );
+        expect(evaluatePracticeWordMock.mock.calls[0][1].assisted).toBe(false);
+        expect(screen.getByTestId("word-mastery-outcome")).toHaveAttribute(
+          "data-mastery-outcome",
+          "FIRST_PASS_CORRECT",
+        );
+      },
+    );
+
+    it.each([
+      ["played", "Từ một. Một bông hoa.", true],
+      ["text only", "Từ một. Một bông hoa.", false],
+      ["different word", "Từ mốt. Mốt là kiểu dáng được ưa chuộng.", false],
+      ["failed", "Từ một. Một bông hoa.", false],
+      ["cancelled", "Từ một. Một bông hoa.", false],
+      ["stopped in glossary", "Từ một. Một bông hoa.", false],
+    ] as const)(
+      "tracks a spoken glossary hint before an independent attempt (%s)",
+      async (mode, text, assisted) => {
+        const user = userEvent.setup();
+        const entry = glossary.buildLocalPreviewExplanation("một", 1);
+        vi.spyOn(glossary, "createVocabularyNotebookService").mockReturnValue({
+          explainWord: vi
+            .fn()
+            .mockResolvedValue({ ...entry, spoken_tts_text: text }),
+          listNotebook: vi.fn(),
+          saveWord: vi.fn(),
+          deleteWord: vi.fn(),
+        });
+        openPractice();
+        await user.click(await screen.findByTestId("phonics-tab-meaning"));
+        const listen = await screen.findByTestId("glossary-listen-tts-btn");
+        const pending = Promise.withResolvers<void>();
+        if (mode !== "text only") {
+          speechPlayerMock.play.mockImplementationOnce(
+            async (_phrase, options) => {
+              if (mode === "failed") throw new Error("No audio available");
+              if (mode === "cancelled" || mode === "stopped in glossary")
+                await pending.promise;
+              options?.onPlay?.();
+            },
+          );
+          await user.click(listen);
+          await waitFor(() =>
+            expect(speechPlayerMock.play).toHaveBeenCalledOnce(),
+          );
+          if (mode === "stopped in glossary") {
+            await user.click(listen);
+            await act(async () => pending.resolve());
+            expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+          }
+        }
+        expect(speechRecorderMock.start).not.toHaveBeenCalled();
+        await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+        const stop = await screen.findByRole("button", { name: /Dừng ghi âm/ });
+        if (mode === "cancelled") await act(async () => pending.resolve());
+        evaluatePracticeWordMock.mockResolvedValueOnce(
+          makeAttempt("CORRECT", "một"),
+        );
+        await user.click(stop);
+        await waitFor(() =>
+          expect(evaluatePracticeWordMock).toHaveBeenCalledOnce(),
+        );
+        expect(evaluatePracticeWordMock.mock.calls[0][1].assisted).toBe(
+          assisted,
+        );
+        expect(screen.getByTestId("word-mastery-outcome")).toHaveAttribute(
+          "data-mastery-outcome",
+          assisted ? "CORRECT_AFTER_HINT" : "FIRST_PASS_CORRECT",
+        );
+      },
+    );
+
+    async function submitBeforeLeaving() {
+      const user = userEvent.setup();
+      const completed = vi.fn();
+      const response = Promise.withResolvers<DifficultWordPracticeAttemptDTO>();
+      evaluatePracticeWordMock.mockReturnValueOnce(response.promise);
+      const next = openPractice(false, completed);
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      await user.click(
+        await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+      );
+      await waitFor(() =>
+        expect(evaluatePracticeWordMock).toHaveBeenCalledOnce(),
+      );
+      const [, request, signal] = evaluatePracticeWordMock.mock.calls[0];
+      speechPlayerMock.play.mockClear();
+      speechRecorderMock.cancel.mockClear();
+      return { user, completed, next, response, request, signal };
+    }
+
+    it.each(["empty", "offline"])(
+      "keeps a submitted attempt visible if an older history request finishes last (%s)",
+      async (result) => {
+        const old =
+          Promise.withResolvers<
+            Awaited<ReturnType<typeof getPracticeHistoryMock>>
+          >();
+        getPracticeHistoryMock.mockReturnValueOnce(old.promise);
+        const { response, completed } = await submitBeforeLeaving();
+        const saved = makeAttempt("CORRECT", "một");
+        await act(async () => response.resolve(saved));
+        expect(completed).toHaveBeenCalledExactlyOnceWith(saved);
+        expect(screen.getByText("Lịch sử luyện từ này (1 lượt)")).toBeVisible();
+        await act(async () => {
+          if (result === "offline") old.reject(new Error("offline"));
+          else old.resolve({ storage_ready: true, items: [] });
+        });
+        expect(screen.getByText("Lịch sử luyện từ này (1 lượt)")).toBeVisible();
+      },
+    );
+
+    it("keeps a submitted preflight from sending audio after the app is hidden", async () => {
+      const start = Promise.withResolvers<{ attempt_id: string }>();
+      const startPractice = vi.fn(() => start.promise);
+      const evaluateAudio = vi.fn();
+      Object.assign(difficultWordServiceMock, {
+        evaluatePracticeWord: undefined,
+        startPractice,
+        evaluateAudio,
+      });
+      try {
+        const user = userEvent.setup();
+        const completed = vi.fn();
+        openPractice(false, completed);
+        await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+        await user.click(
+          await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+        );
+        await waitFor(() => expect(startPractice).toHaveBeenCalledOnce());
+        background("pagehide");
+        await act(async () => start.resolve({ attempt_id: "fixture" }));
+        expect(evaluateAudio).not.toHaveBeenCalled();
+        expect(completed).not.toHaveBeenCalled();
+        expect(
+          screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+        ).toBeEnabled();
+      } finally {
+        difficultWordServiceMock.evaluatePracticeWord =
+          evaluatePracticeWordMock;
+        Reflect.deleteProperty(difficultWordServiceMock, "startPractice");
+        Reflect.deleteProperty(difficultWordServiceMock, "evaluateAudio");
+      }
+    });
+
+    it("preserves a retry across an interrupted save preflight without uploading in the background", async () => {
+      const retry = Promise.withResolvers<{ attempt_id: string }>();
+      const startPractice = vi
+        .fn()
+        .mockResolvedValue({ attempt_id: "fixture" })
+        .mockResolvedValueOnce({ attempt_id: "fixture" })
+        .mockReturnValueOnce(retry.promise);
+      const saved = makeAttempt("CORRECT", "một");
+      const evaluateAudio = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(saved);
+      Object.assign(difficultWordServiceMock, {
+        evaluatePracticeWord: undefined,
+        startPractice,
+        evaluateAudio,
+      });
+      try {
+        const user = userEvent.setup();
+        const completed = vi.fn();
+        openPractice(false, completed);
+        await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+        await user.click(
+          await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+        );
+        await user.click(
+          await screen.findByRole("button", { name: /Lưu lại kết quả/ }),
+        );
+        await waitFor(() => expect(startPractice).toHaveBeenCalledTimes(2));
+        expect(
+          screen.queryByRole("button", { name: /Lưu lại kết quả/ }),
+        ).toBeNull();
+        background("pagehide");
+        await act(async () => retry.resolve({ attempt_id: "fixture" }));
+        expect(evaluateAudio).toHaveBeenCalledOnce();
+        expect(completed).not.toHaveBeenCalled();
+        await user.click(
+          screen.getByRole("button", { name: /Lưu lại kết quả/ }),
+        );
+        await waitFor(() =>
+          expect(completed).toHaveBeenCalledExactlyOnceWith(saved),
+        );
+        expect(startPractice).toHaveBeenCalledTimes(3);
+        expect(
+          new Set(
+            startPractice.mock.calls.map(([, payload]) => payload.request_id),
+          ).size,
+        ).toBe(1);
+        expect(evaluateAudio).toHaveBeenCalledTimes(2);
+        const original = evaluateAudio.mock.calls[0][2];
+        expect(evaluateAudio.mock.calls[1][2].completion_request_id).toBe(
+          original.completion_request_id,
+        );
+        expect(evaluateAudio.mock.calls[1][2].audio).toBe(original.audio);
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+      } finally {
+        difficultWordServiceMock.evaluatePracticeWord =
+          evaluatePracticeWordMock;
+        Reflect.deleteProperty(difficultWordServiceMock, "startPractice");
+        Reflect.deleteProperty(difficultWordServiceMock, "evaluateAudio");
+      }
+    });
+
+    it("interrupts spelling before retrying a save and ignores late playback while saving", async () => {
+      const { user, response, completed, request } =
+        await submitBeforeLeaving();
+      await act(async () => response.reject(new Error("offline")));
+      const clip = Promise.withResolvers<void>();
+      const retry = Promise.withResolvers<DifficultWordPracticeAttemptDTO>();
+      speechPlayerMock.play.mockReturnValueOnce(clip.promise);
+      evaluatePracticeWordMock.mockReturnValueOnce(retry.promise);
+      await user.click(screen.getByRole("button", { name: "Nghe đánh vần" }));
+      await waitFor(() => expect(speechPlayerMock.play).toHaveBeenCalledOnce());
+      speechPlayerMock.stop.mockClear();
+      await user.click(screen.getByRole("button", { name: /Lưu lại kết quả/ }));
+      await waitFor(() =>
+        expect(evaluatePracticeWordMock).toHaveBeenCalledTimes(2),
+      );
+      expect(evaluatePracticeWordMock.mock.calls[1][1].request_id).toBe(
+        request.request_id,
+      );
+      expect(speechPlayerMock.stop).toHaveBeenCalled();
+      background("pagehide");
+      await act(async () => clip.resolve());
+      expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+      expect(
+        screen.getByRole("button", { name: "Nghe đánh vần" }),
+      ).toBeDisabled();
+      expect(completed).not.toHaveBeenCalled();
+      const saved = makeAttempt("CORRECT", "một");
+      await act(async () => retry.resolve(saved));
+      expect(completed).toHaveBeenCalledExactlyOnceWith(saved);
+      expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    });
+
+    it.each(["Nghe phát âm mẫu", "Nghe đánh vần"])(
+      "preserves independent reading when %s is heard only after the failed save",
+      async (button) => {
+        const { user, response, completed, request } =
+          await submitBeforeLeaving();
+        expect(request.assisted).toBe(false);
+        await act(async () => response.reject(new Error("offline")));
+        await user.click(screen.getByRole("button", { name: button }));
+        await waitFor(() => expect(speechPlayerMock.play).toHaveBeenCalled());
+        if (button === "Nghe đánh vần") {
+          await screen.findByRole("button", { name: "Nghe đánh vần" });
+        }
+        const saved = makeAttempt("CORRECT", "một");
+        evaluatePracticeWordMock.mockResolvedValueOnce(saved);
+        await user.click(
+          screen.getByRole("button", { name: /Lưu lại kết quả/ }),
+        );
+        await waitFor(() =>
+          expect(completed).toHaveBeenCalledExactlyOnceWith(saved),
+        );
+        expect(evaluatePracticeWordMock.mock.calls[1][1]).toMatchObject({
+          request_id: request.request_id,
+          assisted: false,
+        });
+        expect(screen.getByTestId("word-mastery-outcome")).toHaveAttribute(
+          "data-mastery-outcome",
+          "FIRST_PASS_CORRECT",
+        );
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("keeps a submitted attempt safe from the phonics card until the reply arrives", async () => {
+      const { user, response, completed } = await submitBeforeLeaving();
+      for (const name of ["Nghe từ", "Nghe đánh vần", "Đọc lại"]) {
+        const action = screen.getByRole("button", { name });
+        expect(action).toBeDisabled();
+        await user.click(action);
+      }
+      const saved = makeAttempt("CORRECT", "một");
+      await act(async () => response.resolve(saved));
+      expect(completed).toHaveBeenCalledExactlyOnceWith(saved);
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+      expect(
+        screen.getByRole("button", { name: "Nghe đánh vần" }),
+      ).toBeEnabled();
+    });
+
+    it.each([
+      ["INCORRECT", "mốt", "SELF_CORRECTED"],
+      ["INCORRECT", "đánh vần giúp con", "FIRST_PASS_CORRECT"],
+      ["INCORRECT", "từ tiếp theo", "FIRST_PASS_CORRECT"],
+      ["INCORRECT", null, "FIRST_PASS_CORRECT"],
+      ["UNCERTAIN", "mốt", "FIRST_PASS_CORRECT"],
+    ] as const)(
+      "keeps the next independent outcome after a background %s response (%s)",
+      async (status, transcript, expected) => {
+        const { user, response, completed, next } = await submitBeforeLeaving();
+        background("pagehide");
+        const first = makeAttempt(status, transcript);
+        await act(async () => response.resolve(first));
+        expect(completed).toHaveBeenCalledExactlyOnceWith(first);
+        expect(speechPlayerMock.play).not.toHaveBeenCalled();
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+        expect(next).not.toHaveBeenCalled();
+        await user.click(
+          screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+        );
+        const corrected = makeAttempt("CORRECT", "một");
+        evaluatePracticeWordMock.mockResolvedValueOnce(corrected);
+        await user.click(
+          await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+        );
+        await waitFor(() =>
+          expect(completed).toHaveBeenLastCalledWith(corrected),
+        );
+        expect(evaluatePracticeWordMock).toHaveBeenCalledTimes(2);
+        expect(evaluatePracticeWordMock.mock.calls[1][1].assisted).toBe(false);
+        expect(screen.getByTestId("word-mastery-outcome")).toHaveAttribute(
+          "data-mastery-outcome",
+          expected,
+        );
+      },
+    );
+
+    it("keeps a submitted attempt silent when pause arrives after sending", async () => {
+      const { user, response, completed, signal } = await submitBeforeLeaving();
+      await user.click(screen.getByRole("button", { name: "Tạm dừng" }));
+      const saved = makeAttempt("INCORRECT", "ghế");
+      await act(async () => response.resolve(saved));
+      expect(completed).toHaveBeenCalledExactlyOnceWith(saved);
+      expect(signal.aborted).toBe(false);
+      expect(
+        screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+      ).toBeEnabled();
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    });
+
+    it.each(["CORRECT", "INCORRECT"] as const)(
+      "keeps a submitted %s attempt once, silently, across background events",
+      async (status) => {
+        const { response, completed, next, signal } =
+          await submitBeforeLeaving();
+        background("hidden");
+        background("pagehide");
+        const saved = makeAttempt(status, status === "CORRECT" ? "một" : "ghế");
+        await act(async () => response.resolve(saved));
+        expect(completed).toHaveBeenCalledExactlyOnceWith(saved);
+        expect(signal.aborted).toBe(false);
+        expect(evaluatePracticeWordMock).toHaveBeenCalledOnce();
+        expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+          retainStream: false,
+        });
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+        expect(speechPlayerMock.play).not.toHaveBeenCalled();
+        expect(next).not.toHaveBeenCalled();
+        expect(
+          screen.getByRole("button", {
+            name:
+              status === "CORRECT"
+                ? /Đọc lại từ|Luyện lại từ/
+                : /Tiếp tục luyện/,
+          }),
+        ).toBeEnabled();
+      },
+    );
+
+    it.each(["before", "after"] as const)(
+      "offers the same request when a save fails %s backgrounding and never reopens the mic on save",
+      async (timing) => {
+        const { user, response, completed, next, request } =
+          await submitBeforeLeaving();
+        if (timing === "after") background("android");
+        await act(async () => response.reject(new Error("offline")));
+        if (timing === "before") background("android");
+        const saved = makeAttempt("INCORRECT", "ghế");
+        evaluatePracticeWordMock.mockResolvedValueOnce(saved);
+        await user.click(
+          await screen.findByRole("button", { name: /Lưu lại kết quả/ }),
+        );
+        await waitFor(() =>
+          expect(completed).toHaveBeenCalledExactlyOnceWith(saved),
+        );
+        expect(evaluatePracticeWordMock).toHaveBeenCalledTimes(2);
+        expect(evaluatePracticeWordMock.mock.calls[1][1].request_id).toBe(
+          request.request_id,
+        );
+        expect(evaluatePracticeWordMock.mock.calls[1][1].audio).toBe(
+          request.audio,
+        );
+        expect(speechPlayerMock.play).not.toHaveBeenCalled();
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+        expect(speechRecorderMock.prepare).toHaveBeenCalledOnce();
+        expect(next).not.toHaveBeenCalled();
+        await user.click(
+          screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+        );
+        await waitFor(() =>
+          expect(speechRecorderMock.start).toHaveBeenCalledTimes(2),
+        );
+      },
+    );
+
+    it("keeps auto-start off when the panel opens in a hidden tab", async () => {
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      openPractice(true);
+      await act(async () => {
+        await new Promise((r) => window.setTimeout(r, 20));
+      });
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event("visibilitychange"));
+      expect(speechRecorderMock.prepare).not.toHaveBeenCalled();
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+      expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps an interim target out of assessment and lets the child finish without answer hints", async () => {
@@ -358,16 +1732,59 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
       speechPlayerMock.stop.mockClear();
       fireEvent.click(button);
       await act(async () => vi.advanceTimersByTimeAsync(16_900));
-      fireEvent.click(button);
+      // The original button is now an explicit stop action while audio is active.
+      expect(screen.getByRole("button", { name: "Dừng mẫu" })).toBe(button);
       expect(speechPlayerMock.play).toHaveBeenCalledOnce();
       expect(speechPlayerMock.stop).not.toHaveBeenCalled();
       await act(async () => vi.advanceTimersByTimeAsync(300));
+      expect(screen.getByRole("button", { name: "Nghe phát âm mẫu" })).toBe(
+        button,
+      );
+      expect(speechPlayerMock.stop).not.toHaveBeenCalled();
       fireEvent.click(button);
       expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
       expect(speechRecorderMock.start).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("stops a pending sample immediately and ignores its late completion during replay", async () => {
+    const user = userEvent.setup();
+    const releases: Array<() => void> = [];
+    const pending = () =>
+      new Promise<void>((resolve) => {
+        releases.push(resolve);
+      });
+    speechPlayerMock.play
+      .mockImplementationOnce(pending)
+      .mockImplementationOnce(pending);
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn(async () => {})}
+        onSelectWord={vi.fn()}
+        word={wordItem}
+        words={[wordItem]}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Nghe phát âm mẫu" });
+    speechPlayerMock.stop.mockClear();
+    await user.click(button);
+    expect(button).toHaveAccessibleName("Dừng mẫu");
+    await user.click(button);
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    expect(speechPlayerMock.stop).toHaveBeenCalledOnce();
+    expect(button).toHaveAccessibleName("Nghe phát âm mẫu");
+    await user.click(button);
+    await act(async () => releases[0]());
+    expect(button).toHaveAccessibleName("Dừng mẫu");
+    await act(async () => releases[1]());
+    expect(button).toHaveAccessibleName("Nghe phát âm mẫu");
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
   });
 
   it("asks the child to wait while the teacher loads and never records after Pause", async () => {
@@ -557,6 +1974,14 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
           ([text]) => text === "một bông hoa",
         ),
       ).toHaveLength(1);
+      expect(speechPlayerMock.play).toHaveBeenCalledWith(
+        "một bông hoa",
+        expect.objectContaining({
+          coaching: false,
+          cacheScope: "PRIVATE",
+          isPrivateBook: true,
+        }),
+      );
       expect(onSelectWord).not.toHaveBeenCalled();
       expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
         retainStream: false,
@@ -833,6 +2258,50 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
           isPrivateBook: true,
           cacheScope: "PRIVATE",
         }),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: /Nghe đánh vần/i }));
+    await waitFor(() =>
+      expect(speechPlayerMock.play.mock.calls.length).toBeGreaterThan(1),
+    );
+    for (const [, opts] of speechPlayerMock.play.mock.calls.slice(1)) {
+      expect(opts).toMatchObject({
+        coaching: false,
+        cacheScope: "PRIVATE",
+        isPrivateBook: true,
+        pageRevisionId: "77777777-7777-4777-8777-777777777777",
+      });
+    }
+  });
+
+  it("keeps a page without a book or visibility private during practice", async () => {
+    const user = userEvent.setup();
+    const item: DifficultWordDTO = {
+      ...wordItem,
+      sources: [
+        {
+          page_id: "88888888-8888-4888-8888-888888888888",
+          page_revision_id: "77777777-7777-4777-8777-777777777777",
+          context_phrase: "Bé cầm một bông hoa.",
+          last_seen_at: "2026-11-26T00:00:00Z",
+        },
+      ],
+    };
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn()}
+        onSelectWord={vi.fn()}
+        word={item}
+        words={[item]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Nghe phát âm mẫu/i }));
+    await waitFor(() =>
+      expect(speechPlayerMock.play).toHaveBeenCalledWith(
+        "một",
+        expect.objectContaining({ isPrivateBook: true, cacheScope: "PRIVATE" }),
       ),
     );
   });
@@ -1192,6 +2661,10 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
   ] as const)(
     "keeps Pause available while loading the recognizer for %s",
     async (errorCode, expectedInitMs, ready) => {
+      setVoicePolicyPreferences({
+        providerMode: "local_only",
+        allowGoogleSttFallback: false,
+      });
       const ttsOnly = errorCode === "LOCAL_STT_UNAVAILABLE";
       setCachedVoiceEngineHealth({
         default_mode: "local_only",

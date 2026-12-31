@@ -1,4 +1,8 @@
 {
+  "lineChoice": {
+    "question": "Quelle ligne lis-tu ?",
+    "line": "Ligne {number}"
+  },
   "session": {
     "finishing": "Fin de ta séance de lecture…",
     "pageProgress": "Page {current} / {total}",
@@ -341,6 +345,7 @@
     "closeSr": "Fermer",
     "titleAria": "Phonétique étape par étape : {syllable}",
     "title": "Épellation étape par étape",
+    "preparing": "Préparation en cours…",
     "stopPhonics": "Arrêter l'épellation",
     "listenPhonics": "Écouter le découpage syllabique",
     "listeningRetry": "Écoute de l'enfant…",
@@ -407,7 +412,7 @@
     "pauseVoice": "Mettre en pause l'écoute",
     "correctPraise": "C'est exact. Excellente mémoire.",
     "readingOptionsStatus": "Lecture de la question et des réponses en cours...",
-    "voicePromptStatus": "Réponds par A, B, C ou appuie sur ton choix préféré.",
+    "voicePromptStatus": "Tu peux aussi lire ta réponse à voix haute.",
     "noRushHint": "Prends ton temps, réfléchis un instant.",
     "finish": "Terminé",
     "autoNext": "Passer automatiquement à la suite",
@@ -420,7 +425,8 @@
     "choiceStateCorrect": "Bonne réponse",
     "choiceStateWrong": "Pas tout à fait",
     "heardTranscript": "Tu as dit : « {transcript} »",
-    "voiceHintChip": "Touche une réponse, dis A, B, C ou lis l'option à voix haute",
+    "voiceHintChip": "Touche une réponse ou dis {letters}",
+    "touchHintChip": "Touche ta réponse.",
     "askClue": "Indice",
     "findClue": "Retrouve un mot de la question dans le texte, puis choisis ta réponse.",
     "skipQuestion": "Passer cette question",

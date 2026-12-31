@@ -56,6 +56,7 @@
     "stopPreview": "Dừng nghe thử",
     "previewFailed": "Chưa phát được giọng đọc. Bé thử lại hoặc chọn giọng khác nhé.",
     "savedVoiceResetNotice": "Giọng đã lưu trước đây không còn khả dụng, ViRead đã chuyển về giọng mặc định để phụ huynh kiểm tra lại.",
+    "savedVoiceMissingHere": "Máy này hiện chưa có giọng đó. ViRead vẫn giữ giọng đã chọn.",
     "regions": {
       "all": "Tất cả vùng",
       "north": "Miền Bắc",

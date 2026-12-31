@@ -1,4 +1,8 @@
 {
+  "lineChoice": {
+    "question": "באיזו שורה אנחנו קוראים?",
+    "line": "שורה {number}"
+  },
   "session": {
     "finishing": "מסיימים את מפגש הקריאה…",
     "pageProgress": "עמוד {current} מתוך {total}",
@@ -341,6 +345,7 @@
     "closeSr": "סגור",
     "titleAria": "פוניקה שלב אחר שלב: {syllable}",
     "title": "פוניקה שלב אחר שלב",
+    "preparing": "בהכנה…",
     "stopPhonics": "עצור פוניקה",
     "listenPhonics": "האזנה לפוניקה",
     "listeningRetry": "מאזין לילד שלך...",
@@ -407,7 +412,7 @@
     "pauseVoice": "השהה האזנה",
     "correctPraise": "נכון מאוד. זיכרון מצוין.",
     "readingOptionsStatus": "הורה קורא את השאלה והאפשרויות…",
-    "voicePromptStatus": "אמרו את התשובה A, B או C, או הקישו על הבחירה המועדפת.",
+    "voicePromptStatus": "אפשר גם לקרוא את התשובה בקול.",
     "noRushHint": "אין למהר. קחו רגע לחשוב.",
     "finish": "הושלם",
     "autoNext": "מעבר אוטומטי לשאלה הבאה",
@@ -420,7 +425,8 @@
     "choiceStateCorrect": "תשובה נכונה",
     "choiceStateWrong": "לא ממש",
     "heardTranscript": "אמרת: “{transcript}”",
-    "voiceHintChip": "הקש על תשובה, אמור A, B, C או קרא את האפשרות בקול",
+    "voiceHintChip": "אפשר להקיש על תשובה או לומר {letters}",
+    "touchHintChip": "הקישו על התשובה שבחרתם.",
     "askClue": "רמז",
     "findClue": "חפשו מילה מהשאלה בסיפור ואז בחרו תשובה.",
     "skipQuestion": "דילוג על השאלה הזאת",

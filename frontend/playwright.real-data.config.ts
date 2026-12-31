@@ -43,6 +43,7 @@ export default defineConfig({
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test",
       NEXT_PUBLIC_API_URL: "http://127.0.0.1:8000",
       PLAYWRIGHT_AUTH_FIXTURES: "1",
+      NEXT_PUBLIC_VIREAD_SPEECH_FIXTURES: "1",
       PLAYWRIGHT_AUTH_FIXTURE_TOKEN: fixtureToken,
       PLAYWRIGHT_PORT: playwrightPort,
       NEXT_DIST_DIR: process.env.NEXT_DIST_DIR ?? ".next-e2e",

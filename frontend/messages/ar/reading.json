@@ -1,4 +1,8 @@
 {
+  "lineChoice": {
+    "question": "أي سطر تقرأ؟",
+    "line": "السطر {number}"
+  },
   "session": {
     "finishing": "جارٍ إنهاء جلسة القراءة…",
     "pageProgress": "الصفحة {current} من {total}",
@@ -341,6 +345,7 @@
     "closeSr": "إغلاق",
     "titleAria": "قراءة متدرجة: {syllable}",
     "title": "قراءة متدرجة",
+    "preparing": "جارٍ التحضير…",
     "stopPhonics": "إيقاف التهجئة",
     "listenPhonics": "استماع إلى الصوتيات والتهجئة",
     "listeningRetry": "جارٍ الاستماع إلى طفلك...",
@@ -407,7 +412,7 @@
     "pauseVoice": "إيقاف الاستماع مؤقتاً",
     "correctPraise": "هذا صحيح. ذاكرة طفلك ممتازة.",
     "readingOptionsStatus": "المعلمة تقرأ السؤال والخيارات للطفل...",
-    "voicePromptStatus": "قل الإجابة A أو B أو C أو انقر فوق الخيار الذي تفضله.",
+    "voicePromptStatus": "يمكنك أيضًا قراءة الإجابة بصوت عالٍ.",
     "noRushHint": "لا داعي للعجلة. خذ وقتاً للتفكير.",
     "finish": "مكتمل",
     "autoNext": "الانتقال تلقائيًا",
@@ -420,7 +425,8 @@
     "choiceStateCorrect": "إجابة صحيحة",
     "choiceStateWrong": "ليست صحيحة بعد",
     "heardTranscript": "قلت للتو: «{transcript}»",
-    "voiceHintChip": "انقر على إجابة، أو قل A أو B أو C، أو اقرأ الخيار بصوت عالٍ",
+    "voiceHintChip": "اضغط على إجابة أو قل {letters}",
+    "touchHintChip": "اضغط على الإجابة التي تختارها.",
     "askClue": "تلميح",
     "findClue": "ابحث عن كلمة من السؤال في القصة، ثم اختر إجابتك.",
     "skipQuestion": "تخطَّ هذا السؤال",

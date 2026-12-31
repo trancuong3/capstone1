@@ -56,6 +56,7 @@
     "stopPreview": "停止试听",
     "previewFailed": "无法播放语音。请重试或选择其他语音。",
     "savedVoiceResetNotice": "之前保存的语音已不可用，ViRead 已切换回默认语音，请家长检查。",
+    "savedVoiceMissingHere": "此设备暂时无法使用该声音。ViRead 会保留你的选择。",
     "regions": {
       "all": "所有地区",
       "north": "北部",

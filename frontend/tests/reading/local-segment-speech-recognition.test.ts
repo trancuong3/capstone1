@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import * as audioUnlock from "@/lib/reading/android-audio-unlock";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
@@ -132,7 +134,174 @@ describe("reconcileSegmentTranscriptWithInterims", () => {
 });
 
 describe("LocalSegmentSpeechRecognition live segment lifecycle", () => {
+  it.each([
+    ["only narration", true, false, false, true],
+    ["narration followed by a reader", true, true, false, false],
+    [
+      "a reading page without the short-word opt-in",
+      false,
+      false,
+      false,
+      false,
+    ],
+    ["an incomplete capture", true, false, true, false],
+  ] as const)(
+    "checks the complete short turn once before encoding: %s",
+    (_, enabled, reader, incomplete, expected) => {
+      const check = vi.fn(
+        (pcm: Float32Array) =>
+          pcm.some((x) => x > 0) && !pcm.some((x) => x < 0),
+      );
+      const rec = new LocalSegmentSpeechRecognition(
+        {} as SpeechService,
+        () => ({ matchesRecentPlayback: check, checkWholeShortTurn: enabled }),
+      );
+      const mic = rec as unknown as {
+        active: boolean;
+        consumeSamples16k: (chunk: Float32Array) => void;
+        capturedSamples: number;
+      };
+      mic.active = true;
+      if (incomplete) mic.capturedSamples = 320;
+      mic.consumeSamples16k(new Float32Array(960).fill(0.06));
+      mic.consumeSamples16k(new Float32Array(960).fill(reader ? -0.05 : 0.04));
+      expect(rec.takeShortTurnPlaybackMatch()).toBe(expected ? 1920 : 0);
+      expect(check).toHaveBeenCalledTimes(enabled && !incomplete ? 1 : 0);
+      if (enabled && !incomplete)
+        expect(check.mock.calls[0][0]).toHaveLength(1920);
+      expect(rec.takeShortTurnPlaybackMatch()).toBe(0);
+      rec.abort();
+    },
+  );
+
+  it.each(["expired", "aborted"] as const)(
+    "does not retain or use an %s short turn",
+    (why) => {
+      const check = vi.fn(() => true);
+      const rec = new LocalSegmentSpeechRecognition(
+        {} as SpeechService,
+        () => ({
+          matchesRecentPlayback: check,
+          checkWholeShortTurn: true,
+        }),
+      );
+      const mic = rec as unknown as {
+        active: boolean;
+        consumeSamples16k: (chunk: Float32Array) => void;
+      };
+      mic.active = true;
+      mic.consumeSamples16k(new Float32Array(1600));
+      if (why === "aborted") rec.abort();
+      else {
+        mic.consumeSamples16k(new Float32Array(8 * 16000));
+        mic.consumeSamples16k(new Float32Array(1600));
+      }
+      expect(rec.takeShortTurnPlaybackMatch()).toBe(0);
+      expect(check).not.toHaveBeenCalled();
+      rec.abort();
+    },
+  );
+
+  it.each(["interim", "final"])(
+    "ignores a live socket %s from the same playback, then accepts a mixed voice",
+    async (type) => {
+      allowFixtureSpeechUpload();
+      class VoiceSocket {
+        static OPEN = 1;
+        readyState = 1;
+        send = vi.fn();
+        close = vi.fn();
+        onopen?: () => void;
+        onmessage?: (ev: MessageEvent) => void;
+      }
+      vi.stubGlobal("WebSocket", VoiceSocket);
+      const rec = new LocalSegmentSpeechRecognition(
+        { transcribe: vi.fn() } as unknown as SpeechService,
+        () => ({
+          pageId: "one",
+          matchesRecentPlayback: (pcm) =>
+            pcm.length > 0 && !pcm.some((sample) => sample < 0),
+        }),
+        async () => ({ wsUrl: "ws://127.0.0.1/fixture", token: "fixture" }),
+      );
+      const internal = rec as unknown as {
+        active: boolean;
+        openSttWebSocket: () => Promise<void>;
+        ws: VoiceSocket;
+        wsCurrentTurnId: string;
+        consumeSamples16k: (s: Float32Array) => void;
+      };
+      try {
+        internal.active = true;
+        await internal.openSttWebSocket();
+        const ws = internal.ws;
+        const deliver = (msg: object) =>
+          ws.onmessage?.(
+            new MessageEvent("message", { data: JSON.stringify(msg) }),
+          );
+        ws.onopen?.();
+        deliver({ type: "ready" });
+        const report = vi.fn();
+        rec.onresult = report;
+        for (let i = 0; i < 10; i++)
+          internal.consumeSamples16k(new Float32Array(640).fill(0.08));
+        const message = {
+          type,
+          turn_id: internal.wsCurrentTurnId,
+          text: "bé đọc sách",
+        };
+        deliver(message);
+        expect(report).not.toHaveBeenCalled();
+        internal.consumeSamples16k(new Float32Array(640).fill(-0.04));
+        deliver(message);
+        expect(report).toHaveBeenCalledOnce();
+      } finally {
+        rec.abort();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+  it("drops a verified playback copy before both interim and final recognition, then keeps the reader", async () => {
+    allowFixtureSpeechUpload();
+    const transcribe = vi.fn(async () => ({
+      text: "bé đọc sách",
+      language_code: "vi",
+    }));
+    const matchesRecentPlayback = vi.fn((pcm: Float32Array) =>
+      pcm.some((x) => x > 0.07),
+    );
+    const rec = new LocalSegmentSpeechRecognition(
+      { transcribe } as unknown as SpeechService,
+      () => ({ sessionId: "one", pageId: "here", matchesRecentPlayback }),
+    );
+    const reported = vi.fn();
+    rec.onresult = reported;
+    const internal = rec as unknown as {
+      active: boolean;
+      consumeSamples16k: (chunk: Float32Array) => void;
+      uploadChain: Promise<void>;
+    };
+    internal.active = true;
+    const feed = async (gain: number) => {
+      for (let i = 0; i < 12; i++)
+        internal.consumeSamples16k(new Float32Array(640).fill(gain));
+      await Promise.resolve();
+      await Promise.resolve();
+      for (let i = 0; i < 20; i++)
+        internal.consumeSamples16k(new Float32Array(640));
+      await internal.uploadChain;
+    };
+    await feed(0.095);
+    expect(matchesRecentPlayback.mock.calls.length).toBeGreaterThan(1);
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(reported).not.toHaveBeenCalled();
+    await feed(0.05);
+    expect(transcribe).toHaveBeenCalled();
+    expect(reported).toHaveBeenCalled();
+    expect(reported.mock.calls.at(-1)?.[0].results[0].isFinal).toBe(true);
+  });
   it("trims excess 720ms trailing silence on flush and reconciles degraded final against same-segment interim", async () => {
+    allowFixtureSpeechUpload();
     const uploadedSizes: Record<string, number> = {};
     const transcribe = vi.fn(
       async (blob: Blob, opts?: { filename?: string; source?: string }) => {
@@ -205,6 +374,10 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
 
   class FakeNativeBrowserSpeechRecognition implements SegmentSpeechRecognitionLike {
     static instances: FakeNativeBrowserSpeechRecognition[] = [];
+    onaudiostart: (() => void) | null = null;
+    onspeechstart: (() => void) | null = null;
+    onsoundstart: (() => void) | null = null;
+    onspeechend: (() => void) | null = null;
     continuous = true;
     interimResults = true;
     lang = "vi-VN";
@@ -409,7 +582,7 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
     rec.abort();
   });
 
-  it("immediately activates browser Online STT on start() with zero 503 uploads when Google fallback is opted-in and local is down", () => {
+  function startBrowserFixture() {
     setVoicePolicyPreferences({
       providerMode: "local_with_google_fallback",
       allowGoogleSttFallback: true,
@@ -431,13 +604,79 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
       () => ({ sessionId: "sess-default-auto", pageId: "p-1" }),
     );
 
+    const captureChanged = vi.fn();
+    rec.oncapturechange = captureChanged;
     rec.start();
 
     expect(transcribe).not.toHaveBeenCalled();
     expect(FakeNativeBrowserSpeechRecognition.instances).toHaveLength(1);
     expect(FakeNativeBrowserSpeechRecognition.instances[0]?.started).toBe(true);
+    const native = FakeNativeBrowserSpeechRecognition.instances[0]!;
+    expect(captureChanged).not.toHaveBeenCalled();
+    return { rec, native, captureChanged };
+  }
+
+  it("does not treat blank interim events as a word that can delay a silence pause", () => {
+    const { rec, native } = startBrowserFixture();
+    try {
+      native.onaudiostart?.();
+      native.emitResult("  ", false);
+      expect(rec.hasPendingSpeech()).toBe(false);
+      native.emitResult("đáp", false);
+      expect(rec.hasPendingSpeech()).toBe(true);
+      native.emitResult("đáp án A");
+      expect(rec.hasPendingSpeech()).toBe(false);
+    } finally {
+      rec.abort();
+    }
+  });
+
+  it("keeps an in-flight correction pending when the browser repeats an old final", () => {
+    const { rec, native } = startBrowserFixture();
+    try {
+      native.onaudiostart?.();
+      native.emitResult("A");
+      native.onspeechstart?.();
+      native.emitResult("A");
+      expect(rec.hasPendingSpeech()).toBe(true);
+      native.onresult?.({
+        resultIndex: 1,
+        results: {
+          length: 2,
+          0: { isFinal: true, length: 1, 0: { transcript: "A" } },
+          1: { isFinal: true, length: 1, 0: { transcript: "con chọn B" } },
+        },
+      });
+      expect(rec.hasPendingSpeech()).toBe(false);
+    } finally {
+      rec.abort();
+    }
+  });
+
+  it("immediately activates browser Online STT on start() with zero 503 uploads when Google fallback is opted-in and local is down", () => {
+    const { rec, native, captureChanged } = startBrowserFixture();
+    native.onaudiostart?.();
+    expect(captureChanged).toHaveBeenCalledExactlyOnceWith(true);
+    native.onsoundstart?.();
+    expect(rec.hasPendingSpeech()).toBe(false);
+    native.onspeechstart?.();
+    expect(rec.hasPendingSpeech()).toBe(true);
+    native.onspeechend?.();
+    expect(rec.hasPendingSpeech()).toBe(true);
+    const now = performance.now();
+    const time = vi.spyOn(performance, "now").mockReturnValue(now + 4_000);
+    expect(rec.hasPendingSpeech()).toBe(false);
+    native.onspeechstart?.();
+    expect(rec.hasPendingSpeech()).toBe(true);
+    time.mockReturnValue(now + 40_000);
+    expect(rec.hasPendingSpeech()).toBe(false);
+    time.mockRestore();
+    native.onerror?.({ error: "network" });
+    expect(captureChanged).toHaveBeenLastCalledWith(false);
     expect(getVoiceEngineStatus().stt.tier).toBe("browser_default");
     rec.stop();
+    native.onaudiostart?.();
+    expect(captureChanged).toHaveBeenCalledTimes(2);
   });
 
   it("does NOT jump to Online on a single transient 503 hiccup — retries Local Offline and recovers with zero Online calls", async () => {
@@ -578,6 +817,7 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
   });
 
   it("reduces rolling interim HTTP amplification via VAD voiced gating and speech-pause boundaries", async () => {
+    allowFixtureSpeechUpload();
     const sources: string[] = [];
     const transcribe = vi.fn(
       async (_blob: Blob, opts?: { source?: string }) => {
@@ -631,139 +871,307 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
     expect(totalFinals).toBe(1);
   });
 
-  it("enables 220ms cadence and 100ms pause-boundary WASM interims with interim:true while keeping final flush non-interim", async () => {
-    const wasmCalls: Array<{
-      len: number;
-      voicedDurationMs?: number;
-      interim?: boolean;
-    }> = [];
-    const cancelledIds: string[] = [];
-    class FakeReadyWasmWorker {
-      onmessage: ((e: MessageEvent) => void) | null = null;
-      onerror: ((e: ErrorEvent) => void) | null = null;
-      postMessage(msg: {
-        type: string;
-        id: string;
-        samples?: Float32Array;
-        voicedDurationMs?: number;
-        interim?: boolean;
-      }) {
-        if (msg.type === "cancel") {
-          cancelledIds.push(msg.id);
-          return;
-        }
-        queueMicrotask(() => {
-          if (msg.type === "init") {
-            this.onmessage?.({
-              data: { type: "ready", id: msg.id },
-            } as MessageEvent);
-          } else if (msg.type === "transcribe") {
-            wasmCalls.push({
-              len: msg.samples?.length ?? 0,
-              voicedDurationMs: msg.voicedDurationMs,
-              interim: msg.interim,
-            });
-            this.onmessage?.({
-              data: {
-                type: "result",
-                id: msg.id,
-                text: "nhà em có",
-                decodeMs: 10,
-              },
-            } as MessageEvent);
-          }
-        });
-      }
-      terminate() {}
-    }
-
-    const { getBrowserWasmSttClient, resetBrowserWasmSttForTests } =
-      await import("@/lib/reading/browser-wasm-stt");
-    vi.stubGlobal("Worker", FakeReadyWasmWorker);
-    if (!globalThis.crypto?.subtle) {
-      vi.stubGlobal("crypto", { subtle: { digest: vi.fn() } });
-    }
-    resetBrowserWasmSttForTests();
-
+  it("never closes the borrowed playback clock after a cancelled microphone resume", async () => {
+    let unlock!: () => void;
+    const resumed = new Promise<void>((resolve) => {
+      unlock = resolve;
+    });
+    const context = {
+      state: "suspended",
+      resume: vi.fn(() => resumed),
+      close: vi.fn(async () => {}),
+    };
+    const warm = vi
+      .spyOn(audioUnlock, "getWarmAudioContext")
+      .mockReturnValue(context as unknown as AudioContext);
+    const track = {
+      readyState: "live",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      stop: vi.fn(),
+    };
+    const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+    const original = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => stream) },
+    });
+    const rec = new LocalSegmentSpeechRecognition({
+      transcribe: vi.fn(),
+    } as unknown as SpeechService);
+    const state = rec as unknown as {
+      openAudioGraph: () => Promise<boolean>;
+      active: boolean;
+      usingWasmStt: boolean;
+    };
     try {
-      await getBrowserWasmSttClient().init();
-      setCachedVoiceEngineHealth({
-        default_mode: "local_only",
-        default_voice_id: "local_north_truc_ly",
-        local: { available: false, stt_ready: false, tts_ready: false },
-        google: {
-          stt_configured: false,
-          tts_configured: false,
-          stt_cooldown: false,
-          tts_cooldown: false,
-        },
-      });
-      const transcribe = vi.fn();
-      const rec = new LocalSegmentSpeechRecognition(
-        { transcribe } as unknown as SpeechService,
-        () => ({ sessionId: "sess-wasm-cadence", pageId: "p-1" }),
-      );
-      const interims: string[] = [];
-      const finals: string[] = [];
-      rec.onresult = (ev) => {
-        const item = ev.results[ev.resultIndex];
-        if (!item) return;
-        if (item.isFinal) finals.push(item[0].transcript);
-        else interims.push(item[0].transcript);
-      };
-      rec.start();
-
-      const internal = rec as unknown as {
-        active: boolean;
-        usingWasmStt: boolean;
-        consumeSamples16k: (chunk: Float32Array) => void;
-      };
-      expect(internal.usingWasmStt).toBe(true);
-      internal.active = true;
-
-      const voiced = new Float32Array(640).fill(0.05); // 40ms @ 16kHz
-      const silent = new Float32Array(640).fill(0);
-
-      // 160ms speech (< 180ms WASM minimum voiced gate) -> no interim yet
-      for (let i = 0; i < 4; i += 1) {
-        internal.consumeSamples16k(voiced);
-      }
-      await Promise.resolve();
-      expect(wasmCalls).toHaveLength(0);
-
-      // +40ms -> 200ms voiced (>= 180ms gate, < 220ms regular step) + 160ms quiet frames
-      // (first quiet frame is ignored as a single-frame glottal dip, remaining 3 = 120ms >= 100ms pause boundary)
-      internal.consumeSamples16k(voiced);
-      for (let i = 0; i < 4; i += 1) {
-        internal.consumeSamples16k(silent);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 15));
-      expect(wasmCalls).toHaveLength(1);
-      expect(wasmCalls[0]?.interim).toBe(true);
-      expect(interims).toEqual(["nhà em có"]);
-
-      // Continue remaining silence up to SILENCE_FLUSH_MS -> 1 final non-interim decode
-      for (let i = 0; i < 11; i += 1) {
-        internal.consumeSamples16k(silent);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      expect(wasmCalls).toHaveLength(2);
-      expect(wasmCalls[1]?.interim).toBeFalsy();
-      expect(finals).toEqual(["nhà em có"]);
-      expect(cancelledIds).toEqual([]);
-      expect(transcribe).not.toHaveBeenCalled();
+      state.active = true;
+      state.usingWasmStt = true;
+      const opening = state.openAudioGraph();
+      await vi.waitFor(() => expect(context.resume).toHaveBeenCalledOnce());
       rec.abort();
+      unlock();
+      expect(await opening).toBe(false);
+      expect(track.stop).toHaveBeenCalledOnce();
+      expect(context.close).not.toHaveBeenCalled();
     } finally {
-      resetBrowserWasmSttForTests();
-      vi.unstubAllGlobals();
+      unlock();
+      rec.abort();
+      if (original) Object.defineProperty(navigator, "mediaDevices", original);
+      else Reflect.deleteProperty(navigator, "mediaDevices");
+      warm.mockRestore();
     }
   });
+
+  it.each(["keep", "revoke", "renew", "retry"] as const)(
+    "rechecks the permission of the original capture before streaming or retrying (%s)",
+    async (choice) => {
+      const online = {
+        providerMode: "local_with_google_fallback" as const,
+        allowGoogleSttFallback: true,
+      };
+      setVoicePolicyPreferences(online);
+      const transcribe = vi.fn(async () => ({ text: "" }));
+      const rec = new LocalSegmentSpeechRecognition({
+        transcribe,
+      } as unknown as SpeechService);
+      const state = rec as unknown as {
+        openAudioGraph: () => Promise<boolean>;
+        ws: Pick<WebSocket, "close" | "readyState" | "send">;
+        wsReady: boolean;
+        wsDisabledForRun: boolean;
+        usingWasmStt: boolean;
+        epoch: number;
+        active: boolean;
+        streamWsPcmChunk: (samples: Float32Array) => void;
+        runHttpFallbackForPendingSegment: (pending: object) => Promise<unknown>;
+      };
+      state.openAudioGraph = vi.fn(async () => true);
+      const send = vi.fn();
+      const close = vi.fn();
+      rec.start();
+      try {
+        state.usingWasmStt = false;
+        state.ws = { readyState: WebSocket.OPEN, close, send };
+        state.wsReady = true;
+        state.wsDisabledForRun = false;
+        if (choice !== "keep") {
+          // Simulate another tab's committed writes before the browser delivers storage.
+          const key = "viread.voice-policy.v2";
+          localStorage.setItem(
+            key,
+            JSON.stringify({ providerMode: "local_only" }),
+          );
+          if (choice !== "revoke")
+            localStorage.setItem(
+              key,
+              JSON.stringify({ ...online, speechGrant: "later-fixture" }),
+            );
+        }
+        const pcm = new Float32Array(1024).fill(0.04);
+        if (choice === "retry") {
+          await state.runHttpFallbackForPendingSegment({
+            capturedEpoch: state.epoch,
+            audioToEncode: pcm,
+            voicedDurationMs: 64,
+            capturedInterims: [],
+          });
+        } else state.streamWsPcmChunk(pcm);
+        expect(transcribe).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledTimes(choice === "keep" ? 1 : 0);
+        if (choice !== "keep") expect(close).toHaveBeenCalled();
+      } finally {
+        rec.abort();
+      }
+    },
+  );
+
+  it("ends the active online stream when speech permission is revoked", () => {
+    setVoicePolicyPreferences({
+      providerMode: "local_with_google_fallback",
+      allowGoogleSttFallback: true,
+    });
+    setCachedVoiceEngineHealth({
+      default_mode: "local_only",
+      default_voice_id: "local_north_truc_ly",
+      local: { available: true, stt_ready: true, tts_ready: true },
+      google: {
+        stt_configured: false,
+        tts_configured: false,
+        stt_cooldown: false,
+        tts_cooldown: false,
+      },
+    });
+    const rec = new LocalSegmentSpeechRecognition({
+      transcribe: vi.fn(),
+    } as unknown as SpeechService);
+    const state = rec as unknown as {
+      openAudioGraph: () => Promise<boolean>;
+      ws: Pick<WebSocket, "close" | "readyState" | "send">;
+      wsReady: boolean;
+      active: boolean;
+    };
+    state.openAudioGraph = vi.fn(async () => true);
+    const closed = vi.fn(),
+      send = vi.fn();
+    rec.start();
+    try {
+      state.ws = { readyState: WebSocket.OPEN, close: closed, send };
+      state.wsReady = true;
+      setVoicePolicyPreferences({ providerMode: "local_only" });
+      setVoicePolicyPreferences({
+        providerMode: "local_with_google_fallback",
+        allowGoogleSttFallback: true,
+      });
+      expect(closed).toHaveBeenCalledOnce();
+      expect(send).not.toHaveBeenCalled();
+      expect(state.active).toBe(false);
+    } finally {
+      rec.abort();
+    }
+  });
+
+  it.each([false, true])(
+    "uses only local WASM with 220ms cadence and 100ms pause-boundary interims, server ready = %s",
+    async (ready) => {
+      const wasmCalls: Array<{
+        len: number;
+        voicedDurationMs?: number;
+        interim?: boolean;
+      }> = [];
+      const cancelledIds: string[] = [];
+      class FakeReadyWasmWorker {
+        onmessage: ((e: MessageEvent) => void) | null = null;
+        onerror: ((e: ErrorEvent) => void) | null = null;
+        postMessage(msg: {
+          type: string;
+          id: string;
+          samples?: Float32Array;
+          voicedDurationMs?: number;
+          interim?: boolean;
+        }) {
+          if (msg.type === "cancel") {
+            cancelledIds.push(msg.id);
+            return;
+          }
+          queueMicrotask(() => {
+            if (msg.type === "init") {
+              this.onmessage?.({
+                data: { type: "ready", id: msg.id },
+              } as MessageEvent);
+            } else if (msg.type === "transcribe") {
+              wasmCalls.push({
+                len: msg.samples?.length ?? 0,
+                voicedDurationMs: msg.voicedDurationMs,
+                interim: msg.interim,
+              });
+              this.onmessage?.({
+                data: {
+                  type: "result",
+                  id: msg.id,
+                  text: "nhà em có",
+                  decodeMs: 10,
+                },
+              } as MessageEvent);
+            }
+          });
+        }
+        terminate() {}
+      }
+
+      const { getBrowserWasmSttClient, resetBrowserWasmSttForTests } =
+        await import("@/lib/reading/browser-wasm-stt");
+      vi.stubGlobal("Worker", FakeReadyWasmWorker);
+      if (!globalThis.crypto?.subtle) {
+        vi.stubGlobal("crypto", { subtle: { digest: vi.fn() } });
+      }
+      resetBrowserWasmSttForTests();
+
+      try {
+        await getBrowserWasmSttClient().init();
+        setCachedVoiceEngineHealth({
+          default_mode: "local_only",
+          default_voice_id: "local_north_truc_ly",
+          local: { available: ready, stt_ready: ready, tts_ready: false },
+          google: {
+            stt_configured: false,
+            tts_configured: false,
+            stt_cooldown: false,
+            tts_cooldown: false,
+          },
+        });
+        const transcribe = vi.fn();
+        const rec = new LocalSegmentSpeechRecognition(
+          { transcribe } as unknown as SpeechService,
+          () => ({ sessionId: "sess-wasm-cadence", pageId: "p-1" }),
+        );
+        const interims: string[] = [];
+        const finals: string[] = [];
+        const sources: (boolean | undefined)[] = [];
+        rec.onresult = (ev) => {
+          const item = ev.results[ev.resultIndex];
+          if (!item) return;
+          if (item.isFinal)
+            sources.push(extractSegmentResultMeta(item)?.fromWasm);
+          if (item.isFinal) finals.push(item[0].transcript);
+          else interims.push(item[0].transcript);
+        };
+        rec.start();
+
+        const internal = rec as unknown as {
+          active: boolean;
+          usingWasmStt: boolean;
+          consumeSamples16k: (chunk: Float32Array) => void;
+        };
+        expect(internal.usingWasmStt).toBe(true);
+        internal.active = true;
+
+        const voiced = new Float32Array(640).fill(0.05); // 40ms @ 16kHz
+        const silent = new Float32Array(640).fill(0);
+
+        // 160ms speech (< 180ms WASM minimum voiced gate) -> no interim yet
+        for (let i = 0; i < 4; i += 1) {
+          internal.consumeSamples16k(voiced);
+        }
+        await Promise.resolve();
+        expect(wasmCalls).toHaveLength(0);
+
+        // +40ms -> 200ms voiced (>= 180ms gate, < 220ms regular step) + 160ms quiet frames
+        // (first quiet frame is ignored as a single-frame glottal dip, remaining 3 = 120ms >= 100ms pause boundary)
+        internal.consumeSamples16k(voiced);
+        for (let i = 0; i < 4; i += 1) {
+          internal.consumeSamples16k(silent);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        expect(wasmCalls).toHaveLength(1);
+        expect(wasmCalls[0]?.interim).toBe(true);
+        expect(interims).toEqual(["nhà em có"]);
+
+        // Continue remaining silence up to SILENCE_FLUSH_MS -> 1 final non-interim decode
+        for (let i = 0; i < 11; i += 1) {
+          internal.consumeSamples16k(silent);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(wasmCalls).toHaveLength(2);
+        expect(wasmCalls[1]?.interim).toBeFalsy();
+        expect(finals).toEqual(["nhà em có"]);
+        expect(sources).toEqual([true]);
+        expect(cancelledIds).toEqual([]);
+        expect(transcribe).not.toHaveBeenCalled();
+        rec.abort();
+      } finally {
+        resetBrowserWasmSttForTests();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 });
 
 describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance handling", () => {
   function captureTimedSegments(
     ...responses: ({ text: string; words?: WordTimestamp[] } | Error)[]
   ) {
+    allowFixtureSpeechUpload();
     const transcribe = vi.fn(async () => {
       const response = responses.shift();
       if (response instanceof Error) throw response;
@@ -1010,6 +1418,7 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
   );
 
   it("preserves default 300ms silenceFlushMs for reading mode", async () => {
+    allowFixtureSpeechUpload();
     const finals: string[] = [];
     const transcribe = vi.fn(async () => ({
       text: "mèo con",
@@ -1042,6 +1451,7 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
   });
 
   it("keeps 'Đáp án... A' as one combined segment when silenceFlushMs is 600ms", async () => {
+    allowFixtureSpeechUpload();
     const finals: string[] = [];
     const transcribe = vi.fn(async () => ({
       text: "đáp án A",
@@ -1084,6 +1494,7 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
   });
 
   it("scales clause-flush silence when silenceFlushMs is 600ms so >1.8s polite utterances are not split at 160ms", async () => {
+    allowFixtureSpeechUpload();
     const transcribe = vi.fn(async () => ({
       text: "dạ thưa cô con xin chọn đáp án A",
       language_code: "vi",
@@ -1120,6 +1531,7 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
   });
 
   it("flushes short 160ms 'A' utterances cleanly as 1 final segment in both HTTP and WASM modes", async () => {
+    allowFixtureSpeechUpload();
     // 1. HTTP mode
     const uploadedMeta: Array<{ size: number; voicedDurationMs?: number }> = [];
     const transcribe = vi.fn(
@@ -1163,6 +1575,7 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
     expect(httpFinals).toEqual(["A"]);
 
     // 2. WASM mode (< 550ms interim guard must NOT drop short final)
+    setVoicePolicyPreferences({ providerMode: "local_only" });
     const wasmCalls: Array<{ voicedDurationMs?: number }> = [];
     class FakeWasmWorker {
       onmessage: ((e: MessageEvent) => void) | null = null;
@@ -1247,6 +1660,7 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
   });
 
   it("forwards silenceFlushMs through resolveLocalFirstSpeechRecognitionConstructor", async () => {
+    allowFixtureSpeechUpload();
     const transcribe = vi.fn(async () => ({
       text: "đáp án B",
       language_code: "vi",

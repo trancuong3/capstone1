@@ -14,7 +14,9 @@ Enforces:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
+import json
 import logging
 import math
 import time
@@ -1103,7 +1105,29 @@ class VoiceOrchestrator:
             allow_cache_write=False,
             defer_allowlist_check=True,
         )
-        return (svc, target) if cache_enabled else (None, None)
+        # The worker still caches local waveforms when shared storage is disabled.
+        return (svc if cache_enabled else None), target
+
+    @staticmethod
+    def _speech_scope(ctx: VoicePolicyContext, target: ResolvedCacheTarget | None) -> tuple[str, ...]:
+        if target is not None:
+            return (
+                target.scope, str(target.owner_parent_id or "-"), str(target.book_id or "-"),
+                str(target.page_id or "-"), str(target.page_revision_id or "-"),
+            )
+        return (
+            ctx.cache_scope or "none", str(ctx.actor_id or "-"), str(ctx.book_id or "-"),
+            str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"),
+        )
+
+    @staticmethod
+    def _worker_partition(scope: tuple[str, ...]) -> dict[str, str]:
+        # Only an opaque namespace crosses the worker boundary. Authorization
+        # is checked in resolve_target before any in-flight or stored lookup.
+        if scope[0] not in ("PRIVATE", "CATALOG") and scope[2:] == ("-", "-", "-"):
+            return {}
+        namespace = json.dumps(scope, separators=(",", ":")).encode("utf-8")
+        return {"cache_partition": hashlib.sha256(namespace).hexdigest()}
 
     def _resolve_elevenlabs_tts_voice(
         self, policy: VoicePolicyContext, requested_voice_id: str
@@ -1283,16 +1307,11 @@ class VoiceOrchestrator:
             db, ctx, normalized_text=normalized_text
         )
         if phonics_step:
-            # Individual sounds are never shared or cached. The page grant
-            # above is still required, even when audio caching is disabled.
-            cache_svc, cache_target = None, None
+            # Individual sounds skip shared storage, but keep the authorized
+            # revision for the worker and concurrent synthesis.
+            cache_svc = None
 
-        scope_key = (
-            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"),
-             str(cache_target.page_revision_id or "-"))
-            if cache_target is not None
-            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"))
-        )
+        scope_key = self._speech_scope(ctx, cache_target)
         sf_key = (
             "tts",
             id(self.local),
@@ -1388,6 +1407,7 @@ class VoiceOrchestrator:
                     "speed": speed,
                     "word_sample": word_sample,
                     **self._audio_negotiation_kwargs(ctx),
+                    **self._worker_partition(scope_key),
                 }
                 if phonics_step and self._fn_accepts_kwarg(
                     self.local.synthesize, "phonics_step"
@@ -1635,12 +1655,7 @@ class VoiceOrchestrator:
             db, ctx, normalized_text=normalized_text
         )
 
-        scope_key = (
-            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"),
-             str(cache_target.page_revision_id or "-"))
-            if cache_target is not None
-            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"))
-        )
+        scope_key = self._speech_scope(ctx, cache_target)
         sf_key = (
             "tts_timed",
             id(self.local),
@@ -1759,6 +1774,7 @@ class VoiceOrchestrator:
                         voice_id=voice_id,
                         speed=speed,
                         **self._audio_negotiation_kwargs(ctx),
+                        **self._worker_partition(scope_key),
                     )
                 )
                 if (
@@ -1998,12 +2014,7 @@ class VoiceOrchestrator:
             db, ctx, normalized_text=phonics_key
         )
 
-        scope_key = (
-            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"),
-             str(cache_target.page_revision_id or "-"))
-            if cache_target is not None
-            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"))
-        )
+        scope_key = self._speech_scope(ctx, cache_target)
         sf_key = (
             "tts_phonics",
             id(self.local),
@@ -2166,6 +2177,7 @@ class VoiceOrchestrator:
                         voice_id=voice_id,
                         speed=speed,
                         **self._audio_negotiation_kwargs(ctx),
+                        **self._worker_partition(scope_key),
                     )
                 )
                 if (

@@ -215,7 +215,7 @@ export const INTERACTIVE_PROMPT_BANKS: Readonly<
     "Suýt đúng rồi! Con thử đáp án khác xem sao nhé.",
   ],
   quizRemind: [
-    "Bé nói A, B, C hoặc bấm vào đáp án bé chọn nhé.",
+    "Con nói chữ cái hoặc chạm vào đáp án con chọn nhé.",
     "Con có thể đọc tên đáp án hoặc chạm trực tiếp trên màn hình nhé.",
   ],
 };

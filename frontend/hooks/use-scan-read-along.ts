@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "@/hooks/use-i18n";
+import type { SpeechPlayer } from "@/hooks/use-speech-player";
 import type { SpeechRecorder } from "@/hooks/use-speech-recorder";
 import type { SpeechService } from "@/lib/api/speech-service";
 import { hasUnusableAudio } from "@/lib/reading/audio-quality";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
 import {
   resolveLocalFirstSpeechRecognitionConstructor,
   type SegmentSpeechRecognitionLike,
@@ -14,6 +16,7 @@ import {
 import { isImplausibleSpeechSpeed } from "@/lib/reading/reading-evidence-pipeline";
 import {
   RealtimeAlignmentEngine,
+  type ReadingLineChoice,
   type RealtimeAlignmentSnapshot,
 } from "@/lib/reading/realtime-alignment";
 import {
@@ -119,6 +122,10 @@ export function useScanReadAlong(
   recorder: SpeechRecorder,
   service: SpeechService,
   stopAudio: () => void,
+  playback?: Pick<
+    SpeechPlayer,
+    "matchesRecentPlayback" | "matchesRecentRecording"
+  >,
 ) {
   const { t } = useI18n();
   const [phase, setPhase] = useState<"idle" | "starting" | "live" | "pending">(
@@ -173,6 +180,9 @@ export function useScanReadAlong(
   }, [pauseCapture, cancel]);
 
   function unclear() {
+    // After a gap the next words may belong to a different line. Keep an
+    // already offered choice until clearer speech or a tap resolves it.
+    if (!engine.getSnapshot().lineChoice) engine.markUncertain();
     display(engine.getSnapshot());
     setMicNotice({
       tone: "info",
@@ -187,16 +197,6 @@ export function useScanReadAlong(
     setMicNotice(null);
     display(next);
   }
-
-  const keyterms = useMemo(
-    () =>
-      [
-        ...new Set(
-          words.map((w) => w.text.normalize("NFC").trim()).filter(Boolean),
-        ),
-      ].slice(0, 120),
-    [words],
-  );
 
   async function start() {
     if (!words.length || turnRef.current || document.hidden) return;
@@ -245,7 +245,9 @@ export function useScanReadAlong(
         service,
         () => ({
           sessionId: "instant_scan_readalong",
-          keyterms,
+          // Match only the sound actually played. Keep the private passage
+          // out of recognition and use it solely to align what was heard.
+          matchesRecentPlayback: playback?.matchesRecentPlayback,
           reduceSteadyHum: hum.current,
         }),
         track,
@@ -287,7 +289,11 @@ export function useScanReadAlong(
           const { previewMatchedWordIds } = engine.previewAlignment(
             pending.trim(),
           );
-          display({ ...engine.getSnapshot(), previewMatchedWordIds });
+          display({
+            ...engine.getSnapshot(),
+            lineChoice: undefined,
+            previewMatchedWordIds,
+          });
         }
       };
       rec.start(track());
@@ -314,8 +320,15 @@ export function useScanReadAlong(
       // word as skipped and lose the child's place in the next turn.
       if (turn.sawFinal) return display(engine.getSnapshot());
       if (!audio?.size || hasUnusableAudio(quality)) return unclear();
+      // A live segment rejected as echo can still reach the stopped recorder.
+      if (playback?.matchesRecentRecording) {
+        const copy = await playback.matchesRecentRecording(audio);
+        signal.throwIfAborted();
+        if (copy) return unclear();
+      }
       const local = await tryTranscribeWithWarmWasm(audio, { signal });
       signal.throwIfAborted();
+      if (!local.handled && !canSendSpeech(audio)) return unclear();
       const result = local.handled
         ? {
             text: local.text,
@@ -325,7 +338,6 @@ export function useScanReadAlong(
           }
         : await service.transcribe(audio, {
             languageCode: "vi",
-            keyterms,
             source: "instant_scan_readalong",
             signal,
           });
@@ -360,6 +372,12 @@ export function useScanReadAlong(
 
   return {
     snapshot,
+    chooseLine(choice: ReadingLineChoice, wordId: string) {
+      if (turnRef.current?.ending || engine.getSnapshot().lineChoice !== choice)
+        return;
+      display(engine.chooseLine(choice, wordId));
+      setMicNotice(null);
+    },
     micNotice,
     humEnabled,
     onHumChange(value: boolean) {

@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DifficultWordPracticePanel } from "@/components/reports/difficult-word-practice-panel";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { ServiceError } from "@/lib/api/service-error";
 import { SHORT_WORD_CAPTURE_CONFIG } from "@/lib/reading/word-practice-engine";
 import type {
@@ -175,6 +176,7 @@ async function say(text: string, final = true) {
 }
 describe("hands-free word coaching", () => {
   beforeEach(() => {
+    allowFixtureSpeechUpload();
     vi.useFakeTimers();
     vi.clearAllMocks();
     recognitions.length = 0;
@@ -442,7 +444,11 @@ describe("hands-free word coaching", () => {
       expect(evaluate.mock.calls[0][1].assisted).toBe(heard);
       expect(screen.getByTestId("word-mastery-outcome")).toHaveAttribute(
         "data-mastery-outcome",
-        heard ? "CORRECT_AFTER_HINT" : "FIRST_PASS_CORRECT",
+        !heard
+          ? "FIRST_PASS_CORRECT"
+          : kind === "phonics"
+            ? "CORRECT_AFTER_SPELLING"
+            : "CORRECT_AFTER_HINT",
       );
     },
   );
@@ -475,6 +481,35 @@ describe("hands-free word coaching", () => {
     expect(
       screen.getByRole("button", { name: "Đọc lại từ này" }),
     ).toBeEnabled();
+  });
+
+  it("lets the child stop a word sample from the same button without replaying it or starting the mic", async () => {
+    await start();
+    click("Tạm dừng");
+    await tick(0);
+    const starts = recorder.start.mock.calls.length;
+    let finish!: () => void;
+    play.mockImplementationOnce(
+      (_input, options) =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+          options?.onPlay?.();
+        }),
+    );
+    click("Nghe phát âm mẫu");
+    await tick(0);
+    expect(
+      screen.queryByRole("button", { name: "Nghe phát âm mẫu" }),
+    ).toBeNull();
+    click("Dừng mẫu");
+    expect(
+      screen.getByRole("button", { name: "Nghe phát âm mẫu" }),
+    ).toBeEnabled();
+    await act(async () => finish());
+    await tick(SHORT_WORD_CAPTURE_CONFIG.acousticSettleMs + 30);
+    expect(sampleCount()).toBe(1);
+    expect(recorder.start).toHaveBeenCalledTimes(starts);
+    expect(evaluate).not.toHaveBeenCalled();
   });
 
   it("retains a hint heard before the recording across a save retry", async () => {

@@ -16,6 +16,8 @@ import type {
   SegmentSpeechRecognitionLike,
   SegmentSpeechResultItem,
 } from "@/lib/reading/local-segment-speech-recognition";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
+import { subscribeVoicePolicy } from "@/lib/reading/session-voice-lock";
 import { recordSttEngineUsage } from "@/lib/reading/voice-engine-status";
 
 export interface ViReadNativeSpeechPort {
@@ -603,13 +605,16 @@ export class AndroidNativeSpeechRecognition implements SegmentSpeechRecognitionL
   private stopping = false;
   private activeRequestId: string | null = null;
   private unsubscribe: (() => void) | null = null;
+  private unsubscribePolicy: (() => void) | null = null;
   private resultsHistory: SegmentSpeechResultItem[] = [];
   private currentCycleOnsetAt: number | null = null;
   private epoch = 0;
 
   start(): void {
     if (this.active) return;
-    if (!isAndroidNativeSpeechAvailable()) {
+    // This APK's preferOnDevice flag may downgrade to the standard recognizer
+    // on a missing Vietnamese pack, even when onDeviceSttAvailable was true.
+    if (!canSendSpeech() || !isAndroidNativeSpeechAvailable()) {
       queueMicrotask(() => {
         this.onerror?.({ error: "stt-unavailable" });
         this.onend?.();
@@ -628,6 +633,9 @@ export class AndroidNativeSpeechRecognition implements SegmentSpeechRecognitionL
 
     const requestId = nextRequestId("stt");
     this.activeRequestId = requestId;
+    this.unsubscribePolicy = subscribeVoicePolicy(() => {
+      if (!canSendSpeech()) this.abort();
+    });
 
     this.unsubscribe?.();
     this.unsubscribe = subscribeBridgeEvents((event) => {
@@ -811,6 +819,8 @@ export class AndroidNativeSpeechRecognition implements SegmentSpeechRecognitionL
   }
 
   private teardownInternal(): void {
+    this.unsubscribePolicy?.();
+    this.unsubscribePolicy = null;
     this.active = false;
     this.stopping = false;
     this.ready = false;

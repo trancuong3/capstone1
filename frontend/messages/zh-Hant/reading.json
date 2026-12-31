@@ -1,4 +1,8 @@
 {
+  "lineChoice": {
+    "question": "你在讀哪一行？",
+    "line": "第 {number} 行"
+  },
   "session": {
     "finishing": "正在完成本次閱讀…",
     "pageProgress": "第 {current} / {total} 頁",
@@ -341,6 +345,7 @@
     "closeSr": "關閉",
     "titleAria": "分步拼讀 {syllable}",
     "title": "分步拼讀",
+    "preparing": "正在準備…",
     "stopPhonics": "停止拼讀",
     "listenPhonics": "聽拼讀",
     "listeningRetry": "正在聆聽孩子…",
@@ -407,7 +412,7 @@
     "pauseVoice": "暫停聆聽",
     "correctPraise": "答對了！寶寶記憶力真好。",
     "readingOptionsStatus": "老師正在為寶寶朗讀題目和選項…",
-    "voicePromptStatus": "請寶寶說出答案 A、B、C，或點擊喜歡的選項。",
+    "voicePromptStatus": "你也可以大聲讀出答案。",
     "noRushHint": "不用急，讓寶寶想一下。",
     "finish": "已完成",
     "autoNext": "自動進入下一題",
@@ -420,7 +425,8 @@
     "choiceStateCorrect": "正確答案",
     "choiceStateWrong": "還不太對",
     "heardTranscript": "你剛才說：「{transcript}」",
-    "voiceHintChip": "點擊答案、說出 A、B、C，或朗讀選項內容",
+    "voiceHintChip": "點選答案或說出選項字母 {letters}",
+    "touchHintChip": "點一下你選的答案。",
     "askClue": "提示",
     "findClue": "在故事裡找一找問題中的詞，再選擇答案。",
     "skipQuestion": "略過這一題",

@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
+import { setVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
 import {
   AudioQualityMonitor,
   hasShortWordBlockingAudioIssue,
@@ -50,6 +52,20 @@ function createNoiseFrame(length: number, rmsTarget: number): Float32Array {
 }
 
 describe("Short-word AudioQualityMonitor preset & capture timing", () => {
+  it("keeps device-only short words off the server even if decoding is unavailable", async () => {
+    setVoicePolicyPreferences({ providerMode: "local_only" });
+    const transcribe = vi
+      .fn()
+      .mockResolvedValue({ text: "có", language_code: "vi" });
+    const result = await evaluateRecordedShortWord({
+      expectedWord: "có",
+      audioBlob: new Blob(["device-only"]),
+      speechService: { transcribe },
+    });
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(result.transcript).toBeNull();
+    expect(["ENGINE_ERROR", "NOT_RECOGNIZED"]).toContain(result.status);
+  });
   it("does not interpret the microphone meter's lowest step as full-scale audio", () => {
     expect(
       hasShortWordSpeechActivity({
@@ -219,6 +235,7 @@ describe("Short-word AudioQualityMonitor preset & capture timing", () => {
   });
 
   it("does not ask the recognizer for an answer after speech activity without a word", async () => {
+    allowFixtureSpeechUpload();
     expect(
       shouldAttemptShortWordKeytermPass2({
         status: "NOT_RECOGNIZED",
@@ -322,6 +339,7 @@ describe("uncalibrated isolated-word evidence", () => {
 });
 
 describe("12 mandatory recognition test cases for target word 'có'", () => {
+  beforeEach(() => allowFixtureSpeechUpload());
   const dummyBlob = new Blob(["synthetic-webm-audio"], { type: "audio/webm" });
   const goodQuality = {
     status: "SPEECH_DETECTED" as const,

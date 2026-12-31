@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -289,7 +290,43 @@ describe("Feature #3: Regional Phonetic Profile & 30s Tai Thính Miệng Xinh Tr
     ).toBeInTheDocument();
   });
 
+  it("device-only keeps a failed listening drill on the device and still accepts manual answers", async () => {
+    const user = userEvent.setup(),
+      transcribe = vi.fn();
+    render(
+      <TaiThinhEarTrainerModal
+        childAlias="Bé An"
+        childId={TEST_CHILD_ID}
+        isOpen
+        onClose={vi.fn()}
+        service={makeMockDialectService("NORTH_TOLERANT")}
+        speechPlayer={{
+          isPlaying: false,
+          play: vi.fn(async () => undefined),
+          stop: vi.fn(),
+        }}
+        speechRecorder={{
+          isRecording: false,
+          start: vi.fn(async () => {}),
+          stop: vi.fn(async () => new Blob(["synthetic"])),
+          cancel: vi.fn(),
+        }}
+        speechService={{ transcribe }}
+      />,
+    );
+    await user.click(await screen.findByTestId("ear-trainer-option-lúa"));
+    await user.click(screen.getByTestId("ear-trainer-echo-btn"));
+    await user.click(screen.getByTestId("ear-trainer-echo-btn"));
+    expect(
+      await screen.findByTestId("ear-trainer-echo-feedback"),
+    ).toHaveTextContent(regionalDialectVi.earTrainerEchoFallbackFeedback);
+    expect(transcribe).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("ear-trainer-calm-next-btn"));
+    expect(await screen.findByTestId("ear-trainer-option-mát")).toBeEnabled();
+  });
+
   it("completes 30s TaiThinhEarTrainerModal in both STT-free Calm Tap mode and Contrastive Voice Echo mode", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const dialectService = makeMockDialectService("NORTH_TOLERANT");
     const mockPlayer = {

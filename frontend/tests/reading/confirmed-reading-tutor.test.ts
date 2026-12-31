@@ -81,6 +81,74 @@ function lesson() {
 }
 
 describe("Live reading tutor — independently heard turns, not transcript callbacks", () => {
+  it("does not interrupt a line choice or count silence as an attempt", () => {
+    const t = lesson();
+    t.evidence(1);
+    t.evidence(2);
+    const event = {
+      type: "LINE_LOCATION" as const,
+      runId: t.state.runId,
+      pageId: page.pageId,
+      revisionId: page.revisionId,
+      currentWordId: "w0",
+      waiting: true,
+    };
+    t.send({ ...event, at: t.now });
+    t.tick(30000);
+    expect(t.plays()).toEqual([]);
+    expect(t.state.needsPractice).toEqual([]);
+    expect(nextWakeAt(t.state, t.now)).toBeNull();
+    t.send({
+      ...event,
+      at: t.now,
+      waiting: false,
+      currentWordId: "w2",
+      revisionId: "previous",
+    });
+    t.tick(30000);
+    expect(t.plays()).toEqual([]);
+    t.send({ ...event, at: t.now, waiting: false, currentWordId: "w2" });
+    t.evidence(3, "w1", "correct");
+    expect(t.state.cursor).toBe(2);
+    expect(t.state.wordStates.w0).toBe("pending");
+    expect(t.state.wordStates.w1).toBe("correct");
+    t.tick(100);
+    expect(t.plays()).toEqual([]);
+    t.tick(30000);
+    expect(t.plays()).toEqual(["prompt"]);
+  });
+
+  it("a line selected after pausing sets the next cursor without starting a mic or supplying a score", () => {
+    const t = lesson();
+    t.send({ type: "PAUSE", at: t.now, by: "child" });
+    const event = {
+      type: "LINE_LOCATION" as const,
+      runId: t.state.runId,
+      pageId: page.pageId,
+      revisionId: page.revisionId,
+      currentWordId: "w0",
+      waiting: true,
+    };
+    t.send({ ...event, at: t.now });
+    const selected = t.send({
+      ...event,
+      at: t.now,
+      waiting: false,
+      currentWordId: "w3",
+    });
+    expect(selected).toEqual([]);
+    expect(t.state.cursor).toBe(3);
+    expect(t.state.userStopped).toBe(true);
+    expect(t.state.listening).toBe(false);
+    expect(Object.values(t.state.wordStates)).toEqual(
+      words.map(() => "pending"),
+    );
+    expect(nextWakeAt(t.state, t.now)).toBeNull();
+    t.send({ type: "RESUME", at: t.now, autoListen: false });
+    expect(t.state.cursor).toBe(3);
+    expect(t.state.listening).toBe(false);
+    expect(t.plays()).toEqual([]);
+  });
   it("waits for two different clear turns on the same word, then spells exactly once after the child finishes", () => {
     const t = lesson();
     t.evidence(1);

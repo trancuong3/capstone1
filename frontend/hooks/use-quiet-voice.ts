@@ -7,8 +7,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import {
+  getSpeechVolume,
+  subscribeSpeechOwnerChange,
+} from "@/lib/reading/speech-preferences";
 
-function availableVoice() {
+function availableVoice(selected?: SpeechSynthesisVoice) {
   try {
     if (typeof SpeechSynthesisUtterance === "undefined") return null;
     return (
@@ -16,7 +20,14 @@ function availableVoice() {
         ?.getVoices()
         .find(
           (voice) =>
-            voice.localService === true && /^vi(?:[-_]|$)/i.test(voice.lang),
+            voice.localService === true &&
+            /^vi(?:[-_]|$)/i.test(voice.lang) &&
+            (!selected ||
+              voice === selected ||
+              (Boolean(selected.voiceURI) &&
+                voice.voiceURI === selected.voiceURI &&
+                voice.lang === selected.lang &&
+                voice.name === selected.name)),
         ) ?? null
     );
   } catch {
@@ -102,7 +113,7 @@ export function useQuietVoice() {
   );
   const canListen = availableName === null ? null : availableName !== false;
   // Preserve the actual utterance name during playback even if the browser
-  // updates the preferred eligible voice. A later part updates its own label.
+  // updates the preferred eligible voice. Later parts keep the same narrator.
   const voiceName = canListen ? (playingVoiceName ?? availableName) : null;
 
   useEffect(() => {
@@ -112,7 +123,9 @@ export function useQuietVoice() {
     document.addEventListener("visibilitychange", onVisibility);
     document.addEventListener("viread:android-background", stop);
     window.addEventListener("pagehide", stop);
+    const unsubscribeOwner = subscribeSpeechOwnerChange(stop);
     return () => {
+      unsubscribeOwner();
       release();
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("viread:android-background", stop);
@@ -135,6 +148,9 @@ export function useQuietVoice() {
     setFailed(false);
     setPlayingVoiceName(null);
     const id = generation.current;
+    // A browser may reorder or replace voice objects while a lesson is
+    // playing. Do not switch speakers between syllables or page fragments.
+    const narrator = availableVoice();
     function fail() {
       if (id !== generation.current) return;
       stop();
@@ -147,7 +163,8 @@ export function useQuietVoice() {
         stop();
         return;
       }
-      const voice = availableVoice();
+      const voice =
+        narrator && (index === 0 ? narrator : availableVoice(narrator));
       if (!voice) {
         fail();
         return;
@@ -157,6 +174,7 @@ export function useQuietVoice() {
         output.voice = voice;
         output.lang = voice.lang;
         output.rate = 0.8;
+        output.volume = getSpeechVolume();
         setPlayingVoiceName(displayVoiceName(voice));
         active.current = output;
         setWordOffset(null);

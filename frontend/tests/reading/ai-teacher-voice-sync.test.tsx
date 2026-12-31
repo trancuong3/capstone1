@@ -25,6 +25,7 @@ import {
 } from "@/lib/reading/browser-wasm-tts";
 import {
   applyGlobalTeacherVoiceSelection,
+  flushPendingTeacherVoicePersists,
   getActiveSessionVoiceLock,
   getEffectiveTeacherPersona,
   getEffectiveVoiceId,
@@ -981,6 +982,90 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
       unsubPrefs();
       unsubPolicy();
     }
+  });
+
+  it("retries the newest Dashboard voice after an offline save instead of treating the failed request as saved", async () => {
+    const user = userEvent.setup();
+    const updateVoicePreferences = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error("Offline"), { status: 503 }));
+    const services = {
+      childService: {
+        list: vi.fn().mockResolvedValue([CHILD_1]),
+        get: vi.fn().mockResolvedValue(CHILD_1),
+        updateVoicePreferences,
+      },
+    } as unknown as React.ContextType<typeof AppServicesContext>;
+    const onUpdated = vi.fn();
+    render(
+      <AppServicesContext.Provider value={services}>
+        <AiTeacherVoiceSection
+          selectedChild={CHILD_1}
+          onChildSettingsUpdated={onUpdated}
+        />
+      </AppServicesContext.Provider>,
+    );
+    await user.click(screen.getByTestId("teacher-card-male"));
+    await waitFor(() => expect(updateVoicePreferences).toHaveBeenCalledOnce());
+    const retry = vi.fn().mockResolvedValue(undefined);
+    expect(await flushPendingTeacherVoicePersists(retry)).toBe(1);
+    expect(retry).toHaveBeenCalledExactlyOnceWith(
+      CHILD_1.id,
+      expect.objectContaining({ gender: "male" }),
+    );
+    expect(onUpdated).not.toHaveBeenCalled();
+    expect(await flushPendingTeacherVoicePersists(retry)).toBe(0);
+  });
+
+  it("uses the voice returned by the server even when the Dashboard picker closed before the reply", async () => {
+    const user = userEvent.setup();
+    let resolve!: (child: ChildProfileDTO) => void;
+    const response = new Promise<ChildProfileDTO>((done) => {
+      resolve = done;
+    });
+    const save = vi.fn<
+      (id: string, payload: { updated_at: number }) => Promise<ChildProfileDTO>
+    >(() => response);
+    const onUpdated = vi.fn();
+    const services = {
+      childService: {
+        list: vi.fn().mockResolvedValue([CHILD_1]),
+        get: vi.fn().mockResolvedValue(CHILD_1),
+        updateVoicePreferences: save,
+      },
+    } as unknown as React.ContextType<typeof AppServicesContext>;
+    const panel = render(
+      <AppServicesContext.Provider value={services}>
+        <AiTeacherVoiceSection
+          selectedChild={CHILD_1}
+          onChildSettingsUpdated={onUpdated}
+        />
+      </AppServicesContext.Provider>,
+    );
+    await user.click(screen.getByTestId("teacher-card-male"));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0]).toBe(CHILD_1.id);
+    expect(getEffectiveTeacherPersona().gender).toBe("male");
+    panel.unmount();
+    resolve({
+      ...CHILD_1,
+      settings: {
+        voice_preferences: {
+          voice_id: "local_central_ngoc_tran",
+          gender: "female",
+          region: "central",
+          speed: 0.9,
+          updated_at: save.mock.calls[0][1].updated_at + 1,
+        },
+      },
+    });
+    await waitFor(() =>
+      expect(getEffectiveVoiceId()).toBe("local_central_ngoc_tran"),
+    );
+    expect(onUpdated).not.toHaveBeenCalled();
+    hydrateTeacherVoiceFromChildProfile(CHILD_2);
+    hydrateTeacherVoiceFromChildProfile(CHILD_1, { force: true });
+    expect(getEffectiveVoiceId()).toBe("local_central_ngoc_tran");
   });
 
   it("ignores out-of-order PATCH responses on rapid persona clicks and keeps newer local selection even on force re-hydration", async () => {

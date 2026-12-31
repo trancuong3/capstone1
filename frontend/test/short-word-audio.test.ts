@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   prepareShortWordAudio,
+  hasQuietPlaybackMargins,
+  separatePracticePlayback,
   prepareWordSampleAudio,
 } from "@/lib/reading/short-word-audio";
 
@@ -131,6 +133,153 @@ describe("short-word audio", () => {
     await expect(
       prepareShortWordAudio(new Blob(["vowel"])),
     ).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("isolates a previous reader only at a pause before a verified playback tail", () => {
+    const match = (pcm: Float32Array) =>
+      pcm.some((x) => x < -0.1) && !pcm.some((x) => x > 0.0001);
+    const raw = new Float32Array(16_000);
+    raw.fill(0.035, 2500, 5400);
+    raw.fill(-0.14, 7300, 14400);
+    const before = raw.slice();
+    const evidence = separatePracticePlayback(raw, match);
+    expect(evidence?.kind).toBe("reader");
+    if (evidence?.kind !== "reader") throw Error("missing voice");
+    expect(evidence.samples.filter((x) => x > 0)).toHaveLength(2900);
+    expect(evidence.samples.some((x) => x < 0)).toBe(false);
+    expect(raw).toEqual(before);
+    expect(separatePracticePlayback(raw, () => false)).toBeNull();
+    expect(separatePracticePlayback(raw, () => true)?.kind).toBe("playback");
+  });
+
+  it.each([
+    "no gap",
+    "short pause",
+    "quiet reader joins in",
+    "tap",
+    "no second voice",
+    "faint later syllable",
+  ] as const)("preserves the whole recording for %s", (scenario) => {
+    const raw = new Float32Array(16000);
+    raw.fill(0.02, 1600, 5600);
+    if (scenario !== "no second voice") raw.fill(-0.12, 7600, 13000);
+    if (scenario === "no gap") raw.fill(0.01, 5600, 7600);
+    if (scenario === "short pause") raw.fill(0.01, 5600, 7199);
+    if (scenario === "quiet reader joins in") raw.fill(0.0008, 10200, 11100);
+    if (scenario === "faint later syllable") raw.fill(0.001, 14500, 15500);
+    if (scenario === "tap") raw.fill(0, 1650, 5600);
+    const isPlayback = (pcm: Float32Array) =>
+      pcm.some((x) => x < -0.1) && !pcm.some((x) => x > 0.0001);
+    expect(separatePracticePlayback(raw, isPlayback)).toBeNull();
+  });
+
+  it.each(["first", "last"])(
+    "finds complete copies around internal pauses when the reader is %s",
+    (position) => {
+      const prompt = new Float32Array(16000);
+      prompt.fill(-0.1, 0, 4500);
+      prompt.fill(-0.18, 9500, 16000);
+      const raw = new Float32Array(45000);
+      const offset = position === "first" ? 8000 : 1200;
+      raw.set(prompt, offset);
+      raw.set(prompt, offset + 17760);
+      const start = position === "first" ? 800 : 37300;
+      raw.fill(0.012, start, start + 5100);
+      const match = (part: Float32Array) =>
+        part.filter((x) => x < -0.05).length === 11000 &&
+        !part.some((x) => x > 0.001);
+      const selection = separatePracticePlayback(raw, match);
+      expect(selection?.kind).toBe("reader");
+      if (selection?.kind !== "reader") throw Error("reader missing");
+      expect(selection.samples.filter((x) => x > 0)).toHaveLength(5100);
+      expect(selection.samples.some((x) => x < 0)).toBe(false);
+    },
+  );
+
+  it("keeps the whole mixed onset when only the last part of the cue is a copy", () => {
+    const raw = new Float32Array(28000);
+    raw.fill(0.03, 2200, 8400);
+    raw.fill(-0.2, 11000, 24500);
+    const match = (pcm: Float32Array, coverage?: "complete") =>
+      coverage !== "complete" &&
+      pcm.includes(Math.fround(-0.2)) &&
+      !pcm.some((x) => x > 0.001);
+    expect(separatePracticePlayback(raw, match)).toBeNull();
+  });
+
+  it.each(["copy", "reader"])(
+    "recognizes three distinct sounds with a %s between copies",
+    (middle) => {
+      const raw = new Float32Array(30000);
+      raw.fill(-0.1, 2400, 6900);
+      raw.fill(middle === "reader" ? 0.008 : -0.17, 10400, 14900);
+      raw.fill(-0.24, 18400, 22900);
+      const match = (part: Float32Array) =>
+        part.filter((x) => x < -0.01).length === 4500 &&
+        !part.some((x) => x > 0.001);
+      const choice = separatePracticePlayback(raw, match);
+      expect(choice?.kind).toBe(middle === "copy" ? "playback" : "reader");
+      if (choice?.kind === "reader") {
+        expect(choice.samples.some((x) => x < 0)).toBe(false);
+        expect(choice.samples.filter((x) => x > 0.001)).toHaveLength(4500);
+      }
+    },
+  );
+
+  it("recovers a soft later voice after a complete clip with an internal pause", () => {
+    const raw = new Float32Array(26240);
+    raw.fill(-0.1, 1500, 5600);
+    raw.fill(-0.18, 6800, 12800);
+    raw.fill(0.004, 18800, 23700);
+    const match = (pcm: Float32Array, coverage?: "complete") =>
+      !pcm.some((x) => x > 0.001) &&
+      pcm.some((x) => x < -0.15) &&
+      (coverage !== "complete" || pcm.includes(Math.fround(-0.1)));
+    const result = separatePracticePlayback(raw, match);
+    expect(result?.kind).toBe("reader");
+    if (result?.kind !== "reader") throw Error("later voice missing");
+    expect(result.samples.some((x) => x < 0)).toBe(false);
+    expect(result.samples.filter((x) => x > 0.001)).toHaveLength(4900);
+  });
+
+  it.each(["before", "after"])(
+    "keeps very quiet speech %s the loud clip when preparing a practice turn",
+    async (side) => {
+      const raw = new Float32Array(30_400);
+      const quiet = side === "before" ? 800 : 26500;
+      for (let i = 0; i < 2800; i++)
+        raw[quiet + i] = 0.004 * Math.sin(i * 0.124);
+      for (let i = 12500; i < 17600; i++) raw[i] = 0.23 * Math.sin(i * 0.09);
+      decodeFixture(raw);
+      const prepared = await prepareShortWordAudio(
+        new Blob(["webm"]),
+        () => {},
+      );
+      const values = prepared!.pcm16k!;
+      const edge =
+        side === "before" ? values.subarray(0, 3600) : values.subarray(-3900);
+      expect(
+        edge.filter((x) => Math.abs(x) > 0.0007 && Math.abs(x) < 0.007).length,
+      ).toBeGreaterThan(1600);
+    },
+  );
+
+  it("inspects the original recording once without clipping quiet words before or after playback", async () => {
+    const samples = new Float32Array(16000);
+    samples.fill(0.04, 5000, 11000);
+    decodeFixture(samples);
+    const inspect = vi.fn();
+    await prepareShortWordAudio(new Blob(["synthetic"]), inspect);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(inspect.mock.calls[0][0]).toBe(samples);
+    expect(hasQuietPlaybackMargins(samples, 12800)).toBe(true);
+    expect(hasQuietPlaybackMargins(samples, 0)).toBe(false);
+    expect(hasQuietPlaybackMargins(samples, 1600)).toBe(false);
+    for (const start of [0, 1200, 13500, 15000]) {
+      const withReader = samples.slice();
+      withReader.fill(0.0008, start, start + 900);
+      expect(hasQuietPlaybackMargins(withReader, 12800)).toBe(false);
+    }
   });
 
   it("keeps a very soft sustained syllable above a quiet noise floor and ignores a louder click on the other channel", async () => {

@@ -436,6 +436,7 @@ describe("Pure Vietnamese WASM TTS prosody & worker normalization", () => {
     await harness.dispatch({
       type: "synthesize_phonics_stream",
       id: "stream_cached_compound",
+      unitCacheScope: "approved-v1",
       steps: [
         { index: 0, kind: "lead_unit", spokenText: "ương", pauseAfterMs: 75 },
       ],
@@ -448,6 +449,22 @@ describe("Pure Vietnamese WASM TTS prosody & worker normalization", () => {
         m.type === "phonics_stream_done" && m.id === "stream_cached_compound",
     );
     expect(harness.generateCalls.slice(callsBeforeCompound)).toHaveLength(0);
+    await harness.dispatch({
+      type: "synthesize_phonics_stream",
+      id: "stream_private_compound",
+      unitCacheScope: null,
+      steps: [
+        { index: 0, kind: "lead_unit", spokenText: "ương", pauseAfterMs: 75 },
+      ],
+      gender: "female",
+      region: "north",
+      speed: 1.0,
+    });
+    await harness.waitForMessage(
+      (m) =>
+        m.type === "phonics_stream_done" && m.id === "stream_private_compound",
+    );
+    expect(harness.generateCalls.slice(callsBeforeCompound)).toHaveLength(1);
   });
 
   it("converts integers, decimals, percentages, dates, and ratios into authentic Vietnamese words", () => {

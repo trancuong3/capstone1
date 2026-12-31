@@ -25,6 +25,7 @@ import {
   type SpeechRecorder,
 } from "@/hooks/use-speech-recorder";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
 import {
   defaultRegionalPhoneticService,
   type EarTrainer30sDTO,
@@ -320,9 +321,11 @@ export function TaiThinhEarTrainerModal({
     try {
       const blob = await recorder.stop();
       if (blob && blob.size > 0) {
-        // Thử nhận dạng ngay trên máy trước. Nếu bộ nhận dạng chưa xử lý được thì gửi âm thanh
-        // kèm cặp từ cần phân biệt.
         const wasmAttempt = await tryTranscribeWithWarmWasm(blob);
+        if (!wasmAttempt.handled && !canSendSpeech(blob)) {
+          setEchoFeedback(t("earTrainerEchoFallbackFeedback"));
+          return;
+        }
         const cleanText = (
           wasmAttempt.handled
             ? wasmAttempt.text

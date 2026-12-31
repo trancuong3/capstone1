@@ -745,7 +745,7 @@ class _InMemoryAsyncSession(AsyncSession):
         return False
 
     def get_bind(self, *args: Any, **kwargs: Any) -> Any:
-        return None
+        return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
 
     @property
     def is_active(self) -> bool:
@@ -2587,13 +2587,18 @@ class Tier3IntegrationTests(unittest.IsolatedAsyncioTestCase, _BackendHarnessMix
 
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            # 1. Cold sign: preview + children
+            # Reviews use an authenticated revision URL. Only avatars need signing.
             p1 = await client.get(f"/books/catalog/{CATALOG_BOOK_ID}/preview")
             c1 = await client.get("/profiles/children")
             self.assertEqual(p1.status_code, 200)
             self.assertEqual(c1.status_code, 200)
             calls_after_warm = self.world.storage.sign_calls
-            self.assertGreaterEqual(calls_after_warm, 2)
+            self.assertEqual(calls_after_warm, 1)
+            self.assertEqual(
+                p1.json()[0]["preview_url"],
+                f"http://testserver/books/catalog/{CATALOG_BOOK_ID}/pages/{CATALOG_PAGE_1_ID}/image"
+                f"?revision_id={CATALOG_REV_1_ID}",
+            )
 
             # 2. Warm reuse: zero new Storage sign calls
             p2 = await client.get(f"/books/catalog/{CATALOG_BOOK_ID}/preview")
@@ -2774,7 +2779,11 @@ class Tier4EndToEndJourneysTests(unittest.IsolatedAsyncioTestCase, _BackendHarne
 
             preview = await client.get(f"/books/catalog/{CATALOG_BOOK_ID}/preview")
             self.assertEqual(preview.status_code, 200)
-            self.assertTrue(preview.json()[0]["preview_url"].startswith("https://"))
+            self.assertEqual(
+                preview.json()[0]["preview_url"],
+                f"http://testserver/books/catalog/{CATALOG_BOOK_ID}/pages/{CATALOG_PAGE_1_ID}/image"
+                f"?revision_id={CATALOG_REV_1_ID}",
+            )
 
             chat = await client.post(
                 "/assistant/chat",

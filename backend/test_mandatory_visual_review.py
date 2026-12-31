@@ -394,4 +394,3 @@ class MandatoryVisualReviewTests(unittest.IsolatedAsyncioTestCase):
                 workflow.SafetyMetadata.update(conflict)
                 self.assertTrue(AdminAiWorkflowService.has_review_hold(workflow))
                 self.assertIsNone(pages.admin_page_review(workflow, revision, context="", require_persisted=True))
-

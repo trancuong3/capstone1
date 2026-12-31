@@ -1,4 +1,8 @@
 {
+  "lineChoice": {
+    "question": "Welche Zeile liest du gerade?",
+    "line": "Zeile {number}"
+  },
   "session": {
     "finishing": "Deine Leseeinheit wird abgeschlossen…",
     "pageProgress": "Seite {current} von {total}",
@@ -341,6 +345,7 @@
     "closeSr": "Schließen",
     "titleAria": "Schritt-für-Schritt-Phonetik: {syllable}",
     "title": "Schritt-für-Schritt-Phonetik",
+    "preparing": "Wird vorbereitet…",
     "stopPhonics": "Phonetik stoppen",
     "listenPhonics": "Phonetik anhören",
     "listeningRetry": "Ich höre deinem Kind zu…",
@@ -407,7 +412,7 @@
     "pauseVoice": "Wiedergabe pausieren",
     "correctPraise": "Richtig. Du hast ein tolles Gedächtnis.",
     "readingOptionsStatus": "Ich lese die Frage und die Antwortmöglichkeiten für dich vor...",
-    "voicePromptStatus": "Sag A, B oder C oder tippe auf die Antwort, die du möchtest.",
+    "voicePromptStatus": "Du kannst deine Antwort auch vorlesen.",
     "noRushHint": "Keine Eile. Nimm dir einen Moment Zeit zum Nachdenken.",
     "finish": "Abgeschlossen",
     "autoNext": "Automatisch weiter",
@@ -420,7 +425,8 @@
     "choiceStateCorrect": "Richtig",
     "choiceStateWrong": "Noch nicht ganz",
     "heardTranscript": "Du hast gesagt: „{transcript}“",
-    "voiceHintChip": "Tippe auf eine Antwort, sag A, B, C oder lies die Option vor",
+    "voiceHintChip": "Tippe auf eine Antwort oder sage {letters}",
+    "touchHintChip": "Tippe auf deine Antwort.",
     "askClue": "Tipp",
     "findClue": "Suche ein Wort aus der Frage im Text. Wähle dann deine Antwort.",
     "skipQuestion": "Diese Frage überspringen",

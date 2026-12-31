@@ -155,6 +155,44 @@ afterEach(() => {
 });
 
 describe("Feature #6: PhonicsLessonCard Glossary Tab + Sổ Từ Hay + Game Bridge", () => {
+  it.each([
+    { compact: true, supported: true },
+    { compact: false, supported: true },
+    { compact: true, supported: false },
+  ])(
+    "labels the active word button as stop and restores play (compact=$compact, supported=$supported)",
+    async ({ compact, supported }) => {
+      const user = userEvent.setup();
+      const lesson = supported
+        ? buildPhonicsLesson("mẹ")
+        : buildPhonicsLesson("Nam", { rejectCapitalizedProperNoun: true });
+      expect(lesson.supported).toBe(supported);
+      const play = vi.fn();
+      const stop = vi.fn();
+      const card = (playing: boolean) => (
+        <PhonicsLessonCard
+          activeStepIndex={null}
+          compact={compact}
+          isPlayingWord={playing}
+          lesson={lesson}
+          onPlayWord={play}
+          onStopAudio={stop}
+        />
+      );
+      const { rerender } = render(card(false));
+      await user.click(screen.getByRole("button", { name: "Nghe từ" }));
+      rerender(card(true));
+      const action = screen.getByRole("button", { name: "Dừng phát" });
+      expect(action).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Nghe từ" })).toBeNull();
+      await user.click(action);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(play).toHaveBeenCalledOnce();
+      rerender(card(false));
+      expect(screen.getByRole("button", { name: "Nghe từ" })).toBeEnabled();
+    },
+  );
+
   it("keeps 'Đánh vần' active by default, switches to 'Nghĩa & Ví dụ', plays TTS, and saves to Sổ Từ Hay", async () => {
     const user = userEvent.setup();
     const lesson = buildPhonicsLesson("lung linh");

@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -402,6 +403,7 @@ describe("Strict Offline-First STT fallback order & short first-word VAD", () =>
   });
 
   it("prefers Android Native STT on APK whenever Local Worker STT is not confirmed ready (even when Google STT is configured or health is null)", () => {
+    allowFixtureSpeechUpload();
     vi.stubGlobal("ViReadNativeSpeech", { postMessage: vi.fn() });
 
     // Cold start (health === null) -> prefer Android Native immediately
