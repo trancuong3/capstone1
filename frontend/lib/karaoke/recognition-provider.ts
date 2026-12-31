@@ -3,6 +3,8 @@ import {
   type SpeechService,
 } from "@/lib/api/speech-service";
 import type { BrowserRecognitionEventLike } from "@/lib/reading/browser-transcript-collector";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
+import { detectBrowserWasmSttSupport } from "@/lib/reading/browser-wasm-stt";
 import { resolveLocalFirstSpeechRecognitionConstructor } from "@/lib/reading/local-segment-speech-recognition";
 import {
   AndroidNativeSpeechRecognition,
@@ -30,7 +32,7 @@ export interface SingingRecognizer {
 type SingingRecognizerConstructor = new () => SingingRecognizer;
 
 function canUseAndroidNativeSingingRecognizer(): boolean {
-  if (!isAndroidNativeSpeechAvailable()) return false;
+  if (!canSendSpeech() || !isAndroidNativeSpeechAvailable()) return false;
   const caps = getCachedAndroidSpeechCapabilities();
   return caps ? caps.sttAvailable : true;
 }
@@ -115,20 +117,10 @@ function getKaraokeSpeechService(): SpeechService {
   return cachedKaraokeSpeechService;
 }
 
-function browserNativeRecognitionConstructor(): SingingRecognizerConstructor | null {
-  if (typeof window === "undefined") return null;
-  const browser = window as Window & {
-    SpeechRecognition?: SingingRecognizerConstructor;
-    webkitSpeechRecognition?: SingingRecognizerConstructor;
-  };
-  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition ?? null;
-}
-
-/** Ưu tiên Web Speech của trình duyệt; nếu thiếu thì dùng adapter nhận diện theo đoạn được dự án cung cấp. */
+/** Use the same consent-aware session and cancellation paths as read-along. */
 function recognitionConstructor(): SingingRecognizerConstructor | null {
-  const nativeCtor = browserNativeRecognitionConstructor();
-  if (nativeCtor) return nativeCtor;
   if (typeof window === "undefined") return null;
+  if (!canSendSpeech() && !detectBrowserWasmSttSupport().supported) return null;
   const fallbackCtor = resolveLocalFirstSpeechRecognitionConstructor(
     window as unknown as Parameters<
       typeof resolveLocalFirstSpeechRecognitionConstructor

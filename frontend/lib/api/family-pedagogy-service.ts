@@ -137,6 +137,7 @@ export interface FamilyPedagogyService {
       readonly title?: string;
       readonly durationMs?: number;
     },
+    signal?: AbortSignal,
   ): Promise<ParentEncouragementNoteDTO>;
   fetchEncouragementAudioBlob(
     note: Pick<
@@ -188,7 +189,7 @@ export function createFamilyPedagogyService(): FamilyPedagogyService {
         `/profiles/children/${encodeURIComponent(childId)}/encouragement-note`,
       );
     },
-    uploadEncouragementNote(childId, input) {
+    uploadEncouragementNote(childId, input, signal) {
       const form = new FormData();
       form.append(
         "file",
@@ -205,6 +206,7 @@ export function createFamilyPedagogyService(): FamilyPedagogyService {
         `/profiles/children/${encodeURIComponent(childId)}/encouragement-note`,
         {
           method: "POST",
+          signal,
           body: form,
         },
       );

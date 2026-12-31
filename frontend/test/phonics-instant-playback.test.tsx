@@ -345,6 +345,94 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
     resetVoiceEngineStatus();
   });
 
+  it("does not reuse a WASM spelling step as a passage when streaming and the combined clip fail", async () => {
+    const plan = buildPhonicsLesson("giấy");
+    if (!plan.supported) throw new Error("Expected a spelling lesson");
+    const whole = plan.steps.at(-1)!;
+    expect(whole.kind).toBe("whole_syllable");
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleTtsFallback: false,
+    });
+    setCachedVoiceEngineHealth(makeHostedNoLiveHealth());
+    markHostedLocalUnconfigured();
+    vi.spyOn(browserWasmTts, "detectBrowserWasmTtsSupport").mockReturnValue({
+      supported: true,
+      worker: true,
+      wasm: true,
+      simd: true,
+      indexedDb: true,
+      subtleCrypto: true,
+    });
+    const phrases = vi.fn(async (text: string) => {
+      expect(text.trim()).not.toBe("");
+      return { wavBuffer: makeWavBuffer(), durationSeconds: 0.2 };
+    });
+    const client = {
+      isReady: () => true,
+      synthesizePhonicsStream: vi
+        .fn()
+        .mockRejectedValue(new Error("stream busy")),
+      synthesizePhonics: vi.fn().mockRejectedValue(new Error("cannot combine")),
+      synthesize: phrases,
+    };
+    vi.spyOn(browserWasmTts, "getBrowserWasmTtsClient").mockReturnValue(
+      client as unknown as browserWasmTts.BrowserWasmTtsClient,
+    );
+    const api = {
+      synthesize: vi.fn(),
+      synthesizePhonics: vi.fn(),
+      transcribe: vi.fn(),
+    };
+    const player = new TtsPlayback(api, {
+      listVoices: vi.fn(),
+      synthesizeTimed: vi.fn(),
+    });
+    player.setCacheContext({
+      bookId: "book",
+      pageId: "page",
+      pageRevisionId: "first",
+    });
+    const media = vi
+      .spyOn(
+        player as unknown as {
+          playAudio: (
+            op: unknown,
+            source: Blob,
+            tl: unknown,
+            off: number,
+            start: (duration: number) => void,
+          ) => Promise<number>;
+        },
+        "playAudio",
+      )
+      .mockImplementation(async (_op, _src, _timeline, _offset, start) => {
+        start(0.2);
+        return 0.2;
+      });
+    const calls = () =>
+      phrases.mock.calls.filter(([text]) => text === whole.spokenText).length;
+    try {
+      await player.playPhonicsLesson(plan, {
+        manualRequestAt: performance.now(),
+      });
+      expect(client.synthesizePhonicsStream).toHaveBeenCalled();
+      expect(client.synthesizePhonics).toHaveBeenCalled();
+      expect(calls()).toBeGreaterThan(0);
+      const before = calls();
+      const lastStep = media.mock.calls.at(-1)?.[1];
+      await player.play(whole.spokenText);
+      expect(calls()).toBe(before + 1);
+      expect(media.mock.calls.at(-1)?.[1]).not.toBe(lastStep);
+      await player.play(whole.spokenText);
+      expect(calls()).toBe(before + 1);
+      expect(api.synthesize).not.toHaveBeenCalled();
+      expect(api.synthesizePhonics).not.toHaveBeenCalled();
+    } finally {
+      player.dispose();
+    }
+  });
+
   it("streams Step 0 immediately BEFORE Steps 1-3 finish synthesizing and advances step highlights accurately", async () => {
     const lesson = buildPhonicsLesson("nhìn");
     expect(lesson.supported).toBe(true);
@@ -744,6 +832,8 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
     await pWasm.playPhonicsLesson(lesson, { ephemeral: true });
     // Ephemeral NEVER retains cached steps between calls
     expect(streamMock).toHaveBeenCalledTimes(2);
+    for (const [, opts] of streamMock.mock.calls)
+      expect(opts).toMatchObject({ unitCacheScope: null });
     pWasm.dispose();
   });
 
@@ -881,6 +971,9 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
       />,
     );
     expect(screen.getByTestId("phonics-preparing-indicator")).toBeVisible();
+    expect(screen.getByTestId("phonics-preparing-indicator")).toHaveTextContent(
+      "Đang chuẩn bị",
+    );
 
     rerender(
       <PhonicsLessonCard
@@ -990,6 +1083,13 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
 
     // First batch prefetched core steps; second batch streamed ONLY the trailing context_phrase step!
     expect(streamedBatches).toHaveLength(2);
+    const scope = expect.any(String);
+    expect(streamMock.mock.calls[0]?.[1]).toMatchObject({
+      unitCacheScope: scope,
+    });
+    expect(streamMock.mock.calls[1]?.[1]).toMatchObject({
+      unitCacheScope: scope,
+    });
     expect(streamedBatches[0]).toEqual(coreSteps.map((s) => s.spokenText));
     expect(streamedBatches[1]).toEqual(contextSteps.map((s) => s.spokenText));
     expect(stepHighlights).toEqual(fullLesson.steps.map((s) => s.index));
@@ -1068,11 +1168,74 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
     expect(speechPlayerMock.stop).not.toHaveBeenCalled();
     expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledTimes(1);
 
+    // Both paths must refer to the same reviewed public revision. Otherwise
+    // tapping the button loses the prepared steps or starts a second request.
+    expect(
+      speechPlayerMock.playPhonicsLesson.mock.calls[0]?.[1]?.manualRequestAt,
+    ).toEqual(expect.any(Number));
+    const source = wordWithContext.sources![0];
+    const context = {
+      bookId: source.book_id,
+      pageId: source.page_id,
+      pageRevisionId: source.page_revision_id,
+      cacheScope: "CATALOG",
+      isPrivateBook: false,
+    };
+    expect(speechPlayerMock.prefetchPhonics.mock.calls[0]?.[1]).toMatchObject(
+      context,
+    );
+    expect(speechPlayerMock.playPhonicsLesson.mock.calls[0]?.[1]).toMatchObject(
+      context,
+    );
+
     await act(async () => {
       finishPhonics();
       await Promise.resolve();
     });
   });
+
+  it.each([
+    { scope: undefined, isPrivateBook: true },
+    { scope: "PARENT_PRIVATE" as const, isPrivateBook: true },
+    { scope: "CATALOG" as const, isPrivateBook: false },
+  ])(
+    "scopes spelling warmups with a $scope book before exposing the first word",
+    async ({ scope, isPrivateBook }) => {
+      const activePage = makePage(["Giấy", "trắng"], 1);
+      const services = createReadingServices(activePage);
+      vi.mocked(services.bookService.get).mockResolvedValue({
+        ...bookFixture,
+        visibility_scope: scope,
+      });
+      servicesHook.mockReturnValue(services);
+      const { unmount } = render(
+        <ReadingScreen
+          initialUiState="reading"
+          reconnectMode="recover"
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+      const spell = await screen.findByRole("button", {
+        name: "Nghe đánh vần",
+      });
+      expect(speechPlayerMock.setCacheContext).toHaveBeenCalledWith(
+        expect.objectContaining({
+          pageId: activePage.page_id,
+          isPrivateBook,
+        }),
+      );
+      speechPlayerMock.prefetchPhonics.mockClear();
+      fireEvent.focus(spell);
+      const options = speechPlayerMock.prefetchPhonics.mock.calls[0]?.[1];
+      expect(options).toMatchObject({
+        pageId: activePage.page_id,
+        isPrivateBook,
+      });
+      expect(options?.signal?.aborted).toBe(false);
+      unmount();
+      expect(options?.signal?.aborted).toBe(true);
+    },
+  );
 
   it("keeps the current word playing on a double tap, but switches immediately to another word", async () => {
     const activePage = makePage(["Giấy", "trắng"], 1);
@@ -1132,6 +1295,9 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
       expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledOnce(),
     );
     const stops = speechPlayerMock.stop.mock.calls.length;
+    expect(
+      speechPlayerMock.playPhonicsLesson.mock.calls[0]?.[1]?.manualRequestAt,
+    ).toEqual(expect.any(Number));
     await act(async () => fireEvent.click(spell));
     expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledOnce();
     expect(speechPlayerMock.stop).toHaveBeenCalledTimes(stops);

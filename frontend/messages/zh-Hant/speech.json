@@ -56,6 +56,7 @@
     "stopPreview": "停止試聽",
     "previewFailed": "無法播放語音。請重試或選擇其他語音。",
     "savedVoiceResetNotice": "先前儲存的語音已無法使用，ViRead 已切換回預設語音，請家長重新檢查。",
+    "savedVoiceMissingHere": "此裝置暫時無法使用這個聲音。ViRead 會保留你的選擇。",
     "regions": {
       "all": "所有地區",
       "north": "北部",

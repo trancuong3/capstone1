@@ -16,6 +16,7 @@ import type {
   VoiceStudioService,
 } from "@/lib/api/voice-studio-service";
 import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
+import * as audioUnlock from "@/lib/reading/android-audio-unlock";
 import {
   getBrowserWasmTtsClient,
   type BrowserWasmTtsClient,
@@ -678,6 +679,35 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     });
 
     // 2. Switch locked speed to 0.75x (differs from buffered seg.speed = 1.0)
+    // A pitch-preserving rate change alters the waveform. Only the output
+    // of this same playback can be evidence of echo.
+    const rendered = Float32Array.from(
+      { length: 6_400 },
+      (_, i) => 0.13 * Math.sin(i * 0.11 + i * i * 1.2e-6),
+    );
+    const analyser = {
+      fftSize: 0,
+      getFloatTimeDomainData: vi.fn((buffer: Float32Array) =>
+        buffer.set(rendered, buffer.length - rendered.length),
+      ),
+      disconnect: vi.fn(),
+    };
+    const input = { connect: vi.fn(), disconnect: vi.fn() };
+    const graph = {
+      state: "running",
+      sampleRate: 16_000,
+      currentTime: 0,
+      createAnalyser: () => analyser,
+      createGain: () => ({
+        gain: { setValueCurveAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }),
+      createMediaElementSource: () => ({ ...input, context: graph }),
+    };
+    vi.spyOn(audioUnlock, "getWarmAudioContext").mockReturnValue(
+      graph as unknown as AudioContext,
+    );
     lockSessionVoice("tier0-cross-speed-south", {
       voiceId: "local_south_thuc_doan",
       speed: 0.75,
@@ -691,6 +721,15 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     const wordAudio = MockAudio.instances.at(-1)!;
     // clamp((0.75 * 0.86) / 1.0, 0.7, 1.25) => 0.7
     expect(wordAudio.playbackRate).toBeCloseTo(0.7, 5);
+    expect(analyser.getFloatTimeDomainData).toHaveBeenCalledOnce();
+    expect(analyser.disconnect).toHaveBeenCalledOnce();
+    player.stopForListening();
+    expect(player.matchesRecentPlayback(rendered)).toBe(true);
+    expect(
+      player.matchesRecentPlayback(
+        rendered.map((v, i) => v + 0.04 * Math.sin(i * 0.22)),
+      ),
+    ).toBe(false);
 
     // 3. Matching speed 0.9x with buffered seg.speed = 1.0 without speedScale override => (0.9 * 0.86) / 1.0 = 0.774
     lockSessionVoice("tier0-cross-speed-south", {

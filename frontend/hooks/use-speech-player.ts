@@ -29,7 +29,12 @@ export interface SpeechPlayer {
   readonly state: PlaybackState;
   readonly fallbackNotice: string | null;
   setCacheContext?: (context: TtsPlaybackCacheContext | null) => void;
-  matchesRecentPlayback?: (pcm: Float32Array | null | undefined) => boolean;
+  matchesRecentPlayback?: (
+    pcm: Float32Array | null | undefined,
+    coverage?: "complete",
+  ) => boolean;
+  matchesRecentRecording?: (blob: Blob) => Promise<boolean>;
+  stopForListening?(): void;
   play(text: string, options?: SpeechPlayOptions): Promise<void>;
   prefetch?(
     text: string,
@@ -60,6 +65,8 @@ export interface SpeechPlayer {
   ): Promise<void>;
   pause(): void;
   resume(): Promise<void>;
+  /** Only for replacing one audible word action with another. */
+  stopForSwitch?(): Promise<void>;
   stop(): void;
 }
 
@@ -142,6 +149,8 @@ export function useSpeechPlayer({
             ),
       setCacheContext: player.setCacheContext,
       matchesRecentPlayback: player.matchesRecentPlayback,
+      matchesRecentRecording: player.matchesRecentRecording,
+      stopForListening: player.stopForListening,
     }),
     [player],
   );
@@ -193,6 +202,7 @@ export function useSpeechPlayer({
       isPaused: state === "paused",
       pause: player.pause,
       resume: player.resume,
+      stopForSwitch: player.stopForSwitch,
       stop: player.stop,
     }),
     [actions, state, fallbackNotice, player],

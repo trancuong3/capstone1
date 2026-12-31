@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 import { translateRuntime } from "@/lib/i18n/runtime";
+import { withSpeechUploadPermission } from "@/lib/reading/device-stt-policy";
 import type {
   DifficultWordBookGroup,
   DifficultWordDTO,
@@ -297,6 +298,11 @@ export function createDifficultWordService(): DifficultWordService {
       };
     },
     evaluateAudio(childId, attemptId, input, signal) {
+      if (!input.audio.size) {
+        return Promise.reject(
+          new DOMException("Empty recording", "InvalidStateError"),
+        );
+      }
       const mimeType = input.audio.type || "audio/webm";
       const fileBlob = input.audio.type
         ? input.audio
@@ -330,15 +336,24 @@ export function createDifficultWordService(): DifficultWordService {
       if (input.allow_google_stt != null) {
         form.append("allow_google_stt", String(input.allow_google_stt));
       }
-      return requestApi(
-        `/system/difficult-words/${encodeURIComponent(childId)}/practice/${encodeURIComponent(attemptId)}/evaluate-audio`,
-        practiceAttemptSchema,
+      const send = (permitted: AbortSignal, beforeSend: () => void) =>
+        requestApi(
+          `/system/difficult-words/${encodeURIComponent(childId)}/practice/${encodeURIComponent(attemptId)}/evaluate-audio`,
+          practiceAttemptSchema,
+          permitted,
+          {
+            beforeSend,
+            method: "POST",
+            body: form,
+            timeoutMs: input.timeoutMs ?? DEFAULT_PRACTICE_EVALUATE_TIMEOUT_MS,
+          },
+        );
+      return withSpeechUploadPermission(
         signal,
-        {
-          method: "POST",
-          body: form,
-          timeoutMs: input.timeoutMs ?? DEFAULT_PRACTICE_EVALUATE_TIMEOUT_MS,
-        },
+        send,
+        input.audio,
+        input.provider_mode,
+        input.allow_google_stt,
       );
     },
     // Mỗi lượt chấm có một mã yêu cầu để máy chủ nhận ra lần gửi lại. Từ cần chấm, cụm
@@ -409,16 +424,27 @@ export function createDifficultWordService(): DifficultWordService {
       if (includeNextRecommended === false) {
         form.append("include_next_recommended", "false");
       }
-      return requestApi(
-        `/system/difficult-words/${encodeURIComponent(childId)}/practice/evaluate`,
-        practiceAttemptSchema,
-        signal,
-        {
-          method: "POST",
-          body: form,
-          timeoutMs: input.timeoutMs ?? DEFAULT_PRACTICE_EVALUATE_TIMEOUT_MS,
-        },
-      );
+      const send = (permitted?: AbortSignal, beforeSend?: () => void) =>
+        requestApi(
+          `/system/difficult-words/${encodeURIComponent(childId)}/practice/evaluate`,
+          practiceAttemptSchema,
+          permitted,
+          {
+            ...(beforeSend ? { beforeSend } : {}),
+            method: "POST",
+            body: form,
+            timeoutMs: input.timeoutMs ?? DEFAULT_PRACTICE_EVALUATE_TIMEOUT_MS,
+          },
+        );
+      return input.audio?.size
+        ? withSpeechUploadPermission(
+            signal,
+            send,
+            input.audio,
+            input.provider_mode,
+            input.allow_google_stt,
+          )
+        : send(signal);
     },
     completePractice: (childId, attemptId, input, signal) =>
       requestApi(

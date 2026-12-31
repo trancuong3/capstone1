@@ -29,6 +29,8 @@ export interface SpeechPreferencesMeta {
   readonly updatedAt: number;
   /** Timestamp stamped ONLY by explicit global teacher voice switches (not bare low-level setSpeechPreferences). */
   readonly globalSelectionUpdatedAt: number;
+  /** Optimistic revision displaced by a refusal or a tied server decision. */
+  readonly revertedSelectionAt?: number;
   /** Child profile ID that currently owns this active voice preference (null when unassigned). */
   readonly childId?: string | null;
 }
@@ -50,6 +52,22 @@ const DEFAULT_META: SpeechPreferencesMeta = {
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
+const ownerListeners = new Set<Listener>();
+
+/** Audio for a previous profile must stop even if the next voice is identical. */
+export function subscribeSpeechOwnerChange(listener: Listener): () => void {
+  // A device-only player may start without reading any named voice first.
+  // Capture the current owner so a subsequent change in another tab stops it.
+  getSpeechPreferencesMeta();
+  ownerListeners.add(listener);
+  return () => {
+    ownerListeners.delete(listener);
+  };
+}
+
+function notifyOwnerChange(): void {
+  ownerListeners.forEach((listener) => listener());
+}
 let cached: SpeechPreferences | null = null;
 let cachedMeta: SpeechPreferencesMeta | null = null;
 let cachedVolume: number | null = null;
@@ -80,6 +98,13 @@ function sanitize(value: unknown): SpeechPreferences {
   return { voiceId, speed };
 }
 
+// The same revision is also serialized into an ISO session lock.
+export function voiceSelectionRevision(value: unknown): number {
+  return typeof value === "number" && value > 0 && value < 8_640_000_000_000_000
+    ? Math.floor(value)
+    : 0;
+}
+
 function sanitizeMeta(
   value: unknown,
   voiceId: string | null,
@@ -96,25 +121,30 @@ function sanitizeMeta(
     (voiceId ? inferIntrinsicVoiceGender(voiceId) : null) ??
     explicitGender ??
     "female";
-  const updatedAt =
-    typeof record.updatedAt === "number" &&
-    Number.isFinite(record.updatedAt) &&
-    record.updatedAt >= 0
-      ? Math.floor(record.updatedAt)
-      : 0;
-  const globalSelectionUpdatedAt =
-    typeof record.globalSelectionUpdatedAt === "number" &&
-    Number.isFinite(record.globalSelectionUpdatedAt) &&
-    record.globalSelectionUpdatedAt >= 0
-      ? Math.floor(record.globalSelectionUpdatedAt)
-      : 0;
+  const updatedAt = voiceSelectionRevision(record.updatedAt);
+  const globalSelectionUpdatedAt = voiceSelectionRevision(
+    record.globalSelectionUpdatedAt,
+  );
+  const revertedSelectionAt = voiceSelectionRevision(
+    record.revertedSelectionAt,
+  );
   const childId =
     typeof record.childId === "string" &&
     record.childId.trim().length > 0 &&
     record.childId.trim().length <= 100
       ? record.childId.trim()
       : null;
-  return { gender, updatedAt, globalSelectionUpdatedAt, childId };
+  return {
+    gender,
+    updatedAt,
+    globalSelectionUpdatedAt,
+    childId,
+    ...(childId &&
+    revertedSelectionAt > 0 &&
+    revertedSelectionAt >= globalSelectionUpdatedAt
+      ? { revertedSelectionAt }
+      : {}),
+  };
 }
 
 function read(): SpeechPreferences {
@@ -157,32 +187,33 @@ function ensureStorageSync(): void {
   storageSyncInstalled = true;
   window.addEventListener("storage", (event) => {
     if (
+      event.key !== null &&
       event.key !== SPEECH_PREFERENCES_STORAGE_KEY &&
       event.key !== SPEECH_PREFERENCES_META_STORAGE_KEY &&
       event.key !== SPEECH_VOLUME_STORAGE_KEY
-    ) {
+    )
       return;
+    try {
+      if (event.storageArea && event.storageArea !== window.localStorage)
+        return;
+    } catch {
+      // read(), readMeta() and readVolume() use defaults if storage is blocked.
     }
-    if (event.key === SPEECH_VOLUME_STORAGE_KEY) {
-      const parsed = event.newValue !== null ? Number(event.newValue) : NaN;
-      cachedVolume = Number.isFinite(parsed)
-        ? clampVolume(parsed)
-        : DEFAULT_VOLUME;
-      listeners.forEach((listener) => listener());
-      return;
+    if (event.key === SPEECH_VOLUME_STORAGE_KEY || event.key === null) {
+      cachedVolume = readVolume();
     }
-    if (event.key === SPEECH_PREFERENCES_STORAGE_KEY) {
-      cached = event.newValue
-        ? (() => {
-            try {
-              return sanitize(JSON.parse(event.newValue));
-            } catch {
-              return DEFAULT_PREFERENCES;
-            }
-          })()
-        : DEFAULT_PREFERENCES;
+    if (event.key !== SPEECH_VOLUME_STORAGE_KEY) {
+      // A delayed event can refer to the previous speaker. Read the current
+      // preference and its timestamp together instead of mixing two choices.
+      const previousOwner = cachedMeta?.childId;
+      cached = read();
+      cachedMeta = readMeta(cached.voiceId);
+      if (
+        event.key === null ||
+        (previousOwner && previousOwner !== cachedMeta.childId)
+      )
+        notifyOwnerChange();
     }
-    cachedMeta = readMeta((cached ?? read()).voiceId);
     listeners.forEach((listener) => listener());
   });
 }
@@ -231,6 +262,85 @@ export function getGlobalVoiceSelectionUpdatedAt(): number {
   return getSpeechPreferencesMeta().globalSelectionUpdatedAt;
 }
 
+interface SpeechSelection {
+  readonly voice_id: string;
+  readonly speed: number;
+  readonly updated_at: number;
+}
+
+/** A PATCH can finish before the other tab's storage event is delivered. */
+export function ownsSpeechSelection(
+  childId: string,
+  choice: SpeechSelection,
+): boolean {
+  const current = getSpeechPreferencesMeta();
+  const prefs = getSpeechPreferences();
+  if (
+    current.childId !== childId ||
+    current.globalSelectionUpdatedAt !== choice.updated_at ||
+    (prefs.voiceId !== null && prefs.voiceId !== choice.voice_id) ||
+    prefs.speed !== choice.speed
+  )
+    return false;
+  if (typeof window === "undefined") return false;
+  let rawMeta: string | null, rawPrefs: string | null;
+  try {
+    rawMeta = window.localStorage.getItem(SPEECH_PREFERENCES_META_STORAGE_KEY);
+    rawPrefs = window.localStorage.getItem(SPEECH_PREFERENCES_STORAGE_KEY);
+  } catch {
+    // Restricted storage leaves only the live, in-memory selection.
+    return true;
+  }
+  if (!rawMeta || !rawPrefs) return false;
+  try {
+    const stored = sanitize(JSON.parse(rawPrefs));
+    const owner = sanitizeMeta(JSON.parse(rawMeta), stored.voiceId);
+    return (
+      owner.childId === childId &&
+      owner.globalSelectionUpdatedAt === choice.updated_at &&
+      stored.voiceId === prefs.voiceId &&
+      stored.speed === prefs.speed
+    );
+  } catch {
+    // An unreadable write by another tab does not establish ownership.
+    return false;
+  }
+}
+
+/** Read a completed rollback even if this tab still shows the refused edit. */
+export function getSharedVoiceRollback(
+  childId: string,
+  previous?: SpeechSelection,
+): number | undefined {
+  const live = getSpeechPreferencesMeta();
+  if (typeof window === "undefined" || live.childId !== childId) return;
+  // A child's first edit rolls back to an explicitly stored null speaker.
+  // A missing or damaged record (including after sign-out) is never proof.
+  let stored: Partial<SpeechPreferences> | null;
+  try {
+    const raw = window.localStorage.getItem(SPEECH_PREFERENCES_STORAGE_KEY);
+    stored = raw ? JSON.parse(raw) : null;
+  } catch {
+    return;
+  }
+  if (
+    !stored ||
+    stored.voiceId !== (previous?.voice_id ?? null) ||
+    stored.speed !== (previous?.speed ?? DEFAULT_SPEED)
+  )
+    return;
+  const owner = readMeta(stored.voiceId);
+  const stamp = previous?.updated_at ?? 0;
+  if (
+    owner.childId === childId &&
+    owner.globalSelectionUpdatedAt === stamp &&
+    owner.updatedAt === stamp &&
+    owner.revertedSelectionAt &&
+    live.globalSelectionUpdatedAt <= owner.revertedSelectionAt
+  )
+    return owner.revertedSelectionAt;
+}
+
 export function setSpeechPreferencesMeta(
   update: Partial<SpeechPreferencesMeta>,
 ): SpeechPreferencesMeta {
@@ -244,6 +354,7 @@ export function setSpeechPreferencesMeta(
     prefs.voiceId,
   );
   cachedMeta = next;
+  if (current.childId && current.childId !== next.childId) notifyOwnerChange();
   try {
     window.localStorage.setItem(
       SPEECH_PREFERENCES_META_STORAGE_KEY,
@@ -260,6 +371,7 @@ export function setSpeechPreferences(
     readonly gender?: VoiceGender;
     readonly updatedAt?: number;
     readonly globalSelectionUpdatedAt?: number;
+    readonly revertedSelectionAt?: number;
     readonly childId?: string | null;
   },
 ): SpeechPreferences {
@@ -293,12 +405,15 @@ export function setSpeechPreferences(
       gender: nextGender,
       updatedAt: nextUpdatedAt,
       globalSelectionUpdatedAt: nextGlobalSelectionUpdatedAt,
+      revertedSelectionAt: update.revertedSelectionAt,
       childId: nextChildId,
     },
     next.voiceId,
   );
   cached = next;
   cachedMeta = nextMeta;
+  if (currentMeta.childId && currentMeta.childId !== nextMeta.childId)
+    notifyOwnerChange();
   try {
     window.localStorage.setItem(
       SPEECH_PREFERENCES_STORAGE_KEY,
@@ -325,6 +440,7 @@ export function subscribeSpeechPreferences(listener: Listener): () => void {
 
 /** Reset persisted teacher voice preferences on sign-out or parent account switch. */
 export function resetSpeechPreferencesForActorSwitch(): void {
+  notifyOwnerChange();
   const prevPrefs = cached;
   const prevMeta = cachedMeta;
   const prevVolume = cachedVolume;

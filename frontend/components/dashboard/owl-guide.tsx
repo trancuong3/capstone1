@@ -16,6 +16,7 @@ import { useI18n } from "@/hooks/use-i18n";
 import {
   getSpeechPreferences,
   getSpeechVolume,
+  subscribeSpeechOwnerChange,
 } from "@/lib/reading/speech-preferences";
 import { cn } from "@/lib/utils/cn";
 import styles from "./home.module.css";
@@ -126,7 +127,9 @@ function GuideControl({
     document.addEventListener("visibilitychange", onVisibility);
     document.addEventListener("viread:android-background", close);
     window.addEventListener("pagehide", close);
+    const unsubscribeOwner = subscribeSpeechOwnerChange(close);
     return () => {
+      unsubscribeOwner();
       release();
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("viread:android-background", close);

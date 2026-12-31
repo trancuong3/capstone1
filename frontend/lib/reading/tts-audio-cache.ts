@@ -128,8 +128,30 @@ export function shouldPersistTtsCacheEntry(options: {
   return options.scope === "CATALOG" || options.scope === "COACHING";
 }
 
+interface TtsContentSource {
+  readonly bookId?: string | null;
+  readonly pageId?: string | null;
+  readonly pageRevisionId?: string | null;
+  readonly coaching?: boolean;
+  readonly cacheScope?: TtsCacheScope | null;
+}
+
+export function ttsContentKey(
+  source: TtsContentSource,
+  context?: TtsContentSource | null,
+): string {
+  if (source.coaching || source.cacheScope === "COACHING") return "COACHING";
+  return JSON.stringify([
+    source.cacheScope ?? "CATALOG",
+    source.bookId ?? context?.bookId ?? null,
+    source.pageId ?? context?.pageId ?? null,
+    source.pageRevisionId ?? context?.pageRevisionId ?? null,
+  ]);
+}
+
 export function buildTtsBrowserCacheKey(input: {
-  kind: "short" | "wordSample" | "timed" | "phonics";
+  kind: "short" | "wordSample" | "timed" | "phonics" | "phonicsStep";
+  source?: TtsContentSource;
   textOrTokens: string;
   voiceId: string;
   modelVersion: string;
@@ -138,8 +160,12 @@ export function buildTtsBrowserCacheKey(input: {
   scope?: TtsCacheScope | null;
 }): string {
   return JSON.stringify([
+    // Earlier short clips could lose their book scope or mix a reading
+    // sample with a spelling step. Timed passages already carry their scope.
+    input.kind === "timed" ? "voice-v2" : "voice-v3",
     input.kind,
     input.scope ?? "CATALOG",
+    ttsContentKey(input.source ?? {}),
     input.voiceId,
     input.modelVersion,
     Number(input.speed.toFixed(2)),
@@ -598,15 +624,15 @@ export async function getCachedTtsAudio(key: string): Promise<Blob | null> {
   const blob = new Blob([rec.buffer], {
     type: rec.contentType || "audio/mpeg",
   });
-  if (
+  const hasSpeed =
     typeof rec.cachedSpeed === "number" &&
     Number.isFinite(rec.cachedSpeed) &&
-    rec.cachedSpeed > 0
-  ) {
+    rec.cachedSpeed > 0;
+  if (hasSpeed || rec.resolvedVoiceId) {
     setSynthesizedAudioMeta(blob, {
       resolvedVoiceId: rec.resolvedVoiceId ?? null,
       usedFallbackVoice: false,
-      cachedSpeed: rec.cachedSpeed,
+      cachedSpeed: hasSpeed ? rec.cachedSpeed : null,
     });
   }
   return blob;
@@ -615,6 +641,7 @@ export async function getCachedTtsAudio(key: string): Promise<Blob | null> {
 export async function putCachedTtsAudio(input: {
   key: string;
   audio: Blob;
+  resolvedVoiceId?: string | null;
   scope?: TtsCacheScope | null;
   cacheControl?: string | null;
   isPrivateBook?: boolean;

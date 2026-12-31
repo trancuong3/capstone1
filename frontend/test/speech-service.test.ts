@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import {
   createSpeechService,
@@ -33,6 +34,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+
+function optedInSpeechService() {
+  allowFixtureSpeechUpload();
+  return createSpeechService();
+}
 
 function headersFromCall(): Headers {
   return fetchMock.mock.calls[0]?.[1]?.headers as Headers;
@@ -80,7 +86,7 @@ describe("speech service", () => {
           );
         }),
     );
-    const outcome = createSpeechService()
+    const outcome = optedInSpeechService()
       .transcribe(new Blob(["audio"]), { timeoutMs: 100 })
       .catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(101);
@@ -101,7 +107,7 @@ describe("speech service", () => {
         restore = resolve;
       }),
     );
-    const outcome = createSpeechService()
+    const outcome = optedInSpeechService()
       .transcribe(new Blob(["audio"]), { timeoutMs: 100 })
       .catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(101);
@@ -115,7 +121,7 @@ describe("speech service", () => {
     const controller = new AbortController();
     controller.abort();
     await expect(
-      createSpeechService().transcribe(new Blob(["audio"]), {
+      optedInSpeechService().transcribe(new Blob(["audio"]), {
         signal: controller.signal,
       }),
     ).rejects.toMatchObject({ name: "AbortError" });
@@ -127,7 +133,7 @@ describe("speech service", () => {
     async (status) => {
       fetchMock.mockResolvedValue(new Response("unavailable", { status }));
       await expect(
-        createSpeechService().transcribe(new Blob(["audio"])),
+        optedInSpeechService().transcribe(new Blob(["audio"])),
       ).rejects.toMatchObject({
         status,
         retryable: status === 429 || status >= 500,
@@ -138,7 +144,7 @@ describe("speech service", () => {
 
   it("rejects empty audio before authentication or upload", async () => {
     await expect(
-      createSpeechService().transcribe(new Blob([])),
+      optedInSpeechService().transcribe(new Blob([])),
     ).rejects.toMatchObject({ code: "STT_INVALID_AUDIO" });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(initialize).not.toHaveBeenCalled();
@@ -146,7 +152,7 @@ describe("speech service", () => {
 
   it("uses an mp4 filename for Safari recordings", async () => {
     fetchMock.mockResolvedValue(Response.json({ text: "Bé" }));
-    await createSpeechService().transcribe(
+    await optedInSpeechService().transcribe(
       new Blob(["audio"], { type: "audio/mp4" }),
     );
     const body = fetchMock.mock.calls[0][1].body as FormData;
@@ -217,7 +223,7 @@ describe("speech service", () => {
     const recording = new Blob(["recorded-audio"], { type: "audio/webm" });
 
     await expect(
-      createSpeechService().transcribe(recording, {
+      optedInSpeechService().transcribe(recording, {
         filename: "reading.webm",
         languageCode: "vi",
       }),
@@ -254,7 +260,7 @@ describe("speech service", () => {
     );
 
     await expect(
-      createSpeechService().transcribe(new Blob(["recorded-audio"])),
+      optedInSpeechService().transcribe(new Blob(["recorded-audio"])),
     ).resolves.toMatchObject({ words });
   });
 
@@ -271,7 +277,7 @@ describe("speech service", () => {
       ),
     );
 
-    const request = createSpeechService().transcribe(
+    const request = optedInSpeechService().transcribe(
       new Blob(["recorded-audio"], { type: "audio/webm" }),
     );
     await expect(request).rejects.toMatchObject({
@@ -309,7 +315,7 @@ describe("speech service", () => {
       );
 
       await expect(
-        createSpeechService().transcribe(
+        optedInSpeechService().transcribe(
           new Blob(["recorded-audio"], { type: "audio/webm" }),
         ),
       ).rejects.toMatchObject({
@@ -368,7 +374,7 @@ describe("speech service", () => {
       }),
     );
     await expect(
-      createSpeechService().transcribe(new Blob(["audio"])),
+      optedInSpeechService().transcribe(new Blob(["audio"])),
     ).rejects.toMatchObject({ code: "STT_UNAVAILABLE" });
   });
 
@@ -380,7 +386,7 @@ describe("speech service", () => {
       ),
     );
     await expect(
-      createSpeechService().transcribe(new Blob(["audio"])),
+      optedInSpeechService().transcribe(new Blob(["audio"])),
     ).rejects.toMatchObject({
       code: "STT_TEMPORARILY_UNAVAILABLE",
       status: 503,

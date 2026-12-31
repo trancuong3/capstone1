@@ -119,6 +119,7 @@ describe("Meter for capture activity only", () => {
 });
 
 interface TestCapture {
+  oncapturechange: ((ready: boolean) => void) | null;
   active: boolean;
   wsDisabledForRun: boolean;
   inSpeech: boolean;
@@ -205,8 +206,11 @@ describe("Both live browser capture paths", () => {
       ) as unknown as TestCapture;
       capture.active = true;
       capture.wsDisabledForRun = true;
+      const captureChanged = vi.fn();
+      capture.oncapturechange = captureChanged;
       try {
         expect(await capture.openAudioGraph()).toBe(true);
+        expect(captureChanged).not.toHaveBeenCalled();
         expect(addModule).toHaveBeenCalledTimes(worklet ? 1 : 0);
         expect(getUserMedia).toHaveBeenCalledWith({
           audio: {
@@ -222,6 +226,7 @@ describe("Both live browser capture paths", () => {
           offset += length;
         }
         expect(capture.inSpeech).toBe(false);
+        expect(captureChanged).toHaveBeenCalledExactlyOnceWith(true);
         const loud = tone(240, 0.09, length, offset, rate);
         deliver(loud, offset);
         offset += length;

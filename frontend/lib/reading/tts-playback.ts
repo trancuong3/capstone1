@@ -1,6 +1,10 @@
 import { translateMessage } from "@/lib/i18n/formatter";
 import { PlaybackEchoReference } from "@/lib/reading/playback-echo-reference";
 import {
+  attachSpeechGain,
+  canReuseSpeechElement,
+} from "@/lib/reading/speech-output-gain";
+import {
   DEFAULT_LOCALE,
   normalizeLocale,
   type SupportedLocale,
@@ -76,10 +80,12 @@ import {
   getGlobalVoiceSelectionUpdatedAt,
   getSpeechPreferences,
   getSpeechPreferencesMeta,
+  subscribeSpeechOwnerChange,
   getSpeechVolume,
 } from "@/lib/reading/speech-preferences";
 import {
   getSynthesizedAudioMeta,
+  matchesRequestedVoice,
   setSynthesizedAudioMeta,
 } from "@/lib/reading/synthesized-audio-meta";
 import {
@@ -93,6 +99,7 @@ import {
   getCachedPhonicsTts,
   putCachedPhonicsTts,
   type TtsCacheScope,
+  ttsContentKey,
 } from "@/lib/reading/tts-audio-cache";
 import {
   isWavAudioBlob,
@@ -194,6 +201,8 @@ export interface WordTimedPlayOptions {
 }
 
 export interface PhonicsPlayOptions {
+  /** performance.now() at the child's tap, before any audio or mic handoff. */
+  manualRequestAt?: number;
   speedScale?: number;
   bypassSessionLock?: boolean;
   bookId?: string | null;
@@ -228,6 +237,7 @@ interface ResolvedOperationVoice {
   readonly provider: VoiceProviderKind;
   readonly requestedVoiceId: string | null;
   readonly cacheVoiceId: string;
+  readonly contentKey: string;
   readonly region: VoiceRegion;
   readonly modelVersion: string;
   readonly speed: number;
@@ -237,10 +247,13 @@ interface Operation {
   readonly controller: AbortController;
   readonly ephemeral: boolean;
   voice: ResolvedOperationVoice;
+  /** Actual narrator of the first audible clip, including a declared fallback. */
+  audibleVoiceId?: string;
   paused: boolean;
   started: boolean;
   preparingDeviceVoice?: boolean;
   readonly startBy?: number;
+  readonly manualPhonicsDeadline?: number;
   attemptedFallbackSetup?: boolean;
   echoReference?: PlaybackEchoReference;
   readonly deviceTeacherTransport?: SessionDeviceTtsTransport | null;
@@ -297,7 +310,10 @@ let activeGuidancePlayback: { owner: TtsPlayback; stop: () => void } | null =
 interface ActiveMedia {
   pause(): void;
   resume(): Promise<void>;
+  fadeAndStop?(): Promise<void>;
 }
+
+const WORD_SWITCH_FADE_MS = 35;
 
 function resolveRuntimeLocale(): SupportedLocale {
   const cookieLocale = readLocaleCookie();
@@ -372,6 +388,7 @@ const AUTOPLAY_BLOCKED_NOTICE =
   "Trình duyệt đang chờ bé chạm nút Nghe lại để bật âm thanh.";
 const CATALOG_TTS_CACHE_NAME = "viread-catalog-tts-v1";
 const FIRST_AUDIO_TIMEOUT_MS = 1_800;
+const MANUAL_PHONICS_TIMEOUT_MS = 4_000;
 const FALLBACK_VOICE_SETUP_MS = 12_000;
 
 function canUseGoogleTtsFallback(): boolean {
@@ -645,6 +662,14 @@ function canUseAllowedDeviceFallbackTts(
   error?: unknown,
 ): boolean {
   recordIfLocalUnconfiguredError(error);
+  // Scanned pages can have no session ID. The current turn still owns its voice.
+  if (
+    voiceOrOp &&
+    "started" in voiceOrOp &&
+    voiceOrOp.started &&
+    !voiceOrOp.deviceTransport
+  )
+    return false;
   // A session that has played a recorded voice stays on that voice.
   // A device engine can claim the session before the first playback.
   const voice = voiceOrOp && "voice" in voiceOrOp ? voiceOrOp.voice : voiceOrOp;
@@ -953,6 +978,7 @@ function shouldRetryBackendWithGoogleTts(
   operation: Operation,
   error?: unknown,
 ): boolean {
+  if (operation.started) return false;
   // Block explicit mid-session google_* retry on locked local worker outages
   // unless parent opted in and the local worker is unconfigured.
   const isSessionLocked = Boolean(
@@ -996,6 +1022,7 @@ interface WasmPhonicsStreamClientLike {
       readonly pauseAfterMs: number;
     }[],
     options: {
+      readonly unitCacheScope?: string | null;
       readonly gender?: VoiceGender;
       readonly region?: VoiceRegion;
       readonly speed?: number;
@@ -1018,6 +1045,14 @@ const SHARED_BACKEND_PHONICS_CACHE = new Map<
 >();
 const SHARED_IN_FLIGHT_PHONICS_PREFETCH = new Map<string, Promise<void>>();
 const SHARED_IN_FLIGHT_PHONICS_CONTROLLERS = new Map<string, AbortController>();
+const pendingBackendPhonics = new Map<
+  string,
+  {
+    task: Promise<void>;
+    transferTo: (signal: AbortSignal) => void;
+    cancel: () => void;
+  }
+>();
 
 function abortAllInFlightWasmPhonicsPrefetches(): void {
   for (const [key, ctrl] of SHARED_IN_FLIGHT_PHONICS_CONTROLLERS.entries()) {
@@ -1113,17 +1148,76 @@ function setSharedWasmClause(
   }
 }
 
+function shortAudioKey(
+  voice: ResolvedOperationVoice,
+  text: string,
+  wordSample: boolean | "phonicsStep",
+): string {
+  return JSON.stringify([
+    voice.provider,
+    voice.cacheVoiceId,
+    voice.modelVersion,
+    voice.speed,
+    text,
+    wordSample,
+    voice.contentKey,
+  ]);
+}
+
+function timedAudioKey(
+  voice: ResolvedOperationVoice,
+  words: readonly string[],
+): string {
+  return JSON.stringify([
+    voice.provider,
+    voice.cacheVoiceId,
+    voice.modelVersion,
+    voice.speed,
+    words,
+    voice.contentKey,
+  ]);
+}
+
+function wasmAudioKey(
+  voice: ResolvedOperationVoice,
+  gender: VoiceGender,
+  text: string,
+  mode: boolean | "phonicsStep",
+): string {
+  return JSON.stringify([
+    "wasm_tts",
+    gender,
+    voice.region,
+    voice.speed,
+    text,
+    mode,
+    voice.contentKey,
+    voice.cacheVoiceId,
+    SHERPA_WASM_TTS_MODEL_IDS[gender],
+  ]);
+}
+
+function phonicsUnitScope(voice: ResolvedOperationVoice): string {
+  return JSON.stringify([
+    voice.contentKey,
+    voice.cacheVoiceId,
+    voice.modelVersion,
+  ]);
+}
+
 function buildWasmPhonicsStepsCacheKey(
   gender: VoiceGender,
-  region: VoiceRegion,
-  speed: number,
+  voice: ResolvedOperationVoice,
   steps: readonly PhonicsLessonStep[],
 ): string {
   return JSON.stringify([
-    "wasm_phonics_steps_v4",
+    "wasm_phonics_steps_v5",
     gender,
-    region,
-    speed,
+    voice.region,
+    voice.speed,
+    voice.contentKey,
+    voice.cacheVoiceId,
+    SHERPA_WASM_TTS_MODEL_IDS[gender],
     steps.map((s) => [
       s.id,
       s.kind,
@@ -1142,6 +1236,7 @@ function buildBackendPhonicsCacheKey(
     voice.cacheVoiceId,
     voice.modelVersion,
     voice.speed,
+    voice.contentKey,
     steps.map((s) => [
       s.id,
       s.spokenText.normalize("NFC"),
@@ -1240,6 +1335,8 @@ function deleteSharedBackendPhonics(key: string): void {
 
 export function resetSharedPhonicsCachesForTests(): void {
   abortAllInFlightWasmPhonicsPrefetches();
+  for (const pending of pendingBackendPhonics.values()) pending.cancel();
+  pendingBackendPhonics.clear();
   SHARED_WASM_PHONICS_STEPS_CACHE.clear();
   SHARED_BACKEND_PHONICS_CACHE.clear();
   SHARED_IN_FLIGHT_PHONICS_PREFETCH.clear();
@@ -1247,6 +1344,7 @@ export function resetSharedPhonicsCachesForTests(): void {
 }
 
 registerVoiceCacheInvalidator(resetSharedPhonicsCachesForTests);
+subscribeSpeechOwnerChange(() => activeGuidancePlayback?.stop());
 
 function computeWordCharOffsets(
   text: string,
@@ -1283,6 +1381,7 @@ function findWordIndexForCharOffset(
 }
 
 function resolveOperationVoice(
+  contentKey: string,
   speedLimit = Infinity,
   speedScale = 1,
   bypassSessionLock = false,
@@ -1310,6 +1409,7 @@ function resolveOperationVoice(
 
   if (activeLock) {
     return {
+      contentKey,
       sessionId: activeLock.sessionId,
       bypassSessionLock: false,
       utteranceKind,
@@ -1339,6 +1439,7 @@ function resolveOperationVoice(
   );
 
   const voice = {
+    contentKey,
     sessionId:
       rawActiveLock && !bypassSessionLock ? rawActiveLock.sessionId : null,
     bypassSessionLock,
@@ -1632,7 +1733,8 @@ function encodeAudioBufferSliceToWavBlob(
 }
 
 interface PageSampleAudioSegment {
-  readonly pageId: string | null;
+  readonly contentKey: string;
+  readonly modelVersion: string;
   readonly voiceId: string;
   readonly transport?: SessionDeviceTtsTransport;
   readonly speed: number;
@@ -1709,8 +1811,17 @@ export class TtsPlayback {
   private timedCooldownUntil = 0;
   private readonly sampleEcho = new PlaybackEchoReference();
   private readonly cueEcho = new PlaybackEchoReference();
-  matchesRecentPlayback = (pcm: Float32Array | null | undefined) =>
-    this.cueEcho.matches(pcm) || this.sampleEcho.matches(pcm);
+  matchesRecentPlayback = (
+    pcm: Float32Array | null | undefined,
+    coverage?: "complete",
+  ) =>
+    this.cueEcho.matches(pcm, coverage) ||
+    this.sampleEcho.matches(pcm, coverage);
+  matchesRecentRecording = (blob: Blob) =>
+    PlaybackEchoReference.matchesRecording(blob, [
+      this.sampleEcho,
+      this.cueEcho,
+    ]);
   private defaultCacheContext: TtsPlaybackCacheContext | null = null;
   private readonly sessionDeviceTransport = new Map<
     string,
@@ -1758,14 +1869,7 @@ export class TtsPlayback {
     readonly cachedSpeed: number | null;
     readonly key: string;
   } | null {
-    const exactKey = JSON.stringify([
-      voice.provider,
-      voice.cacheVoiceId,
-      voice.modelVersion,
-      voice.speed,
-      normalizedText,
-      wordSample,
-    ]);
+    const exactKey = shortAudioKey(voice, normalizedText, wordSample);
     const exact = this.shortCache.get(exactKey);
     if (exact) {
       return {
@@ -1791,7 +1895,8 @@ export class TtsPlayback {
         const parsed = JSON.parse(candidateKey) as unknown[];
         if (
           Array.isArray(parsed) &&
-          parsed.length === 6 &&
+          parsed.length === 7 &&
+          parsed[6] === voice.contentKey &&
           parsed[0] === voice.provider &&
           parsed[1] === voice.cacheVoiceId &&
           parsed[2] === voice.modelVersion &&
@@ -1819,13 +1924,7 @@ export class TtsPlayback {
     readonly speech: TimedSpeech;
     readonly key: string;
   } | null {
-    const exactKey = JSON.stringify([
-      voice.provider,
-      voice.cacheVoiceId,
-      voice.modelVersion,
-      voice.speed,
-      chunkWords,
-    ]);
+    const exactKey = timedAudioKey(voice, chunkWords);
     const exact = this.cache.get(exactKey);
     if (exact) {
       return { speech: exact, key: exactKey };
@@ -1846,7 +1945,8 @@ export class TtsPlayback {
         const parsed = JSON.parse(candidateKey) as unknown[];
         if (
           Array.isArray(parsed) &&
-          parsed.length === 5 &&
+          parsed.length === 6 &&
+          parsed[5] === voice.contentKey &&
           parsed[0] === voice.provider &&
           parsed[1] === voice.cacheVoiceId &&
           parsed[2] === voice.modelVersion &&
@@ -1971,7 +2071,6 @@ export class TtsPlayback {
     ) {
       return;
     }
-    const pageId = this.defaultCacheContext?.pageId ?? null;
     const normalizedWords = words.map((w) => normalizeVietnameseWord(w));
     const effectiveSegSpeed =
       typeof recordedSpeed === "number" &&
@@ -1980,7 +2079,8 @@ export class TtsPlayback {
         ? recordedSpeed
         : operation.voice.speed;
     const entry: PageSampleAudioSegment = {
-      pageId,
+      contentKey: operation.voice.contentKey,
+      modelVersion: operation.voice.modelVersion,
       voiceId: operation.voice.cacheVoiceId,
       transport,
       speed: effectiveSegSpeed,
@@ -1993,7 +2093,8 @@ export class TtsPlayback {
       entry,
       ...this.pageSampleSegments.filter(
         (seg) =>
-          seg.pageId === pageId &&
+          seg.contentKey === entry.contentKey &&
+          seg.modelVersion === entry.modelVersion &&
           seg.voiceId === entry.voiceId &&
           seg.blob !== blob,
       ),
@@ -2016,12 +2117,12 @@ export class TtsPlayback {
         : undefined;
     if (typeof AudioCtxCtor !== "function") return false;
 
-    const pageId = this.defaultCacheContext?.pageId ?? null;
     const sessionKey = this.sessionTransportKey(operation);
     const pinned = sessionKey ? getSessionDeviceTransport(sessionKey) : null;
     const candidate = this.pageSampleSegments.find(
       (seg) =>
-        seg.pageId === pageId &&
+        seg.contentKey === operation.voice.contentKey &&
+        seg.modelVersion === operation.voice.modelVersion &&
         seg.voiceId === operation.voice.cacheVoiceId &&
         (!pinned || seg.transport === pinned) &&
         seg.normalizedWords.includes(normalizedTarget),
@@ -2106,16 +2207,20 @@ export class TtsPlayback {
   }
 
   setCacheContext = (context: TtsPlaybackCacheContext | null): void => {
-    this.sampleEcho.clear();
-    this.cueEcho.clear();
     const previous = this.defaultCacheContext;
     if (
-      previous?.pageId !== context?.pageId ||
-      previous?.pageRevisionId !== context?.pageRevisionId ||
-      previous?.bookId !== context?.bookId ||
-      previous?.isPrivateBook !== context?.isPrivateBook ||
-      previous?.ephemeral !== context?.ephemeral
+      !context ||
+      !previous ||
+      previous.pageId !== context.pageId ||
+      previous.pageRevisionId !== context.pageRevisionId ||
+      previous.bookId !== context.bookId ||
+      previous.isPrivateBook !== context.isPrivateBook ||
+      previous.ephemeral !== context.ephemeral ||
+      previous.bypassSessionLock !== context.bypassSessionLock
     ) {
+      if (previous && this.current) this.stop();
+      this.sampleEcho.clear();
+      this.cueEcho.clear();
       this.pageSampleSegments = [];
     }
     this.defaultCacheContext = context;
@@ -2241,30 +2346,33 @@ export class TtsPlayback {
       nextVoiceKey !== this.lastPreferencesVoiceKey;
     this.lastPreferencesVoiceKey = nextVoiceKey;
     this.timedCooldownUntil = 0;
-    // Khi đổi giọng, bỏ lựa chọn nguồn phát cũ cho lượt kế tiếp. Câu đã bắt đầu vẫn giữ giọng
-    // tại thời điểm phát.
+    // Cancel pending synthesis on every transport. Once a sentence or spelling
+    // sequence is audible it owns its speaker until the end of that turn.
     if (voiceOrPolicyChanged) {
       this.sessionDeviceTransport.clear();
-      if (
-        this.current &&
-        !this.current.started &&
-        (this.current.deviceTeacherTransport ||
-          this.current.preparingDeviceVoice)
-      ) {
-        this.stop();
-      }
+      if (this.current && !this.current.started) this.stop();
     }
     this.pageSampleSegments = [];
     if (!this.current?.preparingDeviceVoice) this.setFallbackNotice(null);
-    // The active operation owns a voice snapshot. Apply new preferences on the
-    // next turn, without cutting a sentence/phonics step already being heard.
   };
 
   stop = (): void => this.stopCurrent(false);
 
-  private stopCurrent(keepSample: boolean): void {
+  // A microphone hand-off must silence playback, but a sample heard just
+  // before the mic opened can still be present in this same page's capture.
+  stopForListening = (): void => this.stopCurrent(true, true);
+
+  // A deliberate switch may soften an audible edge. Stop, page changes,
+  // revoked access and microphone hand-off always bypass this path.
+  stopForSwitch = (): Promise<void> => {
+    if (this.media?.fadeAndStop) return this.media.fadeAndStop();
+    this.stop();
+    return Promise.resolve();
+  };
+
+  private stopCurrent(keepSample: boolean, keepCue = false): void {
     if (!keepSample) this.sampleEcho.clear();
-    this.cueEcho.clear();
+    if (!keepCue) this.cueEcho.clear();
     if (activeGuidancePlayback?.owner === this) activeGuidancePlayback = null;
     // Tách lượt hiện tại trước khi hủy tải và ngừng tô chữ. Phản hồi cũ không được tiếp tục
     // phát sau khi bé chuyển từ.
@@ -2328,6 +2436,15 @@ export class TtsPlayback {
     // thẻ đánh vần mới.
     operation.controller.signal.throwIfAborted();
     if (this.current !== operation) throw stopped();
+    // A busy event loop can deliver a late clip before its timer callback.
+    if (
+      !operation.started &&
+      operation.manualPhonicsDeadline !== undefined &&
+      performance.now() >= operation.manualPhonicsDeadline
+    ) {
+      this.expireFirstAudio(operation);
+      operation.controller.signal.throwIfAborted();
+    }
   }
 
   private async waitIfPaused(operation: Operation): Promise<void> {
@@ -2350,20 +2467,28 @@ export class TtsPlayback {
     );
   }
 
+  private expireFirstAudio(operation: Operation): void {
+    if (this.current !== operation || operation.started) return;
+    const message = tSpeechPlayback("speech.playback.unavailable");
+    this.setFallbackNotice(message);
+    operation.controller.abort(new DOMException(message, "TimeoutError"));
+  }
+
   private startFirstAudioTimer(operation: Operation, startBy?: number): void {
     clearTimeout(operation.startTimer);
-    const timeoutMs = Math.min(
-      FIRST_AUDIO_TIMEOUT_MS,
-      startBy === undefined
-        ? FIRST_AUDIO_TIMEOUT_MS
-        : Math.max(0, startBy - performance.now()),
+    const timeoutMs =
+      operation.manualPhonicsDeadline !== undefined
+        ? Math.max(0, operation.manualPhonicsDeadline - performance.now())
+        : Math.min(
+            FIRST_AUDIO_TIMEOUT_MS,
+            startBy === undefined
+              ? FIRST_AUDIO_TIMEOUT_MS
+              : Math.max(0, startBy - performance.now()),
+          );
+    operation.startTimer = setTimeout(
+      () => this.expireFirstAudio(operation),
+      timeoutMs,
     );
-    operation.startTimer = setTimeout(() => {
-      if (this.current !== operation || operation.started) return;
-      const message = tSpeechPlayback("speech.playback.unavailable");
-      this.setFallbackNotice(message);
-      operation.controller.abort(new DOMException(message, "TimeoutError"));
-    }, timeoutMs);
   }
 
   private async prepareColdFallback(operation: Operation): Promise<void> {
@@ -2381,7 +2506,8 @@ export class TtsPlayback {
     // setup. Server synthesis, cached clips and warm voices keep their budget.
     operation.attemptedFallbackSetup = true;
     operation.preparingDeviceVoice = true;
-    clearTimeout(operation.startTimer);
+    if (operation.manualPhonicsDeadline === undefined)
+      clearTimeout(operation.startTimer);
     this.setFallbackNotice(tSpeechPlayback("speech.playback.preparingDevice"));
     const budget = Math.min(
       FALLBACK_VOICE_SETUP_MS,
@@ -2469,17 +2595,27 @@ export class TtsPlayback {
     activeGuidancePlayback = { owner: this, stop: this.stop };
     const useDeviceTeacher = this.useDeviceTeacher();
     const voice = resolveOperationVoice(
+      ttsContentKey(policy, this.defaultCacheContext),
       speedLimit,
       speedScale,
       bypassSessionLock,
       utteranceKind,
       useDeviceTeacher,
     );
+    // A session lock can be acquired after this player was mounted.
+    this.lastPreferencesVoiceKey = this.computePreferencesVoiceKey();
     const operation: Operation = {
       controller: new AbortController(),
       ephemeral: this.skipAudioReuse(policy),
       voice,
       startBy,
+      manualPhonicsDeadline:
+        "manualRequestAt" in policy &&
+        policy.manualRequestAt !== undefined &&
+        Number.isFinite(policy.manualRequestAt)
+          ? Math.min(policy.manualRequestAt, performance.now()) +
+            MANUAL_PHONICS_TIMEOUT_MS
+          : undefined,
       deviceTeacherTransport: useDeviceTeacher
         ? getDeviceTeacherTransport()
         : undefined,
@@ -2490,18 +2626,22 @@ export class TtsPlayback {
     this.current = operation;
     this.onState("loading");
     try {
+      if (operation.manualPhonicsDeadline !== undefined) {
+        this.ensure(operation);
+        this.startFirstAudioTimer(operation);
+      }
       let preparationNeeded = false;
       if (useDeviceTeacher) {
         preparationNeeded = await this.prepareDevicePlayback(operation);
         await this.waitIfPaused(operation);
         operation.preparingDeviceVoice = false;
       }
-      // Voice installation/initialization can continue independently of a tap.
-      // Once ready, synthesis and playback still have the normal start deadline.
-      this.startFirstAudioTimer(
-        operation,
-        preparationNeeded ? undefined : startBy,
-      );
+      // A manual spelling tap has a single budget, including device setup.
+      if (operation.manualPhonicsDeadline === undefined)
+        this.startFirstAudioTimer(
+          operation,
+          preparationNeeded ? undefined : startBy,
+        );
       await action(operation);
       if (this.current === operation) this.onState("completed");
     } catch (error) {
@@ -2822,14 +2962,14 @@ export class TtsPlayback {
 
     const synthesizeClause = async (clause: WasmStreamingClause) => {
       const clauseText = clause.text.trim();
-      const clauseKey = JSON.stringify([
-        "wasm_tts",
+      const clauseKey = wasmAudioKey(
+        operation.voice,
         preferredGender,
-        operation.voice.region,
-        operation.voice.speed,
         clauseText,
-        Boolean(options.wordSample),
-      ]);
+        operation.phonicsAudio !== undefined
+          ? "phonicsStep"
+          : Boolean(options.wordSample),
+      );
       const cached = operation.ephemeral
         ? null
         : this.shortCache.get(clauseKey)?.audio;
@@ -3254,6 +3394,7 @@ export class TtsPlayback {
     if (!spokenText.trim()) return;
     const deviceTeacher = this.useDeviceTeacher();
     const voice = resolveOperationVoice(
+      ttsContentKey(options, this.defaultCacheContext),
       Infinity,
       options.speedScale ?? 1,
       Boolean(
@@ -3315,14 +3456,12 @@ export class TtsPlayback {
             : splitSpokenIntoStreamingClauses(normalizedSpoken, options.words);
           const firstClauseText = clauses[0]?.text.trim() ?? "";
           if (firstClauseText) {
-            const clauseKey = JSON.stringify([
-              "wasm_tts",
+            const clauseKey = wasmAudioKey(
+              voice,
               preferredGender,
-              voice.region,
-              voice.speed,
               firstClauseText,
               wordSample,
-            ]);
+            );
             if (
               !this.shortCache.has(clauseKey) &&
               !getSharedWasmClause(clauseKey)
@@ -3406,14 +3545,7 @@ export class TtsPlayback {
     for (const chunk of chunks) {
       if (options.signal?.aborted) return;
       const normalized = chunk.text.normalize("NFC");
-      const key = JSON.stringify([
-        voice.provider,
-        voice.cacheVoiceId,
-        voice.modelVersion,
-        voice.speed,
-        normalized,
-        wordSample,
-      ]);
+      const key = shortAudioKey(voice, normalized, wordSample);
       if (this.shortCache.has(key)) continue;
       const existing = this.inFlightShortPrefetch.get(key);
       if (existing) {
@@ -3436,6 +3568,8 @@ export class TtsPlayback {
           });
           if (options.signal?.aborted) return null;
           const sourceMeta = getSynthesizedAudioMeta(source);
+          if (!matchesRequestedVoice(voice.cacheVoiceId, sourceMeta))
+            return null;
           const cachedSpeed = sourceMeta?.cachedSpeed ?? null;
           if (wordSample) {
             source = await prepareWordSampleAudio(source);
@@ -3467,16 +3601,40 @@ export class TtsPlayback {
     }
   };
 
+  // A one-word lesson still belongs to the page it came from. Resolve it
+  // once for in-flight work, the player caches and the speech request.
+  private phonicsSource(options: PhonicsPlayOptions): PhonicsPlayOptions {
+    const context = this.defaultCacheContext;
+    if (
+      options.cacheScope === "PRIVATE" ||
+      options.isPrivateBook ||
+      context?.isPrivateBook
+    )
+      return { ...options, cacheScope: "PRIVATE", isPrivateBook: true };
+    if (
+      options.bookId ||
+      options.pageId ||
+      options.pageRevisionId ||
+      context?.bookId ||
+      context?.pageId ||
+      context?.pageRevisionId
+    )
+      return { ...options, cacheScope: "CATALOG" };
+    return options;
+  }
+
   prefetchPhonics = async (
     lesson: SupportedPhonicsLessonPlan,
-    options: PhonicsPlayOptions = {},
+    source: PhonicsPlayOptions = {},
   ): Promise<void> => {
+    const options = this.phonicsSource(source);
     if (!lesson.steps.length) return;
     if (options.signal?.aborted) return;
     if (this.skipAudioReuse(options)) return;
 
     const deviceTeacher = this.useDeviceTeacher();
     const voice = resolveOperationVoice(
+      ttsContentKey(options, this.defaultCacheContext),
       Infinity,
       options.speedScale ?? 1,
       Boolean(
@@ -3558,8 +3716,7 @@ export class TtsPlayback {
       if (typeof streamClient.synthesizePhonicsStream !== "function") return;
       const wasmStepsKey = buildWasmPhonicsStepsCacheKey(
         preferredGender,
-        voice.region,
-        voice.speed,
+        voice,
         lesson.steps,
       );
       const existingCached = getSharedWasmPhonicsEntry(wasmStepsKey);
@@ -3603,6 +3760,7 @@ export class TtsPlayback {
               gender: preferredGender,
               region: voice.region,
               speed: voice.speed,
+              unitCacheScope: phonicsUnitScope(voice),
               priority: "low",
               signal: prefetchController.signal,
               onStepReady: (evt) => {
@@ -3657,10 +3815,9 @@ export class TtsPlayback {
       return;
     }
 
-    const inFlightKey = `backend::${phonicsKey}`;
-    const existingTask = SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey);
-    if (existingTask) {
-      await existingTask;
+    const existing = pendingBackendPhonics.get(phonicsKey);
+    if (existing) {
+      await existing.task;
       return;
     }
 
@@ -3669,22 +3826,29 @@ export class TtsPlayback {
       spokenText: s.spokenText.normalize("NFC"),
       pauseAfterMs: backendPhonicsPauseMs(s),
     }));
-    const hasPrivateContextStep = lesson.steps.some(
-      (s) => s.kind === "context_phrase",
-    );
     const phonicsCacheMeta = this.resolveCacheMeta(
-      hasPrivateContextStep
-        ? options
-        : {
-            ...options,
-            coaching: true,
-            cacheScope: "COACHING",
-            isPrivateBook: false,
-          },
+      options,
       options.cacheScope ?? "COACHING",
       true,
     );
 
+    // A tap on this exact lesson can take over the warmup before React
+    // cleans up the idle effect. Stop, expiry and navigation must still
+    // cancel the request through the foreground turn's signal.
+    const controller = new AbortController();
+    let owner = options.signal;
+    const cancel = () => {
+      if (pendingBackendPhonics.get(phonicsKey)?.cancel === cancel)
+        pendingBackendPhonics.delete(phonicsKey);
+      controller.abort();
+    };
+    const transferTo = (signal: AbortSignal) => {
+      owner?.removeEventListener("abort", cancel);
+      owner = signal;
+      if (signal.aborted) cancel();
+      else signal.addEventListener("abort", cancel, { once: true });
+    };
+    owner?.addEventListener("abort", cancel, { once: true });
     const task = (async () => {
       try {
         const synthesized = await this.speech.synthesizePhonics!(
@@ -3694,23 +3858,22 @@ export class TtsPlayback {
             speed: voice.speed,
             ...(voice.bypassSessionLock ? { bypassSessionLock: true } : {}),
             ...phonicsCacheMeta,
-            signal: options.signal,
+            signal: controller.signal,
           },
         );
-        if (options.signal?.aborted) return;
-        this.cachePhonics(phonicsKey, synthesized);
-        setSharedBackendPhonics(phonicsKey, synthesized);
+        if (controller.signal.aborted) return;
+        this.cachePhonics(phonicsKey, synthesized, voice.cacheVoiceId);
       } catch {
         // Best-effort warmup only; never disturb active playback.
       }
     })();
-    SHARED_IN_FLIGHT_PHONICS_PREFETCH.set(inFlightKey, task);
+    pendingBackendPhonics.set(phonicsKey, { task, transferTo, cancel });
     try {
       await task;
     } finally {
-      if (SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey) === task) {
-        SHARED_IN_FLIGHT_PHONICS_PREFETCH.delete(inFlightKey);
-      }
+      owner?.removeEventListener("abort", cancel);
+      if (pendingBackendPhonics.get(phonicsKey)?.task === task)
+        pendingBackendPhonics.delete(phonicsKey);
     }
   };
 
@@ -3811,11 +3974,12 @@ export class TtsPlayback {
     this.run(
       options,
       async (operation) => {
-        operation.echoReference = options.wordSample
-          ? this.sampleEcho
-          : options.coaching
-            ? this.cueEcho
-            : undefined;
+        operation.echoReference =
+          options.wordSample || options.utteranceKind === "page_sample"
+            ? this.sampleEcho
+            : options.coaching
+              ? this.cueEcho
+              : undefined;
         const spokenText = options.wordSample
           ? normalizeVietnameseWord(text)
           : text.normalize("NFC");
@@ -3990,6 +4154,7 @@ export class TtsPlayback {
 
         const fetchChunk = async (
           chunkText: string,
+          chunkIndex: number,
           audioFormat?: TtsAudioFormat,
         ): Promise<{
           audio: Blob;
@@ -3999,14 +4164,11 @@ export class TtsPlayback {
         }> => {
           const normalized = chunkText.normalize("NFC");
           const makeKey = () =>
-            JSON.stringify([
-              operation.voice.provider,
-              operation.voice.cacheVoiceId,
-              operation.voice.modelVersion,
-              operation.voice.speed,
+            shortAudioKey(
+              operation.voice,
               normalized,
               Boolean(options.wordSample),
-            ]);
+            );
           const shortKey = makeKey();
           const cachedShort =
             !isEphemeral && audioFormat === undefined
@@ -4092,7 +4254,7 @@ export class TtsPlayback {
               this.ensure(operation);
               if (isAbort(error)) throw error;
               if (
-                completedChunks === 0 &&
+                chunkIndex === 0 &&
                 shouldRetryBackendWithGoogleTts(operation, error)
               ) {
                 if (operation.voice.sessionId) {
@@ -4128,7 +4290,8 @@ export class TtsPlayback {
             const sourceMeta = getSynthesizedAudioMeta(source);
             const cachedSpeed = sourceMeta?.cachedSpeed ?? null;
             const usedFallbackVoice =
-              forcedFallbackVoice || Boolean(sourceMeta?.usedFallbackVoice);
+              forcedFallbackVoice ||
+              !matchesRequestedVoice(operation.voice.cacheVoiceId, sourceMeta);
             if (options.wordSample && sourceMeta?.provider !== "wasm_tts") {
               source = await this.wait(
                 operation,
@@ -4143,11 +4306,13 @@ export class TtsPlayback {
               usedFallbackVoice,
               cachedSpeed,
             };
-            if (!isEphemeral) {
+            if (!isEphemeral && !usedFallbackVoice) {
               this.cacheShort(resolvedKey, cachedEntry);
             }
             sharedInFlightResolver.resolve?.(
-              !isEphemeral && resolvedKey === shortKey ? cachedEntry : null,
+              !isEphemeral && !usedFallbackVoice && resolvedKey === shortKey
+                ? cachedEntry
+                : null,
             );
             sharedInFlightResolver.resolve = null;
             return {
@@ -4253,7 +4418,7 @@ export class TtsPlayback {
           } else {
             const staticBlobPromise =
               fetchStaticVoicePreviewBlob(staticPreview);
-            const backendPreviewPromise = fetchChunk(spokenText);
+            const backendPreviewPromise = fetchChunk(spokenText, 0);
             backendPreviewPromise.catch(() => undefined);
             const raceOutcome = await this.raceBackendWithStaticPreview(
               backendPreviewPromise,
@@ -4344,7 +4509,7 @@ export class TtsPlayback {
             key: string;
           };
           try {
-            fetched = await (nextPrefetch ?? fetchChunk(chunk.text));
+            fetched = await (nextPrefetch ?? fetchChunk(chunk.text, idx));
             nextPrefetch = null;
             this.ensure(operation);
           } catch (error) {
@@ -4413,7 +4578,7 @@ export class TtsPlayback {
 
           // Prefetch the next sentence in parallel while the current sentence plays!
           if (idx + 1 < chunks.length) {
-            nextPrefetch = fetchChunk(chunks[idx + 1].text);
+            nextPrefetch = fetchChunk(chunks[idx + 1].text, idx + 1);
             // Suppress unhandled rejection if playback aborts before nextPrefetch is awaited
             nextPrefetch.catch(() => undefined);
           }
@@ -4456,7 +4621,7 @@ export class TtsPlayback {
             }
             if (error instanceof CompressedAudioDecodeError) {
               try {
-                const wavRetry = await fetchChunk(chunk.text, "wav");
+                const wavRetry = await fetchChunk(chunk.text, idx, "wav");
                 if (
                   wavRetry.audio.type.trim().length > 0 &&
                   !isWavAudioBlob(wavRetry.audio)
@@ -4521,12 +4686,16 @@ export class TtsPlayback {
 
   playPhonicsLesson = (
     lesson: SupportedPhonicsLessonPlan,
-    options: PhonicsPlayOptions = {},
-  ): Promise<void> =>
-    this.run(
+    source: PhonicsPlayOptions = {},
+  ): Promise<void> => {
+    const options = this.phonicsSource(source);
+    return this.run(
       options,
       async (operation) => {
         if (!lesson.steps.length) throw unavailable();
+        // The final audible spelling step can be the word the child is
+        // asked to read next. Preserve only naturally ended short clips.
+        operation.echoReference = this.sampleEcho;
         // Khoảng nghỉ thuộc bước vừa phát. Bước cuối kết thúc ngay để giao diện có thể chuyển
         // sang nghe bé hoặc mở lời giải.
         const waitAfterStep = async (step: PhonicsLessonStep) => {
@@ -4557,6 +4726,20 @@ export class TtsPlayback {
         };
 
         const isEphemeral = operation.ephemeral;
+        const checkManualVoice = (
+          audio: Blob,
+          lessonAudio?: SynthesizedPhonicsSpeech,
+        ) => {
+          if (operation.manualPhonicsDeadline === undefined) return;
+          const expected = operation.voice.cacheVoiceId;
+          if (
+            !matchesRequestedVoice(expected, lessonAudio) ||
+            !matchesRequestedVoice(expected, getSynthesizedAudioMeta(audio))
+          ) {
+            this.setFallbackNotice(getLockedVoiceUnavailableNotice());
+            throw unavailable();
+          }
+        };
         const playPhonicsOnDevice = async () => {
           const preferredGender = resolveVoiceGender(
             operation.voice.requestedVoiceId,
@@ -4581,8 +4764,7 @@ export class TtsPlayback {
               wasmClient as unknown as WasmPhonicsStreamClientLike;
             const wasmStepsKey = buildWasmPhonicsStepsCacheKey(
               preferredGender,
-              operation.voice.region,
-              operation.voice.speed,
+              operation.voice,
               lesson.steps,
             );
             // Tách phần đánh vần của chính từ khỏi cụm ví dụ cuối. Hai bài cùng từ có thể dùng
@@ -4599,8 +4781,7 @@ export class TtsPlayback {
             const coreWasmStepsKey = hasTrailingContextStep
               ? buildWasmPhonicsStepsCacheKey(
                   preferredGender,
-                  operation.voice.region,
-                  operation.voice.speed,
+                  operation.voice,
                   coreWasmSteps,
                 )
               : null;
@@ -4871,6 +5052,9 @@ export class TtsPlayback {
 
                 const streamPromise = workerRequestSteps.length
                   ? streamClient.synthesizePhonicsStream(workerRequestSteps, {
+                      unitCacheScope: isEphemeral
+                        ? null
+                        : phonicsUnitScope(operation.voice),
                       gender: preferredGender,
                       region: operation.voice.region,
                       speed: operation.voice.speed,
@@ -5088,18 +5272,13 @@ export class TtsPlayback {
               }
             }
 
-            const wasmPhonicsKey = JSON.stringify([
-              "wasm_phonics_v4",
-              preferredGender,
-              operation.voice.region,
-              operation.voice.speed,
-              lesson.steps.map((s) => [
-                s.id,
-                s.kind,
-                s.spokenText.normalize("NFC"),
-                s.pauseAfterMs,
-              ]),
-            ]);
+            const wasmPhonicsKey =
+              "combined:" +
+              buildWasmPhonicsStepsCacheKey(
+                preferredGender,
+                operation.voice,
+                lesson.steps,
+              );
             if (
               !wasmFailed &&
               typeof wasmClient.synthesizePhonics === "function"
@@ -5147,6 +5326,9 @@ export class TtsPlayback {
                         pauseAfterMs: s.pauseAfterMs,
                       })),
                       {
+                        unitCacheScope: isEphemeral
+                          ? null
+                          : phonicsUnitScope(operation.voice),
                         gender: preferredGender,
                         region: operation.voice.region,
                         speed: operation.voice.speed,
@@ -5270,14 +5452,12 @@ export class TtsPlayback {
               nextStep.spokenText,
             );
             if (!nextSpoken.trim()) return;
-            const nextKey = JSON.stringify([
-              "wasm_tts",
+            const nextKey = wasmAudioKey(
+              operation.voice,
               preferredGender,
-              operation.voice.region,
-              operation.voice.speed,
               nextSpoken,
-              false,
-            ]);
+              "phonicsStep",
+            );
             if (this.shortCache.has(nextKey)) return;
             void getBrowserWasmTtsClient()
               .synthesize(nextSpoken, {
@@ -5384,9 +5564,7 @@ export class TtsPlayback {
             corePhonicsKey &&
             (this.phonicsCache.has(corePhonicsKey) ||
               getSharedBackendPhonics(corePhonicsKey) ||
-              SHARED_IN_FLIGHT_PHONICS_PREFETCH.has(
-                `backend::${corePhonicsKey}`,
-              )),
+              pendingBackendPhonics.has(corePhonicsKey)),
           );
           const decoupleTrailingContext =
             !isEphemeral &&
@@ -5407,18 +5585,8 @@ export class TtsPlayback {
             spokenText: s.spokenText.normalize("NFC"),
             pauseAfterMs: backendPhonicsPauseMs(s),
           }));
-          const hasPrivateContextStep = phonicsStepsForEndpoint.some(
-            (s) => s.kind === "context_phrase",
-          );
           const phonicsCacheMeta = this.resolveCacheMeta(
-            hasPrivateContextStep
-              ? options
-              : {
-                  ...options,
-                  coaching: true,
-                  cacheScope: "COACHING",
-                  isPrivateBook: false,
-                },
+            options,
             options.cacheScope ?? "COACHING",
             true,
           );
@@ -5427,6 +5595,7 @@ export class TtsPlayback {
             : (this.phonicsCache.get(effectivePhonicsKey) ??
               getSharedBackendPhonics(effectivePhonicsKey));
           const deviceReady =
+            operation.manualPhonicsDeadline === undefined &&
             !hasPlayedServerVoice(operation.voice) &&
             (Boolean(getCachedAndroidSpeechCapabilities()?.ttsAvailable) ||
               (hasWasmVietnameseTts() &&
@@ -5445,12 +5614,15 @@ export class TtsPlayback {
                 )
               : this.wait(operation, request(operation.controller.signal));
           if (!synthesized && !isEphemeral) {
-            const pendingPrefetch = SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(
-              `backend::${effectivePhonicsKey}`,
-            );
+            const pendingPrefetch =
+              pendingBackendPhonics.get(effectivePhonicsKey);
             if (pendingPrefetch) {
               try {
-                await waitForSource(() => pendingPrefetch);
+                await waitForSource((signal) => {
+                  if (operation.manualPhonicsDeadline !== undefined)
+                    pendingPrefetch.transferTo(signal);
+                  return pendingPrefetch.task;
+                });
               } catch (error) {
                 this.ensure(operation);
                 if (!deviceReady || isAbort(error)) throw error;
@@ -5478,8 +5650,11 @@ export class TtsPlayback {
               );
               this.ensure(operation);
               if (!isEphemeral) {
-                this.cachePhonics(effectivePhonicsKey, synthesized);
-                setSharedBackendPhonics(effectivePhonicsKey, synthesized);
+                this.cachePhonics(
+                  effectivePhonicsKey,
+                  synthesized,
+                  operation.voice.cacheVoiceId,
+                );
               }
             } catch (error) {
               this.ensure(operation);
@@ -5492,7 +5667,10 @@ export class TtsPlayback {
                 await playPhonicsOnDevice();
                 return;
               }
-              if (canUseGoogleTtsFallback()) {
+              if (
+                operation.manualPhonicsDeadline === undefined &&
+                canUseGoogleTtsFallback()
+              ) {
                 if (shouldRetryBackendWithGoogleTts(operation, error)) {
                   if (operation.voice.sessionId) {
                     approveSessionVoiceSwitch(operation.voice.sessionId);
@@ -5521,8 +5699,11 @@ export class TtsPlayback {
                     );
                     if (!isEphemeral) {
                       const googleKey = makePhonicsKey();
-                      this.cachePhonics(googleKey, synthesized);
-                      setSharedBackendPhonics(googleKey, synthesized);
+                      this.cachePhonics(
+                        googleKey,
+                        synthesized,
+                        operation.voice.cacheVoiceId,
+                      );
                     }
                   } catch (googleError) {
                     this.ensure(operation);
@@ -5576,14 +5757,11 @@ export class TtsPlayback {
                     await this.waitIfPaused(operation);
                     this.ensure(operation);
                     const stepText = step.spokenText.normalize("NFC");
-                    const stepKey = JSON.stringify([
-                      operation.voice.provider,
-                      operation.voice.cacheVoiceId,
-                      operation.voice.modelVersion,
-                      operation.voice.speed,
+                    const stepKey = shortAudioKey(
+                      operation.voice,
                       stepText,
-                      true,
-                    ]);
+                      "phonicsStep",
+                    );
                     const cachedStep = isEphemeral
                       ? undefined
                       : this.shortCache.get(stepKey);
@@ -5610,7 +5788,13 @@ export class TtsPlayback {
                         stepCachedSpeed =
                           getSynthesizedAudioMeta(stepBlob)?.cachedSpeed ??
                           null;
-                        if (!isEphemeral) {
+                        if (
+                          !isEphemeral &&
+                          matchesRequestedVoice(
+                            operation.voice.cacheVoiceId,
+                            getSynthesizedAudioMeta(stepBlob),
+                          )
+                        ) {
                           this.cacheShort(stepKey, {
                             audio: stepBlob,
                             usedFallbackVoice: false,
@@ -5624,6 +5808,7 @@ export class TtsPlayback {
                         break;
                       }
                     }
+                    checkManualVoice(stepBlob);
                     stepSeqStarted = true;
                     this.setFallbackNotice(null);
                     recordPhonicsUtterance({
@@ -5685,7 +5870,10 @@ export class TtsPlayback {
                     throw unavailable();
                   }
                 }
-                if (canUseAllowedDeviceFallbackTts(operation, error)) {
+                if (
+                  operation.manualPhonicsDeadline === undefined &&
+                  canUseAllowedDeviceFallbackTts(operation, error)
+                ) {
                   await playPhonicsOnDevice();
                   return;
                 }
@@ -5696,6 +5884,7 @@ export class TtsPlayback {
           }
 
           const activePhonics = synthesized;
+          checkManualVoice(activePhonics.audio, activePhonics);
           recordPhonicsUtterance({
             provider: activePhonics.provider,
             voiceId: activePhonics.resolvedVoiceId,
@@ -5742,6 +5931,7 @@ export class TtsPlayback {
                 options.onTimeUpdate?.(currentTime, duration);
               },
               phonicsPlaybackRate,
+              activePhonics.resolvedVoiceId,
             );
           } catch (playErr) {
             this.ensure(operation);
@@ -5782,10 +5972,14 @@ export class TtsPlayback {
               ) {
                 throw unavailable();
               }
+              checkManualVoice(wavPhonics.audio, wavPhonics);
               if (!isEphemeral) {
                 const wavKey = makePhonicsKey();
-                this.cachePhonics(wavKey, wavPhonics);
-                setSharedBackendPhonics(wavKey, wavPhonics);
+                this.cachePhonics(
+                  wavKey,
+                  wavPhonics,
+                  operation.voice.cacheVoiceId,
+                );
               }
               const wavPhonicsPlaybackRate = computeEffectivePlaybackRate(
                 operation.voice.speed,
@@ -5808,6 +6002,7 @@ export class TtsPlayback {
                   options.onTimeUpdate?.(currentTime, duration);
                 },
                 wavPhonicsPlaybackRate,
+                wavPhonics.resolvedVoiceId,
               );
             } else {
               throw playErr;
@@ -5824,14 +6019,7 @@ export class TtsPlayback {
               await this.waitIfPaused(operation);
               this.ensure(operation);
               const ctxText = contextStep.spokenText.normalize("NFC");
-              const ctxKey = JSON.stringify([
-                operation.voice.provider,
-                operation.voice.cacheVoiceId,
-                operation.voice.modelVersion,
-                operation.voice.speed,
-                ctxText,
-                false,
-              ]);
+              const ctxKey = shortAudioKey(operation.voice, ctxText, false);
               const cachedCtx = this.shortCache.get(ctxKey);
               let ctxBlob = cachedCtx?.audio ?? null;
               let ctxCachedSpeed = cachedCtx?.cachedSpeed ?? null;
@@ -5852,17 +6040,25 @@ export class TtsPlayback {
                   this.ensure(operation);
                   ctxCachedSpeed =
                     getSynthesizedAudioMeta(ctxBlob)?.cachedSpeed ?? null;
-                  this.cacheShort(ctxKey, {
-                    audio: ctxBlob,
-                    usedFallbackVoice: false,
-                    cachedSpeed: ctxCachedSpeed,
-                  });
+                  if (
+                    !isEphemeral &&
+                    matchesRequestedVoice(
+                      operation.voice.cacheVoiceId,
+                      getSynthesizedAudioMeta(ctxBlob),
+                    )
+                  )
+                    this.cacheShort(ctxKey, {
+                      audio: ctxBlob,
+                      usedFallbackVoice: false,
+                      cachedSpeed: ctxCachedSpeed,
+                    });
                 } catch (ctxErr) {
                   this.ensure(operation);
                   if (isAbort(ctxErr)) throw ctxErr;
                   break;
                 }
               }
+              checkManualVoice(ctxBlob);
               ctxElapsed += await this.playAudio(
                 operation,
                 ctxBlob,
@@ -5893,14 +6089,11 @@ export class TtsPlayback {
         for (const step of lesson.steps) {
           await this.waitIfPaused(operation);
           this.ensure(operation);
-          const stepKey = JSON.stringify([
-            operation.voice.provider,
-            operation.voice.cacheVoiceId,
-            operation.voice.modelVersion,
-            operation.voice.speed,
+          const stepKey = shortAudioKey(
+            operation.voice,
             step.spokenText.normalize("NFC"),
-            true,
-          ]);
+            "phonicsStep",
+          );
           const cachedStep = isEphemeral
             ? undefined
             : this.shortCache.get(stepKey);
@@ -5930,7 +6123,13 @@ export class TtsPlayback {
               this.ensure(operation);
               stepCachedSpeed =
                 getSynthesizedAudioMeta(stepBlob)?.cachedSpeed ?? null;
-              if (!isEphemeral) {
+              if (
+                !isEphemeral &&
+                matchesRequestedVoice(
+                  operation.voice.cacheVoiceId,
+                  getSynthesizedAudioMeta(stepBlob),
+                )
+              ) {
                 this.cacheShort(stepKey, {
                   audio: stepBlob,
                   usedFallbackVoice: false,
@@ -5940,7 +6139,10 @@ export class TtsPlayback {
             } catch (error) {
               this.ensure(operation);
               if (isAbort(error)) throw error;
-              if (canUseAllowedDeviceFallbackTts(operation, error)) {
+              if (
+                operation.manualPhonicsDeadline === undefined &&
+                canUseAllowedDeviceFallbackTts(operation, error)
+              ) {
                 elapsed += await this.playDeviceFallbackSpeech(
                   operation,
                   step.spokenText.normalize("NFC"),
@@ -5964,6 +6166,7 @@ export class TtsPlayback {
             }
           }
 
+          checkManualVoice(stepBlob);
           this.setFallbackNotice(null);
           elapsed += await this.playAudio(
             operation,
@@ -5995,6 +6198,7 @@ export class TtsPlayback {
       ),
       "phonics_lesson",
     );
+  };
 
   playWithWordTimings = (
     words: readonly string[],
@@ -6006,6 +6210,9 @@ export class TtsPlayback {
       async (operation) => {
         const text = (options.text ?? words.join(" ")).normalize("NFC");
         if (!text.trim()) throw unavailable();
+        // As with a word, retain only the last short clip that actually
+        // finished. Never use printed text as a reference for the microphone.
+        operation.echoReference = this.sampleEcho;
         let timedAudited = false;
         const recordTimedUtterance = (served?: {
           readonly provider?: string | null;
@@ -6179,15 +6386,10 @@ export class TtsPlayback {
         const chunks = splitSpeechText(text);
         const timedCacheMeta = this.resolveCacheMeta(options, "CATALOG", true);
         const makeTimedKeyForWords = (chunkWords: readonly string[]) =>
-          JSON.stringify([
-            operation.voice.provider,
-            operation.voice.cacheVoiceId,
-            operation.voice.modelVersion,
-            operation.voice.speed,
-            chunkWords,
-          ]);
+          timedAudioKey(operation.voice, chunkWords);
         const fetchTimedChunk = async (
           chunkWords: readonly string[],
+          chunkIndex: number,
           audioFormat?: TtsAudioFormat,
         ): Promise<TimedSpeech> => {
           if (!isEphemeral && audioFormat === undefined) {
@@ -6219,7 +6421,7 @@ export class TtsPlayback {
             this.ensure(operation);
             if (isAbort(synthError)) throw synthError;
             if (
-              completedChunks === 0 &&
+              chunkIndex === 0 &&
               shouldRetryBackendWithGoogleTts(operation, synthError)
             ) {
               if (operation.voice.sessionId) {
@@ -6250,7 +6452,14 @@ export class TtsPlayback {
           }
           this.ensure(operation);
           this.timedCooldownUntil = 0;
-          if (!isEphemeral) {
+          if (
+            !isEphemeral &&
+            matchesRequestedVoice(operation.voice.cacheVoiceId, timed) &&
+            matchesRequestedVoice(
+              operation.voice.cacheVoiceId,
+              getSynthesizedAudioMeta(timed.audio),
+            )
+          ) {
             this.cacheTimed(makeTimedKeyForWords(chunkWords), timed);
           }
           return timed;
@@ -6342,7 +6551,7 @@ export class TtsPlayback {
           } else {
             const staticBlobPromise =
               fetchStaticVoicePreviewBlob(staticTimedPreview);
-            const backendTimedPromise = fetchTimedChunk(chunks[0].words);
+            const backendTimedPromise = fetchTimedChunk(chunks[0].words, 0);
             backendTimedPromise.catch(() => undefined);
             const raceOutcome = await this.raceBackendWithStaticPreview(
               backendTimedPromise,
@@ -6464,14 +6673,22 @@ export class TtsPlayback {
                 await fallback();
                 return;
               }
-              timed = await (nextTimedPrefetch ?? fetchTimedChunk(chunk.words));
+              timed = await (nextTimedPrefetch ??
+                fetchTimedChunk(chunk.words, idx));
             }
             nextTimedPrefetch = null;
             this.ensure(operation);
             synthesizedTimedOk = true;
             // Giữ âm thanh và mốc theo từng đoạn của trang để khi bé chọn một từ có thể phát
             // lại đúng phần đã nghe.
-            if (timed.words?.length) {
+            if (
+              timed.words?.length &&
+              matchesRequestedVoice(operation.voice.cacheVoiceId, timed) &&
+              matchesRequestedVoice(
+                operation.voice.cacheVoiceId,
+                getSynthesizedAudioMeta(timed.audio),
+              )
+            ) {
               this.recordPageSampleSegment(
                 operation,
                 timed.audio,
@@ -6518,6 +6735,7 @@ export class TtsPlayback {
                       prefetchedNextChunk = true;
                       nextTimedPrefetch = fetchTimedChunk(
                         chunks[idx + 1].words,
+                        idx + 1,
                       );
                       nextTimedPrefetch.catch(() => undefined);
                     }
@@ -6537,6 +6755,7 @@ export class TtsPlayback {
                 onWord,
                 maybePrefetchNextChunk,
                 timedPlaybackRate,
+                timed.resolvedVoiceId,
               );
             } catch (playErr) {
               this.ensure(operation);
@@ -6553,7 +6772,7 @@ export class TtsPlayback {
                   );
                   this.cache.delete(matchedCacheKey);
                 }
-                const wavTimed = await fetchTimedChunk(chunk.words, "wav");
+                const wavTimed = await fetchTimedChunk(chunk.words, idx, "wav");
                 this.ensure(operation);
                 if (
                   wavTimed.audio.type.trim().length > 0 &&
@@ -6574,6 +6793,7 @@ export class TtsPlayback {
                   onWord,
                   undefined,
                   wavTimedPlaybackRate,
+                  wavTimed.resolvedVoiceId,
                 );
               } else {
                 throw playErr;
@@ -6751,8 +6971,18 @@ export class TtsPlayback {
     }
   }
 
-  private cachePhonics(key: string, speech: SynthesizedPhonicsSpeech): void {
+  private cachePhonics(
+    key: string,
+    speech: SynthesizedPhonicsSpeech,
+    voiceId: string,
+  ): void {
+    if (
+      !matchesRequestedVoice(voiceId, speech) ||
+      !matchesRequestedVoice(voiceId, getSynthesizedAudioMeta(speech.audio))
+    )
+      return;
     if (speech.audio.size > 6 * 1024 * 1024) return;
+    setSharedBackendPhonics(key, speech);
     const prev = this.phonicsCache.get(key);
     if (prev) {
       this.phonicsCacheBytes = Math.max(
@@ -6787,8 +7017,19 @@ export class TtsPlayback {
     onWord?: (index: number) => void,
     onTime?: (time: number, duration: number) => void,
     playbackRate = 1,
+    resolvedVoiceId?: string | null,
   ): Promise<number> {
     this.ensure(operation);
+    const clipVoiceId =
+      (typeof source === "string"
+        ? undefined
+        : getSynthesizedAudioMeta(source)?.resolvedVoiceId?.trim()) ||
+      resolvedVoiceId?.trim() ||
+      operation.voice.cacheVoiceId;
+    if (operation.audibleVoiceId && operation.audibleVoiceId !== clipVoiceId) {
+      this.setFallbackNotice(getLockedVoiceUnavailableNotice());
+      throw new PartialPlaybackError();
+    }
     if (
       typeof source !== "string" &&
       (!source.size || !source.type.startsWith("audio/"))
@@ -6814,11 +7055,14 @@ export class TtsPlayback {
       el.preservesPitch = true;
     };
     try {
-      if (borrowedAudio) {
+      if (borrowedAudio && canReuseSpeechElement(borrowedAudio.audio, source)) {
         audio = borrowedAudio.audio;
         audio.muted = false;
         audio.src = url;
-      } else if (operation.phonicsAudio) {
+      } else if (
+        operation.phonicsAudio &&
+        canReuseSpeechElement(operation.phonicsAudio, source)
+      ) {
         audio = operation.phonicsAudio;
         audio.src = url;
       } else {
@@ -6834,6 +7078,17 @@ export class TtsPlayback {
       throw error;
     }
     return new Promise<number>((resolve, reject) => {
+      const output = attachSpeechGain(audio, source);
+      // The original blob only represents the sound at its original rate.
+      // Observe this player's local output, never the microphone or a URL.
+      const renderedEcho =
+        operation.echoReference &&
+        typeof source !== "string" &&
+        playbackRate !== 1
+          ? output?.observeRendered?.()
+          : undefined;
+      let preparedEcho:
+        ReturnType<typeof PlaybackEchoReference.prepare> | undefined;
       let settled = false;
       let notifiedStart = false;
       let lastIndex = -1;
@@ -6841,6 +7096,9 @@ export class TtsPlayback {
       let lastObservedAudioTime = audio.currentTime;
       let lastProgressAt = Date.now();
       let stallWatchdogTimer: number | null = null;
+      let fade: Promise<void> | undefined;
+      let finishFade: (() => void) | undefined;
+      let fadeTimer: number | undefined;
       const absolute = timeline?.map((word) => ({
         ...word,
         start: word.start + offset,
@@ -6852,6 +7110,13 @@ export class TtsPlayback {
       const finish = (error?: unknown) => {
         if (settled) return;
         settled = true;
+        if (finishFade) {
+          window.clearTimeout(fadeTimer);
+          // Even if the clip reached its natural end during a switch, never
+          // start the next syllable or mark this sequence as completed.
+          error = stopped();
+          finishFade();
+        }
         if (stallWatchdogTimer !== null) {
           window.clearInterval(stallWatchdogTimer);
           stallWatchdogTimer = null;
@@ -6871,6 +7136,13 @@ export class TtsPlayback {
           audio.onwaiting =
             null;
         audio.pause();
+        const rendered = renderedEcho?.finish(
+          !error &&
+            notifiedStart &&
+            !signal.aborted &&
+            this.current === operation,
+        );
+        output?.release();
         audio.src = "";
         borrowedAudio?.release();
         releaseUrl();
@@ -6883,10 +7155,13 @@ export class TtsPlayback {
             notifiedStart &&
             duration > 0 &&
             duration <= 4 &&
-            playbackRate === 1 &&
+            (playbackRate === 1 || rendered) &&
             typeof source !== "string"
           ) {
-            void operation.echoReference.remember(source);
+            void operation.echoReference.remember(
+              source,
+              rendered ? async () => rendered : preparedEcho,
+            );
           }
           resolve(duration);
         }
@@ -6996,6 +7271,9 @@ export class TtsPlayback {
           applyPlaybackRate(audio);
           await audio.play();
           if (!active()) return;
+          // A late media promise can run before the deadline timer. Reject
+          // it before displaying a step, reporting a voice or saying playing.
+          this.ensure(operation);
           lastProgressAt = Date.now();
           applyPlaybackRate(audio);
           validate();
@@ -7007,6 +7285,15 @@ export class TtsPlayback {
           this.onState("playing");
           if (!reusePhonicsAudio || !notifiedStart) {
             notifiedStart = true;
+            if (
+              operation.echoReference &&
+              typeof source !== "string" &&
+              playbackRate === 1 &&
+              audio.duration > 0 &&
+              audio.duration <= 4
+            )
+              preparedEcho ??= PlaybackEchoReference.prepare(source);
+            operation.audibleVoiceId ??= clipVoiceId;
             onStart(audio.duration);
             if (!operation.deviceTransport) {
               this.markSessionServerAudioServed(operation);
@@ -7064,7 +7351,62 @@ export class TtsPlayback {
           }
         }
       };
-      const media: ActiveMedia = { pause: () => audio.pause(), resume: begin };
+      const fadeAndStop = (): Promise<void> => {
+        if (fade) return fade;
+        if (!active() || !notifiedStart || audio.paused || !audio.volume) {
+          if (active()) this.stop();
+          return Promise.resolve();
+        }
+        const startedAt = performance.now();
+        const initialVolume = audio.volume;
+        fade = new Promise<void>((resolve) => {
+          finishFade = resolve;
+          const remainingOnClock = output?.fade?.(WORD_SWITCH_FADE_MS);
+          if (remainingOnClock) {
+            const endSwitch = () => {
+              if (!active()) return;
+              const remaining = remainingOnClock();
+              // A backdrop transition can suspend the audio clock. Never
+              // strand the switch waiting on a clock that stopped moving.
+              if (
+                remaining > 0 &&
+                performance.now() - startedAt < 2 * WORD_SWITCH_FADE_MS
+              ) {
+                fadeTimer = window.setTimeout(endSwitch, Math.ceil(remaining));
+              } else this.stop();
+            };
+            fadeTimer = window.setTimeout(endSwitch, WORD_SWITCH_FADE_MS);
+            return;
+          }
+          const updateVolume = () => {
+            if (!active()) return;
+            const remaining = Math.max(
+              0,
+              WORD_SWITCH_FADE_MS - (performance.now() - startedAt),
+            );
+            try {
+              audio.volume = initialVolume * (remaining / WORD_SWITCH_FADE_MS);
+            } catch {
+              // Some native media controls do not allow programmatic gain.
+              this.stop();
+              return;
+            }
+            if (!remaining || audio.paused) this.stop();
+            else
+              fadeTimer = window.setTimeout(
+                updateVolume,
+                Math.min(5, remaining),
+              );
+          };
+          fadeTimer = window.setTimeout(updateVolume, 5);
+        });
+        return fade;
+      };
+      const media: ActiveMedia = {
+        pause: () => audio.pause(),
+        resume: begin,
+        fadeAndStop,
+      };
       this.media = media;
       const abort = () => finish(stopped());
       signal.addEventListener("abort", abort, { once: true });

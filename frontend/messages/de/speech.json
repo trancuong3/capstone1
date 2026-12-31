@@ -56,6 +56,7 @@
     "stopPreview": "Vorschau stoppen",
     "previewFailed": "Stimme konnte nicht abgespielt werden. Bitte versuche es erneut oder wähle eine andere Stimme.",
     "savedVoiceResetNotice": "Die zuvor gespeicherte Stimme ist nicht mehr verfügbar. ViRead hat zur Standardstimme zurückgewechselt, damit Eltern dies überprüfen können.",
+    "savedVoiceMissingHere": "Diese Stimme ist auf diesem Gerät gerade nicht verfügbar. ViRead behält deine Auswahl bei.",
     "regions": {
       "all": "Alle Regionen",
       "north": "Nordregion",

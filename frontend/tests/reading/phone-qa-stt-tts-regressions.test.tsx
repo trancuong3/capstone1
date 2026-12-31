@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -16,6 +17,7 @@ import { invalidateApiReadCache } from "@/lib/api/read-cache";
 import type { SpeechService } from "@/lib/api/speech-service";
 import type { VoiceStudioService } from "@/lib/api/voice-studio-service";
 import { browserSingingProvider } from "@/lib/karaoke/recognition-provider";
+import * as browserDecoder from "@/lib/reading/browser-wasm-stt";
 import {
   acquireUnlockedAudioElement,
   resetAndroidAudioUnlockForTest,
@@ -23,6 +25,7 @@ import {
 } from "@/lib/reading/android-audio-unlock";
 import {
   LocalSegmentSpeechRecognition,
+  resolveLocalFirstSpeechRecognitionConstructor,
   resetLocalSttEmergencyStateForTests,
   shouldPreferAndroidNativeStt,
 } from "@/lib/reading/local-segment-speech-recognition";
@@ -208,6 +211,7 @@ describe("Phone QA regressions: Android STT/TTS, Karaoke, AudioUnlock, Phonics U
   });
 
   it("retains hosted LOCAL_VOICE_UNCONFIGURED beyond 30s TTL so Android STT stays preferred without doomed WS", () => {
+    allowFixtureSpeechUpload();
     const { sent } = installMockNativePort();
     setCachedVoiceEngineHealth(
       HOSTED_UNCONFIGURED_HEALTH,
@@ -236,6 +240,7 @@ describe("Phone QA regressions: Android STT/TTS, Karaoke, AudioUnlock, Phonics U
   });
 
   it("immediately fails over from WebSocket LOCAL_VOICE_UNCONFIGURED error to Android native STT", async () => {
+    allowFixtureSpeechUpload();
     const { sent } = installMockNativePort();
     const onBeforeExternalMicStart = vi.fn();
 
@@ -289,7 +294,64 @@ describe("Phone QA regressions: Android STT/TTS, Karaoke, AudioUnlock, Phonics U
     vi.unstubAllGlobals();
   });
 
+  it.each(["development", "production"] as const)(
+    "device-only refuses a JavaScript wrapper around a platform recognizer outside a fixture in %s",
+    (mode) => {
+      vi.stubEnv("NODE_ENV", mode);
+      vi.stubEnv("NEXT_PUBLIC_VIREAD_SPEECH_FIXTURES", "");
+      try {
+        class Wrapped {
+          start = vi.fn();
+          stop = vi.fn();
+          abort = vi.fn();
+        }
+        const chosen = resolveLocalFirstSpeechRecognitionConstructor(
+          { SpeechRecognition: Wrapped } as unknown as Parameters<
+            typeof resolveLocalFirstSpeechRecognitionConstructor
+          >[0],
+          {} as SpeechService,
+        );
+        expect(chosen).not.toBe(Wrapped);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "device-only Karaoke leaves lyric recognition off when browser WASM is unavailable, Android %s",
+    (android) => {
+      const port = android ? installMockNativePort() : null;
+      vi.spyOn(browserDecoder, "detectBrowserWasmSttSupport").mockReturnValue({
+        ...browserDecoder.detectBrowserWasmSttSupport(),
+        supported: false,
+      });
+      const start = vi.fn();
+      vi.stubGlobal(
+        "webkitSpeechRecognition",
+        class {
+          start = start;
+          stop = vi.fn();
+          abort = vi.fn();
+        },
+      );
+      try {
+        expect.soft(browserSingingProvider.supported()).toBe(false);
+        const rec = browserSingingProvider.create();
+        rec?.start();
+        expect(rec).toBeNull();
+        expect(start).not.toHaveBeenCalled();
+        expect(port?.sent.some((m) => m.action === "startStt") ?? false).toBe(
+          false,
+        );
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("prefers Android native SpeechRecognizer for Karaoke even when broken webkitSpeechRecognition exists", () => {
+    allowFixtureSpeechUpload();
     const { sent, emit } = installMockNativePort();
     const brokenWebkitStart = vi.fn();
     (
@@ -627,6 +689,7 @@ describe("Phone QA regressions: Android STT/TTS, Karaoke, AudioUnlock, Phonics U
   });
 
   it("recovers Karaoke on Android native ViReadNativeSpeech across up to 3 transient aborted errors and fails on the 4th", async () => {
+    allowFixtureSpeechUpload();
     vi.useFakeTimers();
     try {
       const { sent, emit } = installMockNativePort();

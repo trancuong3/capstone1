@@ -143,6 +143,7 @@ export interface AutomationState {
   readonly gaveUp: readonly string[];
   readonly stuckWordId: string | null;
   readonly unsure: boolean;
+  readonly choosingLine: boolean;
   readonly paceMs: number;
   readonly listenStartedAt: number;
   readonly lastEvidenceAt: number;
@@ -191,6 +192,7 @@ export type PauseReason =
 export type AutomationEvent =
   | {
       readonly type: "START_PAGE";
+      readonly micHandoff?: true;
       readonly at: number;
       readonly page: PageContext;
       readonly words: readonly AutomationWord[];
@@ -226,6 +228,15 @@ export type AutomationEvent =
       readonly drainingModelGen?: number;
     }
   | {
+      readonly type: "LINE_LOCATION";
+      readonly at: number;
+      readonly runId: number;
+      readonly pageId: string;
+      readonly revisionId: string;
+      readonly currentWordId: string | null;
+      readonly waiting: boolean;
+    }
+  | {
       readonly type: "UNSURE_POSITION";
       readonly at: number;
       readonly runId: number;
@@ -250,7 +261,12 @@ export type AutomationEvent =
     }
   | { readonly type: "MODEL_ENDED"; readonly at: number; readonly gen: number }
   | { readonly type: "MODEL_FAILED"; readonly at: number; readonly gen: number }
-  | { readonly type: "PAUSE"; readonly at: number; readonly by: PauseReason }
+  | {
+      readonly type: "PAUSE";
+      readonly at: number;
+      readonly by: PauseReason;
+      readonly micHandoff?: true;
+    }
   | {
       readonly type: "RESUME";
       readonly at: number;
@@ -352,7 +368,7 @@ export type AutomationEffect =
       /** Tốc độ tương đối: 1 = bình thường, < 1 = chậm, rõ hơn. */
       readonly speed: number;
     }
-  | { readonly type: "STOP_AUDIO" }
+  | { readonly type: "STOP_AUDIO"; readonly micHandoff?: true }
   | {
       readonly type: "SAVE_PAGE";
       readonly key: string;
@@ -397,6 +413,7 @@ export function createAutomationState(
     gaveUp: [],
     stuckWordId: null,
     unsure: false,
+    choosingLine: false,
     paceMs: config.initialPaceMs,
     listenStartedAt: 0,
     lastEvidenceAt: 0,
@@ -471,6 +488,7 @@ function canIntervene(state: AutomationState): boolean {
     !state.offline &&
     !state.permissionMissing &&
     !state.silencePauseOffered &&
+    !state.choosingLine &&
     !state.choice &&
     state.page !== null &&
     !isPageDone(state) &&
@@ -813,6 +831,7 @@ export function reduce(
         gaveUp: [],
         stuckWordId: null,
         unsure: false,
+        choosingLine: false,
         listenStartedAt: at,
         lastEvidenceAt: at,
         lastInterventionAt: -Infinity,
@@ -841,7 +860,11 @@ export function reduce(
         lastGivenUpWordId: null,
         disambiguationCandidates: null,
       };
-      effects.push({ type: "STOP_AUDIO" });
+      effects.push(
+        event.micHandoff
+          ? { type: "STOP_AUDIO", micHandoff: true }
+          : { type: "STOP_AUDIO" },
+      );
       if (isPageDone(next)) {
         next = requestCompletion(next, at, effects);
         return { state: next, effects };
@@ -941,6 +964,38 @@ export function reduce(
             ? state.silenceReminders
             : 0,
           silencePauseOffered: false,
+        },
+        effects,
+      };
+    }
+
+    case "LINE_LOCATION": {
+      if (
+        !state.page ||
+        state.ended ||
+        state.page.pageId !== event.pageId ||
+        state.page.revisionId !== event.revisionId ||
+        state.runId !== event.runId ||
+        state.choosingLine === event.waiting
+      )
+        return unchanged(state);
+      const index =
+        event.currentWordId === null
+          ? -1
+          : indexOfWord(state, event.currentWordId);
+      if (event.currentWordId !== null && index < 0) return unchanged(state);
+      // A location is not a score or a request for help. A paused microphone
+      // stays paused and the child's next word is still pending.
+      return {
+        state: {
+          ...state,
+          choosingLine: event.waiting,
+          cursor: !event.waiting && index >= 0 ? index : state.cursor,
+          lastEvidenceAt: at,
+          lastRetry: null,
+          pendingErrorCheckAt: null,
+          stuckWordId: null,
+          unsure: false,
         },
         effects,
       };
@@ -1276,7 +1331,11 @@ export function reduce(
     }
 
     case "PAUSE": {
-      effects.push({ type: "STOP_AUDIO" });
+      effects.push(
+        event.by === "child" && event.micHandoff
+          ? { type: "STOP_AUDIO", micHandoff: true }
+          : { type: "STOP_AUDIO" },
+      );
       effects.push({ type: "STOP_LISTENING", reason: "pause" });
       effects.push({ type: "SHOW", message: "paused" });
       return {
@@ -1903,7 +1962,7 @@ export interface AutomationPorts {
   playModel(
     effect: Extract<AutomationEffect, { type: "PLAY_MODEL" }>,
   ): Promise<void | ModelSkip>;
-  stopAudio(): void;
+  stopAudio(micHandoff?: boolean): void;
   savePage(key: string, attempt: number): Promise<boolean>;
   turnPage(key: string): void;
   finishSession(): void;
@@ -2008,7 +2067,8 @@ export class ReadingAutomationRuntime {
         );
         break;
       case "STOP_AUDIO":
-        ports.stopAudio();
+        if (effect.micHandoff) ports.stopAudio(true);
+        else ports.stopAudio();
         break;
       case "SAVE_PAGE":
         void ports.savePage(effect.key, effect.attempt).then(

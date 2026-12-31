@@ -3,6 +3,7 @@ import {
   child,
   ids,
   installApiFixture,
+  PLAYWRIGHT_ORIGIN,
   readyVoiceStatus,
 } from "./real-data-fixture";
 
@@ -40,7 +41,7 @@ async function installVoiceAndPhonicsFixture(
   await installApiFixture(page);
 
   const corsHeaders = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers":
       "authorization,content-type,accept,x-voice-policy-mode,x-allow-google-stt-fallback,x-allow-google-tts-fallback,x-voice-region,x-voice-session-id,x-voice-page-id,x-voice-turn-id",
     "access-control-allow-methods": "GET,POST,PUT,OPTIONS",
@@ -416,6 +417,144 @@ for (const flow of ["reading", "difficult-words"] as const) {
   });
 }
 
+for (const [flow, width, height] of [
+  ["reading", 1440, 1000],
+  ["reading", 320, 568],
+  ["difficult-words", 390, 844],
+] as const) {
+  test(`${flow}: delayed spelling keeps Stop in reach at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await installVoiceAndPhonicsFixture(page, true);
+
+    const requests: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/voice/text-to-speech/phonics", async (route) => {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON() as {
+          page_revision_id?: string;
+          voice_id?: string;
+          steps: Array<{ spoken_text: string }>;
+        };
+        requests.push(
+          JSON.stringify([
+            body.page_revision_id,
+            body.voice_id,
+            body.steps.map((step) => step.spoken_text),
+          ]),
+        );
+        await held;
+      }
+      return route.fallback();
+    });
+
+    const card = page.getByTestId("phonics-lesson-card").first();
+    const spell = (flow === "reading" ? page : card)
+      .getByRole("button", { name: "Nghe đánh vần", exact: true })
+      .first();
+    const stop = card.getByRole("button", {
+      name: "Dừng đánh vần",
+      exact: true,
+    });
+    const waiting = card.getByTestId("phonics-preparing-indicator");
+    const stopCenter = () =>
+      stop.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        return {
+          x,
+          y,
+          reachable: button.contains(document.elementFromPoint(x, y)),
+        };
+      });
+    try {
+      await page.goto(
+        flow === "reading"
+          ? `/reading/${ids.session}?state=reading`
+          : `/reports/difficult-words?childId=${ids.child}&word=m%E1%BB%91t`,
+      );
+      await spell.click();
+      await expect(waiting).toBeInViewport({ ratio: 1 });
+      await expect(stop).toBeInViewport({ ratio: 1 });
+      const before = await stopCenter();
+      expect(before.reachable).toBe(true);
+      await card
+        .getByRole("button", { name: "Nghe đánh vần", exact: true })
+        .click();
+      await expect(waiting).toBeVisible();
+      expect(requests).toHaveLength(1);
+      release();
+      const step = card.locator('[data-step-kind][aria-current="step"]');
+      await expect(step).toBeInViewport({ ratio: 1, timeout: 2000 });
+      await expect(waiting).toBeHidden();
+      const after = await stopCenter();
+      expect(after.reachable).toBe(true);
+      expect(Math.abs(before.y - after.y)).toBeLessThanOrEqual(10);
+      expect(Math.abs(before.x - after.x)).toBeLessThanOrEqual(10);
+      await stop.click();
+      await expect(stop).toBeHidden();
+      expect(
+        requests.filter((request) => request === requests[0]),
+      ).toHaveLength(1);
+    } finally {
+      release();
+    }
+  });
+}
+
+test("reading: focusing spelling after Stop waits for an explicit retry", async ({
+  page,
+}) => {
+  await installVoiceAndPhonicsFixture(page, true);
+  let requests = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/voice/text-to-speech/phonics", async (route) => {
+    if (route.request().method() === "POST") {
+      requests++;
+      await held;
+    }
+    return route.fallback();
+  });
+  try {
+    await page.goto(`/reading/${ids.session}?state=reading`);
+    const spell = page
+      .getByRole("button", { name: "Nghe đánh vần", exact: true })
+      .first();
+    await spell.click();
+    const preparing = page.getByTestId("phonics-preparing-indicator");
+    await expect(preparing).toBeVisible();
+    await expect.poll(() => requests).toBe(1);
+    await page
+      .getByRole("button", { name: "Dừng đánh vần", exact: true })
+      .click();
+    await expect(preparing).toBeHidden();
+    await spell.focus();
+    await spell.hover();
+    // Allow the background word prefetch timer and both focus events to run.
+    await page.evaluate(
+      () => new Promise<void>((resolve) => setTimeout(resolve, 250)),
+    );
+    expect(requests).toBe(1);
+    await spell.click();
+    await expect(preparing).toBeVisible();
+    await expect.poll(() => requests).toBe(2);
+    release();
+    await expect(
+      page.locator('[data-step-kind][aria-current="step"]').first(),
+    ).toBeInViewport({ ratio: 1 });
+  } finally {
+    release();
+  }
+});
+
 async function installPhonicsOutage(
   page: Page,
   modelAvailable = true,
@@ -423,7 +562,7 @@ async function installPhonicsOutage(
 ) {
   await installVoiceAndPhonicsFixture(page);
   const headers = {
-    "access-control-allow-origin": `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT ?? "3106"}`,
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers":
       "authorization,content-type,accept,x-voice-policy-mode,x-allow-google-stt-fallback,x-allow-google-tts-fallback,x-voice-region,x-voice-session-id,x-voice-page-id,x-voice-turn-id,x-voice-lock-update",
     "access-control-allow-methods": "GET,POST,OPTIONS",
@@ -827,6 +966,206 @@ test("DifficultWordPracticePanel: shares PhonicsLessonCard for 'mốt' in 'Hai m
   );
   expect(overflow).toBe(false);
 });
+
+test("Dashboard restores the acknowledged speaker in both tabs after a newer choice is refused", async ({
+  page,
+  context,
+}) => {
+  const second = await context.newPage();
+  const url = `http://127.0.0.1:8000/profiles/children/${ids.child}/voice-preferences`;
+  const chosen = "local_central_ngoc_tran";
+  const rejected = "local_south_thuc_doan";
+  let releaseSave!: () => void;
+  let releaseRefusal!: () => void;
+  const saved = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+  const refused = new Promise<void>((resolve) => {
+    releaseRefusal = resolve;
+  });
+  const writes: string[] = [];
+  const open = async (tab: Page) => {
+    await installVoiceAndPhonicsFixture(tab);
+    await tab.goto("/dashboard");
+    await expect(tab.getByTestId("header-child-switcher")).toHaveAccessibleName(
+      new RegExp(child.alias),
+    );
+    await tab
+      .locator("summary")
+      .filter({ hasText: "Giọng đọc cho bé" })
+      .click();
+  };
+  try {
+    await open(page);
+    await open(second);
+    await page.route(url, async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      writes.push(route.request().postDataJSON().voice_id);
+      await saved;
+      return route.fallback();
+    });
+    await second.route(url, async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      writes.push(route.request().postDataJSON().voice_id);
+      await refused;
+      return route.fulfill({
+        status: 422,
+        headers: { "access-control-allow-origin": PLAYWRIGHT_ORIGIN },
+        json: { detail: "fixture refusal" },
+      });
+    });
+    const waitForSave = page.waitForResponse(
+      (response) =>
+        response.url() === url && response.request().method() === "PATCH",
+    );
+    await page.getByTestId("teacher-region-central").click();
+    await expect.poll(() => writes[0]).toBe(chosen);
+    const selected = (tab: Page, id: string) =>
+      expect(tab.getByTestId(`teacher-voice-option-${id}`)).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
+    await selected(second, chosen);
+    const waitForRefusal = second.waitForResponse(
+      (response) =>
+        response.url() === url && response.request().method() === "PATCH",
+    );
+    await second.getByTestId("teacher-region-south").click();
+    await expect.poll(() => writes[1]).toBe(rejected);
+    await selected(page, rejected);
+    releaseSave();
+    expect((await waitForSave).status()).toBe(200);
+    await selected(second, rejected);
+    releaseRefusal();
+    expect((await waitForRefusal).status()).toBe(422);
+    for (const tab of [page, second]) {
+      await selected(tab, chosen);
+      await expect
+        .poll(() =>
+          tab.evaluate(() =>
+            localStorage.getItem("viread.pending-voice-persist.v1"),
+          ),
+        )
+        .toBeNull();
+    }
+    expect(writes).toEqual([chosen, rejected]);
+  } finally {
+    releaseSave();
+    releaseRefusal();
+    await second.close();
+  }
+});
+
+for (const newerChoice of [false, true]) {
+  test(`Dashboard retries after reconnect and carries the ${newerChoice ? "newer server" : "chosen"} voice into reading and difficult words`, async ({
+    page,
+  }) => {
+    const { phonicsCalls } = await installVoiceAndPhonicsFixture(page);
+    const chosen = "local_central_ngoc_tran";
+    const effective = newerChoice ? "local_south_thuc_doan" : chosen;
+    const path = `/profiles/children/${ids.child}/voice-preferences`;
+    let available = false;
+    const writes: Array<{ voice_id: string; updated_at: number }> = [];
+    await page.route(`http://127.0.0.1:8000${path}`, (route) => {
+      const request = route.request();
+      if (request.method() !== "PATCH") return route.fallback();
+      writes.push(request.postDataJSON());
+      if (available && !newerChoice) return route.fallback();
+      if (available) {
+        // Simulate another device saving while offline. The next GET can
+        // still return an older profile from the original fixture.
+        return route.fulfill({
+          status: 200,
+          headers: { "access-control-allow-origin": PLAYWRIGHT_ORIGIN },
+          json: {
+            ...child,
+            settings: {
+              voice_preferences: {
+                ...writes[0],
+                voice_id: effective,
+                gender: "female",
+                region: "south",
+                updated_at: writes[0].updated_at + 1000,
+              },
+            },
+          },
+        });
+      }
+      return route.fulfill({
+        status: 503,
+        headers: { "access-control-allow-origin": PLAYWRIGHT_ORIGIN },
+        json: { detail: "fixture temporarily offline" },
+      });
+    });
+
+    await page.goto("/dashboard");
+    await expect(
+      page.getByTestId("header-child-switcher"),
+    ).toHaveAccessibleName(new RegExp(child.alias));
+    await page
+      .locator("summary")
+      .filter({ hasText: "Giọng đọc cho bé" })
+      .click();
+    await page.getByTestId("teacher-region-central").click();
+    await expect(
+      page.getByTestId(`teacher-voice-option-${chosen}`),
+    ).toHaveAttribute("aria-checked", "true");
+    const pending = () =>
+      page.evaluate((childId) => {
+        const raw = localStorage.getItem("viread.pending-voice-persist.v1");
+        return raw ? (JSON.parse(raw)[childId]?.voice_id ?? null) : null;
+      }, ids.child);
+    await expect.poll(pending).toBe(chosen);
+    expect(writes[0]).toMatchObject({
+      voice_id: chosen,
+      updated_at: expect.any(Number),
+    });
+    const beforeReconnect = writes.length;
+    available = true;
+    const saved = page.waitForResponse(
+      (resp) =>
+        resp.request().method() === "PATCH" &&
+        resp.url().endsWith(path) &&
+        resp.ok(),
+    );
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new Event("online"));
+    });
+    await saved;
+    await expect.poll(pending).toBeNull();
+    await expect(
+      page.getByTestId(`teacher-voice-option-${effective}`),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(writes.slice(beforeReconnect)).toEqual([writes[0]]);
+
+    await page.goto(`/reading/${ids.session}?state=reading`);
+    await page.getByRole("button", { name: "mốt", exact: true }).click();
+    await page.getByRole("button", { name: /Nghe đánh vần/i }).click();
+    await expect(page.getByTestId("phonics-lesson-card")).toBeVisible();
+    await expect.poll(() => phonicsCalls.at(-1)?.voice_id).toBe(effective);
+
+    await page.goto(
+      `/reports/difficult-words?childId=${ids.child}&word=m%E1%BB%91t`,
+    );
+    const card = page.getByTestId("phonics-lesson-card");
+    await expect(card).toBeVisible();
+    await card.getByRole("button", { name: /Nghe đánh vần/ }).click();
+    await expect
+      .poll(
+        () =>
+          phonicsCalls.find(
+            (call) =>
+              call.steps.at(-1)?.spoken_text === "hai mươi mốt bông hoa.",
+          )?.voice_id,
+      )
+      .toBe(effective);
+    expect(phonicsCalls.every((call) => call.voice_id === effective)).toBe(
+      true,
+    );
+    expect(writes.slice(beforeReconnect)).toEqual([writes[0]]);
+  });
+}
 
 test("Dashboard AiTeacherVoiceSection: loads /voice/voices and persists PATCH voice-preferences via real-data-fixture", async ({
   page,

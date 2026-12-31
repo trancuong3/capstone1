@@ -996,6 +996,17 @@ class ResolvedCacheTarget:
     defer_allowlist_check: bool = False
 
 
+def _matches_cache_target(entry: Any, target: ResolvedCacheTarget) -> bool:
+    # A request without a page is not a wildcard for every page in a book.
+    return (
+        getattr(entry, "Scope", None) == target.scope
+        and getattr(entry, "OwnerParentId", None) == target.owner_parent_id
+        and getattr(entry, "BookId", None) == target.book_id
+        and getattr(entry, "PageId", None) == target.page_id
+        and getattr(entry, "PageRevisionId", None) == target.page_revision_id
+    )
+
+
 def matches_reviewed_page_audio(
     entry: Any, target: ResolvedCacheTarget, normalized_text: str,
 ) -> bool:
@@ -1005,11 +1016,7 @@ def matches_reviewed_page_audio(
         and target.book_id and target.page_id and target.page_revision_id
         and target.scope in ("CATALOG", "PRIVATE")
         and (target.scope == "PRIVATE") == (target.owner_parent_id is not None)
-        and getattr(entry, "Scope", None) == target.scope
-        and getattr(entry, "OwnerParentId", None) == target.owner_parent_id
-        and getattr(entry, "BookId", None) == target.book_id
-        and getattr(entry, "PageId", None) == target.page_id
-        and getattr(entry, "PageRevisionId", None) == target.page_revision_id
+        and _matches_cache_target(entry, target)
         and getattr(entry, "NormalizedText", None) == normalized_text
         and getattr(entry, "ContentSha256", None) == canonical_tts_sha256(normalized_text)
     )
@@ -1330,18 +1337,24 @@ class TtsAudioCacheService:
             filename = f"{safe_voice}_{mv_slug}_{speed_tag}.{ext}"
         else:
             filename = f"{safe_voice}_{speed_tag}.{ext}"
+        # Storage writes precede the database commit. A failed write for a new
+        # revision must never replace the object serving the previous one.
+        page_seg = str(target.page_id or "common")
+        revision_seg = str(target.page_revision_id or "unversioned")
         if target.scope == "PRIVATE":
             if target.owner_parent_id is None:
                 raise ValueError("PRIVATE cache location requires owner_parent_id")
             book_seg = str(target.book_id) if target.book_id is not None else "user"
-            path = f"private-books/{target.owner_parent_id}/{book_seg}/tts-cache/{content_sha256}/{filename}"
+            path = (
+                f"private-books/{target.owner_parent_id}/{book_seg}/tts-cache/"
+                f"{page_seg}/{revision_seg}/{content_sha256}/{filename}"
+            )
             return SUPABASE_PRIVATE_BOOKS_BUCKET, path
         if target.scope == "COACHING":
             path = f"coaching/{content_sha256}/{filename}"
             return get_tts_cache_bucket(), path
         book_seg = str(target.book_id) if target.book_id is not None else "shared"
-        page_seg = str(target.page_id) if target.page_id is not None else "common"
-        path = f"catalog/{book_seg}/{page_seg}/{content_sha256}/{filename}"
+        path = f"catalog/{book_seg}/{page_seg}/{revision_seg}/{content_sha256}/{filename}"
         return get_tts_cache_bucket(), path
 
     async def lookup_cached_audio(
@@ -1362,8 +1375,16 @@ class TtsAudioCacheService:
     ) -> CachedTtsHit | None:
         if not is_tts_cache_enabled() or self.repo is None or self.db is None:
             return None
-        if target.page_revision_id is not None and not normalized_text.startswith("phonics:"):
-            exact_page = True
+        exact_page = exact_page or target.page_revision_id is not None
+        if exact_page:
+            model_version = model_version or preferred_model_version
+            allow_speed_fallback = False
+
+        def matches_target(row: Any) -> bool:
+            if exact_page:
+                return matches_reviewed_page_audio(row, target, normalized_text)
+            return _matches_cache_target(row, target)
+
         content_sha256 = canonical_tts_sha256(normalized_text)
         formats = preferred_cache_formats(accept=accept, audio_format=audio_format)
         is_real_repo = isinstance(self.repo, TtsAudioCacheRepository)
@@ -1379,6 +1400,7 @@ class TtsAudioCacheService:
                 bind_key,
                 target.scope,
                 str(target.owner_parent_id or "-"),
+                str(target.book_id or "-"),
                 str(target.page_id or "-"),
                 content_sha256,
                 voice_id,
@@ -1398,6 +1420,7 @@ class TtsAudioCacheService:
                     bind_key,
                     target.scope,
                     "-",
+                    str(target.book_id or "-"),
                     str(target.page_id or "-"),
                     content_sha256,
                     voice_id,
@@ -1549,16 +1572,16 @@ class TtsAudioCacheService:
                     speed=speed,
                     audio_formats=formats,
                     folded_sha256=folded_sha256,
-                    page_id=target.page_id if can_search_page_timed else None,
+                    book_id=target.book_id,
+                    page_id=target.page_id,
+                    page_revision_id=target.page_revision_id,
                     allow_page_timed_fallback=can_search_page_timed,
                     allow_speed_fallback=allow_speed_fallback,
                     require_word_timings=require_word_timings,
-                    include_coaching_fallback=(
-                        not exact_page and target.scope in ("CATALOG", "PRIVATE") and is_phonics
-                    ),
+                    include_coaching_fallback=False,
                 )
                 for candidate in candidates:
-                    if exact_page and not matches_reviewed_page_audio(candidate, target, normalized_text):
+                    if not matches_target(candidate):
                         continue
                     cand_sha = getattr(candidate, "ContentSha256", None)
                     if cand_sha == content_sha256 or (
@@ -1656,28 +1679,8 @@ class TtsAudioCacheService:
                             )
                     if entry is None and page_fallback_entry is not None:
                         entry = page_fallback_entry
-                if (
-                    entry is None
-                    and not exact_page
-                    and target.scope == "CATALOG"
-                    and normalized_text.startswith("phonics:")
-                ):
-                    # Shared public phonics clips are deduplicated in COACHING scope
-                    # (used by ReadingScreen and DifficultWordPracticePanel); allow
-                    # CATALOG-scoped phonics requests to read them too (never PRIVATE).
-                    coaching_phonics_kwargs = {
-                        **lookup_kwargs,
-                        "scope": "COACHING",
-                        "owner_parent_id": None,
-                    }
-                    entry = await self.repo.get_active_entry(**coaching_phonics_kwargs)
-                    if entry is None and allow_speed_fallback:
-                        nearest_fn = getattr(self.repo, "get_nearest_active_entry", None)
-                        if callable(nearest_fn):
-                            entry = await nearest_fn(**coaching_phonics_kwargs)
-
-            if exact_page and entry is not None and not matches_reviewed_page_audio(entry, target, normalized_text):
-                entry = None
+                if entry is not None and not matches_target(entry):
+                    entry = None
             if entry is not None and not _entry_matches_requested_voice(entry, voice_id):
                 log_diagnostic(
                     logger,

@@ -56,6 +56,7 @@
     "stopPreview": "Arrêter l'aperçu",
     "previewFailed": "Impossible de lire la voix. Veuillez réessayer ou choisir une autre voix.",
     "savedVoiceResetNotice": "La voix précédemment enregistrée n'est plus disponible. ViRead est revenu à la voix par défaut pour que vous puissiez vérifier.",
+    "savedVoiceMissingHere": "Cette voix est indisponible pour le moment sur cet appareil. ViRead conserve votre choix.",
     "regions": {
       "all": "Toutes les régions",
       "north": "Nord",

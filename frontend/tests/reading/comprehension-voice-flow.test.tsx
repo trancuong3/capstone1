@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -46,6 +47,10 @@ vi.mock("@/hooks/use-speech-player", () => ({
 
 class QuizRecognition {
   static instances: QuizRecognition[] = [];
+  static waitForMic = false;
+  oncapturechange: ((ready: boolean) => void) | null = null;
+  hasPendingUploads = vi.fn(() => false);
+  hasPendingSpeech = vi.fn(() => false);
   continuous = true;
   interimResults = true;
   lang = "vi-VN";
@@ -73,6 +78,7 @@ class QuizRecognition {
     }
     this.startCount += 1;
     this.stopped = false;
+    if (!QuizRecognition.waitForMic) this.oncapturechange?.(true);
   }
   stop() {
     this.stopped = true;
@@ -161,6 +167,7 @@ let previousRecognition: PropertyDescriptor | undefined;
 
 beforeEach(() => {
   QuizRecognition.instances.length = 0;
+  QuizRecognition.waitForMic = false;
   previousRecognition = Object.getOwnPropertyDescriptor(
     window,
     "SpeechRecognition",
@@ -260,15 +267,23 @@ describe("comprehension voice matcher (G24)", () => {
 describe("hands-free voice comprehension quiz flow (G24)", () => {
   async function openClueQuestion(
     getClue = vi.fn().mockResolvedValue("Chú mèo thích nằm …"),
+    choiceCount = 3,
   ) {
     vi.useFakeTimers();
     let now = 1_000;
     vi.spyOn(performance, "now").mockImplementation(() => now);
-    const question = makeQuizQuestion(1, 1, "Chú mèo thích nằm ở đâu?", [
+    const base = makeQuizQuestion(1, 1, "Chú mèo thích nằm ở đâu?", [
       "Bên cửa sổ",
       "Trên mái nhà",
       "Dưới gầm bàn",
     ]);
+    const question = {
+      ...base,
+      choices: [
+        ...base.choices,
+        { id: "D", label: "Trên ghế", value: "Trên ghế" },
+      ].slice(0, choiceCount),
+    };
     const submitAnswer = vi.fn().mockReturnValue(new Promise(() => {}));
     const skipQuestion = vi.fn();
     servicesHook.mockReturnValue({
@@ -300,9 +315,358 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     };
   }
 
-  it.each(["expired", "ready", "unavailable"] as const)(
+  it.each([
+    [2, "A, B"],
+    [3, "A, B, C"],
+    [4, "A, B, C, D"],
+  ] as const)(
+    "offers exactly the %i available letters while listening",
+    async (count, letters) => {
+      await openClueQuestion(undefined, count);
+      expect(screen.getByText(`Chạm đáp án hoặc nói ${letters}`)).toBeVisible();
+      expect(
+        screen.getByText("Con cũng có thể đọc nội dung đáp án."),
+      ).toBeVisible();
+    },
+  );
+
+  it("waits for microphone frames, counts only listening time and never speaks a fixed list of letters", async () => {
+    QuizRecognition.waitForMic = true;
+    const { submitAnswer } = await openClueQuestion(undefined, 4);
+    await tick(15_000);
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(screen.queryByText("Đang nghe bé nói")).not.toBeInTheDocument();
+    expect(screen.getByText("Chạm vào đáp án con chọn.")).toBeVisible();
+    act(() => lastRec().oncapturechange?.(true));
+    expect(screen.getByText("Chạm đáp án hoặc nói A, B, C, D")).toBeVisible();
+    await tick(9_999);
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    await tick(1);
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    expect(speechPlayerMock.play.mock.calls[0]?.[0]).not.toMatch(/A, B, C/);
+    expect(submitAnswer).not.toHaveBeenCalled();
+  });
+
+  it("does not restart a paused question on a late readiness notification", async () => {
+    QuizRecognition.waitForMic = true;
+    const { submitAnswer } = await openClueQuestion();
+    const ready = lastRec().oncapturechange;
+    expect(ready).toBeTypeOf("function");
+    fireEvent.click(screen.getByRole("button", { name: /Tạm dừng nghe/ }));
+    act(() => ready?.(true));
+    await tick(30_000);
+    expect(screen.queryByText("Đang nghe bé nói")).not.toBeInTheDocument();
+    expect(screen.getByText("Chạm vào đáp án con chọn.")).toBeVisible();
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(submitAnswer).not.toHaveBeenCalled();
+  });
+
+  it("suspends the reminder across a network gap and waits for fresh audio after restart", async () => {
+    await openClueQuestion(undefined, 2);
+    await tick(9_200);
+    QuizRecognition.waitForMic = true;
+    const rec = lastRec();
+    act(() => {
+      rec.onerror?.({ error: "network" });
+      rec.onend?.();
+    });
+    expect(screen.queryByText("Đang nghe bé nói")).not.toBeInTheDocument();
+    await tick(15_000);
+    expect(rec.startCount).toBe(2);
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    act(() => rec.oncapturechange?.(true));
+    expect(screen.getByText("Chạm đáp án hoặc nói A, B")).toBeVisible();
+    await tick(900);
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    expect(speechPlayerMock.play.mock.calls[0]?.[0]).not.toMatch(/A, B, C/);
+  });
+
+  it("never interrupts a word in flight at the silence deadline", async () => {
+    const { submitAnswer, question } = await openClueQuestion();
+    lastRec().hasPendingUploads.mockReturnValue(true);
+    await tick(11_000);
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    lastRec().hasPendingUploads.mockReturnValue(false);
+    act(() => lastRec().say("con chọn B"));
+    await tick(1_000);
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
+      TEST_SESSION_ID,
+      question.question.id,
+      "Trên mái nhà",
+    );
+  });
+
+  it("keeps a late spoken answer instead of stopping the mic at the 12-second break", async () => {
+    QuizRecognition.waitForMic = true;
+    const { submitAnswer, question, advance } = await openClueQuestion(
+      undefined,
+      4,
+    );
+    act(() => lastRec().oncapturechange?.(true));
+    await tick(10_000);
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    expect(QuizRecognition.instances).toHaveLength(2);
+    act(() => lastRec().oncapturechange?.(true));
+    await tick(11_999);
+    const rec = lastRec();
+    expect(rec.stopped).toBe(false);
+    rec.hasPendingUploads.mockReturnValue(true);
+    await tick(750);
+    expect(rec.stopped).toBe(false);
+    advance();
+    rec.hasPendingUploads.mockReturnValue(false);
+    act(() => rec.say("con chọn D"));
+    await tick(1_000);
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
+      TEST_SESSION_ID,
+      question.question.id,
+      "Trên ghế",
+    );
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+  });
+
+  it("replays only the question and choices after a silence pause, without rearming the mic", async () => {
+    const { question, submitAnswer, skipQuestion } = await openClueQuestion(
+      undefined,
+      4,
+    );
+    await tick(22_005);
+    expect(lastRec().stopped).toBe(true);
+    const closed = QuizRecognition.instances.length;
+    const enable = screen.getByRole("button", { name: "Bật nghe giọng nói" });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      speechPlayerMock.play.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Nghe lại" }));
+      await tick(30_000);
+      const prompts = speechPlayerMock.play.mock.calls.map(([text]) => text);
+      expect(prompts).toHaveLength(5);
+      expect(prompts[0]).toBe(question.question.prompt);
+      expect(prompts.at(-1)).toContain("Trên ghế");
+      expect(QuizRecognition.instances).toHaveLength(closed);
+      expect(enable).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByText("Chạm vào đáp án con chọn.")).toBeVisible();
+      expect(submitAnswer).not.toHaveBeenCalled();
+      expect(skipQuestion).not.toHaveBeenCalled();
+    }
+    fireEvent.click(screen.getByRole("button", { name: /Trên ghế/ }));
+    await tick(10);
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
+      TEST_SESSION_ID,
+      question.question.id,
+      "Trên ghế",
+    );
+    expect(QuizRecognition.instances).toHaveLength(closed);
+  });
+
+  it("stops two quick replays when a child taps an answer and ignores late audio completions", async () => {
+    const { question, submitAnswer, skipQuestion } = await openClueQuestion(
+      undefined,
+      4,
+    );
+    await tick(22_005);
+    const closed = QuizRecognition.instances.length;
+    const finish: Array<() => void> = [];
+    const delayAudio = () =>
+      new Promise<void>((resolve) => finish.push(resolve));
+    speechPlayerMock.play
+      .mockClear()
+      .mockImplementationOnce(delayAudio)
+      .mockImplementationOnce(delayAudio);
+    const replay = screen.getByRole("button", { name: "Nghe lại" });
+    fireEvent.click(replay);
+    await tick(40);
+    fireEvent.click(replay);
+    await tick(40);
+    expect(finish).toHaveLength(2);
+    expect(QuizRecognition.instances).toHaveLength(closed);
+    speechPlayerMock.stop.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /Trên ghế/ }));
+    expect(speechPlayerMock.stop).toHaveBeenCalledOnce();
+    finish[1]!();
+    finish[0]!();
+    await tick(30_000);
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+    expect(QuizRecognition.instances).toHaveLength(closed);
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
+      TEST_SESSION_ID,
+      question.question.id,
+      "Trên ghế",
+    );
+    expect(skipQuestion).not.toHaveBeenCalled();
+  });
+
+  it("enables the mic once on request during a silent replay and ignores the old narration", async () => {
+    const { submitAnswer } = await openClueQuestion();
+    await tick(22_005);
+    const closed = QuizRecognition.instances.length;
+    let finish!: () => void;
+    speechPlayerMock.play.mockClear().mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Nghe lại" }));
+    await tick(50);
+    expect(QuizRecognition.instances).toHaveLength(closed);
+    speechPlayerMock.stop.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Bật nghe giọng nói" }));
+    await tick(10);
+    expect(speechPlayerMock.stop).toHaveBeenCalledOnce();
+    expect(screen.getByText("Đang nghe bé nói")).toBeVisible();
+    finish();
+    await tick(1_000);
+    expect(QuizRecognition.instances).toHaveLength(closed + 1);
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    expect(submitAnswer).not.toHaveBeenCalled();
+  });
+
+  it.each(["A", "con chọn A", "Bên cửa sổ"])(
+    "uses the final self-correction after %s when two results arrive in the same event",
+    async (first) => {
+      const { submitAnswer, question } = await openClueQuestion();
+      const rec = lastRec();
+      const batch = {
+        resultIndex: 0,
+        results: [first, "à không, con chọn B"].map((transcript) => ({
+          isFinal: true,
+          length: 1,
+          0: { transcript, confidence: 0.96 },
+        })),
+      };
+      act(() => rec.onresult?.(batch));
+      await tick(1_200);
+      act(() => rec.onresult?.(batch));
+      await tick(1_200);
+      expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
+        TEST_SESSION_ID,
+        question.question.id,
+        "Trên mái nhà",
+      );
+    },
+  );
+
+  it.each([
+    ["hay B", true],
+    ["à không, con chọn B", false],
+    ["tạm dừng", true],
+  ] as const)(
+    "never submits an earlier choice over a later fragment %s in the same batch",
+    async (second, isFinal) => {
+      const { submitAnswer, skipQuestion } = await openClueQuestion();
+      const rec = lastRec();
+      act(() =>
+        rec.onresult?.({
+          resultIndex: 0,
+          results: [
+            {
+              isFinal: true,
+              length: 1,
+              0: { transcript: "con chọn A", confidence: 0.95 },
+            },
+            { isFinal, length: 1, 0: { transcript: second, confidence: 0.95 } },
+          ],
+        }),
+      );
+      await tick(1_200);
+      expect(submitAnswer).not.toHaveBeenCalled();
+      expect(skipQuestion).not.toHaveBeenCalled();
+      if (second === "tạm dừng") {
+        expect(rec.stopped).toBe(true);
+        expect(screen.getByText("Đã tạm dừng mic")).toBeVisible();
+      }
+    },
+  );
+
+  it("excludes unrelated page results from a batched correction", async () => {
+    const { submitAnswer, question } = await openClueQuestion();
+    act(() =>
+      lastRec().onresult?.({
+        resultIndex: 0,
+        results: [
+          {
+            isFinal: true,
+            length: 1,
+            0: { transcript: "A", confidence: 0.95 },
+          },
+          {
+            isFinal: true,
+            pageId: "old-question",
+            length: 1,
+            0: { transcript: "à không, con chọn B", confidence: 0.95 },
+          },
+        ],
+      }),
+    );
+    await tick(1_200);
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
+      TEST_SESSION_ID,
+      question.question.id,
+      "Bên cửa sổ",
+    );
+  });
+
+  it.each(["hasPendingSpeech", "hasPendingUploads"] as const)(
+    "does not lock in A while the child is already correcting it to B (%s)",
+    async (pending) => {
+      const { submitAnswer, question } = await openClueQuestion();
+      const rec = lastRec();
+      act(() => rec.say("A"));
+      await tick(750);
+      rec[pending].mockReturnValue(true);
+      await tick(180);
+      expect(submitAnswer).not.toHaveBeenCalled();
+      expect(rec.stopped).toBe(false);
+      rec[pending].mockReturnValue(false);
+      act(() => rec.say("à không, con chọn B"));
+      await tick(1_100);
+      expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
+        TEST_SESSION_ID,
+        question.question.id,
+        "Trên mái nhà",
+      );
+    },
+  );
+
+  it("accepts explicit D once when the fourth choice exists", async () => {
+    const { submitAnswer, question } = await openClueQuestion(undefined, 4);
+    act(() => lastRec().say("con chọn D"));
+    await tick(1_000);
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
+      TEST_SESSION_ID,
+      question.question.id,
+      "Trên ghế",
+    );
+  });
+
+  it.each(["pause", "not-allowed", "audio-capture", "stt-unavailable"])(
+    "only suggests touch when the microphone is unavailable (%s)",
+    async (reason) => {
+      const { submitAnswer, question } = await openClueQuestion(undefined, 4);
+      if (reason === "pause") {
+        fireEvent.click(screen.getByRole("button", { name: /Tạm dừng nghe/ }));
+      } else {
+        act(() => lastRec().onerror?.({ error: reason }));
+      }
+      await tick(0);
+      expect(
+        screen.queryByText(/Chạm đáp án hoặc nói/),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("Chạm vào đáp án con chọn.")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: /Trên ghế/ }));
+      await tick(0);
+      expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
+        TEST_SESSION_ID,
+        question.question.id,
+        "Trên ghế",
+      );
+    },
+  );
+
+  it.each(["expired", "ready", "unavailable", "device-only"] as const)(
     "checks STT availability during a question without speculative model downloads (%s)",
     async (state) => {
+      if (state !== "device-only") allowFixtureSpeechUpload();
       const preload = vi
         .spyOn(preloader, "preloadReadingVoiceEngines")
         .mockResolvedValue();
@@ -311,7 +675,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
         default_voice_id: "teacher",
         local: {
           available: true,
-          stt_ready: state === "ready",
+          stt_ready: state === "ready" || state === "device-only",
           tts_ready: true,
         },
         google: {
@@ -339,7 +703,9 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       const { question } = await openClueQuestion();
       expect(screen.getByText(question.question.prompt)).toBeVisible();
       expect(refresh).toHaveBeenCalledTimes(state === "expired" ? 1 : 0);
-      expect(init).toHaveBeenCalledTimes(state === "unavailable" ? 1 : 0);
+      expect(init).toHaveBeenCalledTimes(
+        state === "unavailable" || state === "device-only" ? 1 : 0,
+      );
       expect(preload).toHaveBeenCalledWith(
         expect.objectContaining({ warmWasmStt: false }),
       );
@@ -1146,7 +1512,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     await waitFor(() => expect(submitAnswer).toHaveBeenCalledTimes(1));
   });
 
-  it("AUTO-QUIZ-02: speaks 10s silence reminder #1 and 12s reminder #2 (max 2), and scrolls beingRead option on mobile", async () => {
+  it("AUTO-QUIZ-02: reminds once after 10s, then pauses after another 12s without changing the question", async () => {
     vi.useFakeTimers();
     const scrollIntoViewMock = vi.fn();
     const origScrollIntoView = Element.prototype.scrollIntoView;
@@ -1195,17 +1561,25 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       });
       expect(speechPlayerMock.play).toHaveBeenCalledTimes(1);
 
-      // 12s more silence -> reminder #2
+      // A second stretch of silence pauses the microphone, without another prompt.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(12_050);
       });
-      expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+      expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+      expect(lastRec().stopped).toBe(true);
+      expect(screen.getByText("Ai nấu cơm cho bé?")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Nghe lại" })).toBeEnabled();
+      const resume = screen.getByRole("button", { name: "Bật nghe giọng nói" });
+      expect(resume).toBeEnabled();
 
-      // Another 20s silence -> NO 3rd reminder (capped at 2)
       await act(async () => {
         await vi.advanceTimersByTimeAsync(20_000);
       });
-      expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+      expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+      fireEvent.click(resume);
+      await tick(0);
+      expect(screen.getByText("Đang nghe bé nói")).toBeVisible();
+      expect(screen.getByText("Ai nấu cơm cho bé?")).toBeVisible();
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
     }

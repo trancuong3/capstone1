@@ -5,7 +5,11 @@ import type { ReadingPageDTO } from "@/types/reading";
 import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
 import {
   getSpeechPreferences,
+  resetSpeechPreferencesCache,
+  resetSpeechPreferencesForActorSwitch,
   setSpeechPreferences,
+  setSpeechVolume,
+  SPEECH_PREFERENCES_META_STORAGE_KEY,
 } from "@/lib/reading/speech-preferences";
 
 const plan = buildPhonicsLesson("mốt");
@@ -15,6 +19,7 @@ const local: {
   lang: string;
   localService: boolean;
   name?: string;
+  voiceURI?: string;
 } = { lang: "vi-VN", localService: true };
 
 function install(
@@ -51,6 +56,146 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("quiet reader, optional pronunciation from a local device voice", () => {
+  it("stops a device-only first visit when a sibling takes over in another tab", () => {
+    const synth = install();
+    setSpeechPreferences({ childId: "a", voiceId: "local_north_truc_ly" });
+    resetSpeechPreferencesCache();
+    const view = renderLesson();
+    try {
+      trigger();
+      expect(synth.speak).toHaveBeenCalledOnce();
+      const key = SPEECH_PREFERENCES_META_STORAGE_KEY;
+      const oldValue = localStorage.getItem(key);
+      const newValue = JSON.stringify({
+        ...JSON.parse(oldValue!),
+        childId: "b",
+      });
+      act(() => {
+        localStorage.setItem(key, newValue);
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key,
+            oldValue,
+            newValue,
+            storageArea: localStorage,
+          }),
+        );
+      });
+      expect(synth.cancel).toHaveBeenCalledOnce();
+      expect(
+        screen.getByRole("button", { name: "Nghe đánh vần" }),
+      ).toBeEnabled();
+    } finally {
+      view.unmount();
+      resetSpeechPreferencesForActorSwitch();
+    }
+  });
+
+  it.each(["profile", "account", "other tab"] as const)(
+    "stops a local syllable and its delayed continuation on a %s change",
+    (change) => {
+      vi.useFakeTimers();
+      const synth = install();
+      setSpeechPreferences({ childId: "a", voiceId: "local_north_truc_ly" });
+      const view = renderLesson();
+      try {
+        trigger();
+        const lateEnd = synth.speak.mock.calls[0][0].onend;
+        act(() => {
+          // The same reader can finish an audible sample after a voice change.
+          setSpeechPreferences({ voiceId: "local_central_ngoc_tran" });
+          expect(synth.cancel).not.toHaveBeenCalled();
+          if (change === "other tab") {
+            localStorage.clear();
+            window.dispatchEvent(
+              new StorageEvent("storage", {
+                key: null,
+                storageArea: localStorage,
+              }),
+            );
+          } else if (change === "profile") {
+            setSpeechPreferences({ childId: "b" });
+          } else {
+            resetSpeechPreferencesForActorSwitch();
+          }
+          lateEnd?.call(
+            synth.speak.mock.calls[0][0],
+            new Event("end") as SpeechSynthesisEvent,
+          );
+          vi.advanceTimersByTime(1_000);
+        });
+        expect(synth.cancel).toHaveBeenCalledOnce();
+        expect(synth.speak).toHaveBeenCalledOnce();
+        expect(
+          screen.getByRole("button", { name: "Nghe đánh vần" }),
+        ).toBeEnabled();
+      } finally {
+        view.unmount();
+        resetSpeechPreferencesForActorSwitch();
+      }
+    },
+  );
+
+  it("discards a paused spelling step on profile change and uses the chosen speech volume", () => {
+    vi.useFakeTimers();
+    const synth = install();
+    setSpeechPreferences({ childId: "a", voiceId: "local_north_truc_ly" });
+    setSpeechVolume(0.4);
+    const view = renderLesson();
+    try {
+      trigger();
+      const output = synth.speak.mock.calls[0][0];
+      act(() => {
+        output.onend?.(new Event("end") as SpeechSynthesisEvent);
+        setSpeechPreferences({ childId: "b" });
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(synth.speak).toHaveBeenCalledOnce();
+      expect(output.volume).toBe(0.4);
+    } finally {
+      view.unmount();
+      resetSpeechPreferencesForActorSwitch();
+    }
+  });
+
+  it("keeps the same local narrator through spelling when the voice list changes order", () => {
+    vi.useFakeTimers();
+    const voice = { ...local, name: "Giọng đã chọn", voiceURI: "local:chosen" };
+    const other = { ...voice, voiceURI: "local:other" };
+    const synth = install([voice, other]);
+    renderLesson();
+    trigger();
+    const first = synth.speak.mock.calls[0][0];
+    const refreshed = { ...voice };
+    synth.getVoices.mockReturnValue([other, refreshed]);
+    act(() => {
+      synth.dispatchEvent(new Event("voiceschanged"));
+      first.onend?.(new Event("end") as SpeechSynthesisEvent);
+      vi.advanceTimersByTime(lesson.steps[0].pauseAfterMs);
+    });
+    expect(synth.speak.mock.calls[1][0].voice).toBe(refreshed);
+  });
+
+  it("never advances to the next phrase in a replacement or remote voice", () => {
+    vi.useFakeTimers();
+    const voice = { ...local, name: "Giọng kể", voiceURI: "local:chosen" };
+    const synth = install([voice]);
+    samplePage("Mây mở sách. Bé đọc tiếp.");
+    fireEvent.click(screen.getByRole("button", { name: "Nghe đến hết trang" }));
+    const first = synth.speak.mock.calls[0][0];
+    synth.getVoices.mockReturnValue([
+      { ...voice, localService: false },
+      { ...voice, voiceURI: "local:other" },
+    ]);
+    act(() => {
+      synth.dispatchEvent(new Event("voiceschanged"));
+      first.onend?.(new Event("end") as SpeechSynthesisEvent);
+      vi.advanceTimersByTime(420);
+    });
+    expect(synth.speak).toHaveBeenCalledOnce();
+    expect(screen.getByText("Cụm 1/2")).toBeVisible();
+    expect(screen.getByText(/chưa phát được âm thanh/i)).toBeVisible();
+  });
   it("excludes remote and non-Vietnamese voices and always shows the visual lesson", () => {
     const synth = install([
       { lang: "vi-VN", localService: false },

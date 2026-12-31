@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import * as audioUnlock from "@/lib/reading/android-audio-unlock";
 import * as browserAuth from "@/lib/api/browser-auth";
 import type {
   SpeechService,
@@ -16,12 +17,14 @@ import {
   type ViReadNativeSpeechPort,
 } from "@/lib/reading/native-speech-bridge";
 import {
+  applyGlobalTeacherVoiceSelection,
   countUnintendedVoiceSwitches,
   getActiveSessionVoiceLock,
   getSessionVoiceAudit,
   hasPendingSessionVoiceSwitch,
   lockSessionVoice,
   releaseSessionVoiceLock,
+  resetTeacherVoiceForActorSwitch,
   resetVoiceLockAndPolicyForTests,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
@@ -176,6 +179,384 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
+  it.each(["account", "child", "other tab"] as const)(
+    "stops an audible private turn immediately on a change of %s even with the same speaker",
+    async (boundary) => {
+      const voiceId = "local_north_truc_ly";
+      setSpeechPreferences({ childId: "first-child", voiceId });
+      const { result, unmount } = renderHook(() =>
+        useSpeechPlayer({ autoWarmup: false }),
+      );
+      const ended = vi.fn();
+      const playing = result.current
+        .play("giấy", { isPrivateBook: true, wordSample: true, onEnded: ended })
+        .catch((error: unknown) => error);
+      const first = await audioAt(0);
+      const staleEnd = first.onended;
+      try {
+        act(() => {
+          if (boundary === "account") resetTeacherVoiceForActorSwitch();
+          else if (boundary === "child")
+            applyGlobalTeacherVoiceSelection({
+              childId: "second-child",
+              voiceId,
+            });
+          else {
+            localStorage.clear();
+            window.dispatchEvent(
+              new StorageEvent("storage", {
+                key: null,
+                storageArea: localStorage,
+              }),
+            );
+          }
+        });
+        expect(first.paused).toBe(true);
+        act(() => staleEnd?.());
+        expect(await playing).toMatchObject({ name: "AbortError" });
+        expect(ended).not.toHaveBeenCalled();
+        expect(result.current.isPlaying).toBe(false);
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it("cancels a late voice response when the approved page revision changes", async () => {
+    const { result, unmount } = renderHook(() =>
+      useSpeechPlayer({ autoWarmup: false }),
+    );
+    const source = {
+      bookId: "book",
+      pageId: "page",
+      pageRevisionId: "revision-1",
+    };
+    result.current.setCacheContext?.(source);
+    let release!: (audio: Blob) => void;
+    speech.synthesize.mockReturnValueOnce(
+      new Promise<Blob>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const outcome = result.current
+      .play("đèn", { wordSample: true })
+      .catch((error: unknown) => error);
+    await waitFor(() => expect(speech.synthesize).toHaveBeenCalledOnce());
+    const request = speech.synthesize.mock.calls[0][1];
+    try {
+      act(() => result.current.setCacheContext?.({ ...source }));
+      expect(request.signal.aborted).toBe(false);
+      act(() =>
+        result.current.setCacheContext?.({
+          ...source,
+          pageRevisionId: "revision-2",
+        }),
+      );
+      release(new Blob(["old"], { type: "audio/wav" }));
+      expect(request.signal.aborted).toBe(true);
+      expect(await outcome).toMatchObject({ name: "AbortError" });
+      expect(AudioFixture.instances).toHaveLength(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it.each(["sample", "timed", "phonics"] as const)(
+    "rejects a different narrator before it can be heard mid-turn in %s",
+    async (kind) => {
+      const expected = "local_north_truc_ly";
+      const other = "local_north_ngoc_linh";
+      lockSessionVoice("one-narrator", { voiceId: expected });
+      const { result, unmount } = renderHook(() =>
+        useSpeechPlayer({ autoWarmup: false }),
+      );
+      const done = vi.fn();
+      const fallback = vi.fn();
+      const blob = (voice: string) => {
+        const audio = new Blob([voice], { type: "audio/wav" });
+        setSynthesizedAudioMeta(audio, {
+          resolvedVoiceId: voice,
+          usedFallbackVoice: false,
+        });
+        return audio;
+      };
+      let play: Promise<void>;
+      let firstIndex = 0;
+      if (kind === "sample") {
+        speech.synthesize
+          .mockResolvedValueOnce(blob(expected))
+          .mockResolvedValueOnce(blob(other));
+        play = result.current.play(
+          "Bé ngắm những cánh diều giấy trên cao. ".repeat(80),
+          {
+            coaching: true,
+            onEnded: done,
+          },
+        );
+      } else if (kind === "timed") {
+        studio.synthesizeTimed
+          .mockImplementationOnce(async (words: string[]) => ({
+            ...timed(words),
+            resolvedVoiceId: expected,
+          }))
+          .mockImplementationOnce(async (words: string[]) => ({
+            ...timed(words),
+            resolvedVoiceId: other,
+          }));
+        play = result.current.playWithWordTimings(
+          Array.from({ length: 801 }, () => "bé"),
+          { onWordChange: vi.fn(), onEnded: done },
+          fallback,
+        );
+      } else {
+        const core = buildPhonicsLesson("giấy");
+        const phrase = buildPhonicsLesson("giấy trắng", {
+          focusSyllableIndex: 0,
+        });
+        if (!core.supported || !phrase.supported)
+          throw new Error("Expected a spelling lesson with context");
+        expect(phrase.steps.at(-1)?.kind).toBe("context_phrase");
+        speech.synthesizePhonics.mockResolvedValueOnce({
+          audio: blob(expected),
+          resolvedVoiceId: expected,
+          durationSeconds: 2,
+          stepTimings: core.steps.map((step, i) => ({
+            index: i,
+            id: step.id,
+            start: (2 * i) / core.steps.length,
+            end: (2 * (i + 1)) / core.steps.length,
+          })),
+        });
+        const warm = result.current.playPhonicsLesson(core);
+        const coreClip = await audioAt(0);
+        act(() => coreClip.finish());
+        await warm;
+        firstIndex = 1;
+        speech.synthesize.mockResolvedValueOnce(blob(other));
+        play = result.current.playPhonicsLesson(phrase, { onEnded: done });
+      }
+      const outcome = play.catch((error: unknown) => error);
+      try {
+        const clip = await audioAt(firstIndex);
+        act(() => clip.finish());
+        await waitFor(() => {
+          expect(
+            result.current.state === "error" ||
+              AudioFixture.instances.some((audio) => !audio.paused),
+          ).toBe(true);
+        });
+        expect(AudioFixture.instances.every((audio) => audio.paused)).toBe(
+          true,
+        );
+        expect(result.current.state).toBe("error");
+        expect(await outcome).toBeInstanceOf(Error);
+        expect(done).not.toHaveBeenCalled();
+        expect(fallback).not.toHaveBeenCalled();
+        expect(synthesis.speak).not.toHaveBeenCalled();
+        if (kind === "phonics")
+          expect(speech.synthesize).toHaveBeenCalledOnce();
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it.each(["sample", "timed"] as const)(
+    "never changes provider while prefetching the second %s chunk",
+    async (kind) => {
+      setVoicePolicyPreferences({
+        providerMode: "local_with_google_fallback",
+        allowGoogleTtsFallback: true,
+      });
+      setSpeechPreferences({ voiceId: "local_north_truc_ly" });
+      const service =
+        kind === "sample" ? speech.synthesize : studio.synthesizeTimed;
+      service
+        .mockImplementationOnce(async (words: string[]) =>
+          kind === "sample"
+            ? new Blob(["first"], { type: "audio/wav" })
+            : timed(words),
+        )
+        .mockRejectedValueOnce(new Error("Delayed segment unavailable"));
+      const { result, unmount } = renderHook(() =>
+        useSpeechPlayer({ autoWarmup: false }),
+      );
+      const fallback = vi.fn();
+      const done = vi.fn();
+      const outcome = (
+        kind === "sample"
+          ? result.current.play(
+              "Bé ngắm những cánh diều giấy trên cao. ".repeat(80),
+              {
+                coaching: true,
+                onEnded: done,
+              },
+            )
+          : result.current.playWithWordTimings(
+              Array.from({ length: 801 }, () => "bé"),
+              { onWordChange: vi.fn(), onEnded: done },
+              fallback,
+            )
+      ).catch((error: unknown) => error);
+      try {
+        const first = await audioAt(0);
+        act(() => {
+          first.currentTime = 1.1;
+          first.ontimeupdate?.();
+          frame();
+        });
+        await waitFor(() =>
+          expect(service.mock.calls.length).toBeGreaterThanOrEqual(2),
+        );
+        expect(first.paused).toBe(false);
+        act(() => first.finish());
+        await waitFor(() =>
+          expect(
+            result.current.state === "error" ||
+              AudioFixture.instances.length > 1,
+          ).toBe(true),
+        );
+        expect(
+          service.mock.calls.map(([, options]) => options.voiceId),
+        ).toEqual(["local_north_truc_ly", "local_north_truc_ly"]);
+        expect(AudioFixture.instances).toHaveLength(1);
+        expect(await outcome).toBeInstanceOf(Error);
+        expect(fallback).not.toHaveBeenCalled();
+        expect(done).not.toHaveBeenCalled();
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it.each(["word", "page", "phonics"] as const)(
+    "discards delayed %s audio after changing to another voice of the same gender",
+    async (kind) => {
+      const first = "local_north_truc_ly";
+      const next = "local_north_ngoc_linh";
+      setSpeechPreferences({ voiceId: first });
+      lockSessionVoice("reading-voice-change", { voiceId: first });
+      const { result, unmount } = renderHook(() =>
+        useSpeechPlayer({ autoWarmup: false }),
+      );
+      const service =
+        kind === "word"
+          ? speech.synthesize
+          : kind === "page"
+            ? studio.synthesizeTimed
+            : speech.synthesizePhonics;
+      const words = ["Bé", "gấp", "giấy."];
+      const lesson = buildPhonicsLesson("giấy");
+      if (!lesson.supported) throw new Error("Expected a supported lesson");
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      service.mockImplementationOnce(async () => {
+        await pending;
+        if (kind === "page") return timed(words);
+        if (kind === "phonics") throw new Error("Stale phonics response");
+        return new Blob(["old"], { type: "audio/wav" });
+      });
+      const onPlay = vi.fn();
+      const fallback = vi.fn();
+      const old = (
+        kind === "word"
+          ? result.current.play("giấy", { wordSample: true, onPlay })
+          : kind === "page"
+            ? result.current.playWithWordTimings(
+                words,
+                { onWordChange: vi.fn(), onPlay },
+                fallback,
+              )
+            : result.current.playPhonicsLesson(lesson, {
+                onStepChange: vi.fn(),
+                onPlay,
+              })
+      ).catch((error: unknown) => error);
+      await waitFor(() => expect(service).toHaveBeenCalledOnce());
+      const options = service.mock.calls[0][1];
+      expect(options.voiceId).toBe(first);
+      act(() => {
+        applyGlobalTeacherVoiceSelection({ voiceId: next });
+      });
+      expect(getActiveSessionVoiceLock()?.voiceId).toBe(next);
+      const abortedBeforeReply = options.signal?.aborted;
+      release();
+      try {
+        await waitFor(() => expect(result.current.state).toBe("idle"));
+        expect(await old).toMatchObject({ name: "AbortError" });
+        expect(abortedBeforeReply).toBe(true);
+        expect(onPlay).not.toHaveBeenCalled();
+        expect(fallback).not.toHaveBeenCalled();
+        expect(AudioFixture.instances).toHaveLength(0);
+        const fresh = result.current.play("giấy", { wordSample: true });
+        const audio = await audioAt(0);
+        expect(speech.synthesize.mock.calls.at(-1)?.[1].voiceId).toBe(next);
+        act(() => audio.finish());
+        await fresh;
+      } finally {
+        unmount();
+      }
+    },
+  );
+
+  it("finishes a started sample and uses the newly selected speaker on the next tap", async () => {
+    lockSessionVoice("playing-sample", { voiceId: "local_north_truc_ly" });
+    const { result, unmount } = renderHook(() =>
+      useSpeechPlayer({ autoWarmup: false }),
+    );
+    const first = result.current.play("giấy", { wordSample: true });
+    const audible = await audioAt(0);
+    act(() => {
+      applyGlobalTeacherVoiceSelection({ voiceId: "local_north_ngoc_linh" });
+    });
+    expect(audible.paused).toBe(false);
+    act(() => audible.finish());
+    await first;
+    const next = result.current.play("giấy", { wordSample: true });
+    const second = await audioAt(1);
+    expect(
+      speech.synthesize.mock.calls.map(([, options]) => options.voiceId),
+    ).toEqual(["local_north_truc_ly", "local_north_ngoc_linh"]);
+    act(() => second.finish());
+    await next;
+    unmount();
+  });
+
+  it("compares the new choice against the speaker captured after the player mounted", async () => {
+    const first = "local_north_truc_ly";
+    const other = "local_north_ngoc_linh";
+    setSpeechPreferences({ voiceId: first });
+    const { result, unmount } = renderHook(() =>
+      useSpeechPlayer({ autoWarmup: false }),
+    );
+    lockSessionVoice("later-session", { voiceId: other });
+    let release!: (audio: Blob) => void;
+    speech.synthesize.mockReturnValueOnce(
+      new Promise<Blob>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const old = result.current
+      .play("giấy", { wordSample: true })
+      .catch((error: unknown) => error);
+    await waitFor(() => expect(speech.synthesize).toHaveBeenCalledOnce());
+    const request = speech.synthesize.mock.calls[0][1];
+    expect(request.voiceId).toBe(other);
+    act(() => {
+      applyGlobalTeacherVoiceSelection({ voiceId: first });
+    });
+    release(new Blob(["late"], { type: "audio/wav" }));
+    try {
+      expect(request.signal.aborted).toBe(true);
+      expect(await old).toMatchObject({ name: "AbortError" });
+      expect(AudioFixture.instances).toHaveLength(0);
+    } finally {
+      unmount();
+    }
+  });
+
   it("skips speculative server TTS during a known outage and resumes the selected voice after recovery", async () => {
     setVoicePolicyPreferences({
       providerMode: "local_only",
@@ -559,6 +940,134 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     await playback;
   });
 
+  it("schedules the entire switch on the audio clock before a busy UI can stall the first tick", async () => {
+    const automation = {
+      cancelScheduledValues: vi.fn(),
+      setValueAtTime: vi.fn(),
+      linearRampToValueAtTime: vi.fn(),
+      setValueCurveAtTime: vi.fn(),
+    };
+    const gain = { gain: automation, connect: vi.fn(), disconnect: vi.fn() };
+    const node = { connect: vi.fn(), disconnect: vi.fn() };
+    const context = {
+      currentTime: 7,
+      state: "running",
+      destination: {},
+      createGain: vi.fn(() => gain),
+      createMediaElementSource: vi.fn(() => node),
+    };
+    const warm = vi
+      .spyOn(audioUnlock, "getWarmAudioContext")
+      .mockReturnValue(context as unknown as AudioContext);
+    const { result } = renderHook(() => useSpeechPlayer());
+    try {
+      const first = result.current
+        .play("giấy", { wordSample: true })
+        .catch((error: unknown) => error);
+      const audio = await audioAt(0);
+      const originalVolume = audio.volume;
+      expect(context.createMediaElementSource).toHaveBeenCalledWith(audio);
+      expect(node.connect).toHaveBeenCalledWith(gain);
+      expect(gain.connect).toHaveBeenCalledWith(context.destination);
+      vi.useFakeTimers();
+      const switching = result.current.stopForSwitch!();
+      // With two JS calls the renderer can stall between points, reducing
+      // the actual slope to less than half the intended duration.
+      expect(automation.setValueCurveAtTime).toHaveBeenCalledExactlyOnceWith(
+        new Float32Array([1, 0]),
+        7,
+        0.035,
+      );
+      expect(automation.linearRampToValueAtTime).not.toHaveBeenCalled();
+      expect(audio.paused).toBe(false);
+      context.currentTime = 7.15;
+      await act(async () => vi.advanceTimersByTimeAsync(150));
+      await switching;
+      expect(audio.paused).toBe(true);
+      expect(audio.volume).toBe(originalVolume);
+      expect(await first).toMatchObject({ name: "AbortError" });
+      expect(gain.disconnect).toHaveBeenCalled();
+    } finally {
+      act(() => result.current.stop());
+      warm.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps direct playback when a device has not unlocked its audio clock", async () => {
+    const context = {
+      state: "suspended",
+      createMediaElementSource: vi.fn(),
+      createGain: vi.fn(),
+    };
+    const warm = vi
+      .spyOn(audioUnlock, "getWarmAudioContext")
+      .mockReturnValue(context as unknown as AudioContext);
+    const { result } = renderHook(() => useSpeechPlayer());
+    try {
+      const playing = result.current.play("giấy", { wordSample: true });
+      const audio = await audioAt(0);
+      expect(context.createMediaElementSource).not.toHaveBeenCalled();
+      act(() => audio.finish());
+      await playing;
+    } finally {
+      act(() => result.current.stop());
+      warm.mockRestore();
+    }
+  });
+
+  it("fades a manual switch for 30–45 ms from its actual volume, then stops only that clip", async () => {
+    const { result } = renderHook(() => useSpeechPlayer());
+    const first = result.current
+      .play("giấy", { wordSample: true })
+      .catch((error: unknown) => error);
+    const audio = await audioAt(0);
+    audio.volume = 0.6;
+    vi.useFakeTimers();
+    try {
+      const switching = result.current.stopForSwitch!();
+      await act(async () => vi.advanceTimersByTimeAsync(15));
+      expect(audio.paused).toBe(false);
+      expect(audio.volume).toBeGreaterThan(0);
+      expect(audio.volume).toBeLessThan(0.6);
+      const middle = audio.volume;
+      await act(async () => vi.advanceTimersByTimeAsync(14));
+      expect(audio.volume).toBeLessThan(middle);
+      expect(audio.paused).toBe(false);
+      await act(async () => vi.advanceTimersByTimeAsync(16));
+      await switching;
+      expect(audio.volume).toBe(0);
+      expect(audio.paused).toBe(true);
+      expect(await first).toMatchObject({ name: "AbortError" });
+    } finally {
+      vi.useRealTimers();
+    }
+    const second = result.current.play("mực", { wordSample: true });
+    const other = await audioAt(1);
+    expect(other.volume).toBeGreaterThan(0);
+    act(() => other.finish());
+    await second;
+  });
+  it("stops immediately on lifecycle cancellation during a manual switch", async () => {
+    const { result } = renderHook(() => useSpeechPlayer());
+    const first = result.current.play("giấy").catch((error: unknown) => error);
+    const audio = await audioAt(0);
+    vi.useFakeTimers();
+    try {
+      const switching = result.current.stopForSwitch!();
+      await act(async () => vi.advanceTimersByTimeAsync(10));
+      act(() => result.current.stop());
+      expect(audio.paused).toBe(true);
+      const stoppedAt = audio.volume;
+      await switching;
+      expect(await first).toMatchObject({ name: "AbortError" });
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+      expect(audio.volume).toBe(stoppedAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("pauses and resumes from the same media time without another synthesis", async () => {
     const { result } = renderHook(() => useSpeechPlayer());
     const onWordChange = vi.fn();
@@ -805,6 +1314,116 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     act(() => a1.finish());
     await normalPhrase;
   });
+
+  it.each([
+    ["step", "other"],
+    ["step", "flag"],
+    ["step", "same"],
+    ["wav", "other"],
+    ["wav", "flag"],
+    ["wav", "same"],
+  ] as const)(
+    "keeps the selected speaker on manual spelling fallback %s with %s voice",
+    async (route, variant) => {
+      const voiceId = "local_north_truc_ly";
+      const plan = buildPhonicsLesson("giấy");
+      if (!plan.supported) throw new Error("Expected a spelling lesson");
+      setCachedVoiceEngineHealth({
+        local: { available: true, tts_ready: true },
+        google: { tts_configured: false },
+      } as never);
+      lockSessionVoice("manual-spelling-retry", { voiceId });
+      const player = new TtsPlayback(
+        speech as unknown as SpeechService,
+        studio as unknown as VoiceStudioService,
+      );
+      const decode = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      if (route === "wav")
+        decode.mockRejectedValueOnce(new Error("unsupported codec"));
+      vi.stubGlobal(
+        "Audio",
+        class extends AudioFixture {
+          constructor(src: string) {
+            super(src);
+            this.play.mockImplementation(async () => {
+              await decode();
+              this.ended = true;
+            });
+          }
+        },
+      );
+      const wav = new Blob(["retry"], { type: "audio/wav" });
+      const resolvedVoiceId =
+        variant === "other" ? "local_north_ngoc_linh" : voiceId;
+      setSynthesizedAudioMeta(wav, {
+        resolvedVoiceId,
+        usedFallbackVoice: variant === "flag",
+      });
+      if (route === "step") {
+        speech.synthesizePhonics.mockRejectedValueOnce(
+          new Error("worker busy"),
+        );
+        speech.synthesize.mockResolvedValue(wav);
+      } else {
+        const timing = {
+          durationSeconds: 2,
+          stepTimings: plan.steps.map((step, i) => ({
+            id: step.id,
+            index: i,
+            start: (2 * i) / plan.steps.length,
+            end: (2 * (i + 1)) / plan.steps.length,
+          })),
+        };
+        speech.synthesizePhonics
+          .mockResolvedValueOnce({
+            ...timing,
+            audio: new Blob(["broken"], { type: "audio/mpeg" }),
+            resolvedVoiceId: voiceId,
+          })
+          .mockResolvedValueOnce({ ...timing, audio: wav, resolvedVoiceId });
+      }
+      const onPlay = vi.fn();
+      const onStepChange = vi.fn();
+      const onEnded = vi.fn();
+      try {
+        const outcome = await player
+          .playPhonicsLesson(plan, {
+            manualRequestAt: performance.now(),
+            cacheScope: "PRIVATE",
+            isPrivateBook: true,
+            onPlay,
+            onStepChange,
+            onEnded,
+          })
+          .catch((error: unknown) => error);
+        if (route === "wav")
+          expect(speech.synthesizePhonics).toHaveBeenNthCalledWith(
+            2,
+            expect.any(Array),
+            expect.objectContaining({ audioFormat: "wav", voiceId }),
+          );
+        else
+          expect(speech.synthesize).toHaveBeenCalledWith(
+            plan.steps[0].spokenText,
+            expect.objectContaining({ phonicsStep: true, voiceId }),
+          );
+        if (variant === "same") {
+          expect(outcome).toBeUndefined();
+          expect(onPlay).toHaveBeenCalled();
+          expect(onEnded).toHaveBeenCalledOnce();
+        } else {
+          expect(decode).toHaveBeenCalledTimes(route === "wav" ? 1 : 0);
+          expect(outcome).toBeInstanceOf(Error);
+          expect(onPlay).not.toHaveBeenCalled();
+          expect(onStepChange).not.toHaveBeenCalled();
+          expect(onEnded).not.toHaveBeenCalled();
+        }
+        expect(synthesis.speak).not.toHaveBeenCalled();
+      } finally {
+        player.dispose();
+      }
+    },
+  );
 
   it("plays audio/mpeg directly and falls back to WAV if compressed TTS decode fails", async () => {
     const mp3Blob = new Blob(["fake-mp3"], { type: "audio/mpeg" });
@@ -1087,6 +1706,91 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       delete win.ViReadNativeSpeech;
     }
   });
+
+  it.each(["combined", "steps"] as const)(
+    "never reports a late audio.play acknowledgment for manual %s spelling before the timer wakes",
+    async (path) => {
+      const voiceId = "local_north_truc_ly";
+      setSpeechPreferences({ voiceId });
+      const plan = buildPhonicsLesson("giấy");
+      if (!plan.supported) throw new Error("Expected a lesson");
+      const start = performance.now();
+      const clock = vi.spyOn(performance, "now").mockReturnValue(start);
+      vi.stubGlobal(
+        "Audio",
+        class extends AudioFixture {
+          constructor(src: string) {
+            super(src);
+            this.play.mockImplementation(async () => {
+              this.paused = false;
+              // Media resolves after a busy main thread, before the timeout task.
+              clock.mockReturnValue(start + 4001);
+            });
+          }
+        },
+      );
+      const player = new TtsPlayback(
+        speech as unknown as SpeechService,
+        studio as unknown as VoiceStudioService,
+      );
+      const states: string[] = [];
+      const unsubscribe = player.subscribe(() =>
+        states.push(player.getState()),
+      );
+      const onStepChange = vi.fn();
+      const onPlay = vi.fn();
+      const onEnded = vi.fn();
+      const clip = new Blob(["voice-" + path], { type: "audio/wav" });
+      setSynthesizedAudioMeta(clip, {
+        resolvedVoiceId: voiceId,
+        usedFallbackVoice: false,
+      });
+      if (path === "combined") {
+        speech.synthesizePhonics.mockResolvedValueOnce({
+          audio: clip,
+          resolvedVoiceId: voiceId,
+          durationSeconds: 2,
+          stepTimings: plan.steps.map((step, i) => ({
+            id: step.id,
+            index: i,
+            start: (2 * i) / plan.steps.length,
+            end: (2 * (i + 1)) / plan.steps.length,
+          })),
+        });
+      } else {
+        speech.synthesizePhonics.mockRejectedValueOnce(
+          Object.assign(new Error("worker busy"), {
+            status: 503,
+            code: "TTS_UNAVAILABLE",
+            providerCode: "LOCAL_TTS_BUSY",
+          }),
+        );
+        speech.synthesize.mockResolvedValue(clip);
+      }
+      try {
+        await expect(
+          player.playPhonicsLesson(plan, {
+            manualRequestAt: start,
+            onStepChange,
+            onPlay,
+            onEnded,
+            pageRevisionId: "late-start-" + path,
+            cacheScope: "CATALOG",
+          }),
+        ).rejects.toMatchObject({ name: "TimeoutError" });
+        expect(AudioFixture.instances[0]?.play).toHaveBeenCalledOnce();
+        expect.soft(onStepChange).not.toHaveBeenCalled();
+        expect.soft(states).not.toContain("playing");
+        expect(onPlay).not.toHaveBeenCalled();
+        expect(onEnded).not.toHaveBeenCalled();
+        expect(AudioFixture.instances.every((a) => a.paused)).toBe(true);
+      } finally {
+        unsubscribe();
+        player.dispose();
+        clock.mockRestore();
+      }
+    },
+  );
 
   it("does not replay phonics via Android native TTS if a complete-step fallback started and errored mid-playback", async () => {
     const sent: Array<Record<string, unknown>> = [];
