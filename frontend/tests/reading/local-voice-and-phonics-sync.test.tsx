@@ -20,6 +20,7 @@ import {
   lockSessionVoice,
   recordSessionUtteranceVoice,
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import {
@@ -355,6 +356,7 @@ beforeEach(() => {
   resetAutomationPreferencesCache();
   resetSpeechPreferencesCache();
   resetVoiceLockAndPolicyForTests();
+  setSpeechUploadParent("fixture-parent");
 
   previousSpeechRecognition = Object.getOwnPropertyDescriptor(
     window,

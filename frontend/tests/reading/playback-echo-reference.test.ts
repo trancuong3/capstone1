@@ -25,6 +25,38 @@ const blob = new Blob(["test reference"], { type: "audio/wav" });
 afterEach(() => vi.useRealTimers());
 
 describe("recent short playback copied into the microphone", () => {
+  it("matches the end of a long spelling lesson without calling the tail a whole turn", async () => {
+    const ref = new PlaybackEchoReference();
+    // A long first step falls outside the four seconds retained for matching.
+    const lesson = new Float32Array(86_401);
+    const first = syllable(158);
+    const last = syllable(259, 12_000);
+    lesson.set(first);
+    lesson.set(last, lesson.length - last.length);
+    try {
+      await ref.remember(blob, async () => lesson);
+      const tail = capture(last);
+      expect(ref.matches(tail)).toBe(true);
+      expect(ref.matches(tail, "complete")).toBe(false);
+      expect(ref.matches(capture(first))).toBe(false);
+      const child = syllable(207, 12_000);
+      expect(ref.matches(capture(child))).toBe(false);
+      for (let i = 0; i < child.length; i++) {
+        tail[i + 2_117] += 0.12 * child[i];
+      }
+      expect(ref.matches(tail)).toBe(false);
+      // Replacing it with a complete word resets the coverage requirement.
+      await ref.remember(blob, async () => last);
+      expect(ref.matches(capture(last), "complete")).toBe(true);
+      const tooLong = new Float32Array(8 * 16_000 + 1);
+      tooLong.set(last, tooLong.length - last.length);
+      await ref.remember(blob, async () => tooLong);
+      expect(ref.matches(capture(last))).toBe(false);
+    } finally {
+      ref.clear();
+    }
+  });
+
   it("requires the complete spoken clip to remove it next to a word", async () => {
     const first = syllable(207, 5200);
     const last = syllable(280, 8900);

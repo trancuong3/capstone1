@@ -34,6 +34,7 @@ import {
   hydrateTeacherVoiceFromChildProfile,
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
   STATIC_LOCAL_VOICES,
 } from "@/lib/reading/session-voice-lock";
@@ -183,6 +184,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   resetSpeechPreferencesCache();
   resetVoiceLockAndPolicyForTests();
+  setSpeechUploadParent("fixture-parent");
   pushMock.mockReset();
   replaceMock.mockReset();
   speechPlayerPlayMock.mockReset().mockResolvedValue(undefined);

@@ -34,6 +34,7 @@ import {
   getSessionVoiceLock,
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import { setSpeechPreferences } from "@/lib/reading/speech-preferences";
@@ -63,6 +64,7 @@ describe("Hosted Voice FE Hardening (STT-01..STT-10 & TTS-03..TTS-09)", () => {
     localStorage.clear();
     sessionStorage.clear();
     resetVoiceLockAndPolicyForTests();
+    setSpeechUploadParent("fixture-parent");
     resetVoiceEngineStatus();
     resetBrowserWasmSttForTests();
     resetLocalSttEmergencyStateForTests();
@@ -511,6 +513,10 @@ describe("Hosted Voice FE Hardening (STT-01..STT-10 & TTS-03..TTS-09)", () => {
 
   describe("STT-03 & STT-06: WebSocket first-frame auth, vad_mode: client, words timestamps & voiced-only RMS / sustained clipping", () => {
     it("authenticates via first JSON frame (no bearer in Sec-WebSocket-Protocol), sends vad_mode: client, forwards words, and retries once on 4401", async () => {
+      setVoicePolicyPreferences({
+        providerMode: "local_with_google_fallback",
+        allowGoogleSttFallback: true,
+      });
       const sentFrames: Array<Record<string, unknown>> = [];
       const seenProtocols: Array<string | string[] | undefined> = [];
       const sockets: MockWs[] = [];

@@ -7,6 +7,7 @@ import {
   getVoicePolicyPreferences,
   resetTeacherVoiceForActorSwitch,
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 
@@ -71,6 +72,7 @@ describe("device-only speech transport", () => {
   beforeEach(() => {
     window.localStorage.removeItem("viread.voice-policy.v2");
     resetVoiceLockAndPolicyForTests();
+    setSpeechUploadParent("fixture-parent");
     getSession.mockReset().mockResolvedValue(actor);
     refreshSession.mockReset();
     fetchMock
@@ -94,6 +96,7 @@ describe("device-only speech transport", () => {
       await vi.waitFor(() => expect(getSession).toHaveBeenCalled());
       vi.resetModules();
       const other = await import("@/lib/reading/session-voice-lock");
+      other.setSpeechUploadParent("fixture-parent");
       other.setVoicePolicyPreferences({ providerMode: "local_only" });
       other.setVoicePolicyPreferences(optedIn);
       waiting.resolve(actor);
@@ -239,6 +242,18 @@ describe("device-only speech transport", () => {
     await expect(submit("stt")).rejects.toBeDefined();
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  it("requires fresh consent for a stored permission without a parent", async () => {
+    window.localStorage.setItem(
+      "viread.voice-policy.v2",
+      JSON.stringify(optedIn),
+    );
+    await expect(submit("stt")).rejects.toBeDefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+    setVoicePolicyPreferences(optedIn);
+    await expect(submit("stt")).rejects.toBeDefined();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("does not grant speech upload when a new voice is chosen", () => {
     applyGlobalTeacherVoiceSelection({ gender: "male", region: "central" });
     expect(getVoicePolicyPreferences().allowGoogleSttFallback).toBe(false);

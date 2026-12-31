@@ -1284,15 +1284,20 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     const spell = await screen.findByRole("button", { name: "Nghe đánh vần" });
     await user.click(spell);
     await waitFor(() => expect(speechPlayerMock.play).toHaveBeenCalledOnce());
-    const stop = await screen.findByRole("button", { name: "Dừng đọc mẫu" });
+    const stop = await screen.findByRole("button", { name: "Dừng phát" });
+    expect(screen.queryByRole("button", { name: "Nghe từ" })).toBeNull();
     await user.click(spell);
-    await user.click(screen.getByRole("button", { name: "Nghe từ" }));
     await user.click(screen.getByRole("button", { name: "12" }));
     expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Dừng phát" })).toBe(stop);
     speechPlayerMock.stop.mockClear();
     await user.click(stop);
     expect(speechPlayerMock.stop).toHaveBeenCalled();
+    expect(speechPlayerMock.play).toHaveBeenCalledOnce();
     await act(async () => old.resolve());
+    expect(
+      await screen.findByRole("button", { name: "Nghe từ" }),
+    ).toBeEnabled();
     expect(speechRecorderMock.start).not.toHaveBeenCalled();
   });
   it.each(["SGK", "trng", "k9", "hòá"])(

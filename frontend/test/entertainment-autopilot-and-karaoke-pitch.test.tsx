@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { useState } from "react";
 import {
   act,
@@ -392,6 +393,7 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
   });
 
   it("falls back to local MediaRecorder + server STT with keyterms in MemoryGameScreen when SpeechRecognition is absent", async () => {
+    allowFixtureSpeechUpload();
     vi.stubGlobal("MediaRecorder", class {});
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       const path = new URL(url).pathname;
@@ -616,7 +618,7 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
 
     render(
       <AppServicesProvider>
-        <WithSelectedChild childId={TEST_CHILD_ID}>
+        <WithSelectedChild childId={TEST_CHILD_ID} parentId="fixture-parent">
           <MemoryGameScreen />
         </WithSelectedChild>
       </AppServicesProvider>,

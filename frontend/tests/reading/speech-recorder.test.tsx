@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
 import { canSendSpeech } from "@/lib/reading/device-stt-policy";
-import { setVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
+import {
+  setSpeechUploadParent,
+  setVoicePolicyPreferences,
+} from "@/lib/reading/session-voice-lock";
 import { prepareShortWordAudio } from "@/lib/reading/short-word-audio";
 
 it.each([
@@ -16,6 +19,7 @@ it.each([
 ] as const)(
   "carries the most restrictive speech permission through a take (%s)",
   async (when) => {
+    setSpeechUploadParent("fixture-parent");
     const online = {
       providerMode: "local_with_google_fallback" as const,
       allowGoogleSttFallback: true,
@@ -30,6 +34,7 @@ it.each([
       const cycleInAnotherTab = async () => {
         vi.resetModules();
         const tab = await import("@/lib/reading/session-voice-lock");
+        tab.setSpeechUploadParent("fixture-parent");
         tab.setVoicePolicyPreferences(local);
         tab.setVoicePolicyPreferences(online);
       };

@@ -458,9 +458,11 @@ async function installDifficultWordsE2EFixture(
     ({
       mode,
       recMode,
+      parentId,
     }: {
       mode: "synthetic" | "synthetic-burst" | "denied";
       recMode: "none" | "scripted";
+      parentId: string;
     }) => {
       // This fixture exercises the mocked server scorer with synthetic audio.
       localStorage.setItem(
@@ -468,6 +470,8 @@ async function installDifficultWordsE2EFixture(
         JSON.stringify({
           providerMode: "local_with_google_fallback",
           allowGoogleSttFallback: true,
+          speechGrantParent: parentId,
+          speechGrant: "fixture-grant",
         }),
       );
       const bursts = new WeakMap<MediaStream, () => void>();
@@ -608,7 +612,7 @@ async function installDifficultWordsE2EFixture(
         },
       });
     },
-    { mode: micMode, recMode: speechMode },
+    { mode: micMode, recMode: speechMode, parentId: ids.parent },
   );
 
   return { childBId, fixtureState, wordListA, jsonRespond };

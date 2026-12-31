@@ -4,6 +4,9 @@ const RATE = 16_000;
 const BLOCK = 80; // 20 ms at 4 kHz
 const REFERENCE_LIFETIME_MS = 8_000;
 const MAX_REFERENCE_SECONDS = 4;
+// A multi-step lesson can outlast the small comparison window. Bound both
+// decoding and rendered audio observation separately from the retained tail.
+export const MAX_ECHO_SOURCE_SECONDS = 8;
 
 async function decodePlayback(blob: Blob): Promise<Float32Array | null> {
   if (
@@ -74,13 +77,17 @@ function voicedSpan(signal: Signal) {
   return last - first;
 }
 
-function prepareReference(pcm: Float32Array) {
+function prepareReference(source: Float32Array) {
+  const first = Math.max(0, source.length - RATE * MAX_REFERENCE_SECONDS);
+  // reduce() copies each phase, so the full decoded lesson can be released.
+  const pcm = source.subarray(first);
   const anchor = reduce(pcm);
   if (!anchor) return null;
   // The mic can start on any of four 16 kHz samples inside a 4 kHz bin.
   // Keep the alternate phases of the short, completed playback only.
   return {
     anchor,
+    whole: first === 0,
     span: voicedSpan(anchor),
     phases: [1, 2, 3].map((offset) => reduce(pcm.subarray(offset))),
   };
@@ -759,7 +766,7 @@ export class PlaybackEchoReference {
       if (
         generation !== this.generation ||
         !pcm ||
-        pcm.length > RATE * MAX_REFERENCE_SECONDS
+        pcm.length > RATE * MAX_ECHO_SOURCE_SECONDS
       )
         return;
       this.reference = prepareReference(pcm);
@@ -786,7 +793,8 @@ export class PlaybackEchoReference {
     // Allow a 20 ms codec frame at either boundary, never a missing word.
     if (
       coverage === "complete" &&
-      Math.abs(voicedSpan(mic) - this.reference.span) > 2 * BLOCK
+      (!this.reference.whole ||
+        Math.abs(voicedSpan(mic) - this.reference.span) > 2 * BLOCK)
     )
       return false;
     return isPlaybackCopy(this.reference, mic);

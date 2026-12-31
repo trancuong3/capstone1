@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -560,6 +561,7 @@ describe("Wave 2 & Wave 3 Admin / Media / UI / Games fixes", () => {
 
   describe("PictureDescriptionScreen STT abort, session fencing & copy", () => {
     it("aborts in-flight STT on session exit/unmount, fences stale transcripts, and uses no ElevenLabs copy", async () => {
+      allowFixtureSpeechUpload();
       const catalog: PictureCatalogDTO = {
         samples: [
           {

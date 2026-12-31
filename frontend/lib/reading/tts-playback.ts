@@ -1,5 +1,8 @@
 import { translateMessage } from "@/lib/i18n/formatter";
-import { PlaybackEchoReference } from "@/lib/reading/playback-echo-reference";
+import {
+  MAX_ECHO_SOURCE_SECONDS,
+  PlaybackEchoReference,
+} from "@/lib/reading/playback-echo-reference";
 import {
   attachSpeechGain,
   canReuseSpeechElement,
@@ -7170,7 +7173,7 @@ export class TtsPlayback {
             !signal.aborted &&
             notifiedStart &&
             duration > 0 &&
-            duration <= 4 &&
+            duration <= MAX_ECHO_SOURCE_SECONDS &&
             (playbackRate === 1 || rendered) &&
             typeof source !== "string"
           ) {
@@ -7306,7 +7309,7 @@ export class TtsPlayback {
               typeof source !== "string" &&
               playbackRate === 1 &&
               audio.duration > 0 &&
-              audio.duration <= 4
+              audio.duration <= MAX_ECHO_SOURCE_SECONDS
             )
               preparedEcho ??= PlaybackEchoReference.prepare(source);
             operation.audibleVoiceId ??= clipVoiceId;

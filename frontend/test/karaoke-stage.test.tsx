@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
@@ -512,6 +513,9 @@ async function scoredStage(audioRole?: "INSTRUMENTAL") {
 }
 
 describe("child karaoke microphone lifecycle", () => {
+  beforeEach(() => {
+    allowFixtureSpeechUpload();
+  });
   it.each(["VOCAL_GUIDE", null] as const)(
     "keeps a %s recording out of microphone scoring and restores it for free singing",
     async (audioRole) => {

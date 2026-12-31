@@ -23,6 +23,11 @@ import {
   DEFAULT_USER_CACHE_TTL_MS,
   writeUserCache,
 } from "@/lib/cache/user-query-cache";
+import {
+  getSpeechUploadGrant,
+  resetVoiceLockAndPolicyForTests,
+  setVoicePolicyPreferences,
+} from "@/lib/reading/session-voice-lock";
 import type { ChildProfileDTO } from "@/types/child";
 
 const { replaceMock } = vi.hoisted(() => ({ replaceMock: vi.fn() }));
@@ -126,6 +131,40 @@ describe("AppStoreProvider", () => {
     window.sessionStorage.clear();
     window.localStorage.clear();
     clearUserCache();
+  });
+
+  it("only restores an upload choice for its verified parent on a fresh mount", () => {
+    const mount = (id: string | null) =>
+      render(
+        <AuthRuntimeContext.Provider
+          value={makeAuthRuntime(
+            id,
+            id ? {} : { lastEvent: null, status: "initializing" },
+          )}
+        >
+          <AppStoreProvider>
+            <StoreControls />
+          </AppStoreProvider>
+        </AuthRuntimeContext.Provider>,
+      );
+    const first = mount("parent-a");
+    setVoicePolicyPreferences({
+      providerMode: "local_with_google_fallback",
+      allowGoogleSttFallback: true,
+    });
+    const granted = getSpeechUploadGrant();
+    expect(granted).toBeTruthy();
+    first.unmount();
+    resetVoiceLockAndPolicyForTests();
+    const loading = mount(null);
+    expect(getSpeechUploadGrant()).toBeNull();
+    loading.unmount();
+    const restored = mount("parent-a");
+    expect(getSpeechUploadGrant()).toBe(granted);
+    restored.unmount();
+    resetVoiceLockAndPolicyForTests();
+    mount("parent-b");
+    expect(getSpeechUploadGrant()).toBeNull();
   });
 
   it("does not abort an in-flight API read on initial provider mount", async () => {

@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   cleanup,
@@ -377,6 +378,7 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
   });
 
   it("syncs Nam Miền Trung @ 0.85x in DifficultWordPracticePanel, adapts feedback to Thầy, and keeps target word 'cô' verbatim", async () => {
+    allowFixtureSpeechUpload();
     const wordCo: DifficultWordDTO = {
       normalized_word: "cô",
       display_text: "cô",

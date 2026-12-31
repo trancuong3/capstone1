@@ -16,6 +16,7 @@ import {
 import { resetAndroidNativeSpeechBridgeForTests } from "@/lib/reading/native-speech-bridge";
 import {
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import { resetSpeechPreferencesCache } from "@/lib/reading/speech-preferences";
@@ -307,6 +308,7 @@ describe("Strict Offline-First STT fallback order & short first-word VAD", () =>
     window.sessionStorage.clear();
     resetSpeechPreferencesCache();
     resetVoiceLockAndPolicyForTests();
+    setSpeechUploadParent("fixture-parent");
     resetVoiceEngineStatus();
     resetVoicePreloaderForTests();
     resetBrowserWasmSttForTests();

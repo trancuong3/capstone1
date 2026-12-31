@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -644,6 +645,7 @@ describe("automatic reading flow on the reading screen", () => {
   }
 
   it("keeps scored recorder evidence after an automatic page turn", async () => {
+    allowFixtureSpeechUpload();
     const texts = ["Thỏ", "trắng", "đi", "học"];
     const nextPage = {
       ...pageFive,
@@ -688,6 +690,7 @@ describe("automatic reading flow on the reading screen", () => {
   });
 
   it("queues the last revision exactly once when the connection drops at the end of automatic reading", async () => {
+    allowFixtureSpeechUpload();
     const connection = vi
       .spyOn(navigator, "onLine", "get")
       .mockReturnValue(true);

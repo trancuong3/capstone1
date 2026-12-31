@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -621,6 +622,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
   });
 
   it("auto-starts scored 3-2-1 countdown and singing when ?autoplay=1&scored=1 and autoPlayFlow=true", async () => {
+    allowFixtureSpeechUpload(songId);
     const recognizers = installRecognition();
     searchParamsState.current = new URLSearchParams(
       `version=${versionId}&autoplay=1&scored=1`,
@@ -694,6 +696,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
   });
 
   it("shows calm single centered CTA without red error alert when browser blocks autoplay playback (NotAllowedError)", async () => {
+    allowFixtureSpeechUpload(songId);
     const recognizers = installRecognition();
     vi.useFakeTimers();
 
@@ -741,6 +744,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
   });
 
   it("shows calm centered CTA when mic gesture is denied during autoplay and recovers cleanly on 1 tap", async () => {
+    allowFixtureSpeechUpload(songId);
     const recognizers = installRecognition();
     vi.useFakeTimers();
 
@@ -773,6 +777,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
   });
 
   it("prominently displays 1-tap weakest segment practice (0.85x) at top of report summary on completion", async () => {
+    allowFixtureSpeechUpload(songId);
     const recognizers = installRecognition();
     vi.useFakeTimers();
 

@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { describe, expect, it, vi } from "vitest";
 
 import { ServiceError } from "@/lib/api/service-error";
@@ -6,6 +7,7 @@ import { LocalSegmentSpeechRecognition } from "@/lib/reading/local-segment-speec
 
 describe("LocalSegmentSpeechRecognition service-outage circuit breaker", () => {
   it("stops after one bounded retry on STT 503 outage, cleans up without loop, and emits stt-unavailable", async () => {
+    allowFixtureSpeechUpload();
     const transcribe = vi.fn().mockRejectedValue(
       new ServiceError({
         code: "STT_UNAVAILABLE",

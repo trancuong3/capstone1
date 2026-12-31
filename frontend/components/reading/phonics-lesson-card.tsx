@@ -293,8 +293,7 @@ export function PhonicsLessonCard({
         <Square aria-hidden="true" className="size-4" />
       </Button>
     ) : null;
-  // The two actions keep their identity and position throughout playback.
-  // A second tap on the active action is not a stop or a new request.
+  // The word button toggles playback. Spelling has a separate stop action.
   const audioButtons = (
     <>
       {onPlayWord ? (

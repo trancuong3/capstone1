@@ -293,6 +293,7 @@ const lockListeners = new Set<Listener>();
 const voiceCacheInvalidators = new Set<Listener>();
 const voiceSwitchedSessions = new Set<string>();
 let cachedPolicy: VoicePolicyPreferences | null = null;
+let speechUploadParent: string | null = null;
 let policyStorageSyncInstalled = false;
 let activeSessionId: string | null = null;
 const previousSessionIds: string[] = [];
@@ -524,17 +525,30 @@ export function getDefaultVoicePolicyPreferences(): VoicePolicyPreferences {
   return DEFAULT_POLICY;
 }
 
+/** Only the authenticated parent may restore a microphone upload choice. */
+export function setSpeechUploadParent(parentId: string | null): void {
+  const next = parentId?.trim() || null;
+  if (next === speechUploadParent) return;
+  speechUploadParent = next;
+  cachedPolicy = null;
+  notifyPolicyListeners();
+}
+
 function readStoredVoicePolicy(value?: string) {
   try {
     const raw = value ?? window.localStorage.getItem(POLICY_STORAGE_KEY);
     const record: unknown = raw ? JSON.parse(raw) : null;
     const policy = sanitizePolicy(record);
-    // Older installations have no grant ID. The first revocation retires
-    // their legacy permission just like a named grant.
+    // Legacy choices have no verifiable owner. They need a fresh opt-in.
     const id =
-      record && typeof record === "object" && "speechGrant" in record
+      speechUploadParent &&
+      record &&
+      typeof record === "object" &&
+      "speechGrantParent" in record &&
+      record.speechGrantParent === speechUploadParent &&
+      "speechGrant" in record
         ? record.speechGrant
-        : "legacy";
+        : null;
     const grant =
       policy.allowGoogleSttFallback &&
       typeof id === "string" &&
@@ -545,6 +559,7 @@ function readStoredVoicePolicy(value?: string) {
       return {
         policy: { ...policy, allowGoogleSttFallback: false },
         grant: null,
+        unowned: true,
       };
     }
     return { policy, grant };
@@ -591,7 +606,11 @@ export function setVoicePolicyPreferences(
   update: Partial<VoicePolicyPreferences>,
 ): VoicePolicyPreferences {
   const current = getVoicePolicyPreferences();
-  const next = sanitizePolicy({ ...current, ...update });
+  const next = sanitizePolicy({
+    ...current,
+    ...update,
+    ...(!speechUploadParent && { allowGoogleSttFallback: false }),
+  });
   const changed =
     current.region !== next.region ||
     current.providerMode !== next.providerMode ||
@@ -601,7 +620,7 @@ export function setVoicePolicyPreferences(
   cachedPolicy = next;
   if (typeof window !== "undefined") {
     try {
-      const { policy: stored, grant } = readStoredVoicePolicy();
+      const { policy: stored, grant, unowned } = readStoredVoicePolicy();
       const editsConsent =
         update.providerMode !== undefined ||
         update.allowGoogleSttFallback !== undefined ||
@@ -610,7 +629,8 @@ export function setVoicePolicyPreferences(
       // a tab that has not received the consent change yet.
       if (
         editsConsent ||
-        (current.providerMode === stored.providerMode &&
+        (!unowned &&
+          current.providerMode === stored.providerMode &&
           current.allowGoogleSttFallback === stored.allowGoogleSttFallback &&
           current.allowGoogleTtsFallback === stored.allowGoogleTtsFallback)
       ) {
@@ -619,7 +639,11 @@ export function setVoicePolicyPreferences(
           : undefined;
         window.localStorage.setItem(
           POLICY_STORAGE_KEY,
-          JSON.stringify({ ...next, speechGrant }),
+          JSON.stringify({
+            ...next,
+            speechGrant,
+            speechGrantParent: speechGrant ? speechUploadParent : undefined,
+          }),
         );
       }
     } catch {
@@ -2144,6 +2168,7 @@ export function consumePendingUnboundVoicePersist(
 }
 
 export function resetVoiceLockAndPolicyForTests(): void {
+  speechUploadParent = null;
   cachedPolicy = null;
   activeSessionId = null;
   previousSessionIds.length = 0;

@@ -2015,6 +2015,18 @@ function ReadingSessionScreen({
     wordId: string | null,
     revision: string | null,
   ): Promise<boolean> {
+    // A cancellable player must keep the original action active until it
+    // accepts the switch. Returning to that action cancels the pending fade.
+    if (!speechPlayer.stopForSwitch) {
+      const previous = assistantAudioGenerationRef.current;
+      const ready = speechPlayer.prepareSwitch?.();
+      if (ready && !(await ready)) return false;
+      if (
+        !mountedRef.current ||
+        assistantAudioGenerationRef.current !== previous
+      )
+        return false;
+    }
     preventAssistantAudioResume();
     const generation = assistantAudioGenerationRef.current;
     manualPlaybackRef.current = { kind, wordId, generation, revision };
@@ -2022,12 +2034,7 @@ function ReadingSessionScreen({
     setIsPlayingPhonicsLesson(kind === "spelling");
     setIsReadingWord(kind === "word");
     if (speechPlayer.stopForSwitch) await speechPlayer.stopForSwitch();
-    else {
-      const ready = speechPlayer.prepareSwitch?.();
-      if (ready && !(await ready)) return false;
-      if (assistantAudioGenerationRef.current !== generation) return false;
-      speechPlayer.stop();
-    }
+    else speechPlayer.stop();
     if (
       !mountedRef.current ||
       manualPlaybackRef.current?.generation !== generation ||

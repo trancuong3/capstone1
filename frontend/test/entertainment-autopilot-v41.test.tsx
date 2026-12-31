@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -1461,6 +1462,7 @@ describe("Child Autopilot UX V4.1", () => {
   });
 
   it("H1: Picture Description triggers 2.2s VAD silence auto-submit on web browsers without SpeechRecognition", async () => {
+    allowFixtureSpeechUpload();
     vi.stubGlobal("SpeechRecognition", undefined);
     vi.stubGlobal("webkitSpeechRecognition", undefined);
     const picCatalog = makePictureCatalog();
@@ -1722,6 +1724,7 @@ describe("Child Autopilot UX V4.1", () => {
   });
 
   it("Review regressions: H1 VAD unclear draft safety + transient speech spike, H6 book_id+challenge 409 step-down when listBooks is empty, and M1 TTS union", async () => {
+    allowFixtureSpeechUpload();
     // 1) H6 + 409 step-down when ?autoplay=1&book_id=<small_book>&difficulty=challenge and listBooks(challenge) returns []
     const shooterSession = makeShooterSession(1);
     vi.mocked(shooterServiceMock.listBooks).mockResolvedValueOnce([]);

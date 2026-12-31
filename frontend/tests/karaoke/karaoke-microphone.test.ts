@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -93,6 +94,9 @@ async function startSinging({ result }: ReturnType<typeof mount>) {
 }
 
 describe("the child's singing microphone", () => {
+  beforeEach(() => {
+    allowFixtureSpeechUpload();
+  });
   beforeEach(() => {
     vi.useFakeTimers();
     mediaMs = 0;

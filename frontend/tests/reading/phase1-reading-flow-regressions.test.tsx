@@ -245,13 +245,17 @@ describe("Phase 1 Reading Flow Regressions (STT, TTS, SessionLock, Preview Highl
       sessionId: "sess-hdr",
       voiceId: "local_south_thuc_doan",
     });
-    const headers = fetchMock.mock.calls.at(-1)?.[1]?.headers as
-      Headers | Record<string, string>;
-    const headerValue =
-      headers instanceof Headers
-        ? headers.get("x-voice-lock-update")
-        : (headers as Record<string, string>)["X-Voice-Lock-Update"];
-    expect(headerValue).toBe("1");
+    // The earlier player can still issue an unrelated request. Inspect the
+    // exact utterance made for the newly switched session.
+    const switched = fetchMock.mock.calls.filter(([, init]) => {
+      if (typeof init?.body !== "string") return false;
+      const body = JSON.parse(init.body);
+      return body.session_id === "sess-hdr" && body.text === "Xin chào.";
+    });
+    expect(switched).toHaveLength(1);
+    expect(new Headers(switched[0][1].headers).get("x-voice-lock-update")).toBe(
+      "1",
+    );
   });
 
   it("uses offline Android TTS inside a locked local_only session without server opt-in and supports pause/resume", async () => {

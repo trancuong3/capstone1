@@ -16,6 +16,7 @@ import {
   getVoicePolicyPreferences,
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 
@@ -49,6 +50,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   resetSpeechPreferencesCache();
   resetVoiceLockAndPolicyForTests();
+  setSpeechUploadParent("fixture-parent");
   voiceStudioMock.listVoices.mockReset().mockResolvedValue(VOICES);
 });
 

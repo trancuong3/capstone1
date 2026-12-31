@@ -29,6 +29,7 @@ import {
 import {
   hydrateTeacherVoiceFromChildProfile,
   resetTeacherVoiceForActorSwitch,
+  setSpeechUploadParent,
 } from "@/lib/reading/session-voice-lock";
 import type { ChildProfileDTO } from "@/types/child";
 
@@ -87,6 +88,10 @@ export function AppStoreProvider({
 }: AppStoreProviderProps) {
   const authRuntime = useAuthRuntime();
   const activeUserId = authRuntime.session?.user?.id ?? null;
+  useLayoutEffect(() => {
+    setSpeechUploadParent(activeUserId);
+    return () => setSpeechUploadParent(null);
+  }, [activeUserId]);
   const previousUserIdRef = useRef<string | null>(activeUserId);
   const syncChannelRef = useRef<BroadcastChannel | null>(null);
 

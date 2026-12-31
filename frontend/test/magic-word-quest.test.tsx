@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -541,6 +542,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   it("completes 2-Act Story Cannon, enforces SRS hygiene (evaluatePracticeWord at most once per unique weak word), and dissolves ephemeral storage", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const quest = buildSampleQuest();
     const createQuestMock = vi.fn<
@@ -1003,6 +1005,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   it("shows what was heard and continues locally when weak-word scoring has no STT", async () => {
+    allowFixtureSpeechUpload();
     const { evaluate } = await openQuestMic();
     evaluate.mockResolvedValueOnce({
       ...buildPracticeAttempt("NO_CLEAR_AUDIO"),
@@ -1187,6 +1190,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   it("allows a pause between two syllables, shows live mic feedback and stops once after the final syllable", async () => {
+    allowFixtureSpeechUpload();
     const { evaluate } = await openQuestMic();
     const snapshot = recorderMock.getQuality();
     // speechDurationMs is cumulative. RMS represents the current (quiet) frame.
@@ -1248,6 +1252,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   it("uses Android native recognition exclusively and grades only a real final result", async () => {
+    allowFixtureSpeechUpload();
     const sent: { action: string; requestId: string }[] = [];
     const port: ViReadNativeSpeechPort = {
       postMessage: (raw: string) => {
@@ -1288,6 +1293,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   it("does not reuse an assessment request after remounting the same cached activity", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const evaluate = vi
       .fn<NonNullable<DifficultWordService["evaluatePracticeWord"]>>()
@@ -1329,6 +1335,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   it("returns to retry after backgrounding an in-flight assessment and ignores its late result", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     let resolveAttempt!: (value: DifficultWordPracticeAttemptDTO) => void;
     const evaluate = vi.fn<
@@ -1400,6 +1407,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   it("uses a fresh request identity for new audio after an unclear weak-word attempt", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const evaluate = vi
       .fn<NonNullable<DifficultWordService["evaluatePracticeWord"]>>()
@@ -1434,6 +1442,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   it("handles 0-strike NO_CLEAR_AUDIO, Strike-2 PhonicsLessonCard, Strike-3 Owl Effort Star, and 1-star floor", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const singleTargetQuest = buildSampleQuest({
       child_grade: 1,

@@ -1,3 +1,5 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
+import { beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -83,6 +85,9 @@ function fixture() {
 }
 afterEach(() => vi.unstubAllGlobals());
 describe("Non-speech in local reading capture", () => {
+  beforeEach(() => {
+    allowFixtureSpeechUpload();
+  });
   it.each([125, 200, 300])(
     "keeps sustained harmonics at %i Hz even when quiet",
     (hz) => {

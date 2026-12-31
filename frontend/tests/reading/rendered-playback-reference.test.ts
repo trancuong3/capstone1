@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeRenderedPlayback } from "@/lib/reading/rendered-playback-reference";
 
-function speaker(rate = 16_000) {
+function speaker(rate = 16_000, seconds = 3) {
   const data = Float32Array.from(
-    { length: rate * 3 },
+    { length: rate * seconds },
     (_, i) => 0.17 * Math.sin(0.15 + i * 0.16 + i * i * 1e-6),
   );
   let cursor = 0;
@@ -36,6 +36,19 @@ function speaker(rate = 16_000) {
 afterEach(() => vi.useRealTimers());
 
 describe("local TTS output for pitch-preserving changes", () => {
+  it("observes a slower lesson beyond four seconds only while playback is continuous", () => {
+    vi.useFakeTimers();
+    const { monitor, step, data } = speaker(16_000, 6);
+    for (let frame = 12_000; frame <= 84_000; frame += 12_000) {
+      step(frame);
+      vi.advanceTimersByTime(790);
+    }
+    const rendered = monitor?.finish(true);
+    expect(rendered?.length).toBe(84_000);
+    expect(rendered?.every((v, i) => v === data[i])).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([-128, 0, 128])(
     "joins the actual waveform across %i samples of clock drift",
     (drift) => {

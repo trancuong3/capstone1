@@ -1,7 +1,7 @@
 import { downsampleTo16k } from "@/lib/reading/audio-resampler";
+import { MAX_ECHO_SOURCE_SECONDS } from "@/lib/reading/playback-echo-reference";
 
 const WINDOW = 32_768;
-const MAX_SECONDS = 4;
 
 // Only a short, local TTS element is connected here. The browser changes
 // its waveform when preserving pitch. Comparing against the original file
@@ -24,7 +24,7 @@ export function observeRenderedPlayback(input: MediaElementAudioSourceNode) {
 
   const snapshot = new Float32Array(WINDOW);
   const tolerance = Math.ceil(rate * 0.015);
-  const maxSamples = Math.ceil(rate * (MAX_SECONDS + 0.3));
+  const maxSamples = Math.ceil(rate * (MAX_ECHO_SOURCE_SECONDS + 0.3));
   const start = context.currentTime;
   let previous = 0;
   let length = 0;
@@ -104,7 +104,8 @@ export function observeRenderedPlayback(input: MediaElementAudioSourceNode) {
         end = length;
       while (begin < end && samples[begin] === 0) begin++;
       while (end > begin && samples[end - 1] === 0) end--;
-      if (end <= begin || end - begin > rate * MAX_SECONDS) return null;
+      if (end <= begin || end - begin > rate * MAX_ECHO_SOURCE_SECONDS)
+        return null;
       return downsampleTo16k(samples.subarray(begin, end), rate);
     } catch {
       return null;

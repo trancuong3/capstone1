@@ -20,6 +20,7 @@ import {
 import { RealtimeAlignmentEngine } from "@/lib/reading/realtime-alignment";
 import {
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import {
@@ -424,6 +425,7 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
     window.localStorage.clear();
     window.sessionStorage.clear();
     resetVoiceLockAndPolicyForTests();
+    setSpeechUploadParent("fixture-parent");
     resetVoiceEngineStatus();
     resetLocalSttEmergencyStateForTests();
     FakeNativeBrowserSpeechRecognition.instances = [];

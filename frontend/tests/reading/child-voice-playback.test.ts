@@ -240,6 +240,50 @@ describe("child guidance playback", () => {
     expect(p.matchesRecentPlayback(spoken)).toBe(true);
   });
 
+  it("prepares the four-second-plus giấy clip once and keeps only a naturally ended tail", async () => {
+    const spoken = Float32Array.from(
+      { length: 67_254 },
+      (_, i) => Math.sin(0.13 * i + i * i * 1e-6) * 0.16,
+    );
+    const decode = vi.fn(async () => ({
+      numberOfChannels: 1,
+      getChannelData: () => spoken,
+    }));
+    vi.stubGlobal(
+      "OfflineAudioContext",
+      class {
+        decodeAudioData = decode;
+      },
+    );
+    vi.spyOn(Blob.prototype, "arrayBuffer").mockResolvedValue(
+      new ArrayBuffer(48),
+    );
+    const BaseAudio = Audio;
+    vi.stubGlobal(
+      "Audio",
+      class extends BaseAudio {
+        constructor(src?: string) {
+          super(src);
+          Object.defineProperty(this, "duration", {
+            value: spoken.length / 16_000,
+          });
+        }
+      },
+    );
+    const p = player();
+    const tail = spoken.slice(-14_000);
+    const done = p.play("giấy", { deviceOnly: true, wordSample: true });
+    await vi.advanceTimersByTimeAsync(8);
+    expect(decode).toHaveBeenCalledOnce();
+    expect(p.matchesRecentPlayback(tail)).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    await done;
+    expect(decode).toHaveBeenCalledOnce();
+    expect(p.matchesRecentPlayback(tail)).toBe(true);
+    p.stop();
+    expect(p.matchesRecentPlayback(tail)).toBe(false);
+  });
+
   it("remembers naturally ended page audio for echo rejection and forgets it on a page change", async () => {
     const spoken = Float32Array.from(
       { length: 19000 },
