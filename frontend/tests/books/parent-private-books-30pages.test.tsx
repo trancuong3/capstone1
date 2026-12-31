@@ -135,9 +135,15 @@ function buildSubmission(index: number) {
 
   return {
     ...base,
-    ocr_status: "PASSED",
-    proofread_status: "PASSED",
+    ocr_status: "COMPLETED",
+    proofread_status: "COMPLETED",
     tool_check_status: "PASSED",
+    tool_check_suitability: "SUITABLE",
+    tool_check_scope: {
+      ...base.tool_check_scope,
+      modality: "TEXT_AND_FULL_PAGE_IMAGE",
+      image_visual_safety_checked: true,
+    },
     workflow_status: "PASSED_READY_TO_ADD" as const,
     workflow_status_label: "Sẵn sàng thêm",
     can_add_to_book: true,

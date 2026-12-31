@@ -11,6 +11,7 @@ import {
   ReviewedScanResult,
 } from "@/components/reading/reviewed-scan-result";
 import type { LocalOcrPageScanDTO } from "@/lib/api/page-match-service";
+import { ServiceError } from "@/lib/api/service-error";
 import { childFixture } from "@/test/fixtures/report-data-fixture";
 import { scanWords } from "@/test/fixtures/scan-words";
 import { setChildModeLockedForUser } from "@/lib/security/child-mode-lock";
@@ -516,6 +517,161 @@ describe("Scan review before any reading activity", () => {
     await waitFor(() =>
       expect(screen.queryByText("scanInstant.reviewing")).toBeNull(),
     );
+    noRelease();
+  });
+  it.each([accepted, initial])(
+    "retries the parent's exact edit after a service outage without rescanning the original %#",
+    async (start) => {
+      const correction = "Nắng đã lên cao rồi!";
+      api.review
+        .mockResolvedValueOnce({
+          ...initial,
+          review_status: "UNAVAILABLE",
+          parent_draft: null,
+          word_count: 0,
+        })
+        .mockResolvedValueOnce({
+          ...accepted,
+          ocr_text: correction,
+          words: scanWords(correction),
+        });
+      render(view(start));
+      fireEvent.click(screen.getByTestId("scanner-quick-edit-ocr-btn"));
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: correction },
+      });
+      fireEvent.click(screen.getByTestId("scanner-recheck"));
+      await screen.findByText("scanInstant.editUnavailable");
+      noRelease();
+      expect(screen.queryByText("scanInstant.retry")).toBeNull();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "scanInstant.recheck" }),
+      );
+      expect(api.review).toHaveBeenCalledTimes(2);
+      expect(api.review).toHaveBeenLastCalledWith(
+        "job1",
+        file,
+        correction,
+        expect.any(AbortSignal),
+      );
+      expect(await screen.findByTestId("local-ocr-text")).toHaveTextContent(
+        correction,
+      );
+    },
+  );
+  it("keeps an oversized Vietnamese draft editable and sends exactly 5000 normalized bytes", async () => {
+    const limit = "bé ".repeat(1249) + "bé.";
+    const over = limit + "!";
+    expect(new TextEncoder().encode(over)).toHaveLength(5001);
+    expect(over.length).toBeLessThan(5000);
+    api.review.mockResolvedValueOnce({
+      ...initial,
+      review_status: "UNAVAILABLE",
+    });
+    render(view(accepted));
+    fireEvent.click(screen.getByTestId("scanner-quick-edit-ocr-btn"));
+    const editor = screen.getByRole("textbox");
+    const submit = screen.getByTestId("scanner-recheck");
+    fireEvent.change(editor, { target: { value: over } });
+    expect(editor).toHaveValue(over);
+    expect(editor).toHaveAccessibleDescription("scanInstant.editTooLong");
+    expect(editor).toHaveAttribute("aria-invalid", "true");
+    expect(submit).toBeDisabled();
+    fireEvent.click(submit);
+    expect(api.review).not.toHaveBeenCalled();
+    noRelease();
+    fireEvent.change(editor, { target: { value: limit.normalize("NFD") } });
+    expect(screen.queryByText("scanInstant.editTooLong")).toBeNull();
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(api.review).toHaveBeenCalledWith(
+      "job1",
+      file,
+      limit,
+      expect.any(AbortSignal),
+    );
+    await screen.findByText("scanInstant.editUnavailable");
+    noRelease();
+  });
+  it("opens the existing status instead of looping on a conflicting edit", async () => {
+    api.review.mockRejectedValueOnce(
+      new ServiceError({
+        code: "SESSION_STATE_INVALID",
+        status: 409,
+        request_id: "fixture",
+        message: "internal error",
+        retryable: false,
+      }),
+    );
+    render(view(accepted));
+    fireEvent.click(screen.getByTestId("scanner-quick-edit-ocr-btn"));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Bé đọc sách." },
+    });
+    fireEvent.click(screen.getByTestId("scanner-recheck"));
+    expect(await screen.findByText("scanInstant.editConflict")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "scanInstant.viewResult" }),
+    ).toHaveAttribute("href", "/studio/tasks?scanId=job1");
+    expect(screen.queryByText("scanInstant.recheck")).toBeNull();
+    expect(screen.queryByText("internal error")).toBeNull();
+    expect(screen.queryByText("Bé đọc sách.")).toBeNull();
+    noRelease();
+    act(() => setChildModeLockedForUser("mom", true));
+    expect(screen.queryByText("scanInstant.viewResult")).toBeNull();
+    expect(screen.queryByText("scanInstant.editConflict")).toBeNull();
+    expect(screen.getByTestId("continue-reviewed-reading")).toBeVisible();
+    noRelease();
+  });
+  it.each([401, 403, 404])(
+    "withdraws all edit controls on HTTP %s",
+    async (status) => {
+      api.review.mockRejectedValueOnce(
+        new ServiceError({
+          code: "FORBIDDEN",
+          status,
+          request_id: "fixture",
+          message: "internal error",
+          retryable: false,
+        }),
+      );
+      render(view(initial));
+      fireEvent.click(screen.getByTestId("scanner-quick-edit-ocr-btn"));
+      fireEvent.change(screen.getByRole("textbox"), {
+        target: { value: "Bé đọc sách." },
+      });
+      fireEvent.click(screen.getByTestId("scanner-recheck"));
+      expect(await screen.findByTestId("scan-held")).toBeVisible();
+      expect(screen.queryByText("scanInstant.recheck")).toBeNull();
+      expect(screen.queryByText("scanInstant.viewResult")).toBeNull();
+      expect(screen.queryByTestId("scanner-quick-edit-ocr-btn")).toBeNull();
+      expect(screen.queryByText("internal error")).toBeNull();
+      expect(screen.queryByText("Bé đọc sách.")).toBeNull();
+      noRelease();
+    },
+  );
+  it("does not let a child resend an interrupted parent correction", async () => {
+    api.review.mockResolvedValueOnce({
+      ...initial,
+      review_status: "UNAVAILABLE",
+      parent_draft: null,
+      word_count: 0,
+    });
+    render(view(accepted));
+    fireEvent.click(screen.getByTestId("scanner-quick-edit-ocr-btn"));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Bé đọc sách." },
+    });
+    fireEvent.click(screen.getByTestId("scanner-recheck"));
+    await screen.findByText("scanInstant.editUnavailable");
+    act(() => setChildModeLockedForUser("mom", true));
+    expect(screen.queryByText("scanInstant.editUnavailable")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText("Bé đọc sách.")).toBeNull();
+    expect(screen.getByTestId("continue-reviewed-reading")).toBeVisible();
+    expect(api.review).toHaveBeenCalledOnce();
     noRelease();
   });
   it("lets a family stop waiting without restoring a disputed page or accepting a late edit", async () => {

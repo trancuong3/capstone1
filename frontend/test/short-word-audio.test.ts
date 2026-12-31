@@ -51,6 +51,88 @@ describe("short-word audio", () => {
     ).resolves.toBeNull();
   });
 
+  function encodedTone(hz: number, harmonic = 0) {
+    // A long, steady tone with quiet lead/trail and a short codec transient
+    // at either edge, like a WebM recorded in the practice dialog.
+    const x = new Float32Array(41_280);
+    for (let i = 0; i < 29_280; i++) {
+      const phase = (2 * Math.PI * hz * i) / 16_000;
+      const gain = Math.min(1, (i + 1) / 78, (29_280 - i) / 78);
+      x[2048 + i] =
+        0.08 * gain * (Math.sin(phase) + harmonic * Math.sin(2 * phase));
+    }
+    return x;
+  }
+
+  it.each([400, 640, 650])(
+    "does not amplify an isolated %i ms beep or hiss before a word retry",
+    async (ms) => {
+      let seed = 2803;
+      for (const tone of [true, false]) {
+        const samples = new Float32Array(2880 + ms * 16 + 3520);
+        for (let i = 0; i < ms * 16; i++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          samples[2880 + i] = tone
+            ? 0.065 * Math.sin((2 * Math.PI * 440 * i) / 16000 + 0.1)
+            : 0.16 * (seed / 4294967296 - 0.5);
+        }
+        decodeFixture(samples);
+        await expect(
+          prepareShortWordAudio(new Blob(["noise"])),
+        ).resolves.toBeNull();
+      }
+    },
+  );
+  it("rejects short recorder ringing but keeps a quiet syllable on either edge", async () => {
+    const beep = new Float32Array(16000);
+    for (let i = 0; i < 6400; i++) {
+      const gain = Math.min(1, (i + 1) / 64, (6400 - i) / 64);
+      beep[i + 2560] = 0.08 * gain * Math.sin((2 * Math.PI * 440 * i) / 16000);
+    }
+    for (let i = 0; i < 200; i += 6) {
+      beep[8960 + i] = 0.001;
+      beep[2559 - i] = -0.001;
+    }
+    decodeFixture(beep);
+    await expect(prepareShortWordAudio(new Blob(["webm"]))).resolves.toBeNull();
+    for (const start of [2240, 8960]) {
+      const withOnset = beep.slice();
+      for (let i = 0; i < 320; i++) {
+        const phase = (2 * Math.PI * 170 * i) / 16000;
+        withOnset[start + i] =
+          0.002 * Math.sin(phase) + 0.0005 * Math.sin(phase * 2);
+      }
+      decodeFixture(withOnset);
+      await expect(
+        prepareShortWordAudio(new Blob(["onset"])),
+      ).resolves.not.toBeNull();
+    }
+  });
+  it("does not send padded recorder tones to the word evaluator", async () => {
+    for (const hz of [125, 440]) {
+      decodeFixture(encodedTone(hz));
+      await expect(
+        prepareShortWordAudio(new Blob(["recording"])),
+      ).resolves.toBeNull();
+    }
+  });
+
+  it("preserves a sustained harmonic or a 20 ms speech onset on either edge", async () => {
+    const harmonic = encodedTone(125, 0.25);
+    for (const start of [2048, 2048 + 29280 - 320]) {
+      const x = encodedTone(440);
+      x.set(harmonic.subarray(3000, 3320), start);
+      decodeFixture(x);
+      await expect(
+        prepareShortWordAudio(new Blob(["edge"])),
+      ).resolves.toBeInstanceOf(Blob);
+    }
+    decodeFixture(harmonic);
+    await expect(
+      prepareShortWordAudio(new Blob(["vowel"])),
+    ).resolves.toBeInstanceOf(Blob);
+  });
+
   it("keeps a very soft sustained syllable above a quiet noise floor and ignores a louder click on the other channel", async () => {
     const click = new Float32Array(16000);
     click[40] = 0.8;

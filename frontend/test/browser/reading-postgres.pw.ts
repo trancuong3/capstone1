@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installReadingExperience } from "./reading-experience-fixture";
+import {
+  completeReadingReview,
+  installReadingExperience,
+} from "./reading-experience-fixture";
 
 test.describe.configure({ mode: "serial" });
 
@@ -15,7 +18,7 @@ async function openScenario(page: Page, scenario = "single") {
       })
     ).ok(),
   ).toBe(true);
-  await installReadingExperience(page);
+  await installReadingExperience(page, { persistedReading: true });
   await page.route("http://127.0.0.1:8000/reading/**", (route) =>
     route.continue(),
   );
@@ -58,7 +61,7 @@ test("Phase 7: native capture, real reading API and PostgreSQL preserve the firs
   );
   const reset = await page.request.post("http://127.0.0.1:8000/phase7/reset");
   expect(reset.ok()).toBe(true);
-  await installReadingExperience(page);
+  await installReadingExperience(page, { persistedReading: true });
   await page.route("http://127.0.0.1:8000/reading/**", (route) =>
     route.continue(),
   );
@@ -89,6 +92,25 @@ test("Phase 7: native capture, real reading API and PostgreSQL preserve the firs
   );
   expect(before.events).toEqual([]);
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
+  // The score can render before the report resolves its page. Do not let
+  // reload cancel that request and silently skip checking the revision.
+  const [history] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        /^\/reading\/history\/[^/]+\/pages\/[^/]+$/.test(
+          new URL(response.url()).pathname,
+        ),
+      { timeout: 45_000 },
+    ),
+    completeReadingReview(page),
+  ]);
+  expect(history.ok()).toBe(true);
+  const requestedPage = new URL(history.url());
+  expect(await history.json()).toMatchObject({
+    page_id: requestedPage.pathname.split("/").at(-1),
+    page_revision_id: requestedPage.searchParams.get("revision_id"),
+  });
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
@@ -100,13 +122,21 @@ test("Phase 7: native capture, real reading API and PostgreSQL preserve the firs
   expect(after.events[0]).toMatchObject({
     word_id: "90000000-0000-4000-8000-000000000002",
     status: "CONFIRMED",
-    metadata: { retry_attempt: 1, incorrect_retry_count: 0 },
+    metadata: {
+      retry_attempt: 1,
+      incorrect_retry_count: 0,
+      resolution_status: "ASSISTED",
+      assisted: true,
+    },
   });
   expect(after.score).toBe(67);
+  // This retry plays the target first. A correct repetition after that
+  // prompt cannot count as an independent correction of the initial error.
   expect(after.assessment).toMatchObject({
     first_pass_correct: 2,
     first_pass_incorrect: 1,
-    self_corrected_words: 1,
+    self_corrected_words: 0,
+    unresolved_words: 1,
     retry_attempts: 1,
   });
   expect(after.stt_calls).toBe(2);
@@ -131,10 +161,28 @@ test("Phase 7: native capture, real reading API and PostgreSQL preserve the firs
   ).toEqual({ microphoneRequests: 0, activeTracks: 0 });
 });
 
+test("Phase 7: unrelated speech does not become three wrong words", async ({
+  page,
+}) => {
+  await openScenario(page, "unrelated");
+  await capture(page);
+  await page.getByRole("button", { name: "Kết thúc buổi đọc" }).click();
+  await page.getByRole("button", { name: "Lưu và dừng", exact: true }).click();
+  await completeReadingReview(page);
+  const saved = await evidence(page);
+  expect(saved.stt_calls).toBe(1);
+  expect(saved.reports).toEqual([]);
+  expect(saved.events).toEqual([]);
+  expect(saved.score).toBeNull();
+  expect(saved.assessment).toBeNull();
+});
+
 test("Phase 7: three original errors keep separate ordered retry identities in PostgreSQL", async ({
   page,
 }) => {
-  await openScenario(page, "multi");
+  // Three matched words anchor the reading. A segment with no context
+  // is discarded by the off-topic speech guard before it reaches scoring.
+  await openScenario(page, "anchored-multi");
   await capture(page);
   await save(page);
   const before = await evidence(page);
@@ -142,9 +190,17 @@ test("Phase 7: three original errors keep separate ordered retry identities in P
     before.reports[0].summary.initial_assessment.map(
       (word: { status: string }) => word.status,
     ),
-  ).toEqual(["MISPRONUNCIATION", "MISPRONUNCIATION", "MISPRONUNCIATION"]);
+  ).toEqual([
+    "CORRECT",
+    "MISPRONUNCIATION",
+    "CORRECT",
+    "MISPRONUNCIATION",
+    "CORRECT",
+    "MISPRONUNCIATION",
+  ]);
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
-  await expect(page.getByText("0%", { exact: true })).toBeVisible({
+  await completeReadingReview(page);
+  await expect(page.getByText("50%", { exact: true })).toBeVisible({
     timeout: 60_000,
   });
   const after = await evidence(page);
@@ -152,19 +208,25 @@ test("Phase 7: three original errors keep separate ordered retry identities in P
   expect(
     after.events.map((event: { word_id: string }) => event.word_id),
   ).toEqual(
-    [1, 2, 3].map(
+    [2, 4, 6].map(
       (index) => `90000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
     ),
   );
   for (const event of after.events)
     expect(event).toMatchObject({
       status: "CONFIRMED",
-      metadata: { retry_attempt: 1, incorrect_retry_count: 0 },
+      metadata: {
+        retry_attempt: 1,
+        incorrect_retry_count: 0,
+        resolution_status: "ASSISTED",
+        assisted: true,
+      },
     });
   expect(after.assessment).toMatchObject({
-    first_pass_correct: 0,
+    first_pass_correct: 3,
     first_pass_incorrect: 3,
-    self_corrected_words: 3,
+    self_corrected_words: 0,
+    unresolved_words: 3,
     retry_attempts: 3,
   });
   expect(after.stt_calls).toBe(4);
@@ -195,8 +257,11 @@ test("Phase 7: offline recovery replays a committed retry without duplicating th
     page.getByRole("button", { name: "Thử lưu lại", exact: true }),
   ).toBeVisible({ timeout: 30_000 });
   expect((await evidence(page)).events).toHaveLength(1);
+  // The online listener replays this pending event on its own. Clicking
+  // again races with the button disappearing after a successful save.
   await page.context().setOffline(false);
-  await page.getByRole("button", { name: "Thử lưu lại", exact: true }).click();
+  await expect.poll(() => received.length).toBe(2);
+  await completeReadingReview(page);
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
@@ -204,9 +269,14 @@ test("Phase 7: offline recovery replays a committed retry without duplicating th
   expect(received[1]).toBe(received[0]);
   const after = await evidence(page);
   expect(after.events).toHaveLength(1);
+  expect(after.events[0]).toMatchObject({
+    status: "CONFIRMED",
+    metadata: { assisted: true, resolution_status: "ASSISTED" },
+  });
   expect(after.assessment).toMatchObject({
     first_pass_incorrect: 1,
-    self_corrected_words: 1,
+    self_corrected_words: 0,
+    unresolved_words: 1,
     retry_attempts: 1,
   });
   expect(after.stt_calls).toBe(2);

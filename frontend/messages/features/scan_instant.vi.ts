@@ -10,12 +10,19 @@ export const scanInstantVi = {
   held: "Trang này chưa mở cho bé",
   unavailable:
     "ViRead chưa kiểm tra được đầy đủ. Con có thể đọc bài khác trong lúc chờ.",
+  editTooLong:
+    "Bản sửa quá dài. Ba mẹ kiểm tra xem có đoạn nào bị lặp hoặc dán nhầm từ trang khác không. Hãy giữ đủ chữ của trang này.",
+  editUnavailable:
+    "ViRead chưa kiểm tra xong. Bản sửa vẫn ở tab này. Ba mẹ chọn “Kiểm tra lại với AI” để gửi lại bản sửa cùng ảnh đã chọn.",
+  editConflict:
+    "Lượt quét này đang được xử lý hoặc đã thay đổi. Ba mẹ mở kết quả để xem trạng thái mới nhất nhé.",
+  viewResult: "Xem kết quả quét",
   holdHelp:
     "Trang này cần được rà soát thêm. Con hãy chọn một bài đã kiểm tra nhé.",
   retakeMargin:
     "Chữ sát mép ảnh có thể bị cắt. Ba mẹ chụp lại cả trang, chừa một khoảng trống quanh chữ nhé.",
   retakeClear:
-    "ViRead chưa đọc rõ một số chữ hoặc dấu. Ba mẹ đặt sách ở chỗ đủ sáng, giữ máy thẳng và chạm vào chữ để lấy nét nhé.",
+    "ViRead chưa xác định được một số chữ hoặc dấu. Ba mẹ giữ máy thẳng, chạm vào chữ để lấy nét rồi chụp ở nơi đủ sáng. Nếu ảnh đã rõ mà vẫn gặp lỗi, hãy chọn bài đã duyệt cho bé đọc trước.",
   retakePage: "Chụp lại cả trang",
   checkPrint: "Ba mẹ hãy sửa những từ sai chính tả rồi gửi lại để kiểm tra.",
   parentReview: "Ba mẹ kiểm tra chữ",

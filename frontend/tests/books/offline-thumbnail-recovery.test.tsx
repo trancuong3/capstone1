@@ -103,7 +103,7 @@ const saved = () => ({
   userId: owner,
   bookId,
   pack: {
-    pack_version: 2,
+    pack_version: 3,
     book: {
       book_id: bookId,
       title: book.title,

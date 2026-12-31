@@ -385,6 +385,108 @@ describe("Reading words in Play & Learn", () => {
     expect({ ...window.localStorage }).toEqual(before);
   });
 
+  async function startAudibleSample() {
+    setEntertainmentPreferences({ autoPlayFlow: true, calmSound: true });
+    mocks.getRecommendations.mockResolvedValueOnce(recommendations("a", []));
+    render(liveHub("a"));
+    const offer = await screen.findByRole("button", { name: "Chơi 5 cụm mẫu" });
+    vi.useFakeTimers();
+    fireEvent.click(offer);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+  }
+
+  async function advanceSample(word: string) {
+    chooseWord(word);
+    fireEvent.click(screen.getByRole("button", { name: "Cụm tiếp theo" }));
+    await act(() => vi.advanceTimersByTimeAsync(1));
+  }
+
+  it("backs off failed sample audio across cards while keeping Listen available", async () => {
+    mocks.play.mockRejectedValueOnce(new Error("voice files unavailable"));
+    await startAudibleSample();
+    expect(screen.getByText(/Chưa nghe được âm thanh/)).toBeVisible();
+    await advanceSample("thỏ ăn cà rốt");
+    expect(mocks.play).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Chưa nghe được âm thanh/)).toBeVisible();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Nghe từ" }));
+    });
+    expect(mocks.play).toHaveBeenCalledTimes(2);
+    expect(mocks.play).toHaveBeenLastCalledWith(
+      "hai con voi",
+      expect.objectContaining({ deviceOnly: true, ephemeral: true }),
+    );
+    expect(screen.queryByText(/Chưa nghe được âm thanh/)).toBeNull();
+    await advanceSample("hai con voi");
+    expect(mocks.play).toHaveBeenCalledTimes(3);
+    expect(mocks.play).toHaveBeenLastCalledWith("chim hót", expect.any(Object));
+  });
+
+  it.each(["online", "timeout"] as const)(
+    "resumes automatic sample audio at the next card after %s, never mid-question",
+    async (recovery) => {
+      mocks.play.mockRejectedValueOnce(new Error("offline"));
+      await startAudibleSample();
+      if (recovery === "online") window.dispatchEvent(new Event("online"));
+      else await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(mocks.play).toHaveBeenCalledTimes(1);
+      await advanceSample("thỏ ăn cà rốt");
+      expect(mocks.play).toHaveBeenCalledTimes(2);
+      expect(mocks.play).toHaveBeenLastCalledWith(
+        "hai con voi",
+        expect.objectContaining({ deviceOnly: true, ephemeral: true }),
+      );
+    },
+  );
+
+  it("keeps the next sample audible when a previous prompt is canceled", async () => {
+    mocks.play.mockRejectedValueOnce(new DOMException("stopped", "AbortError"));
+    await startAudibleSample();
+    expect(screen.queryByText(/Chưa nghe được âm thanh/)).toBeNull();
+    await advanceSample("thỏ ăn cà rốt");
+    expect(mocks.play).toHaveBeenCalledTimes(2);
+    expect(mocks.play).toHaveBeenLastCalledWith(
+      "hai con voi",
+      expect.objectContaining({ deviceOnly: true, ephemeral: true }),
+    );
+  });
+
+  it("does not suppress the next personal reading word after one playback failure", async () => {
+    setEntertainmentPreferences({ autoPlayFlow: true, calmSound: true });
+    mocks.play.mockRejectedValueOnce(new Error("one unavailable word"));
+    render(
+      <EntertainmentScreen
+        startPractice
+        initialRecommendations={recommendations("a", ["mèo", "đỏ"])}
+      />,
+    );
+    expect(await screen.findByText(/Chưa nghe được âm thanh/)).toBeVisible();
+    chooseWord("mèo");
+    fireEvent.click(screen.getByRole("button", { name: "Từ tiếp theo" }));
+    await waitFor(() =>
+      expect(mocks.play).toHaveBeenLastCalledWith("đỏ", expect.any(Object)),
+    );
+    expect(mocks.play.mock.calls.at(-1)?.[1]).not.toHaveProperty("deviceOnly");
+  });
+
+  it("ignores an old audio failure after a successful manual replay", async () => {
+    let rejectOld!: (error: Error) => void;
+    mocks.play.mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectOld = reject;
+        }),
+    );
+    await startAudibleSample();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Nghe từ" }));
+    });
+    await act(async () => rejectOld(new Error("late failure")));
+    expect(screen.queryByText(/Chưa nghe được âm thanh/)).toBeNull();
+    await advanceSample("thỏ ăn cà rốt");
+    expect(mocks.play).toHaveBeenCalledTimes(3);
+  });
+
   it("drops example play when a different profile has real review words and clears the game on deselection", async () => {
     mocks.getRecommendations
       .mockResolvedValueOnce(recommendations("a", []))

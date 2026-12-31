@@ -29,7 +29,8 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
 from app.jobs.scan_page_review import (
-    decision_for, review_pending, save_decision, scan_snapshot, scan_text, schedule_scan_review,
+    can_retry_parent_edit, decision_for, review_pending, save_decision, scan_snapshot, scan_text,
+    schedule_scan_review,
 )
 from app.services.ocr_ai.page_review import (
     POLICY, PageDecision, book_context, current_review, review_page,
@@ -1382,8 +1383,12 @@ class LocalOcrScanService:
         job = await jobs.get(job_id)
         if job is None or job.JobKind != JOB_KIND_LOCAL_SCAN or job.OwnerUserId != actor_id:
             raise HTTPException(status_code=404, detail="Scan OCR job not found")
+        adjusted = unicodedata.normalize("NFC", text.strip().replace("\r\n", "\n").replace("\r", "\n"))
+        if not adjusted or len(adjusted.encode("utf-8")) > 5000:
+            raise HTTPException(status_code=422, detail="Hãy kiểm tra lại từng trang ngắn hơn.")
         previous = decision_for(job)
-        if not previous.approved and previous.reason not in {"PRINT_DIFFERS", "CHECK_SPELLING"}:
+        disputed = previous.approved or can_retry_parent_edit(job, adjusted)
+        if not disputed and previous.reason not in {"PRINT_DIFFERS", "CHECK_SPELLING"}:
             raise HTTPException(status_code=409, detail="Trang chưa sẵn sàng để kiểm tra lại.")
         snapshot = scan_snapshot(job)
         prior_record = deepcopy(job.ResultPayload["reading_review"])
@@ -1400,21 +1405,18 @@ class LocalOcrScanService:
         clean, sha, original = await self._validated_upload(file)
         if sha != expected or original != meta.get("submitted_sha256"):
             raise HTTPException(status_code=409, detail="Ảnh đã thay đổi. Vui lòng quét lại trang.")
-        adjusted = unicodedata.normalize("NFC", text.strip())
-        if not adjusted or len(adjusted.encode("utf-8")) > 5000:
-            raise HTTPException(status_code=422, detail="Hãy kiểm tra lại từng trang ngắn hơn.")
         # The parent has raised a concern about approved print. Retire the
         # old decision before slow AI work, including for readers on another
         # device. Do not persist the proposed text until all checks pass.
-        if previous.approved:
+        if disputed:
             locked = await jobs.get(job_id, lock=True)
             if (
                 locked is None or scan_snapshot(locked) != snapshot
-                or not decision_for(locked).approved
+                or not (decision_for(locked).approved or can_retry_parent_edit(locked, adjusted))
                 or locked.ResultPayload.get("reading_review") != prior_record
             ):
                 raise HTTPException(status_code=409, detail="Trang đã thay đổi. Vui lòng mở lại trang.")
-            save_decision(locked, PageDecision("REVIEW_REQUIRED", "PARENT_EDIT_PENDING"))
+            save_decision(locked, PageDecision("REVIEW_REQUIRED", "PARENT_EDIT_PENDING"), edited_text=adjusted)
             prior_record = deepcopy(locked.ResultPayload["reading_review"])
             await self.repository.db.commit()
         if await self.repository.image_is_held(
@@ -1444,8 +1446,17 @@ class LocalOcrScanService:
                 raise HTTPException(status_code=409, detail="Trang này chưa sẵn sàng để đọc.")
             save_decision(current, review, edited_text=adjusted)
             await self.repository.db.commit()
-        elif previous.approved:
+        elif disputed and review.status == "UNAVAILABLE" and review.receipt is None:
+            # Retry from the parent's tab, never from the original OCR. A
+            # reload still sees a hold, with neither version available.
+            save_decision(current, PageDecision("REVIEW_REQUIRED", "PARENT_EDIT_RETRY"), edited_text=adjusted)
+            await self.repository.db.commit()
+        elif disputed or review.status == "APPROVED" or (
+            review.status == "REVIEW_REQUIRED" and review.reason not in {"CHECK_SPELLING", "PRINT_DIFFERS"}
+        ):
             # Even a nominal approval with a mismatched receipt is unavailable.
+            # A new safety objection must also retire a previously editable
+            # spelling draft, or reopening the job would still expose it.
             held = review if review.status != "APPROVED" else PageDecision(
                 "UNAVAILABLE", "NO_CURRENT_REVIEW",
             )

@@ -649,6 +649,52 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
     expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
   });
 
+  it.each(["có", "nhà"])(
+    "does not grade a confident browser guess %s when decoded audio is silence",
+    async (transcript) => {
+      const decoded = vi.fn(async () => ({
+        numberOfChannels: 1,
+        getChannelData: () => new Float32Array(16000),
+      }));
+      vi.stubGlobal(
+        "OfflineAudioContext",
+        class {
+          decodeAudioData = decoded;
+        },
+      );
+      const file = Object.assign(new Blob(["recording"]), {
+        arrayBuffer: async () => new ArrayBuffer(32),
+      });
+      speechRecorderMock.stop.mockResolvedValueOnce(file);
+      const sent = vi.fn();
+      class GuessAtStop {
+        onresult: ((result: unknown) => void) | null = null;
+        onend: (() => void) | null = null;
+        start = vi.fn();
+        abort = vi.fn();
+        stop() {
+          const result = Object.assign([{ transcript, confidence: 0.99 }], {
+            isFinal: true,
+          });
+          sent();
+          this.onresult?.({ resultIndex: 0, results: [result] });
+          this.onend?.();
+        }
+      }
+      vi.stubGlobal("SpeechRecognition", GuessAtStop);
+      renderReading();
+      await acceptRetry();
+      await userEvent.click(await screen.findByRole("button", stopMic));
+      expect(sent).toHaveBeenCalledOnce();
+      await waitFor(() => expect(decoded).toHaveBeenCalledOnce());
+      expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+      expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+      expect(
+        screen.getByRole("button", { name: "Nghe lại và thử" }),
+      ).toBeEnabled();
+    },
+  );
+
   it("does not transcribe, confirm or fail a retry containing only the just-played sample", async () => {
     speechPlayerMock.matchesRecentPlayback.mockReturnValue(true);
     speechServiceMock.transcribe.mockResolvedValue({

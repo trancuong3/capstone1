@@ -1,5 +1,47 @@
 import { test, expect } from "@playwright/test";
 
+test("the story offers a native way back when startup scripts never arrive", async ({
+  page,
+}) => {
+  let dropped = 0;
+  let documents = 0;
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame())
+      documents++;
+  });
+  await page.route("**/_next/static/**", (route) => {
+    if (route.request().resourceType() !== "script") return route.continue();
+    dropped++;
+    return route.abort("connectionreset");
+  });
+
+  const response = await page.goto("/reading-lab");
+  expect(response?.status()).toBe(200);
+  expect(dropped).toBeGreaterThan(0);
+  const retry = page.getByRole("link", { name: "Mở lại trang đọc" });
+  const next = page.getByRole("button", { name: "Đọc tiếp", exact: true });
+  const word = page.getByRole("button", { name: "Mây", exact: true });
+  await expect(retry).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Máy nghe gì?" }),
+  ).toBeDisabled();
+  await expect(next).toBeDisabled();
+  await expect(word).toBeDisabled();
+  expect(documents).toBe(1);
+
+  await page.unroute("**/_next/static/**");
+  await retry.click();
+  await expect(
+    page.getByRole("button", { name: "Máy nghe gì?" }),
+  ).toBeEnabled();
+  await expect(retry).toBeHidden();
+  await expect(next).toBeEnabled();
+  await expect(word).toBeEnabled();
+  expect(documents).toBe(2);
+  await next.click();
+  await expect(page.getByText("Cụm 2/4", { exact: true })).toBeVisible();
+});
+
 test("small screens keep the story and its next action in view without horizontal scrolling", async ({
   page,
 }) => {

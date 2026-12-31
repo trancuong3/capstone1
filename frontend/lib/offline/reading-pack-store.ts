@@ -31,6 +31,7 @@ import {
   matchesReviewedText,
 } from "@/lib/offline/review-proof";
 import {
+  OFFLINE_REVIEW_VERSION,
   currentEdition,
   forgetEditions,
   hasCurrentEdition,
@@ -470,7 +471,7 @@ async function reviewedManifest(
   const revisions = new Set<string>();
   const numbers = new Set<number>();
   const valid =
-    manifest?.manifest_version === 2 &&
+    manifest?.manifest_version === OFFLINE_REVIEW_VERSION &&
     manifest.book_id === bookId &&
     manifest.parent_account_id === parentId &&
     manifest.child_profile_id === childId &&
@@ -1375,7 +1376,7 @@ export async function getOfflineSessionDescriptor(
 
 export const offlineReadingPackManifestSchema = z
   .object({
-    manifest_version: z.literal(2),
+    manifest_version: z.literal(OFFLINE_REVIEW_VERSION),
     context_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     parent_account_id: z.string(),
     child_profile_id: z.string(),

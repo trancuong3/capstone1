@@ -493,7 +493,7 @@
     "reasonChecking": "Texterkennung, Rechtschreib- und Sicherheitsprüfung laufen.",
     "reviewReasons": {
       "TEXT_CONTENT": "Der Inhalt muss weiter auf seine Eignung für Kinder geprüft werden. Prüfen Sie den Text und bitten Sie die Administration um Prüfung.",
-      "IMAGE_REVIEW": "Das Seitenbild wurde noch nicht vollständig geprüft. Prüfen Sie, ob das Original klar ist und alle vier Ränder enthält, und bitten Sie um Prüfung.",
+      "IMAGE_REVIEW": "Das Seitenbild ist noch nicht vollständig geprüft. Prüfe das gespeicherte Bild. Ersetze es nur, wenn es unscharf ist oder Text fehlt.",
       "TEXT_QUALITY": "Prüfe unklare Wörter und korrigiere den Entwurf bei Bedarf.",
       "RIGHTS_DECLARATION": "Die Grundlage für die Nutzung ist unklar. Prüfen Sie die Angaben zu Quelle und Nutzungsrechten."
     },
@@ -502,6 +502,9 @@
     "reasonRejected": "Diese Seite wurde nicht freigegeben. Bitte Text bearbeiten oder ein anderes Bild hochladen.",
     "reasonCheckFailed": "Prüfungsschritt fehlgeschlagen. Bitte klicken Sie auf Prüfung wiederholen, bevor Sie die Seite hinzufügen.",
     "reasonNeedsRecheck": "Der Inhalt wurde geändert und muss vor dem Hinzufügen zum Buch erneut geprüft werden.",
+    "reasonImageIncomplete": "Die Bildprüfung ist unvollständig. Wähle „{action}“.",
+    "reasonTextIncomplete": "Ein Textabschnitt ist noch ungeprüft. Wähle „{action}“.",
+    "reasonReviewIncomplete": "Diese Version muss noch geprüft werden. Wähle „{action}“.",
     "reasonNeedProofreadAccept": "Bitte überprüfen und akzeptieren Sie die Rechtschreibvorschläge, bevor Sie sie zum Buch hinzufügen.",
     "reasonFallback": "Die Seite ist noch nicht für das Lesebuch qualifiziert.",
     "workerErrorTimeout": "Zeitüberschreitung aufgrund von Netzwerk- oder Dienstproblemen — klicken Sie auf Prüfung wiederholen für diese Seite.",

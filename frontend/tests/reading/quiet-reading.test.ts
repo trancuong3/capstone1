@@ -42,7 +42,7 @@ function stored(): offline.StoredOfflineReadingPack {
       [pagePreviewFixture.page_id]: "data:audio/mpeg;base64,AAAA",
     },
     pack: {
-      pack_version: 2,
+      pack_version: 3,
       generated_at: "2026-12-01",
       book: {
         book_id: bookFixture.id,
@@ -545,17 +545,20 @@ describe("quiet reading access and fallback", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("holds old offline pages that predate image and spelling review", async () => {
-    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
-    const copy = stored();
-    vi.spyOn(offline, "getStoredOfflineReadingPack").mockResolvedValue({
-      ...copy,
-      pack: { ...copy.pack, pack_version: 1 },
-    } as unknown as typeof copy);
-    await expect(
-      loadQuietReadingPages(selection(), 0, new AbortController().signal),
-    ).rejects.toThrow();
-  });
+  it.each([1, 2])(
+    "holds version %i offline pages without full review",
+    async (version) => {
+      vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      const copy = stored();
+      vi.spyOn(offline, "getStoredOfflineReadingPack").mockResolvedValue({
+        ...copy,
+        pack: { ...copy.pack, pack_version: version },
+      } as unknown as typeof copy);
+      await expect(
+        loadQuietReadingPages(selection(), 0, new AbortController().signal),
+      ).rejects.toThrow();
+    },
+  );
 
   it("refuses an anonymous, foreign, mismatched or outdated offline copy", async () => {
     vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);

@@ -88,7 +88,10 @@ from app.services.document_rasterizer_service import (
     spool_upload_file,
 )
 from app.services.ocr_ai.child_safety import CATEGORIES as CHILD_SAFETY_CATEGORIES, content_hash as safety_content_hash
-from app.services.ocr_ai.review_mode import complete_review_scope, final_text_only
+from app.services.ocr_ai.review_mode import (
+    FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED, complete_review_scope, final_text_only, no_review_objection,
+    preserve_draft_text,
+)
 from app.services.ocr_ai.page_review import (
     UNAVAILABLE, book_context, current_private_review, current_review, review_page, reviewed_scope,
 )
@@ -411,6 +414,10 @@ def _default_local_ai_enforced() -> bool:
 
 def _build_scope(raw: dict[str, Any] | None) -> ToolCheckScopeRead:
     data = raw if isinstance(raw, dict) else {}
+    # Historical JSON is not always typed. An invalid count must neither
+    # break the entire book detail nor appear to be a completed inspection.
+    checked, total = data.get("chunks_checked"), data.get("total_chunks")
+    valid_counts = type(checked) is int and type(total) is int and 0 <= checked <= total
     default_local_ai_enforced = not OcrCorrectionConfig.private_book_allow_cloud_ai()
     local_enforced = (
         bool(data["local_ai_enforced"])
@@ -419,11 +426,11 @@ def _build_scope(raw: dict[str, Any] | None) -> ToolCheckScopeRead:
     )
     return ToolCheckScopeRead(
         modality=str(data.get("modality") or "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD"),
-        covers_all_chunks=bool(data.get("covers_all_chunks", False)),
-        chunks_checked=int(data.get("chunks_checked") or 0),
-        total_chunks=int(data.get("total_chunks") or 0),
-        image_visual_safety_checked=bool(data.get("image_visual_safety_checked", False)),
-        requires_admin_visual_review=bool(data.get("requires_admin_visual_review", False)),
+        covers_all_chunks=valid_counts and checked == total and total > 0 and data.get("covers_all_chunks") is True,
+        chunks_checked=checked if valid_counts else 0,
+        total_chunks=total if valid_counts else 0,
+        image_visual_safety_checked=data.get("image_visual_safety_checked") is True,
+        requires_admin_visual_review=data.get("requires_admin_visual_review", False) is not False,
         copyright_scanner_status=str(data.get("copyright_scanner_status") or "NOT_CONFIGURED"),
         local_ai_enforced=local_enforced,
     )
@@ -454,13 +461,17 @@ def _build_provider_events(sub: ParentBookPageSubmission) -> list[ProviderEventS
     return combined
 
 
-def _reviewed_submission(book: Book, sub: ParentBookPageSubmission) -> bool:
-    scope = sub.ToolCheckScopeJson
+def _requires_parent_edit(sub: ParentBookPageSubmission) -> bool:
+    # Only an actual edit or replacement can start a new version after a
+    # moderator's objection. Replaying the same check is not a new version.
+    return getattr(sub, "AdminDecision", None) in ("REQUEST_CHANGES", "REJECT", "SUSPEND")
+
+
+def _clean_submission_text(sub: ParentBookPageSubmission) -> bool:
     candidate = sub.CandidateText or ""
     return bool(
-        isinstance(scope, dict)
-        and complete_review_scope(scope)
-        and scope.get("covers_all_chunks") is True
+        candidate.strip() and not getattr(sub, "ToolCheckPolicyBlocked", False) and not _requires_parent_edit(sub)
+        and not any(getattr(sub, key, None) for key in ("OcrErrorCode", "ProofreadErrorCode", "ToolCheckErrorCode"))
         and sub.ToolCheckInputHash == sub.CandidateHash
         and sub.CandidateHash == compute_candidate_hash(candidate, source_sha256=sub.SourceSha256)
         and sub.UncertainWordIndicesJson == []
@@ -468,44 +479,66 @@ def _reviewed_submission(book: Book, sub: ParentBookPageSubmission) -> bool:
         and sub.OcrStatus == "COMPLETED" and sub.ProofreadStatus == "COMPLETED"
         and sub.ToolCheckStatus == "PASSED"
         and sub.ToolCheckSuitability == "SUITABLE" and sub.ToolCheckFindingsJson == []
+    )
+
+
+def _reviewed_submission(book: Book, sub: ParentBookPageSubmission) -> bool:
+    scope = sub.ToolCheckScopeJson
+    return bool(
+        complete_review_scope(scope) and _clean_submission_text(sub)
         and current_review(
-            scope.get("page_review"), image_sha256=sub.SourceSha256, text=candidate,
+            scope.get("page_review"), image_sha256=sub.SourceSha256, text=sub.CandidateText,
             context=book_context(book.Title, book.Author),
         )
+    )
+
+
+def _display_workflow(book: Book, sub: ParentBookPageSubmission) -> str:
+    """A historical label cannot vouch for a changed page, policy or book."""
+    state = sub.WorkflowStatus
+    if state not in ("PASSED_READY_TO_ADD", "APPROVED_READY_TO_ADD"):
+        return state
+    if not _reviewed_submission(book, sub):
+        return "NEEDS_RECHECK"
+    if state == "APPROVED_READY_TO_ADD" and not (
+        sub.ApprovedBy is not None and sub.ApprovedAt is not None
+        and sub.AdminDecision == "APPROVE" and sub.ApprovedSnapshotHash == sub.CandidateHash
+        and sub.ApprovedSubmissionVersion == sub.SubmissionVersion
+    ):
+        return "NEEDS_RECHECK"
+    return state
+
+
+def _can_recheck_legacy_image(book: Book, sub: ParentBookPageSubmission) -> bool:
+    """Permit a new inspection, never approval, of the exact old text-only source."""
+    if sub.WorkflowStatus != "PASSED_READY_TO_ADD" or not isinstance(sub.ToolCheckScopeJson, dict):
+        return False
+    scope = sub.ToolCheckScopeJson
+    receipt = scope.get("page_review")
+    return bool(
+        isinstance(receipt, dict) and receipt.get("policy") == FINAL_TEXT_POLICY
+        and receipt.get("status") == "APPROVED" and receipt.get("image_safety") == IMAGE_NOT_CHECKED
+        and receipt.get("spelling") == "CORRECT" and receipt.get("text_safety") == "SUITABLE"
+        and no_review_objection(receipt) and no_review_objection(scope)
+        and scope.get("requires_admin_visual_review") is False
+        and scope.get("image_visual_safety_checked") is False
+        and not sub.AdminDecision and not sub.ApprovedBy and not sub.CommittedPageId
+        and _clean_submission_text(sub)
+        and receipt.get("image_sha256") == sub.SourceSha256
+        and receipt.get("text_sha256") == safety_content_hash(sub.CandidateText)
+        and receipt.get("context_sha256") == safety_content_hash(book_context(book.Title, book.Author))
+        and is_private_storage_path_owned_by(sub.SourceStoragePath, sub.OwnerParentId, book_id=book.Id)
     )
 
 
 def _can_add_submission(book: Book, sub: ParentBookPageSubmission) -> bool:
     if book.LifecycleStatus != "ACTIVE" or book.ModerationStatus != MODERATION_ACTIVE:
         return False
-    if sub.ToolCheckPolicyBlocked:
-        return False
-    if not sub.CandidateHash or not _reviewed_submission(book, sub):
-        return False
-    if sub.WorkflowStatus == "PASSED_READY_TO_ADD":
-        return (
-            sub.OcrStatus == "COMPLETED"
-            and sub.ProofreadStatus == "COMPLETED"
-            and sub.ToolCheckStatus == "PASSED"
-            and sub.ToolCheckInputHash == sub.CandidateHash
-            and sub.ToolCheckSuitability == "SUITABLE"
-            and len(sub.ToolCheckFindingsJson or []) == 0
-            and not sub.IsImageOnly
-            and bool((sub.CandidateText or "").strip())
-            and (
-                not (sub.ProofreadSuggestionsJson or [])
-                or sub.SpellingAcceptedAt is not None
-            )
-        )
-    if sub.WorkflowStatus == "APPROVED_READY_TO_ADD":
-        return (
-            sub.ApprovedBy is not None
-            and sub.ApprovedAt is not None
-            and sub.AdminDecision == "APPROVE"
-            and sub.ApprovedSnapshotHash == sub.CandidateHash
-            and sub.ApprovedSubmissionVersion == sub.SubmissionVersion
-        )
-    return False
+    reviewed_state = _display_workflow(book, sub)
+    return reviewed_state == "APPROVED_READY_TO_ADD" or (
+        reviewed_state == "PASSED_READY_TO_ADD"
+        and (not sub.ProofreadSuggestionsJson or sub.SpellingAcceptedAt is not None)
+    )
 
 
 class ParentPrivateBookService:
@@ -531,7 +564,9 @@ class ParentPrivateBookService:
         base_url: str | None = None,
         prebuilt_image_url: str | None = None,
     ) -> ParentPageSubmissionRead:
-        can_add = _can_add_submission(book, sub)
+        workflow = _display_workflow(book, sub)
+        held = workflow != sub.WorkflowStatus
+        can_add = not held and _can_add_submission(book, sub)
         can_req = (
             book.LifecycleStatus == "ACTIVE"
             and book.ModerationStatus == MODERATION_ACTIVE
@@ -541,7 +576,9 @@ class ParentPrivateBookService:
         can_retry = (
             book.LifecycleStatus == "ACTIVE"
             and book.ModerationStatus == MODERATION_ACTIVE
-            and sub.WorkflowStatus in ("CHECK_FAILED", "NEEDS_RECHECK")
+            and not _requires_parent_edit(sub)
+            and (sub.WorkflowStatus in ("CHECK_FAILED", "NEEDS_RECHECK")
+                 or (held and _can_recheck_legacy_image(book, sub)))
         )
         resolved_image_url = (
             prebuilt_image_url
@@ -557,7 +594,7 @@ class ParentPrivateBookService:
         from app.services.ai_task_progress import compute_parent_submission_progress
 
         _stages_done, _total_stages, progress_pct, _progress_mode = compute_parent_submission_progress(
-            workflow_status=sub.WorkflowStatus,
+            workflow_status=workflow,
             ocr_status=sub.OcrStatus,
             proofread_status=sub.ProofreadStatus,
             tool_check_status=sub.ToolCheckStatus,
@@ -580,8 +617,8 @@ class ParentPrivateBookService:
             source_note=sub.SourceNote,
             submission_version=int(sub.SubmissionVersion),
             optimistic_lock_version=int(sub.OptimisticLockVersion),
-            workflow_status=sub.WorkflowStatus,  # type: ignore[arg-type]
-            workflow_status_label=WORKFLOW_STATUS_LABELS.get(sub.WorkflowStatus, sub.WorkflowStatus),
+            workflow_status=workflow,  # type: ignore[arg-type]
+            workflow_status_label=WORKFLOW_STATUS_LABELS.get(workflow, workflow),
             progress_pct=progress_pct,
             ocr_status=sub.OcrStatus,
             ocr_text=sub.OcrText,
@@ -599,7 +636,9 @@ class ParentPrivateBookService:
             tool_check_suitability=sub.ToolCheckSuitability,
             tool_check_scope=_build_scope(sub.ToolCheckScopeJson),
             tool_check_findings_count=len(sub.ToolCheckFindingsJson or []),
-            tool_check_parent_notice=_parent_safe_notice(sub),
+            tool_check_parent_notice=(
+                "Chưa có đủ kết quả kiểm tra cho bản trang hiện tại." if held else _parent_safe_notice(sub)
+            ),
             tool_check_review_reasons=_parent_review_reasons(sub),
             tool_check_policy_blocked=bool(sub.ToolCheckPolicyBlocked),
             tool_check_workflow_id=sub.ToolCheckWorkflowId,
@@ -674,16 +713,13 @@ class ParentPrivateBookService:
         readable_for_children: bool,
         ocr_contribution: Any | None = None,
     ) -> ParentPrivateBookSummaryRead:
-        pending_count = sum(
-            1 for s in submissions if s.WorkflowStatus in ("CHECKING", "PENDING_ADMIN", "NEEDS_RECHECK")
-        )
+        workflows = [_display_workflow(book, sub) for sub in submissions]
+        pending_count = sum(state in ("CHECKING", "PENDING_ADMIN", "NEEDS_RECHECK") for state in workflows)
         flagged_count = sum(
             1 for s in submissions if s.WorkflowStatus in ("NEEDS_ADMIN_REVIEW", "REJECTED")
         )
         failed_count = sum(1 for s in submissions if s.WorkflowStatus == "CHECK_FAILED")
-        ready_to_add_count = sum(
-            1 for s in submissions if s.WorkflowStatus in ("PASSED_READY_TO_ADD", "APPROVED_READY_TO_ADD")
-        )
+        ready_to_add_count = sum(state in ("PASSED_READY_TO_ADD", "APPROVED_READY_TO_ADD") for state in workflows)
         has_held_multipage = any(
             s.BatchTotalPages > 1 and s.WorkflowStatus not in ("ADDED_TO_BOOK", "CANCELLED")
             for s in submissions
@@ -3092,7 +3128,7 @@ class ParentPrivateBookService:
         # and then fail before checking the candidate. Rebuild those positions
         # from the same saved text instead of retrying the blocked check forever.
         if (
-            final_text_only() and stage in ("AUTO", "TOOL_CHECK")
+            preserve_draft_text() and stage in ("AUTO", "TOOL_CHECK")
             and getattr(sub, "ToolCheckErrorCode", None) in (
                 "UNCERTAIN_SPELLING", "AI_UNAVAILABLE", "PROVIDER_TIMEOUT", "PROVIDER_NETWORK",
                 "PROVIDER_UNAVAILABLE", "MODEL_UNAVAILABLE", "CHILD_SAFETY_TIMEOUT",
@@ -3165,14 +3201,19 @@ class ParentPrivateBookService:
         sub = await self.repo.get_owned_submission(book_id, submission_id, actor_id, lock=True)
         if sub is None:
             raise HTTPException(status_code=404, detail="Resource not found")
-        if sub.WorkflowStatus not in ("CHECK_FAILED", "NEEDS_RECHECK"):
+        if _requires_parent_edit(sub):
+            raise HTTPException(status_code=409, detail="Hãy sửa trang theo góp ý của quản trị viên trước khi kiểm tra lại.")
+        legacy_image = _can_recheck_legacy_image(book, sub)
+        if sub.WorkflowStatus not in ("CHECK_FAILED", "NEEDS_RECHECK") and not legacy_image:
             raise HTTPException(
                 status_code=409,
                 detail="Chỉ có thể thử lại các trang đang ở trạng thái kiểm tra lỗi hoặc cần kiểm tra lại.",
             )
 
         now = datetime.now(timezone.utc)
-        self._prepare_submission_for_retry(sub, stage=payload.stage, now=now)
+        # The full tool check inspects the saved source, final spelling and text.
+        # A caller cannot replace the reviewed draft with an OCR rerun here.
+        self._prepare_submission_for_retry(sub, stage="TOOL_CHECK" if legacy_image else payload.stage, now=now)
         post_ocr_ready = await self._sync_remote_ocr_for_submissions(
             [sub], reason="SUPERSEDED_BY_PARENT_RETRY"
         )
@@ -3198,7 +3239,7 @@ class ParentPrivateBookService:
         candidate_ids = [
             sub.Id
             for sub in submissions
-            if sub.OwnerParentId == actor_id and sub.WorkflowStatus == "CHECK_FAILED"
+            if sub.OwnerParentId == actor_id and sub.WorkflowStatus == "CHECK_FAILED" and not _requires_parent_edit(sub)
         ]
         if not candidate_ids:
             return {
@@ -3218,7 +3259,7 @@ class ParentPrivateBookService:
                 sub = await self.repo.get_owned_submission(
                     book_id, sub_id, actor_id, lock=True
                 )
-                if sub is None or sub.WorkflowStatus != "CHECK_FAILED":
+                if sub is None or sub.WorkflowStatus != "CHECK_FAILED" or _requires_parent_edit(sub):
                     await self.repo.rollback()
                     skipped_count += 1
                     continue
@@ -3476,7 +3517,7 @@ class ParentPrivateBookService:
             if not _reviewed_submission(book_row, sub_row):
                 raise HTTPException(
                     status_code=409,
-                    detail="Cần kiểm tra lại chính tả và nội dung của phiên bản hiện tại.",
+                    detail="Cần kiểm tra lại chính tả, nội dung và hình ảnh của phiên bản hiện tại.",
                 )
             verified_actor: UUID = actor_id
             mode: str = "PARENT_CLEAN_TOOL_CHECK"
@@ -4122,7 +4163,7 @@ class ParentPrivateBookService:
             approve_blocked_reason = "Phiên bản trang hiện không ở trạng thái chờ Admin duyệt."
         elif not _reviewed_submission(book, sub):
             can_approve = False
-            approve_blocked_reason = "Trang cần được AI kiểm tra lại chính tả và nội dung."
+            approve_blocked_reason = "Trang chưa đủ kết quả kiểm tra chính tả, nội dung và hình ảnh. Hãy yêu cầu kiểm tra lại trước khi duyệt."
 
         findings_dto = [
             ToolCheckFindingRead.model_validate(item)
@@ -4358,7 +4399,7 @@ class ParentPrivateBookService:
             if not _reviewed_submission(book, sub):
                 raise HTTPException(
                     status_code=409,
-                    detail="Không thể duyệt thay AI. Cần kiểm tra lại chính tả và nội dung.",
+                    detail="Cần kiểm tra lại chính tả, nội dung và hình ảnh trước khi duyệt.",
                 )
             if sub.WorkflowStatus not in ("PENDING_ADMIN", "NEEDS_ADMIN_REVIEW"):
                 raise HTTPException(

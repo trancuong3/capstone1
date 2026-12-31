@@ -1,17 +1,10 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { DifficultWordDTO } from "../../types/reports";
 import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
 type MutableDifficultWord = {
   -readonly [K in keyof DifficultWordDTO]: DifficultWordDTO[K];
 };
-
-const ARTIFACT_DIR = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../docs/antigravity-word-practice-upgrade",
-);
 
 function wavBuffer(): Buffer {
   const audio = Buffer.alloc(44 + 6400);
@@ -651,7 +644,13 @@ test("Difficult word hints keep the selected word separate from a seven-word exc
       lookups.push(body);
       if (body.word !== "làm")
         return jsonRespond(route, { detail: "INVALID_GLOSSARY_WORD" }, 422);
-      return jsonRespond(route, explanation);
+      // A legacy response without a safety decision must stay hidden.
+      return jsonRespond(
+        route,
+        lookups.length === 1
+          ? explanation
+          : { ...explanation, safety_checked: true },
+      );
     }
     saves.push(body);
     return jsonRespond(
@@ -696,15 +695,21 @@ test("Difficult word hints keep the selected word separate from a seven-word exc
   await expect(page.getByText(/đánh vần từng bước tiếng “làm”/i)).toBeVisible();
   await card.getByTestId("phonics-tab-meaning").click();
   await expect(card.getByText("Nghĩa của từ “làm”")).toBeVisible();
+  const retry = card.getByTestId("glossary-retry-btn");
+  await expect(retry).toBeVisible();
+  await expect(card.getByTestId("glossary-definition-text")).toHaveCount(0);
+  await expect(card.getByTestId("glossary-example-text")).toHaveCount(0);
+  await expect(card.getByTestId("glossary-save-notebook-btn")).toHaveCount(0);
+  expect(saves).toHaveLength(0);
+  await retry.click();
   await expect(card.getByTestId("glossary-definition-text")).toHaveText(
     explanation.definition_vi,
   );
   await expect(card.getByTestId("glossary-example-text")).toContainText(
     explanation.example_sentence_vi,
   );
-  expect(lookups).toEqual([
-    { word: "làm", context_sentence: context, grade_override: 2 },
-  ]);
+  const lookup = { word: "làm", context_sentence: context, grade_override: 2 };
+  expect(lookups).toEqual([lookup, lookup]);
   expect(
     await card.evaluate((el) => el.scrollWidth - el.clientWidth),
   ).toBeLessThanOrEqual(1);
@@ -766,6 +771,7 @@ test("Difficult words let children look up a private-book word without a spellin
         example_sentence_vi: "Robot giúp bé nhặt bóng.",
         spoken_tts_text: "Robot. Máy có thể tự làm một số việc.",
         source_provider: "FALLBACK",
+        safety_checked: lookups.length > 1,
       });
     },
   );
@@ -778,13 +784,20 @@ test("Difficult words let children look up a private-book word without a spellin
     card.getByRole("button", { name: /Nghe đánh vần/i }),
   ).toHaveCount(0);
   await card.getByTestId("phonics-tab-meaning").press("Enter");
+  const retry = card.getByTestId("glossary-retry-btn");
+  await expect(retry).toBeVisible();
+  await expect(card.getByTestId("glossary-definition-text")).toHaveCount(0);
+  await expect(card.getByTestId("glossary-example-text")).toHaveCount(0);
+  await expect(card.getByTestId("glossary-save-notebook-btn")).toHaveCount(0);
+  await retry.click();
   await expect(card.getByTestId("glossary-definition-text")).toHaveText(
     "Máy có thể tự làm một số việc.",
   );
   await expect(card.getByTestId("glossary-example-text")).toContainText(
     "Robot giúp bé nhặt bóng.",
   );
-  expect(lookups).toEqual([{ word: "robot", grade_override: 2 }]);
+  const lookup = { word: "robot", private_source: true, grade_override: 2 };
+  expect(lookups).toEqual([lookup, lookup]);
   // Thiết bị chỉ phát tại chỗ có thể bỏ qua bước hỏi AI.
   for (const analysis of analyses) {
     expect(analysis).toMatchObject({ text: "robot" });
@@ -798,7 +811,8 @@ test("Difficult words let children look up a private-book word without a spellin
 test("Difficult words end-to-end flow: select child, practice, evaluate, persist across reload, and check 4 responsive widths", async ({
   page,
 }, testInfo) => {
-  const { childBId } = await installDifficultWordsE2EFixture(page);
+  const { childBId, fixtureState, wordListA } =
+    await installDifficultWordsE2EFixture(page);
   await page.addInitScript(() => {
     const originalPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
@@ -833,10 +847,7 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
   });
   await page.screenshot({
     fullPage: true,
-    path: path.join(
-      ARTIFACT_DIR,
-      `difficult-words-list-${testInfo.project.name}.png`,
-    ),
+    path: testInfo.outputPath("difficult-words-list.png"),
   });
 
   // Switch child profile -> isolates Bé Bình data
@@ -887,6 +898,11 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
   await page.getByRole("button", { name: "Dừng ghi âm" }).click();
 
   await expect(page.getByText(/Chính xác rồi! Con giỏi lắm!/)).toBeVisible();
+  await expect(page.getByTestId("word-mastery-outcome")).toHaveAttribute(
+    "data-mastery-outcome",
+    "CORRECT_AFTER_HINT",
+  );
+  await expect(page.getByText("Hoàn thành từ này")).toHaveCount(0);
   await page.getByRole("button", { name: "Nghe lại giọng bé" }).click();
   await expect
     .poll(() =>
@@ -901,13 +917,48 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
     .toBe("audio/wav");
   await page.screenshot({
     fullPage: true,
-    path: path.join(
-      ARTIFACT_DIR,
-      `difficult-words-practice-${testInfo.project.name}.png`,
-    ),
+    path: testInfo.outputPath("difficult-words-practice.png"),
   });
 
-  // 3) Pause/return to list & verify persisted green status across reload!
+  // Listening to the example made the first correct reading assisted.
+  expect(fixtureState.evaluateRequests).toHaveLength(1);
+  expect(fixtureState.evaluateRequests[0]).toMatchObject({
+    normalized_word: "có",
+    assisted: true,
+  });
+  expect(wordListA[0]).toMatchObject({
+    practice_assisted_count: 1,
+    practice_correct_count: 0,
+    practice_status: "IN_PROGRESS",
+  });
+  await page.getByRole("button", { name: "Quay về danh sách" }).click();
+  await expect(page.getByText(/Đã luyện đúng 0\/2 từ/)).toBeVisible();
+  await page.reload();
+  const repeat = page.getByRole("button", { name: "Luyện từ có (Đang luyện)" });
+  await expect(repeat).toBeVisible();
+  await expect(page.getByText(/Đã luyện đúng 0\/2 từ/)).toBeVisible();
+
+  // Only a new independent reading may increase the completed tally.
+  await repeat.click();
+  const stop = page.getByRole("button", { name: "Dừng ghi âm" });
+  await expect(stop).toBeVisible();
+  await page.waitForTimeout(450);
+  await stop.click();
+  await expect(page.getByTestId("word-mastery-outcome")).toHaveAttribute(
+    "data-mastery-outcome",
+    "FIRST_PASS_CORRECT",
+  );
+  await expect(page.getByText("Hoàn thành từ này")).toBeVisible();
+  expect(fixtureState.evaluateRequests).toHaveLength(2);
+  expect(fixtureState.evaluateRequests[1]).toMatchObject({
+    normalized_word: "có",
+    assisted: false,
+  });
+  expect(wordListA[0]).toMatchObject({
+    practice_assisted_count: 1,
+    practice_correct_count: 1,
+    practice_status: "COMPLETED",
+  });
   await page.getByRole("button", { name: "Quay về danh sách" }).click();
   await expect(page.getByText(/Đã luyện đúng 1\/2 từ/)).toBeVisible();
 

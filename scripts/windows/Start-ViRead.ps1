@@ -300,9 +300,10 @@ try {
     }
     $beOverrides["VIREAD_OCR_WARMUP_ENABLED"] = if ($ocrWarmupEnabled) { "true" } else { "false" }
     if ($ocrDevice -eq "cpu") {
-        # Deterministic CPU execution avoids 4GB laptop GPU CUDA AcceleratorError/VRAM contention
-        # and cuts cold-start latency in half while keeping identical 0.29% Vietnamese CER.
+        # CUDA visibility applies to FastAPI. The separate Ollama process
+        # also needs CPU selected on each page-review request.
         $beOverrides["CUDA_VISIBLE_DEVICES"] = "-1"
+        $beOverrides["LOCAL_PAGE_REVIEW_DEVICE"] = "cpu"
     }
     $beOverrides["VIREAD_LOCAL_TRAINING_ENABLED"] = "false"
     $beOverrides["PYTHONUNBUFFERED"] = "1"

@@ -436,6 +436,54 @@ describe("12 mandatory recognition test cases for target word 'có'", () => {
     expect(speech.transcribe).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["SILENCE", "có"],
+    ["NO_AUDIO", "bút"],
+    ["AUDIO_TOO_SHORT", "có"],
+    ["INVALID_AUDIO", "bút"],
+  ] as const)(
+    "keeps %s unscored even when only a transcript arrives",
+    async (status, heard) => {
+      const speech = makeMockSpeech(async () => {
+        throw new Error("Cannot decode a missing clip");
+      });
+      for (const audioBlob of [null, new Blob([])]) {
+        const result = await evaluateRecordedShortWord({
+          expectedWord: "có",
+          audioBlob,
+          audioQuality: { ...goodQuality, status, speechDurationMs: 0 },
+          browserTranscript: heard,
+          browserConfidence: 0.98,
+          speechService: speech,
+        });
+        expect(result).toMatchObject({
+          status: "NOT_RECOGNIZED",
+          source: "AUDIO_QUALITY_GATE",
+          transcript: null,
+        });
+      }
+      expect(speech.transcribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts clear browser speech when no recorder is available", async () => {
+    const speech = makeMockSpeech(async () => {
+      throw new Error("Cannot decode a missing clip");
+    });
+    const result = await evaluateRecordedShortWord({
+      expectedWord: "có",
+      audioBlob: null,
+      browserTranscript: "có",
+      browserConfidence: 0.98,
+      speechService: speech,
+    });
+    expect(result).toMatchObject({
+      status: "CORRECT",
+      source: "BROWSER_SPEECH",
+    });
+    expect(speech.transcribe).not.toHaveBeenCalled();
+  });
+
   it("Case 10: silence recording -> blocked cleanly as NOT_RECOGNIZED without STT call", async () => {
     const speech = makeMockSpeech(async () => {
       throw new Error("Should not call STT on silence");
@@ -729,34 +777,43 @@ describe("12 mandatory recognition test cases for target word 'có'", () => {
       ).toBe(false);
     });
 
-    it("returns conditioned pcm16k alongside blob from prepareShortWordAudio while remaining a Blob", async () => {
-      const sr = 16_000;
-      const samples = new Float32Array(Math.round(sr * 0.5));
-      for (let i = Math.round(sr * 0.1); i < Math.round(sr * 0.35); i += 1) {
-        samples[i] = 0.04 * Math.sin((2 * Math.PI * 280 * i) / sr);
-      }
-      vi.stubGlobal(
-        "OfflineAudioContext",
-        class {
-          async decodeAudioData() {
-            return {
-              numberOfChannels: 1,
-              getChannelData: () => samples,
-            };
-          }
-        },
-      );
+    it.each([false, true])(
+      "separates a 250 ms beep from speech-like harmonics and retains WAV and PCM for speech (harmonics=%s)",
+      async (harmonics) => {
+        const sr = 16_000;
+        const samples = new Float32Array(Math.round(sr * 0.5));
+        for (let i = Math.round(sr * 0.1); i < Math.round(sr * 0.35); i += 1) {
+          const phase = (2 * Math.PI * 280 * i) / sr;
+          samples[i] = 0.04 * Math.sin(phase);
+          if (harmonics) samples[i] += 0.012 * Math.sin(2 * phase);
+        }
+        vi.stubGlobal(
+          "OfflineAudioContext",
+          class {
+            async decodeAudioData() {
+              return {
+                numberOfChannels: 1,
+                getChannelData: () => samples,
+              };
+            }
+          },
+        );
 
-      const prepared = await prepareShortWordAudio(
-        new Blob(["webm"], { type: "audio/webm" }),
-      );
-      expect(prepared).not.toBeNull();
-      expect(prepared).toBeInstanceOf(Blob);
-      expect(prepared!.type).toBe("audio/wav");
-      expect(prepared!.blob).toBeInstanceOf(Blob);
-      expect(prepared!.pcm16k).toBeInstanceOf(Float32Array);
-      expect(prepared!.pcm16k!.length).toBeGreaterThan(0);
-    });
+        const prepared = await prepareShortWordAudio(
+          new Blob(["webm"], { type: "audio/webm" }),
+        );
+        if (!harmonics) {
+          expect(prepared).toBeNull();
+          return;
+        }
+        expect(prepared).not.toBeNull();
+        expect(prepared).toBeInstanceOf(Blob);
+        expect(prepared!.type).toBe("audio/wav");
+        expect(prepared!.blob).toBeInstanceOf(Blob);
+        expect(prepared!.pcm16k).toBeInstanceOf(Float32Array);
+        expect(prepared!.pcm16k!.length).toBeGreaterThan(0);
+      },
+    );
 
     it("skips Pass 2 keyterm backend STT in evaluateRecordedShortWord when local STT is confirmed unavailable", async () => {
       setCachedVoiceEngineHealth({

@@ -24,13 +24,18 @@ def register_review_sqlite_functions(connection) -> None:
         # Mirror the PostgreSQL JSON paths used by the catalog warning gate.
         if not all(token in path for token in ("CHECK_IMAGE", "CHECK_CONTENT", "NOT_RECOMMENDED", "findings")):
             raise ValueError("Unrecognized review path in the SQLite fixture")
+        def source_objection(event):
+            return any((event.get("metadata") or {}).get(key) in ("CHECK_IMAGE", "CHECK_CONTENT")
+                       for key in ("page_review_reason", "reason"))
+
         return int(any(
-            (event.get("metadata") or {}).get("page_review_reason") in {"CHECK_IMAGE", "CHECK_CONTENT"}
+            source_objection(event)
             or event.get("suitability") in {"NOT_RECOMMENDED", "SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED"}
             or bool(event.get("findings"))
             for event in (json.loads(value or "null") or []) if isinstance(event, dict)
             and ("PROOFREADING_CHANGED_CONTENT_HASH" not in path
-                 or event.get("reason") == "PROOFREADING_CHANGED_CONTENT_HASH")
+                 or event.get("reason") == "PROOFREADING_CHANGED_CONTENT_HASH"
+                 or source_objection(event))
         ))
 
     connection.create_function("jsonb_path_exists", 2, archived_warning)
@@ -40,9 +45,14 @@ def register_review_sqlite_functions(connection) -> None:
     connection.create_function("sha256", 1, lambda s: hashlib.sha256(s).digest())
     connection.create_function("encode", 2, lambda s, enc: s.hex())
     connection.create_function("jsonb_typeof", 1, lambda v: {
-        int: "number", str: "string",
+        int: "number", str: "string", dict: "object", list: "array",
     }.get(type(json.loads(v or "null")), "null"))
     connection.create_function("jsonb_build_object", -1, lambda *args: json.dumps(dict(zip(args[::2], args[1::2]))))
+    def jsonb_exists(value, key):
+        item = json.loads(value or "null")
+        return int(isinstance(item, (dict, list)) and key in item)
+
+    connection.create_function("jsonb_exists", 2, jsonb_exists)
     connection.create_function("jsonb_contains", 2, lambda a, b: int(
         all((json.loads(a or "null") or {}).get(k) == v for k, v in json.loads(b).items())
     ))

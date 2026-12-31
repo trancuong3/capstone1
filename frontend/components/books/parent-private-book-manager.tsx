@@ -58,6 +58,14 @@ import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useOcrWorkerStatus } from "@/hooks/use-ocr-worker-status";
 import { useParentPrivateBookService } from "@/hooks/use-parent-private-book-service";
 import { clearPrivateMediaMemoryCache } from "@/lib/api/api-client";
+import {
+  canAddPrivatePage,
+  completePrivatePageChecks,
+  currentPrivateReview,
+  requiresParentEdit,
+  reviewedAllText,
+  reviewedFullImage,
+} from "@/lib/books/private-page-review";
 import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
 import { isServiceError } from "@/lib/api/service-error";
 import { UnsafeScanSourceError } from "@/lib/reading/scan-image-preprocess";
@@ -252,9 +260,8 @@ function parentNoticeMeta(
     };
   }
   if (
-    sub.workflow_status === "PASSED_READY_TO_ADD" ||
-    sub.workflow_status === "APPROVED_READY_TO_ADD" ||
-    sub.workflow_status === "ADDED_TO_BOOK"
+    currentPrivateReview(sub) ||
+    (sub.workflow_status === "ADDED_TO_BOOK" && completePrivatePageChecks(sub))
   ) {
     return {
       className: "border-emerald-300 bg-emerald-50 text-emerald-950",
@@ -292,7 +299,7 @@ function describeToolCheckScope(
   t: BooksTranslateFn,
 ): string {
   const parts: string[] = [];
-  if (scope.modality === "TEXT_ONLY") {
+  if (scope.modality !== "TEXT_AND_FULL_PAGE_IMAGE") {
     parts.push(t("privateManager.toolScopeBase"));
   } else {
     parts.push(t("privateManager.toolScopeModality"));
@@ -302,7 +309,7 @@ function describeToolCheckScope(
   } else {
     parts.push(t("privateManager.toolScopeCloudAi"));
   }
-  if (!scope.image_visual_safety_checked) {
+  if (!reviewedFullImage(scope)) {
     parts.push(t("privateManager.toolScopeNoImage"));
   }
   if (scope.copyright_scanner_status === "NOT_CONFIGURED") {
@@ -336,10 +343,11 @@ function lockReasonForSubmission(
   t: BooksTranslateFn,
   ocrWorkerOffline = false,
 ): string | null {
-  if (sub.can_add_to_book) return null;
+  if (canAddPrivatePage(sub)) return null;
   if (sub.workflow_status === "ADDED_TO_BOOK") {
     return t("privateManager.reasonAdded");
   }
+  if (requiresParentEdit(sub)) return t("privateManager.reasonRejected");
   if (sub.tool_check_policy_blocked) {
     return t("privateManager.reasonBlocked");
   }
@@ -362,6 +370,22 @@ function lockReasonForSubmission(
     return t("privateManager.reasonCheckFailed");
   }
   if (sub.workflow_status === "NEEDS_RECHECK") {
+    if (
+      sub.tool_check_status === "FLAGGED" ||
+      sub.tool_check_findings_count > 0
+    ) {
+      return t("privateManager.reasonBlocked");
+    }
+    if (sub.tool_check_status === "PASSED") {
+      const action = sub.can_retry
+        ? t("privateManager.retryCheckAction")
+        : t("privateManager.refreshStatus");
+      if (!reviewedFullImage(sub.tool_check_scope))
+        return t("privateManager.reasonImageIncomplete", { action });
+      if (!reviewedAllText(sub.tool_check_scope))
+        return t("privateManager.reasonTextIncomplete", { action });
+      return t("privateManager.reasonReviewIncomplete", { action });
+    }
     return t("privateManager.reasonNeedsRecheck");
   }
   if (sub.proofread_suggestions.length > 0 && !sub.spelling_accepted) {
@@ -391,7 +415,7 @@ function submissionFilterGroup(
   ) {
     return "ADMIN";
   }
-  if (sub.can_add_to_book || sub.workflow_status === "PASSED_READY_TO_ADD") {
+  if (currentPrivateReview(sub)) {
     return "READY";
   }
   return "CHECKING";
@@ -469,10 +493,8 @@ function isStageDone(status: string): boolean {
 
 function SubmissionCheckingProgressBar({
   submission,
-  isQueuedOffline,
 }: {
   submission: ParentPageSubmissionDTO;
-  isQueuedOffline: boolean;
 }) {
   const tCommon = useTranslations("common");
   const t = useTranslations("books");
@@ -480,7 +502,6 @@ function SubmissionCheckingProgressBar({
 
   const derivedPercent = useMemo(() => {
     if (!isChecking) return null;
-    if (isQueuedOffline) return 2;
     if (
       typeof submission.progress_pct === "number" &&
       Number.isFinite(submission.progress_pct)
@@ -499,7 +520,6 @@ function SubmissionCheckingProgressBar({
     return 94;
   }, [
     isChecking,
-    isQueuedOffline,
     submission.ocr_status,
     submission.progress_pct,
     submission.proofread_status,
@@ -529,18 +549,16 @@ function SubmissionCheckingProgressBar({
           }
         : null;
   const stageRunning = currentStage?.status === "RUNNING";
-  const stageLabel = isQueuedOffline
-    ? tCommon("aiProgress.waitingWorker")
-    : currentStage
-      ? stageRunning
-        ? currentStage.activeLabel
-        : `${stageStatusLabel(currentStage.status, currentStage.kind, true, t, tCommon)} · ${currentStage.title}`
-      : tCommon("aiProgress.finalizing");
+  const stageLabel = currentStage
+    ? stageRunning
+      ? currentStage.activeLabel
+      : `${stageStatusLabel(currentStage.status, currentStage.kind, true, t, tCommon)} · ${currentStage.title}`
+    : tCommon("aiProgress.finalizing");
 
   const progress = useAiProgress({
     active: isChecking,
     realPercent: derivedPercent,
-    progressMode: isQueuedOffline || !stageRunning ? "measured" : "staged",
+    progressMode: stageRunning ? "staged" : "measured",
     expectedDurationMs: 16_000,
   });
 
@@ -548,14 +566,13 @@ function SubmissionCheckingProgressBar({
 
   return (
     <AiProgressBar
-      active={!isQueuedOffline && stageRunning}
+      active={stageRunning}
       estimated
-      elapsedSeconds={isQueuedOffline ? undefined : progress.elapsedSeconds}
+      elapsedSeconds={progress.elapsedSeconds}
       label={stageLabel}
       percent={progress.percent}
       size="sm"
       testId={`submission-progress-${submission.id}`}
-      tone={isQueuedOffline ? "warning" : "primary"}
     />
   );
 }
@@ -1129,7 +1146,7 @@ function ParentPrivateBookManagerContent({
   // Chỉ thêm bản trang đã được phụ huynh xác nhận. Dùng dữ liệu API trả về để cập nhật cuốn đang
   // mở.
   async function handleAddPage(sub: ParentPageSubmissionDTO) {
-    if (!sub.can_add_to_book || !sub.candidate_hash) return;
+    if (!canAddPrivatePage(sub) || !sub.candidate_hash || isSuspended) return;
     setBusyKey(`add:${sub.id}`);
     setActionError(null);
     setActionNotice(null);
@@ -1217,6 +1234,7 @@ function ParentPrivateBookManagerContent({
   }
 
   async function handleRetry(sub: ParentPageSubmissionDTO) {
+    if (!sub.can_retry || requiresParentEdit(sub) || isSuspended) return;
     setBusyKey(`retry:${sub.id}`);
     setActionError(null);
     setActionNotice(null);
@@ -1694,9 +1712,29 @@ function ParentPrivateBookManagerContent({
   const coverAssetForDisplay =
     !hasStoryweaverSource || lookupStoryCover ? activeCoverAsset : null;
   const isSuspended = book.moderation_status === "SUSPENDED";
-  const activeSubmissions = submissions.filter(
-    (item) => item.workflow_status !== "CANCELLED",
-  );
+  // Keep the authoritative row intact. Display inconsistent older responses
+  // as held across the overview, filters and add action, including on refresh.
+  const activeSubmissions = submissions
+    .filter((item) => item.workflow_status !== "CANCELLED")
+    .map((item): ParentPageSubmissionDTO => {
+      if (
+        (item.workflow_status === "PASSED_READY_TO_ADD" ||
+          item.workflow_status === "APPROVED_READY_TO_ADD") &&
+        !currentPrivateReview(item)
+      ) {
+        return {
+          ...item,
+          workflow_status: "NEEDS_RECHECK",
+          workflow_status_label: t("privateManager.toolCheckRecheckNotice"),
+          can_add_to_book: false,
+          can_retry: item.can_retry && !requiresParentEdit(item),
+        };
+      }
+      if (requiresParentEdit(item) && item.can_retry) {
+        return { ...item, can_retry: false };
+      }
+      return item;
+    });
   const submissionCounts = activeSubmissions.reduce(
     (acc, item) => {
       const group = submissionFilterGroup(item);
@@ -2813,11 +2851,20 @@ function ParentPrivateBookManagerContent({
                   sub.tool_check_error_code,
                   t,
                 );
+                const reviewGap =
+                  sub.workflow_status === "NEEDS_RECHECK" &&
+                  sub.tool_check_status === "PASSED" &&
+                  !!lockReason;
                 const parentNotice =
+                  reviewGap ||
                   sub.tool_check_parent_notice ||
                   sub.tool_check_findings_count > 0
                     ? parentNoticeMeta(sub, t)
                     : null;
+                const retryInNotice =
+                  sub.can_retry &&
+                  !!parentNotice &&
+                  (sub.workflow_status === "CHECK_FAILED" || reviewGap);
 
                 return (
                   <article
@@ -2899,10 +2946,9 @@ function ParentPrivateBookManagerContent({
                           ) : null}
                         </div>
 
-                        <SubmissionCheckingProgressBar
-                          isQueuedOffline={isQueuedOffline}
-                          submission={sub}
-                        />
+                        {sub.ocr_status !== "PENDING" ? (
+                          <SubmissionCheckingProgressBar submission={sub} />
+                        ) : null}
 
                         <details>
                           <summary className="min-h-11 cursor-pointer rounded-control text-sm font-semibold text-primary focus-visible:outline-3 focus-visible:outline-primary">
@@ -2967,7 +3013,10 @@ function ParentPrivateBookManagerContent({
                               </p>
                               <p className="mt-0.5 text-muted">
                                 {stageStatusLabel(
-                                  sub.tool_check_status,
+                                  sub.workflow_status === "NEEDS_RECHECK" &&
+                                    sub.tool_check_status === "PASSED"
+                                    ? "PENDING"
+                                    : sub.tool_check_status,
                                   "safety",
                                   isStageDone(sub.ocr_status) &&
                                     isStageDone(sub.proofread_status),
@@ -3003,9 +3052,9 @@ function ParentPrivateBookManagerContent({
                             className={`rounded-control border p-3 text-xs ${parentNotice.className}`}
                           >
                             <p className="flex items-center gap-1.5 font-bold">
-                              {sub.workflow_status === "PASSED_READY_TO_ADD" ||
-                              sub.workflow_status === "APPROVED_READY_TO_ADD" ||
-                              sub.workflow_status === "ADDED_TO_BOOK" ? (
+                              {currentPrivateReview(sub) ||
+                              (sub.workflow_status === "ADDED_TO_BOOK" &&
+                                completePrivatePageChecks(sub)) ? (
                                 <ShieldCheck
                                   aria-hidden="true"
                                   className="size-4 shrink-0"
@@ -3016,7 +3065,7 @@ function ParentPrivateBookManagerContent({
                                   className="size-4 shrink-0"
                                 />
                               )}
-                              {parentNotice.title}
+                              {reviewGap ? lockReason : parentNotice.title}
                             </p>
                             {(sub.workflow_status === "NEEDS_ADMIN_REVIEW" ||
                               sub.workflow_status === "PENDING_ADMIN") &&
@@ -3031,8 +3080,7 @@ function ParentPrivateBookManagerContent({
                                 ))}
                               </ul>
                             ) : null}
-                            {sub.workflow_status === "CHECK_FAILED" &&
-                            sub.can_retry ? (
+                            {retryInNotice ? (
                               <div className="mt-2.5">
                                 <Button
                                   className="min-h-10 w-auto px-3.5 text-xs"
@@ -3135,7 +3183,16 @@ function ParentPrivateBookManagerContent({
                         ) : null}
 
                         {/* Admin Decision Feedback */}
-                        {sub.admin_decision ? (
+                        {sub.admin_decision &&
+                        (sub.admin_decision !== "APPROVE" ||
+                          (sub.workflow_status === "APPROVED_READY_TO_ADD" &&
+                            currentPrivateReview(sub)) ||
+                          (sub.workflow_status === "ADDED_TO_BOOK" &&
+                            !!sub.candidate_hash &&
+                            sub.approved_snapshot_hash === sub.candidate_hash &&
+                            sub.approved_submission_version ===
+                              sub.submission_version &&
+                            completePrivatePageChecks(sub))) ? (
                           <div
                             className={`rounded-control border p-3 text-xs ${
                               sub.admin_decision === "APPROVE"
@@ -3330,7 +3387,9 @@ function ParentPrivateBookManagerContent({
                             <Button
                               className="min-h-11 w-full px-4 py-2 text-sm sm:w-auto"
                               disabled={
-                                !sub.can_add_to_book || isSubBusy || isSuspended
+                                !canAddPrivatePage(sub) ||
+                                isSubBusy ||
+                                isSuspended
                               }
                               isLoading={busyKey === `add:${sub.id}`}
                               onClick={() => void handleAddPage(sub)}
@@ -3372,12 +3431,7 @@ function ParentPrivateBookManagerContent({
                           ) : null}
 
                           {/* Stage-preserving Retry (avoid duplicating when already shown in the top error notice) */}
-                          {sub.can_retry &&
-                          !(
-                            sub.workflow_status === "CHECK_FAILED" &&
-                            (sub.tool_check_parent_notice ||
-                              sub.tool_check_findings_count > 0)
-                          ) ? (
+                          {sub.can_retry && !retryInNotice ? (
                             <Button
                               className="min-h-11 w-full px-4 py-2 text-sm sm:w-auto"
                               disabled={isSubBusy || isSuspended}
@@ -3446,6 +3500,7 @@ function ParentPrivateBookManagerContent({
                         </div>
 
                         {lockReason &&
+                        !reviewGap &&
                         sub.workflow_status !== "ADDED_TO_BOOK" ? (
                           <p className="text-xs font-medium text-amber-900">
                             <Lock

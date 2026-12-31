@@ -67,6 +67,7 @@ class CorrectedCatalogReviewTests(IsolatedAsyncioTestCase):
             ("Bé không đi học.", "Bé đi học."),
             ("Bé đi học.", "Bé không đi học."),
             ("Đừng chạy ra đường.", "Chạy ra đường."),
+            ("Đừng đi xa.", "Dùng đi xa."),
         ):
             with self.subTest(original=original):
                 self.vision.inspect.return_value["printed_text"] = original
@@ -74,6 +75,102 @@ class CorrectedCatalogReviewTests(IsolatedAsyncioTestCase):
                 result = await self.review(text=final, text_report=text_report(final))
                 self.assertEqual((result.status, result.reason), ("REVIEW_REQUIRED", "CONTENT_CONFLICT"))
                 self.assertIsNone(result.receipt)
+
+    async def test_positive_comparison_cannot_rename_or_swap_characters(self):
+        for visual, native, final in (
+            ("Bé Lan tưới hoa. Mẹ đọc sách cùng Lan.", "Bé Lan tưới hoa. Mẹ đọc sách cùng Lan.",
+             "Bé Nam tưới hoa. Mẹ đọc sách cùng Nam."),
+            ("Be lan tuoi hoa.", "Bé Lan tưới hoa.", "Bé Nam tưới hoa."),
+            ("Mẹ đọc sách cùng Lan.", "Mẹ đọc sách cùng Lan.", "Mẹ đọc sách cùng nam."),
+            ("Bạn Hải rủ bạn Mai.", "Bạn Hải rủ bạn Mai.", "Bạn Mai rủ bạn Hải."),
+            ("Bé Lan tìm bạn An.", "Bé Lan tìm bạn An.", "Bé Lan tìm bạn."),
+            ("Bé về nhà.", "Bé về nhà.", "Bé Linh về nhà."),
+            ("Lan đến trường.", "Lan đến trường.", "Nam đến trường."),
+            ("Bé Hùng tưới cây.", "Bé Hùng tưới cây.", "Bé Hưng tưới cây."),
+            ("Bé Hòa đã về.", "Bé Hòa đã về.", "Bé Hóa đã về."),
+            ("Bạn An đi học.", "Bạn An đi học.", "Bạn An đi học cùng An."),
+        ):
+            with self.subTest(visual=visual, final=final):
+                self.vision.inspect.return_value["printed_text"] = visual
+                self.vision.read_print.return_value = native
+                result = await self.review(text=final, text_report=text_report(final))
+                self.assertEqual((result.status, result.reason), ("REVIEW_REQUIRED", "CONTENT_CONFLICT"))
+                self.assertIsNone(result.receipt)
+
+    async def test_name_guard_still_allows_reviewed_orthography_and_a_single_reader_error(self):
+        for visual, native, final in (
+            ("Bé Lan đọc xách.", "Bé Lan đọc xách.", "Bé Lan đọc sách."),
+            ("Be Ha doc sach.", "Be Ha doc sach.", "Bé Hà đọc sách."),
+            ("Bé mai đi học.", "Bé Mai đi học.", "Bé Mai đi học!"),
+            ("Bé Mai đi học.", "Bé Hai đi học.", "Bé Mai đi học."),
+            ("Mẹ đọc sách cùng Lan.", "Mẹ đọc xách cùng Lan.", "Mẹ đọc sách cùng Lan."),
+        ):
+            with self.subTest(visual=visual, final=final):
+                self.vision.inspect.return_value["printed_text"] = visual
+                self.vision.read_print.return_value = native
+                result = await self.review(text=final, text_report=text_report(final))
+                self.assertTrue(result.approved, result.reason)
+                self.assertFalse(result.receipt["transcription_matches"])
+        self.assertEqual(self.vision.review_correction.await_count, 5)
+        self.assertEqual(self.vision.proofread.await_count, 5)
+
+    async def test_pre_guard_correction_requires_new_review(self):
+        decision = await self.review()
+        self.assertTrue(decision.approved)
+        previous = {**decision.receipt, "policy": "viread-catalog-proofreading-1"}
+        self.assertFalse(policy.current_admin_review(
+            previous, image_sha256=self.sha, text=self.text, context="Tập đọc",
+        ))
+
+    async def test_positive_comparison_cannot_change_written_quantities(self):
+        for visual, native, final in (
+            ("Bé Lan có hai chú mèo.", "Bé Lan có hai chú mèo.", "Bé Lan có ba chú mèo."),
+            ("Có bảy cây.", "Co bay cay.", "Có tám cây."),
+            ("Có mười lăm lá.", "Có mười lăm lá.", "Có mười lá."),
+            ("Em có hai bút, ba vở.", "Em có hai bút, ba vở.", "Em có ba bút, hai vở."),
+            ("Đàn gà có bốn con.", "Đàn gà có bốn con.", "Đàn gà có 4 con."),
+            ("Có 2 gà và 5 vịt.", "Có 2 gà và 6 vịt.", "Có 3 gà và 5 vịt."),
+        ):
+            with self.subTest(visual=visual, final=final):
+                self.vision.inspect.return_value["printed_text"] = visual
+                self.vision.read_print.return_value = native
+                result = await self.review(text=final, text_report=text_report(final))
+                self.assertEqual((result.status, result.reason), ("REVIEW_REQUIRED", "CONTENT_CONFLICT"))
+                self.assertIsNone(result.receipt)
+
+    async def test_a_different_action_or_an_extra_sentence_is_not_proofreading(self):
+        for visual, native, final in (
+            ("Bé Lan tụi hoa. Mẹ đọc sách cùng Lan.", "Bé Lan tưới hoa. Mẹ đọc sách cùng Lan.",
+             "Bé Lan tưới hoa. Mẹ xé sách cùng Lan."),
+            ("Bé Lan tưới hoa.", "Bé Lan tưới hoa.", "Bé Lan tưới rau."),
+            ("Mẹ đọc sách.", "Mẹ đọc sách.", "Mẹ đọc sách. Bé đi chơi."),
+            ("Mẹ đọc sách. Bé đi chơi.", "Mẹ đọc sách. Bé đi chơi.", "Mẹ đọc sách."),
+        ):
+            with self.subTest(final=final):
+                self.vision.inspect.return_value["printed_text"] = visual
+                self.vision.read_print.return_value = native
+                result = await self.review(text=final, text_report=text_report(final))
+                self.assertEqual((result.status, result.reason), ("REVIEW_REQUIRED", "CONTENT_CONFLICT"))
+                self.assertIsNone(result.receipt)
+
+    async def test_typography_and_first_word_repairs_remain_reviewable(self):
+        for visual, native, final in (
+            ("Buối sáng, em tới lớp.", "Buối sáng, em tới lớp.", "Buổi sáng, em tới lớp."),
+            ("Xáng nay, bé đi học.", "Xáng nay, bé đi học.", "Sáng nay, bé đi học."),
+            ("MẸ ĐỌC XÁCH.", "MẸ ĐỌC XÁCH.", "MẸ ĐỌC SÁCH."),
+            ("Co bon chu meo.", "Co bon chu meo.", "Có bốn chú mèo."),
+            ("Bé đọcsách.", "Bé đọcsách.", "Bé đọc sách."),
+            ("Be Lan tuoi hoa.", "Bé Lan tưởi hoa.", "Bé Lan tưới hoa."),
+            ("Hai bạn đi học.", "Hai bạn đi học.", "Hai bạn đi học!"),
+            ("Nhà bạn Hoà rất gần.", "Nhà bạn Hoà rất gần.", "Nhà bạn Hòa rất gần."),
+            ("Em mời bạn Thuý.", "Em mời bạn Thuý.", "Em mời bạn Thúy."),
+        ):
+            with self.subTest(final=final):
+                self.vision.inspect.return_value["printed_text"] = visual
+                self.vision.read_print.return_value = native
+                result = await self.review(text=final, text_report=text_report(final))
+                self.assertTrue(result.approved, result.reason)
+        self.assertEqual(self.vision.proofread.await_count, 9)
 
     async def test_restore_diacritics_or_correct_one_misread_digit_with_full_review(self):
         for visual, native, final in (

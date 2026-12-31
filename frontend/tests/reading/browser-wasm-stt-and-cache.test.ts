@@ -296,10 +296,13 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       data: Record<string, unknown>;
     }) => Promise<void>;
 
-    const makeSine = (len: number, amp = 0.005, freq = 320) => {
+    // Harmonic input exercises voice gain and padding. A single stable sine
+    // belongs to the worker's non-speech cases.
+    const makeHarmonics = (len: number, amp = 0.005, freq = 320) => {
       const arr = new Float32Array(len);
       for (let i = 0; i < len; i += 1) {
-        arr[i] = amp * Math.sin((2 * Math.PI * freq * i) / 16000);
+        const phase = (2 * Math.PI * freq * i) / 16000;
+        arr[i] = amp * (0.8 * Math.sin(phase) + 0.2 * Math.sin(2 * phase));
       }
       return arr;
     };
@@ -310,7 +313,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       data: {
         type: "transcribe",
         id: "short-preroll",
-        samples: makeSine(19360, 0.005),
+        samples: makeHarmonics(19360, 0.005),
         sampleRate: 16000,
         voicedDurationMs: 600,
       },
@@ -321,7 +324,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     // Index 0 is the 0.25s (4000 samples @ 16kHz) JIT warmup stream inside ensureRecognizer().
     expect(acceptedLengths[0]).toBe(4000);
     expect(acceptedLengths[1]).toBe(2880 + 19360);
-    // Child-voice AGC lifts quiet 0.005 sine wave above 0.05!
+    // Child-voice AGC raises a quiet harmonic input above 0.05.
     const boostedPeak = acceptedWaveforms[1].reduce(
       (max, v) => Math.max(max, Math.abs(v)),
       0,
@@ -334,7 +337,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
         type: "transcribe",
         id: "long-1",
         includeTokenTimings: true,
-        samples: makeSine(24000, 0.08),
+        samples: makeHarmonics(24000, 0.08),
         sampleRate: 16000,
         voicedDurationMs: 1400,
       },

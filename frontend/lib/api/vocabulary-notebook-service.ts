@@ -16,10 +16,19 @@ const wordExplainResponseSchema = z.object({
   source_provider: z.string(),
   cached: z.boolean().optional().default(false),
   fallback_used: z.boolean().optional().default(false),
-  safety_checked: z.boolean().optional().default(true),
+  safety_checked: z.literal(true),
   is_saved_in_notebook: z.boolean().optional().default(false),
   notebook_item_id: z.string().nullable().optional(),
 });
+
+// A pending or missing decision is recoverable. Discard every unverified
+// field before the reply can reach rendering, TTS, or the notebook.
+const wordExplainResultSchema = z.union([
+  wordExplainResponseSchema,
+  z
+    .object({ safety_checked: z.literal(false).nullish() })
+    .transform(() => null),
+]);
 
 const favoriteWordSchema = z.object({
   id: z.string(),
@@ -61,6 +70,7 @@ export type VocabularyNotebookListDTO = z.infer<
 
 export interface ExplainWordInput {
   readonly word: string;
+  readonly private_source?: boolean;
   readonly context_sentence?: string | null;
   readonly grade_override?: number | null;
 }
@@ -146,18 +156,20 @@ export function createVocabularyNotebookService(): VocabularyNotebookService {
   return {
     // Từ cần tra và câu minh họa là hai trường riêng. Chỉ gửi câu khi bên gọi xác định được
     // phép dùng ngữ cảnh của sách.
-    explainWord(childId, input, signal) {
-      return requestApi(
+    async explainWord(childId, input, signal) {
+      const result = await requestApi(
         `${basePath}/children/${encodeURIComponent(childId)}/explain`,
-        wordExplainResponseSchema,
+        wordExplainResultSchema,
         signal,
         {
           method: "POST",
           body: {
             word: input.word,
-            ...(input.context_sentence
-              ? { context_sentence: input.context_sentence }
-              : {}),
+            ...(input.private_source
+              ? { private_source: true }
+              : input.context_sentence
+                ? { context_sentence: input.context_sentence }
+                : {}),
             ...(typeof input.grade_override === "number"
               ? { grade_override: input.grade_override }
               : {}),
@@ -165,6 +177,8 @@ export function createVocabularyNotebookService(): VocabularyNotebookService {
           timeoutMs: 15_000,
         },
       );
+      if (!result) throw new Error("GLOSSARY_NOT_VERIFIED");
+      return result;
     },
 
     listNotebook(childId, limit = 50, signal) {

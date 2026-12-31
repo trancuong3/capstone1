@@ -1,6 +1,7 @@
 import { Gamepad2 } from "lucide-react";
 
 import { ButtonLink } from "@/components/common/button";
+import { LinkPendingFeedback } from "@/components/common/route-navigation-link";
 import { useTranslations } from "@/hooks/use-i18n";
 
 // The hub resolves the selected profile and its current, authorized practice queue.
@@ -22,6 +23,7 @@ export function QuickPracticeLink({
     >
       <Gamepad2 aria-hidden="true" className="size-5 shrink-0" />
       <span>{t("parent.quickPractice")}</span>
+      <LinkPendingFeedback />
     </ButtonLink>
   );
 }

@@ -334,8 +334,19 @@ export async function evaluateRecordedShortWord({
     return verdict;
   }
 
-  // Thiếu tệp âm thanh vẫn có thể dùng kết quả trình duyệt đủ tin cậy. Tệp bị lỗi chất lượng
-  // được xét riêng phía dưới.
+  const noSpeechResult = (): ShortWordEvaluationResult => ({
+    status: "NOT_RECOGNIZED",
+    source: "AUDIO_QUALITY_GATE",
+    transcript: null,
+    sttDurationMs: elapsedMs(),
+  });
+
+  // A failed capture must not be scored from a stale browser transcript.
+  if (hasShortWordBlockingAudioIssue(audioQuality)) {
+    return noSpeechResult();
+  }
+
+  // Native recognition can supply text without a recorder or a quality failure.
   if (!audioBlob || audioBlob.size === 0) {
     if (usableBrowser && browserStatus !== null) {
       return {
@@ -345,21 +356,7 @@ export async function evaluateRecordedShortWord({
         sttDurationMs: elapsedMs(),
       };
     }
-    return {
-      status: "NOT_RECOGNIZED",
-      source: "AUDIO_QUALITY_GATE",
-      transcript: null,
-      sttDurationMs: elapsedMs(),
-    };
-  }
-
-  if (hasShortWordBlockingAudioIssue(audioQuality)) {
-    return {
-      status: "NOT_RECOGNIZED",
-      source: "AUDIO_QUALITY_GATE",
-      transcript: null,
-      sttDurationMs: elapsedMs(),
-    };
+    return noSpeechResult();
   }
 
   const freshHealth = getVoiceEngineHealthForRouting();
@@ -400,6 +397,7 @@ export async function evaluateRecordedShortWord({
     triedWasmFirst = true;
     try {
       const wasmResult = await runBoundedWasmDecode();
+      if (wasmResult.noSpeech) return noSpeechResult();
       const wasmText = wasmResult.text.normalize("NFC").trim();
       if (wasmText) {
         recordSttEngineUsage({
@@ -567,6 +565,7 @@ export async function evaluateRecordedShortWord({
     if (!triedWasmFirst && canUseWasm) {
       try {
         const wasmResult = await runBoundedWasmDecode();
+        if (wasmResult.noSpeech) return noSpeechResult();
         const wasmText = wasmResult.text.normalize("NFC").trim();
         const wasmStatus = classifyPracticePhraseTranscript(
           expectedWord,

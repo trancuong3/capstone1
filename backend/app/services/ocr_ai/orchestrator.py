@@ -28,7 +28,7 @@ from app.services.ocr_ai.exceptions import (
 from app.services.ocr_ai.gemini_provider import GeminiOcrProvider
 from app.services.ocr_ai.groq_provider import GroqOcrProvider
 from app.services.ocr_ai.ollama_provider import OllamaOcrProvider
-from app.services.ocr_ai.review_mode import final_text_only
+from app.services.ocr_ai.review_mode import preserve_draft_text
 from app.services.ocr_ai.runtime import (
     classify_ocr_provider_error,
     is_cloud_family,
@@ -137,7 +137,7 @@ class OcrCorrectionOrchestrator:
         if len(word_boxes) != len(plan.tokens):
             raise OcrOrchestrationError("WORD_BOX_MISMATCH")
         prepared_image = None
-        if not final_text_only():
+        if not preserve_draft_text():
             if not image_bytes:
                 raise OcrOrchestrationError("SOURCE_IMAGE_UNAVAILABLE")
             try:

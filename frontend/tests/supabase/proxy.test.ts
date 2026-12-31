@@ -152,6 +152,19 @@ describe("Supabase proxy auth refresh", () => {
     }
   });
 
+  it("keeps the selected child when a legacy achievements link needs sign-in", async () => {
+    getClaimsMock.mockResolvedValue({ data: null, error: null });
+    const link = "/achievements?childId=child-9";
+    const response = await proxy(
+      new NextRequest(new URL(link, "https://app.example.com")),
+    );
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(
+      `https://app.example.com/login?next=${encodeURIComponent(link)}`,
+    );
+  });
+
   it("redirects authenticated /admin requests immediately to /admin/parents", async () => {
     getClaimsMock.mockResolvedValue({
       data: { claims: { sub: "admin-user-1" } },

@@ -47,6 +47,8 @@ export interface PhonicsLessonCardProps {
   readonly isPlayingPhonics?: boolean;
   readonly isPlayingWord?: boolean;
   readonly isListeningRetry?: boolean;
+  /** Ignore audio controls while the parent is starting or scoring a take. */
+  readonly practicePending?: boolean;
   readonly statusHint?: string | null;
   readonly compact?: boolean;
   /** True right after phonics playback completes and the card is about to auto-hide. */
@@ -69,6 +71,7 @@ export interface PhonicsLessonCardProps {
   /** Từ bé đã chọn, kể cả từ ghép. Bài đánh vần có thể chứa thêm các tiếng bên cạnh. */
   readonly glossaryWord?: string;
   readonly contextSentence?: string | null;
+  readonly privateSource?: boolean;
   readonly bookId?: string | null;
   readonly pageId?: string | null;
   readonly glossaryService?: VocabularyNotebookService;
@@ -87,6 +90,7 @@ export function PhonicsLessonCard({
   isPlayingPhonics = false,
   isPlayingWord = false,
   isListeningRetry = false,
+  practicePending = false,
   statusHint = null,
   compact = false,
   isAutoHiding = false,
@@ -103,11 +107,13 @@ export function PhonicsLessonCard({
   childAlias,
   glossaryWord,
   contextSentence = null,
+  privateSource = false,
   bookId = null,
   pageId = null,
   glossaryService,
   glossarySpeechPlayer,
 }: PhonicsLessonCardProps) {
+  const audioActionsDisabled = isListeningRetry || practicePending;
   useEffect(() => {
     if (isAutoHiding) onAutoHideReady?.(lesson);
   }, [isAutoHiding, lesson, onAutoHideReady]);
@@ -148,6 +154,7 @@ export function PhonicsLessonCard({
   const [savedOverrideKey, setSavedOverrideKey] = useState<string | null>(null);
   const [saveErrorKey, setSaveErrorKey] = useState<string | null>(null);
   const [isPlayingMeaning, setIsPlayingMeaning] = useState(false);
+  const meaningPlaybackId = useRef(0);
   const [notebookDrawerOpen, setNotebookDrawerOpen] = useState(false);
 
   // Ưu tiên từ được chọn trên thẻ luyện khi tra nghĩa. Cụm trong bài đánh vần chỉ giúp bé
@@ -171,9 +178,10 @@ export function PhonicsLessonCard({
       targetWord.split(/\s+/u).length <= 6 &&
       /\p{L}/u.test(targetWord) &&
       !/\p{Nd}/u.test(targetWord));
-  const requestKey = `${effectiveChildId ?? "preview"}:${effectiveChildGrade ?? "auto"}:${targetWord.toLowerCase()}:${contextSentence ?? ""}:${reloadNonce}`;
+  const requestKey = `${effectiveChildId ?? "preview"}:${effectiveChildGrade ?? "auto"}:${targetWord.toLowerCase()}:${privateSource ? "private" : "public"}:${contextSentence ?? ""}:${reloadNonce}`;
 
   const stopMeaningAudio = () => {
+    meaningPlaybackId.current += 1;
     setIsPlayingMeaning(false);
     if (glossarySpeechPlayer) {
       glossarySpeechPlayer.stop();
@@ -219,17 +227,19 @@ export function PhonicsLessonCard({
         effectiveChildId,
         {
           word: targetWord,
-          context_sentence: contextSentence,
+          context_sentence: privateSource ? null : contextSentence,
+          ...(privateSource ? { private_source: true } : {}),
           grade_override: effectiveChildGrade,
         },
         controller.signal,
       )
       .then((result) => {
         if (controller.signal.aborted) return;
+        const approved = result.safety_checked === true;
         setExplanationState({
           key: requestKey,
-          data: result,
-          error: false,
+          data: approved ? result : null,
+          error: !approved,
         });
       })
       .catch(() => {
@@ -249,6 +259,7 @@ export function PhonicsLessonCard({
     effectiveChildGrade,
     effectiveChildId,
     explanationState?.key,
+    privateSource,
     requestKey,
     resolvedGlossaryService,
     targetWord,
@@ -291,7 +302,7 @@ export function PhonicsLessonCard({
             {lesson.canPlayWholeWord && onPlayWord ? (
               <Button
                 className="w-auto!"
-                disabled={isPlayingWord || isListeningRetry}
+                disabled={isPlayingWord || audioActionsDisabled}
                 onClick={() => {
                   onUserInteract?.();
                   onPlayWord();
@@ -386,6 +397,7 @@ export function PhonicsLessonCard({
     }
     onStopAudio?.();
     stopMeaningAudio();
+    const playback = meaningPlaybackId.current;
     setIsPlayingMeaning(true);
     const spokenExplanation = adaptTextToTeacherPersona(
       currentExplanation.spoken_tts_text,
@@ -396,6 +408,9 @@ export function PhonicsLessonCard({
         await glossarySpeechPlayer.play(spokenExplanation, {
           coaching: true,
           bypassSessionLock: true,
+          ...(privateSource
+            ? { isPrivateBook: true, cacheScope: "PRIVATE" as const }
+            : {}),
         });
       } else {
         if (!lazyPlayerRef.current) {
@@ -408,12 +423,16 @@ export function PhonicsLessonCard({
         await lazyPlayerRef.current.play(spokenExplanation, {
           coaching: true,
           bypassSessionLock: true,
+          ...(privateSource
+            ? { isPrivateBook: true, cacheScope: "PRIVATE" as const }
+            : {}),
         });
       }
     } catch {
       // Calm silent recovery when audio output is unavailable.
     } finally {
-      setIsPlayingMeaning(false);
+      // The previous play may settle after a quick stop and replay.
+      if (playback === meaningPlaybackId.current) setIsPlayingMeaning(false);
     }
   };
 
@@ -560,7 +579,7 @@ export function PhonicsLessonCard({
                 {onPlayWord ? (
                   <Button
                     className="min-h-11! w-auto! px-2! py-1! text-xs!"
-                    disabled={isPlayingPhonics || isListeningRetry}
+                    disabled={isPlayingPhonics || audioActionsDisabled}
                     onClick={() => {
                       onUserInteract?.();
                       if (isPlayingWord && onStopAudio) onStopAudio();
@@ -577,7 +596,7 @@ export function PhonicsLessonCard({
                 {onPlayPhonics ? (
                   <Button
                     className="min-h-11! w-auto! px-2! py-1! text-xs!"
-                    disabled={isPlayingWord || isListeningRetry}
+                    disabled={isPlayingWord || audioActionsDisabled}
                     onClick={() => {
                       if (isPlayingPhonics && onStopAudio) onStopAudio();
                       else onPlayPhonics();
@@ -603,7 +622,7 @@ export function PhonicsLessonCard({
                   <Button
                     className="min-h-11! w-auto! px-2! py-1! text-xs!"
                     disabled={
-                      isPlayingPhonics || isPlayingWord || isListeningRetry
+                      isPlayingPhonics || isPlayingWord || audioActionsDisabled
                     }
                     onClick={() => {
                       onUserInteract?.();
@@ -656,7 +675,7 @@ export function PhonicsLessonCard({
             {onPlayWord ? (
               <Button
                 className="w-auto!"
-                disabled={isPlayingPhonics || isListeningRetry}
+                disabled={isPlayingPhonics || audioActionsDisabled}
                 onClick={() => {
                   onUserInteract?.();
                   if (isPlayingWord && onStopAudio) onStopAudio();
@@ -673,7 +692,7 @@ export function PhonicsLessonCard({
             {onPlayPhonics ? (
               <Button
                 className="w-auto!"
-                disabled={isPlayingWord || isListeningRetry}
+                disabled={isPlayingWord || audioActionsDisabled}
                 onClick={
                   isPlayingPhonics && onStopAudio ? onStopAudio : onPlayPhonics
                 }
@@ -697,7 +716,9 @@ export function PhonicsLessonCard({
             {onStartRetry ? (
               <Button
                 className="w-auto!"
-                disabled={isPlayingPhonics || isPlayingWord || isListeningRetry}
+                disabled={
+                  isPlayingPhonics || isPlayingWord || audioActionsDisabled
+                }
                 onClick={() => {
                   onUserInteract?.();
                   onStartRetry();
@@ -1031,7 +1052,7 @@ export function PhonicsLessonCard({
                 <Button
                   className="min-h-11 w-auto!"
                   data-testid="glossary-listen-tts-btn"
-                  disabled={isListeningRetry}
+                  disabled={audioActionsDisabled}
                   onClick={() => void handleListenExplanation()}
                   size="compact"
                   type="button"

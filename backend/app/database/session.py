@@ -8,6 +8,7 @@ import ssl
 import sys
 import threading
 import time
+from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy import event, text
@@ -16,6 +17,7 @@ from sqlalchemy.exc import DisconnectionError, IllegalStateChangeError, Interfac
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.pool import NullPool
+from starlette.requests import HTTPConnection
 
 from app.diagnostic_logging import log_diagnostic
 
@@ -307,9 +309,46 @@ AsyncSessionLocal = async_sessionmaker(
 Base = declarative_base()
 
 
-async def get_db():
+@asynccontextmanager
+async def local_api_database_state(*, hosted: bool):
+    """Keep loopback connections on the serving event loop, never in CLI or worker sessions."""
+    if (
+        hosted
+        or APP_ENVIRONMENT != "development"
+        or _running_test_cli
+        or _force_null_pool
+        or DATABASE_POOLER_MODE != "local"
+        or sqlalchemy_database_url.host not in {"127.0.0.1", "localhost", "::1"}
+        or "host" in sqlalchemy_database_url.query
+    ):
+        yield None
+        return
+
+    # ASGI copies the lifespan state to requests on this loop. Do not rebind
+    # AsyncSessionLocal globally: background jobs may use separate event loops.
+    retained = min(4, DATABASE_CONCURRENCY_LIMIT)
+    local_engine = create_async_engine(
+        sqlalchemy_database_url,
+        pool_size=retained,
+        max_overflow=DATABASE_CONCURRENCY_LIMIT - retained,
+        pool_timeout=DATABASE_CONCURRENCY_WAIT_TIMEOUT,
+        pool_recycle=DATABASE_POOL_RECYCLE_SECONDS,
+        pool_pre_ping=DATABASE_POOL_PRE_PING,
+        pool_use_lifo=True,
+        connect_args=asyncpg_connect_args,
+    )
+    event.listen(local_engine.sync_engine, "checkout", _evict_closed_asyncpg_connection)
+    try:
+        yield {"viread_local_api_engine": local_engine}
+    finally:
+        await local_engine.dispose()
+
+
+async def get_db(connection: HTTPConnection = None):
     """Yield one request-scoped session; permits are held only during DB transactions."""
-    async with AsyncSessionLocal() as session:
+    local_engine = getattr(connection.state, "viread_local_api_engine", None) if connection is not None else None
+    factory_args = {"bind": local_engine} if local_engine is not None else {}
+    async with AsyncSessionLocal(**factory_args) as session:
         yield session
 
 

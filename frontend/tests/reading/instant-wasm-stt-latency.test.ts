@@ -43,14 +43,15 @@ const MODEL_SPEC_HASHES: Record<string, string> = {
     "ca8171f8bbd516c050b627582f2125c8f5f1f6ed967ab41b0fa9aae2cf61b492",
 };
 
-function makeVoicedSine(
+function makeVoicedHarmonics(
   samplesCount: number,
   sampleRate = 16_000,
   amp = 0.08,
 ): Float32Array {
   const out = new Float32Array(samplesCount);
   for (let i = 0; i < samplesCount; i += 1) {
-    out[i] = amp * Math.sin((2 * Math.PI * 300 * i) / sampleRate);
+    const phase = (2 * Math.PI * 300 * i) / sampleRate;
+    out[i] = amp * (0.8 * Math.sin(phase) + 0.2 * Math.sin(2 * phase));
   }
   return out;
 }
@@ -224,6 +225,121 @@ describe("Instant WASM STT latency architecture", () => {
     vi.unstubAllGlobals();
   });
 
+  it("rejects sustained hum, hiss, pure tones and a lone click before both WASM decoders", async () => {
+    const h = loadSherpaWorkerHarness();
+    await h.onmessage({ data: { type: "init", id: "warm" } });
+    const warmups = h.decodeCalls.length;
+    let seed = 2712;
+    const noise = Float32Array.from({ length: 32000 }, () => {
+      seed = (1664525 * seed + 1013904223) >>> 0;
+      return 0.14 * (seed / 4294967296 - 0.5);
+    });
+    const tone = (hz: number) =>
+      Float32Array.from(
+        { length: 32000 },
+        (_, i) =>
+          Math.round(2500 * Math.sin((2 * Math.PI * hz * i) / 16000)) / 32768,
+      );
+    const click = new Float32Array(32000);
+    click[12000] = 0.9;
+    const padded = new Float32Array(39040);
+    padded.set(tone(440), 2880);
+    for (const [key, samples] of Object.entries({
+      hum: tone(50),
+      hiss: noise,
+      click,
+      tone: tone(440),
+      padded,
+    })) {
+      for (const interim of [false, true]) {
+        const id = key + (interim ? "-preview" : "-final");
+        await h.onmessage({
+          data: {
+            type: "transcribe",
+            id,
+            samples,
+            sampleRate: 16000,
+            voicedDurationMs: 2000,
+            interim,
+          },
+        });
+        expect(
+          h.posted.find((m) => m.id === id),
+          id,
+        ).toMatchObject({
+          type: "result",
+          text: "",
+          decodeMs: 0,
+          noSpeech: true,
+        });
+      }
+    }
+    expect(h.decodeCalls).toHaveLength(warmups);
+  });
+
+  it("rejects only complete short noise bursts with quiet audio on both sides", async () => {
+    const h = loadSherpaWorkerHarness();
+    await h.onmessage({ data: { type: "init", id: "warm" } });
+    const warmups = h.decodeCalls.length;
+    for (const ms of [160, 400, 640]) {
+      const samples = new Float32Array(2880 + ms * 16 + 3520);
+      for (let i = 0; i < ms * 16; i++) {
+        samples[2880 + i] =
+          Math.round(2500 * Math.sin((2 * Math.PI * 60 * i) / 16000)) / 32768;
+      }
+      const id = "short-hum-" + ms;
+      await h.onmessage({
+        data: { type: "transcribe", id, samples, sampleRate: 16000 },
+      });
+      expect(h.posted.find((m) => m.id === id)).toMatchObject({
+        text: "",
+        noSpeech: true,
+        decodeMs: 0,
+      });
+    }
+    expect(h.decodeCalls).toHaveLength(warmups);
+    const tone = Float32Array.from(
+      { length: 6400 },
+      (_, i) => 0.05 * Math.sin((2 * Math.PI * 180 * i) / 16000),
+    );
+    const quietVowel = Float32Array.from(
+      tone,
+      (v, i) => v * 0.08 + 0.001 * Math.sin((2 * Math.PI * 360 * i) / 16000),
+    );
+    const padded = new Float32Array(12800);
+    padded.set(quietVowel, 2880);
+    for (const [id, samples] of Object.entries({ tone, padded })) {
+      await h.onmessage({
+        data: { type: "transcribe", id, samples, sampleRate: 16000 },
+      });
+    }
+    expect(h.decodeCalls).toHaveLength(warmups + 2);
+  });
+
+  it("keeps quiet harmonics and a syllable at the very end of otherwise steady noise", async () => {
+    const h = loadSherpaWorkerHarness();
+    await h.onmessage({ data: { type: "init", id: "warm" } });
+    const warmups = h.decodeCalls.length;
+    const harmonic = Float32Array.from(
+      { length: 16000 },
+      (_, i) =>
+        0.005 *
+        (Math.sin((2 * Math.PI * 210 * i) / 16000) +
+          0.4 * Math.sin((2 * Math.PI * 420 * i) / 16000)),
+    );
+    const mixed = Float32Array.from(
+      { length: 32300 },
+      (_, i) => 0.04 * Math.sin((2 * Math.PI * 440 * i) / 16000),
+    );
+    mixed.set(harmonic.subarray(0, 300), 32000);
+    for (const [id, samples] of Object.entries({ harmonic, mixed })) {
+      await h.onmessage({
+        data: { type: "transcribe", id, samples, sampleRate: 16000 },
+      });
+    }
+    expect(h.decodeCalls).toHaveLength(warmups + 2);
+  });
+
   it("initializes dual beam+greedy recognizers from the same mounted FS files without extra fetches or forbidden text-bias substrings", async () => {
     const harness = loadSherpaWorkerHarness();
     expect(harness.workerSrc).not.toContain("hotwords");
@@ -257,7 +373,7 @@ describe("Instant WASM STT latency architecture", () => {
     });
 
     // Interim decode on 4.0s utterance slices trailing 2.6s and uses greedy_search
-    const longSpeech = makeVoicedSine(16_000 * 4, 16_000, 0.08);
+    const longSpeech = makeVoicedHarmonics(16_000 * 4, 16_000, 0.08);
     await harness.onmessage({
       data: {
         type: "transcribe",
@@ -314,7 +430,7 @@ describe("Instant WASM STT latency architecture", () => {
       decodingMethod: "modified_beam_search",
     });
 
-    const speech = makeVoicedSine(16_000 * 3, 16_000, 0.08);
+    const speech = makeVoicedHarmonics(16_000 * 3, 16_000, 0.08);
     await harness.onmessage({
       data: {
         type: "transcribe",
@@ -357,10 +473,12 @@ describe("Instant WASM STT latency architecture", () => {
     }
 
     const client = new BrowserWasmSttClient();
-    await client.transcribeSamples(makeVoicedSine(3200), { interim: true });
-    const wavBlob = encodeFloat32ToWav16kBlob(makeVoicedSine(3200));
+    await client.transcribeSamples(makeVoicedHarmonics(3200), {
+      interim: true,
+    });
+    const wavBlob = encodeFloat32ToWav16kBlob(makeVoicedHarmonics(3200));
     await client.transcribeBlob(wavBlob, { interim: true });
-    await client.transcribeSamples(makeVoicedSine(3200));
+    await client.transcribeSamples(makeVoicedHarmonics(3200));
 
     const transcribeMsgs = postedPayloads.filter(
       (p) => p.type === "transcribe",
@@ -453,7 +571,7 @@ describe("Instant WASM STT latency architecture", () => {
     };
     internal.active = true;
 
-    const voiced = makeVoicedSine(640, 16_000, 0.08); // 40ms
+    const voiced = makeVoicedHarmonics(640, 16_000, 0.08); // 40ms
     const silent = new Float32Array(640); // 40ms
 
     // 240ms continuous voiced (>= 220ms WASM_INTERIM_STEP_MS & >= 180ms gate) -> emits interim!

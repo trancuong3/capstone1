@@ -1,10 +1,16 @@
-import type { AdminPageService } from "@/lib/api/admin-page-service";
+import type {
+  AdminOcrJobDTO,
+  AdminPageService,
+} from "@/lib/api/admin-page-service";
 import {
   createGlobalTasksService,
   emitStudioTasksChanged,
   type GlobalTasksService,
 } from "@/lib/api/global-tasks-service";
-import { registerCacheResetListener } from "@/lib/api/read-cache";
+import {
+  getApiActorSignal,
+  registerCacheResetListener,
+} from "@/lib/api/read-cache";
 import { isServiceError } from "@/lib/api/service-error";
 import { translateRuntime } from "@/lib/i18n/runtime";
 import type {
@@ -95,6 +101,82 @@ export function clearAdminBookUploadSessionForTests(
   clearAdminBookUploadSessions();
 }
 
+/** Use the book's existing queue snapshot, never the filename or an empty queue,
+ * to retire an upload notice. The page list owns the review and per-job retry. */
+export function reconcileAdminBookUploadJobs(
+  bookId: string,
+  jobs: readonly AdminOcrJobDTO[],
+  actorId?: string | null,
+) {
+  const session = getAdminBookUploadSession(bookId, actorId);
+  if (
+    session.busy ||
+    !session.progress.some((item) => item.ocr_job_ids?.length)
+  )
+    return;
+  const byId = new Map(
+    jobs
+      .filter((job) => !job.book_id || job.book_id === bookId)
+      .map((job) => [job.id, job]),
+  );
+  const progress = session.progress.flatMap(
+    (item): AdminPageUploadProgressUI[] => {
+      const ids = item.ocr_job_ids;
+      if (
+        !ids?.length ||
+        item.status === "FAILED" ||
+        new Set(ids).size !== ids.length
+      )
+        return [item];
+      const matches = ids.map((id) => byId.get(id));
+      if (matches.some((job) => !job)) return [item];
+      const completed = matches.filter(
+        (job) => job?.status === "SUCCEEDED",
+      ).length;
+      const failed = matches.filter(
+        (job) => job?.status === "DEAD_LETTER" || job?.status === "CANCELLED",
+      ).length;
+      const pending = ids.length - completed - failed;
+      // Once the worker takes over, the live queue shows measured progress.
+      // Keep the offline notice only while at least one page is still waiting.
+      if (
+        !pending ||
+        !matches.some(
+          (job) =>
+            (job?.status === "QUEUED" || job?.status === "FAILED_RETRYABLE") &&
+            job.worker_online !== true,
+        )
+      )
+        return [];
+      if (ids.length === 1 || completed + failed === 0) return [item];
+      const summary = translateRuntime(
+        "admin.pageUploadRuntime.docPagesPartialProgress",
+        {
+          completed,
+          total: ids.length,
+          pending,
+        },
+      );
+      return summary === item.summary_message
+        ? [item]
+        : [
+            {
+              ...item,
+              summary_message: summary,
+              created_pages_count: completed,
+              failed_pages_count: failed,
+            },
+          ];
+    },
+  );
+  if (
+    progress.length !== session.progress.length ||
+    progress.some((item, index) => item !== session.progress[index])
+  ) {
+    updateSession(bookId, (current) => ({ ...current, progress }), actorId);
+  }
+}
+
 export function hasRetryableAdminBookUploads(
   bookId: string,
   actorId?: string | null,
@@ -155,6 +237,7 @@ export async function rehydrateAdminBookUploadTasks(
   },
 ): Promise<readonly GlobalTaskItem[]> {
   const actorId = options?.actorId ?? null;
+  const actor = getApiActorSignal();
   try {
     const tasksService = options?.service ?? createGlobalTasksService();
     const feed = await tasksService.listTasks({
@@ -163,7 +246,7 @@ export async function rehydrateAdminBookUploadTasks(
       limit: 40,
       signal: options?.signal,
     });
-    if (options?.signal?.aborted) {
+    if (actor.aborted || options?.signal?.aborted) {
       return getAdminBookUploadSession(bookId, actorId).serverTasks;
     }
     const matchingTasks = feed.tasks.filter((task) =>
@@ -198,6 +281,8 @@ export async function runAdminBookUpload(
   const fileEntries = entriesByBook.get(key) ?? new Map();
   for (const entry of entries) fileEntries.set(entry.client_id, entry);
   entriesByBook.set(key, fileEntries);
+  // Session reset drops this map even if the same admin signs back in.
+  const isCurrent = () => entriesByBook.get(key) === fileEntries;
   const nextRunId = current.completedRunId + 1;
   updateSession(
     bookId,
@@ -212,8 +297,13 @@ export async function runAdminBookUpload(
   emitStudioTasksChanged({ portal: "admin", actorId: actorId ?? undefined });
 
   try {
+    if (!isCurrent()) return;
     await pages.upload(bookId, entries, (item) => {
-      if (item.status === "PROCESSING" && item.progress_percent >= 100)
+      if (!isCurrent()) return;
+      if (
+        item.ocr_job_ids?.length ||
+        (item.status === "PROCESSING" && item.progress_percent >= 100)
+      )
         fileEntries.delete(item.client_id);
       if (item.status === "PROCESSING" || item.status === "FAILED") {
         emitStudioTasksChanged({
@@ -239,6 +329,7 @@ export async function runAdminBookUpload(
         actorId,
       );
     });
+    if (!isCurrent()) return;
     updateSession(
       bookId,
       (session) => ({
@@ -250,6 +341,7 @@ export async function runAdminBookUpload(
     );
     emitStudioTasksChanged({ portal: "admin", actorId: actorId ?? undefined });
   } catch (cause) {
+    if (!isCurrent()) return;
     const message = isServiceError(cause)
       ? cause.message
       : translateRuntime("admin.pageUploadRuntime.reloadAfterUploadFailed");
@@ -260,9 +352,10 @@ export async function runAdminBookUpload(
         busy: false,
         error: message,
         progress: session.progress.map((item) =>
-          item.status === "UPLOADING" ||
-          item.status === "QUEUED" ||
-          (item.status === "PROCESSING" && item.progress_percent < 100)
+          !item.ocr_job_ids?.length &&
+          (item.status === "UPLOADING" ||
+            item.status === "QUEUED" ||
+            (item.status === "PROCESSING" && item.progress_percent < 100))
             ? { ...item, status: "FAILED", error_message: message }
             : item,
         ),

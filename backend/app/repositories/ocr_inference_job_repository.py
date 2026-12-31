@@ -287,6 +287,13 @@ class OcrInferenceJobRepository:
             .limit(1)
         )
 
+    async def references_page(self, page_id: UUID, *, image_path: str | None = None) -> bool:
+        """A lost commit acknowledgement must not orphan even a completed job."""
+        query = select(OcrInferenceJob.Id).where(OcrInferenceJob.PageId == page_id)
+        if image_path is not None:
+            query = query.where(OcrInferenceJob.ImagePath == image_path)
+        return await self.db.scalar(query.limit(1)) is not None
+
     async def latest_for_page(self, page_id: UUID) -> OcrInferenceJob | None:
         return await self.db.scalar(
             select(OcrInferenceJob)
@@ -472,10 +479,17 @@ class OcrInferenceJobRepository:
         *,
         reason: str,
         exclude_job_id: UUID | None = None,
+        unless_replay: tuple[str, UUID, str] | None = None,
         now: datetime | None = None,
     ) -> int:
         ts = now or datetime.now(timezone.utc)
         rows = await self.list_active_for_page(page_id, lock=True)
+        # A duplicate upload can finish during the storage write. Do not
+        # cancel the winning job before enqueue_job validates its digest.
+        if unless_replay is not None and any(
+            (row.JobKind, row.OwnerUserId, row.IdempotencyKey) == unless_replay for row in rows
+        ):
+            return 0
         return self._cancel_rows(rows, reason=reason, exclude_job_id=exclude_job_id, now=ts)
 
     async def cancel_open_for_submission(

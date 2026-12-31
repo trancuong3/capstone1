@@ -13,7 +13,7 @@ const clip = "ID3-reviewed-fixture";
 
 function manifest(withClip: boolean) {
   return {
-    manifest_version: 2,
+    manifest_version: 3,
     parent_account_id: ids.parent,
     child_profile_id: ids.child,
     context_sha256: hash([book.title, book.author].join("\n")),

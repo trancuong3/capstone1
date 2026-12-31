@@ -76,6 +76,7 @@ class WordExplainRequest(BaseModel):
     word: str = Field(..., min_length=1, max_length=120)
     context_sentence: str | None = Field(default=None, max_length=320)
     grade_override: int | None = Field(default=None, ge=1, le=5)
+    private_source: bool = Field(default=False, strict=True)
 
     @field_validator("word")
     @classmethod
@@ -109,7 +110,7 @@ class WordExplainResponse(BaseModel):
     source_provider: str
     cached: bool = False
     fallback_used: bool = False
-    safety_checked: bool = True
+    safety_checked: Literal[True]
     is_saved_in_notebook: bool = False
     notebook_item_id: UUID | None = None
 

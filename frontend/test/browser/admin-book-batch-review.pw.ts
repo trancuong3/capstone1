@@ -47,8 +47,10 @@ type ReviewCase =
   | "finding"
   | "missing-review"
   | "conflict"
+  | "changed-meaning"
   | "timeout"
   | "legacy-verified"
+  | "legacy-correction"
   | "rights-pending";
 
 async function installReview(page: Page, issue?: ReviewCase) {
@@ -58,7 +60,7 @@ async function installReview(page: Page, issue?: ReviewCase) {
   const decisions: unknown[] = [];
   // Old catalog responses can mark every text VERIFIED without telling the
   // UI which pages have passed all three checks for this exact revision.
-  const legacy = issue === "legacy-verified";
+  const legacy = issue === "legacy-verified" || issue === "legacy-correction";
   const verified = new Set<number>(legacy ? [1, 2] : []);
   const receipts = new Set<number>(legacy ? [1] : []);
   const detailReads: number[] = [];
@@ -147,6 +149,7 @@ async function installReview(page: Page, issue?: ReviewCase) {
     if (url.pathname === base + "/revisions/" + row.revision) {
       detailReads.push(row.number);
       const approved = receipts.has(row.number);
+      const corrected = issue === "legacy-correction" && row.number === 2;
       const text = verified.has(row.number) ? row.text : row.draft;
       return respond(route, {
         ...processing(row),
@@ -159,26 +162,37 @@ async function installReview(page: Page, issue?: ReviewCase) {
           bbox: [0.1 + index * 0.18, 0.2, 0.15, 0.05],
           ocr_confidence: 0.91,
         })),
-        ocr_metadata: approved
-          ? {
-              page_review: {
-                status: "APPROVED",
-                spelling: "CORRECT",
-                text_safety: "SUITABLE",
-                image_safety: "SAFE",
-                text_sha256: expected.expected_candidate_hash,
-                image_sha256: expected.expected_image_sha256,
-              },
-              admin_ai_workflow: {
-                workflow_id: expected.workflow_id,
-                candidate_hash: expected.expected_candidate_hash,
-                source_image_sha256: expected.expected_image_sha256,
-                safety_input_hash: expected.expected_candidate_hash,
-                safety_status: "AUTO_CONFIRMED",
-                image_safety_status: "AI_CONFIRMED_SAFE",
-              },
-            }
-          : {},
+        ocr_metadata:
+          approved || corrected
+            ? {
+                page_review: {
+                  ...(corrected
+                    ? {
+                        policy: approved
+                          ? "viread-catalog-proofreading-2"
+                          : "viread-catalog-proofreading-1",
+                        transcription_matches: false,
+                        source_safety: "SAFE",
+                        correction: "ORTHOGRAPHY_ONLY",
+                      }
+                    : {}),
+                  status: "APPROVED",
+                  spelling: "CORRECT",
+                  text_safety: "SUITABLE",
+                  image_safety: "SAFE",
+                  text_sha256: expected.expected_candidate_hash,
+                  image_sha256: expected.expected_image_sha256,
+                },
+                admin_ai_workflow: {
+                  workflow_id: expected.workflow_id,
+                  candidate_hash: expected.expected_candidate_hash,
+                  source_image_sha256: expected.expected_image_sha256,
+                  safety_input_hash: expected.expected_candidate_hash,
+                  safety_status: "AUTO_CONFIRMED",
+                  image_safety_status: "AI_CONFIRMED_SAFE",
+                },
+              }
+            : {},
         created_at: stamp,
         verified_by: null,
       });
@@ -193,7 +207,9 @@ async function installReview(page: Page, issue?: ReviewCase) {
       scans.push(row.number);
       const hash = expected.expected_candidate_hash;
       const flagged = issue === "finding" && row.number === 2;
-      const conflict = issue === "conflict" && row.number === 2;
+      const conflict =
+        (issue === "conflict" || issue === "changed-meaning") &&
+        row.number === 2;
       const timeout = issue === "timeout" && row.number === 2;
       const approved =
         !issue || legacy || issue === "rights-pending" || row.number === 1;
@@ -233,7 +249,9 @@ async function installReview(page: Page, issue?: ReviewCase) {
                   page_review_status: "REVIEW_REQUIRED",
                   page_review_reason: flagged
                     ? "CHECK_CONTENT"
-                    : "PRINT_DIFFERS",
+                    : issue === "changed-meaning"
+                      ? "CONTENT_CONFLICT"
+                      : "PRINT_DIFFERS",
                 }
               : {}),
         },
@@ -526,20 +544,53 @@ test("One click handles an all-VERIFIED old catalog and only submits the page mi
   expect(api.unexpected).toEqual([]);
 });
 
+test("Batch renews only the expired correction without asking for a manual approval", async ({
+  page,
+}) => {
+  const { api, scans, decisions } = await installReview(
+    page,
+    "legacy-correction",
+  );
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByText("Sách đã có trong thư viện phụ huynh."),
+  ).toBeVisible();
+  expect(scans).toEqual([2]);
+  expect(decisions).toEqual([]);
+  await expect(
+    dialog.getByRole("link", { name: "Kiểm tra riêng" }),
+  ).toHaveCount(0);
+  expect(api.unexpected).toEqual([]);
+});
+
 for (const issue of [
   "finding",
   "conflict",
+  "changed-meaning",
   "missing-review",
   "timeout",
 ] as const) {
   test(`Admin cannot approve a book with a page safety issue (${issue})`, async ({
     page,
-  }) => {
+  }, testInfo) => {
     const { api, scans, decisions } = await installReview(page, issue);
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByText("Đã duyệt 1/2 trang")).toBeVisible();
     const manual = dialog.getByRole("link", { name: "Kiểm tra riêng" });
-    if (issue === "finding" || issue === "conflict") {
+    if (
+      issue === "finding" ||
+      issue === "conflict" ||
+      issue === "changed-meaning"
+    ) {
+      if (issue === "changed-meaning") {
+        await expect(
+          dialog.getByText(/tên riêng, số và các từ như “không”/),
+        ).toBeVisible();
+        await page.screenshot({
+          path: testInfo.outputPath("review-meaning.png"),
+          animations: "disabled",
+        });
+      }
       await expect(
         dialog.getByText(
           issue === "finding"

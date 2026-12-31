@@ -1,8 +1,15 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminServicesProvider } from "@/components/providers/admin-services-provider";
 import { AdminPageUploader } from "@/components/admin/admin-page-uploader";
+import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
 import { createAdminPageService } from "@/lib/api/admin-page-service";
 
 vi.mock("@/lib/supabase/admin-auth-service", () => ({
@@ -354,6 +361,72 @@ describe("Admin multi-format document upload service and UI", () => {
     );
     expect(onUploaded).toHaveBeenCalled();
   });
+
+  it.each(["switch-account", "switch-book", "double-submit"] as const)(
+    "guards image validation before sending the first file (%s)",
+    async (scenario) => {
+      const user = userEvent.setup();
+      const uploadBook = "98989898-9898-4898-8898-989898989898";
+      const posts: string[] = [];
+      const pending: Array<() => void> = [];
+      const decode = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            pending.push(() =>
+              resolve({ width: 800, height: 1000, close: vi.fn() }),
+            );
+          }),
+      );
+      vi.stubGlobal("createImageBitmap", decode);
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts.push(String(url));
+          return Response.json({
+            id: "accepted",
+            job_kind: "ADMIN_PAGE_UPLOAD",
+            status: "QUEUED",
+            worker_online: false,
+          });
+        }
+        return Response.json([]);
+      });
+      const onUploaded = vi.fn();
+      const formFor = (id: string) => (
+        <AdminServicesProvider>
+          <AdminPageUploader bookId={id} onUploaded={onUploaded} />
+        </AdminServicesProvider>
+      );
+      const view = render(formFor(uploadBook));
+      const picker = screen.getByLabelText(
+        /Chọn một hoặc nhiều ảnh trang sách/,
+      ) as HTMLInputElement;
+      await user.upload(
+        picker,
+        new File(["png"], "selected.png", { type: "image/png" }),
+      );
+      const form = picker.form!;
+      fireEvent.submit(form);
+      expect(decode).toHaveBeenCalledTimes(1);
+      if (scenario === "switch-account")
+        act(() => resetApiReadCacheForActorSwitch());
+      if (scenario === "switch-book") view.rerender(formFor(pageId2));
+      if (scenario === "double-submit") fireEvent.submit(form);
+      for (const resolve of pending)
+        await act(async () => {
+          resolve();
+        });
+      if (scenario === "double-submit") {
+        await waitFor(() => expect(onUploaded).toHaveBeenCalled());
+        expect(decode).toHaveBeenCalledTimes(1);
+        expect(posts).toHaveLength(1);
+      } else {
+        expect(posts).toHaveLength(0);
+        expect(
+          screen.getByLabelText(/Chọn một hoặc nhiều ảnh trang sách/),
+        ).toHaveValue("");
+      }
+    },
+  );
 
   it("preserves in-flight document upload progress across unmount/remount in the same tab", async () => {
     const user = userEvent.setup();

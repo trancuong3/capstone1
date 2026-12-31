@@ -383,11 +383,11 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
         : ("PENDING" as const),
       tool_check_suitability: submissionDone ? ("SUITABLE" as const) : null,
       tool_check_scope: {
-        modality: "TEXT_ONLY" as const,
+        modality: submissionDone ? "TEXT_AND_FULL_PAGE_IMAGE" : "TEXT_ONLY",
         covers_all_chunks: submissionDone,
         chunks_checked: submissionDone ? 1 : 0,
         total_chunks: 1,
-        image_visual_safety_checked: false,
+        image_visual_safety_checked: submissionDone,
         requires_admin_visual_review: false,
         copyright_scanner_status: "NOT_CONFIGURED",
         local_ai_enforced: true,

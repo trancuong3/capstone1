@@ -60,6 +60,52 @@ function renderScreen() {
 }
 
 describe("ReadingManagementScreen backed by HTTP API adapter", () => {
+  it("never falls back to another child's goals when the requested profile is missing", async () => {
+    render(
+      <AppServicesProvider>
+        <ReadingManagementScreen requestedChildId="22222222-2222-4222-8222-222222222222" />
+      </AppServicesProvider>,
+    );
+    await screen.findByRole("heading", { name: "Quản lý đọc sách" });
+    expect(document.querySelector("#management-child")).toHaveValue("");
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes("/reading-management/"),
+      ),
+    ).toBe(false);
+  });
+
+  it("replaces the active plan and goals when a new profile link opens in the same tab", async () => {
+    const peer = {
+      ...child,
+      id: "22222222-2222-4222-8222-222222222222",
+      alias: "Bé Bình",
+    };
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      return Response.json(
+        url.pathname === "/profiles/children" ? [child, peer] : [],
+      );
+    });
+    const linked = (id: string) => (
+      <AppServicesProvider>
+        <ReadingManagementScreen requestedChildId={id} />
+      </AppServicesProvider>
+    );
+    const view = render(linked(child.id));
+    const selection = () => document.querySelector("#management-child");
+    await waitFor(() => expect(selection()).toHaveValue(child.id));
+    view.rerender(linked(peer.id));
+    await waitFor(() => expect(selection()).toHaveValue(peer.id));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).includes(`/reading-management/goals?child_id=${peer.id}`),
+        ),
+      ).toBe(true),
+    );
+  });
+
   it("loads goal, collection, and reminder data for the selected child and shows empty states", async () => {
     renderScreen();
     expect(

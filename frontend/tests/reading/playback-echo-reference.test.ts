@@ -36,6 +36,49 @@ describe("recent short playback copied into the microphone", () => {
     },
   );
 
+  it("detects a polarity-inverted replay without suppressing a new voice", async () => {
+    const word = syllable(199);
+    // A second, non-harmonic component rules out a half-period time shift.
+    for (let i = 0; i < word.length; i++) {
+      word[i] +=
+        0.18 *
+        Math.sin(i * (0.27 + i / 45_000)) *
+        Math.sin((Math.PI * i) / word.length);
+    }
+    const ref = new PlaybackEchoReference();
+    await ref.remember(blob, async () => word);
+    expect(ref.matches(capture(word, 2_117, -0.12))).toBe(true);
+    expect(ref.matches(capture(syllable(215), 2_117, -0.12))).toBe(false);
+    ref.clear();
+  });
+
+  it("aligns a delayed copy between two 4 kHz samples", async () => {
+    const word = syllable(205);
+    for (let i = 0; i < word.length; i++) {
+      // A changing high harmonic makes a half-sample offset significant.
+      const phase = (2 * Math.PI * (1_290 + i / 25) * i) / 16_000;
+      word[i] += 0.21 * Math.sin(phase) * Math.sin((Math.PI * i) / word.length);
+    }
+    const ref = new PlaybackEchoReference();
+    await ref.remember(blob, async () => word);
+    expect(ref.matches(capture(word, 8_662, 0.12))).toBe(true);
+    ref.clear();
+  });
+
+  it.each([1, -1])(
+    "keeps quieter overlapping speech when the playback polarity is %i",
+    async (sign) => {
+      const word = syllable(188);
+      const other = syllable(247);
+      const ref = new PlaybackEchoReference();
+      await ref.remember(blob, async () => word);
+      const mic = capture(word, 2_116, sign * 0.12);
+      for (let i = 0; i < other.length; i++) mic[2_116 + i] += 0.047 * other[i];
+      expect(ref.matches(mic)).toBe(false);
+      ref.clear();
+    },
+  );
+
   it("keeps a different reading, overlapping speech, a trailing soft word, silence and clicks", async () => {
     const word = syllable(185);
     const ref = new PlaybackEchoReference();

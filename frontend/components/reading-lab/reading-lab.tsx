@@ -14,6 +14,7 @@ import {
 import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils/cn";
 import { ReadingStory } from "./reading-story";
+import styles from "./reading-lab.module.css";
 
 const ComfortLab = dynamic(
   () => import("./comfort-lab").then((m) => m.ComfortLab),
@@ -96,6 +97,19 @@ export function ReadingLab() {
         </div>
       </header>
       <div className="mx-auto max-w-[1120px] px-2 pb-10 pt-2 min-[360px]:px-3 sm:px-8 sm:pt-7 [@media(max-height:720px)_and_(min-width:640px)]:pt-3">
+        {/* A normal link still works if the initial scripts never arrive.
+            With missing styles, the link remains visible even after hydration. */}
+        <div className={ready ? "hidden" : styles.pending}>
+          <p className="mb-3 rounded-2xl bg-white px-4 text-center font-semibold">
+            Trang chưa tải xong.{" "}
+            <a
+              href="/reading-lab"
+              className="inline-flex min-h-12 items-center font-extrabold text-primary-hover underline underline-offset-4"
+            >
+              Mở lại trang đọc
+            </a>
+          </p>
+        </div>
         <nav
           aria-label="Các phần thử nghiệm"
           aria-busy={!ready}
@@ -123,7 +137,14 @@ export function ReadingLab() {
           ))}
         </nav>
         {panel === "story" ? (
-          <ReadingStory group={storyGroup} onGroup={setStoryGroup} />
+          <fieldset
+            aria-label="Cùng đọc"
+            disabled={!ready}
+            aria-disabled={!ready}
+            className="m-0 min-w-0 border-0 p-0 disabled:[&_button]:opacity-60 disabled:[&_[role=button]]:cursor-wait"
+          >
+            <ReadingStory group={storyGroup} onGroup={setStoryGroup} />
+          </fieldset>
         ) : panel === "sound" ? (
           <ListeningLab />
         ) : panel === "comfort" ? (

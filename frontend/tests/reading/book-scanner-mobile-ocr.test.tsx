@@ -508,7 +508,16 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
     ).toBe(false);
   });
 
-  it.each(["online", "new-camera", "denied"] as const)(
+  it.each([
+    "online",
+    "immediate",
+    "second-online",
+    "during-lookup",
+    "during-denied",
+    "during-new-camera",
+    "new-camera",
+    "denied",
+  ] as const)(
     "recovers the same lost receipt on reconnect without touching newer choices (%s)",
     async (scenario) => {
       const { getUserMedia } = cameraFixture();
@@ -516,6 +525,11 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
       let posts = 0,
         lookups = 0;
       let key = "";
+      let releaseLookup!: () => void;
+      const delayedLookup =
+        scenario === "during-lookup" ||
+        scenario === "during-denied" ||
+        scenario === "during-new-camera";
       const job = {
         job_id: REV_ID,
         child_id: TEST_CHILD_ID,
@@ -539,7 +553,16 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
         }
         if (path === "/reading/scan-page-ocr/submissions/" + key) {
           lookups++;
-          if (lookups === 1) throw new TypeError("still offline");
+          if (delayedLookup && lookups === 2) {
+            await new Promise<void>((resolve) => {
+              releaseLookup = resolve;
+            });
+            if (scenario === "during-denied")
+              return Response.json({}, { status: 403 });
+            throw new TypeError("the old connection failed");
+          }
+          if (lookups === 1 || (scenario === "second-online" && lookups === 2))
+            throw new TypeError("still offline");
           return Response.json(job);
         }
         return Response.json({}, { status: 404 });
@@ -558,9 +581,39 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
         name: /Chụp & Quét ngay/i,
       });
       await waitFor(() => expect(shutter).toBeEnabled());
+      // Reconnection can occur as soon as the scanner becomes available,
+      // before React flushes passive effects for its new error state.
+      let resumed = false;
+      const observer = new MutationObserver(() => {
+        if (!screen.queryByRole("button", { name: "Bật camera để quét" }))
+          return;
+        observer.disconnect();
+        resumed = true;
+        window.dispatchEvent(new Event("online"));
+      });
+      if (scenario === "immediate")
+        observer.observe(document.body, { childList: true, subtree: true });
       fireEvent.click(shutter);
-      await start();
+      try {
+        await start();
+      } finally {
+        observer.disconnect();
+      }
       expect(posts).toBe(1);
+      if (scenario === "immediate") {
+        expect(resumed).toBe(true);
+        await waitFor(() => expect(lookups).toBe(2));
+        await screen.findByTestId("scanner-queued-progress");
+        expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBe(REV_ID);
+        expect(getUserMedia).toHaveBeenCalledTimes(1);
+        return;
+      }
+      if (scenario !== "denied") {
+        expect(lookups).toBe(1);
+        expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBe(
+          "camera:" + key,
+        );
+      }
       if (scenario === "new-camera") {
         fireEvent.click(await start());
         await screen.findByRole("button", { name: /Chụp & Quét ngay/i });
@@ -572,12 +625,51 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
         window.dispatchEvent(new Event("online"));
         window.dispatchEvent(new Event("online"));
       });
-      if (scenario === "online") {
+      if (delayedLookup) {
+        await waitFor(() => expect(lookups).toBe(2));
+        await act(async () => {
+          window.dispatchEvent(new Event("offline"));
+          window.dispatchEvent(new Event("online"));
+          window.dispatchEvent(new Event("online"));
+        });
+        expect(lookups).toBe(2);
+        if (scenario === "during-new-camera") {
+          fireEvent.click(await start());
+          await screen.findByRole("button", { name: /Chụp & Quét ngay/i });
+        }
+        await act(async () => releaseLookup());
+        if (scenario === "during-lookup") {
+          await screen.findByTestId("scanner-queued-progress");
+          expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBe(REV_ID);
+          expect(lookups).toBe(3);
+        } else {
+          expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
+          expect(lookups).toBe(2);
+          if (scenario === "during-denied")
+            expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBeNull();
+        }
+        expect(posts).toBe(1);
+        expect(getUserMedia).toHaveBeenCalledTimes(
+          scenario === "during-new-camera" ? 2 : 1,
+        );
+        return;
+      }
+      if (scenario === "second-online") {
+        await waitFor(() => expect(lookups).toBe(2));
+        expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
+        await act(async () => {
+          window.dispatchEvent(new Event("online"));
+        });
+      }
+      if (scenario === "online" || scenario === "second-online") {
+        await waitFor(() =>
+          expect(lookups).toBe(scenario === "online" ? 2 : 3),
+        );
         await screen.findByTestId("scanner-queued-progress");
         expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBe(REV_ID);
       } else expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
       expect(lookups).toBe(
-        scenario === "denied" ? 0 : scenario === "online" ? 2 : 1,
+        { denied: 0, online: 2, "second-online": 3, "new-camera": 1 }[scenario],
       );
       expect(posts).toBe(1);
       expect(getUserMedia).toHaveBeenCalledTimes(

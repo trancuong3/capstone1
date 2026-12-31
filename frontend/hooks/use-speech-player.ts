@@ -60,6 +60,8 @@ export interface SpeechPlayer {
   ): Promise<void>;
   pause(): void;
   resume(): Promise<void>;
+  prepareSwitch?(): Promise<boolean> | undefined;
+  cancelSwitch?(): void;
   stop(): void;
 }
 
@@ -193,6 +195,8 @@ export function useSpeechPlayer({
       isPaused: state === "paused",
       pause: player.pause,
       resume: player.resume,
+      prepareSwitch: player.prepareSwitch,
+      cancelSwitch: player.cancelSwitch,
       stop: player.stop,
     }),
     [actions, state, fallbackNotice, player],

@@ -3276,6 +3276,61 @@ def estimate_trailing_silence_s(samples16: np.ndarray, sample_rate: int = 16000)
     return analyze_speech_window_s(samples16, sample_rate=sample_rate)[2]
 
 
+def _is_stationary_noise_16k(samples: np.ndarray) -> bool:
+    """Reject steady hiss or a pure tone, requiring both quiet edges on short bursts."""
+    frame = 640  # 40 ms at 16 kHz, as in the recording client.
+    if samples.size < frame * 5:
+        return False
+    # Trim digital silence at the edges only. A pause *inside* the clip is
+    # evidence against stationary noise, as are short or changing sounds.
+    active = np.abs(samples) > 0.0008
+    start = int(np.argmax(active))
+    stop = active.size - int(np.argmax(active[::-1]))
+    n = (stop - start) // frame
+    # Do not treat a partial word at a recording boundary as an isolated sound.
+    bounded = start >= frame and active.size - stop >= frame
+    if n < (3 if bounded else 16) or not active[start]:
+        return False
+    frames = samples[start:start + n * frame].reshape(n, frame)
+    if (stop - start) % frame:
+        # Include a possible syllable at the very end of a non-aligned clip.
+        frames = np.vstack((frames, samples[stop - frame:stop]))
+    middle = frames[:, 1:-1]
+    left, right = frames[:, :-2], frames[:, 2:]
+    power = np.sum(middle * middle, axis=1)
+    if not np.all(np.isfinite(power)) or np.min(power) <= 0 or np.max(power) > 1.6 * np.min(power):
+        return False
+    if n < 16 and np.min(power) < (frame - 2) * 0.008 ** 2:
+        return False  # A short, very quiet vowel can look nearly sinusoidal.
+    neighbors = left + right
+    coefficient = np.sum(middle * neighbors, axis=1) / power
+    # A clean sine obeys x[n-1] + x[n+1] = 2 cos(w) x[n]. Pitch changes,
+    # harmonics or speech on top of the tone must still reach the decoder.
+    if np.max(np.abs(coefficient)) < 1.9999 and np.max(np.abs(coefficient - coefficient[0])) < 0.0002:
+        residual = neighbors - coefficient[:, None] * middle
+        if np.all(np.sum(residual * residual, axis=1) < 0.0001 * power):
+            # Low voiced harmonics can also fit an adjacent-sample prediction.
+            # Require the same pure tone four samples away (double angle twice).
+            twice = coefficient * coefficient - 2
+            fourth = twice * twice - 2
+            residual4 = frames[:, :-8] + frames[:, 8:] - fourth[:, None] * frames[:, 4:-4]
+            return bool(np.all(np.sum(residual4 * residual4, axis=1) < 0.0001 * power))
+    lag1 = coefficient / 2
+    lag2 = np.sum(left * right, axis=1) / power
+    if n < 16:
+        if any(np.max(np.abs(lag)) >= 0.18 for lag in (lag1, lag2)):
+            return False
+        # Do not count the overlapping last frame twice in short recordings.
+        # Match the device and WASM tests on the full observed sample span.
+        burst = samples[start:stop].astype(np.float64, copy=False)
+        limit = float(np.dot(burst, burst)) * max(0.035, 3 / np.sqrt(burst.size))
+        return all(abs(float(np.dot(burst[lag:], burst[:-lag]))) < limit for lag in range(1, 9))
+    return all(
+        np.max(np.abs(lag)) < 0.18 and abs(float(np.mean(lag))) < 0.035
+        for lag in (lag1, lag2)
+    )
+
+
 def decode_stt_window_sync(
     samples16: np.ndarray,
     *,
@@ -3292,7 +3347,7 @@ def decode_stt_window_sync(
     t_d0 = time.perf_counter()
     if samples16.size < 400:
         return "", [], (time.perf_counter() - t_d0) * 1000.0
-    if float(np.max(np.abs(samples16))) <= 0.0008:
+    if float(np.max(np.abs(samples16))) <= 0.0008 or _is_stationary_noise_16k(samples16):
         return "", [], (time.perf_counter() - t_d0) * 1000.0
     duration_s = float(samples16.size / 16000.0)
     arr, pre_trimmed_lead_s, (estimated_voiced_s, existing_lead_s, existing_tail_s) = (
@@ -3543,12 +3598,24 @@ _WS_INTERIM_MIN_SPEECH_SAMPLES = int(_WS_TARGET_SR * 0.12)
 _WS_INTERIM_STEP_SAMPLES = int(_WS_TARGET_SR * 0.28)
 _WS_SILENCE_FLUSH_SAMPLES = int(_WS_TARGET_SR * 0.42)
 _WS_MIN_FLUSH_SAMPLES = int(_WS_TARGET_SR * 0.12)
+_WS_MIN_HOLD_RMS = 0.0016
 _WS_CLIENT_VAD_MAX_SAMPLES = int(_WS_TARGET_SR * 18.0)
 _WS_CLIP_SAMPLE_THRESHOLD = 0.985
 _WS_CLIP_SUSTAINED_RATIO = 0.03
 _WS_CLIP_WINDOW_RATIO = 0.05
 _WS_CLIP_MIN_SAMPLES = 480
 _WS_CLIP_WINDOW_CHUNKS = 8
+
+
+def _has_quiet_slice_boundary(audio: np.ndarray, boundary: int) -> bool:
+    """Allow skipping overlap only inside an uninterrupted, very quiet pause."""
+    # Use the existing server pause length, but never flush a client turn.
+    # Preserve the overlap for a faint onset, ambient noise or a short tail.
+    start = boundary - _WS_MIN_FLUSH_SAMPLES
+    stop = start + _WS_SILENCE_FLUSH_SAMPLES
+    if start < 0 or stop > audio.size:
+        return False
+    return bool(np.max(np.abs(audio[start:stop])) < _WS_MIN_HOLD_RMS)
 
 
 def _merge_window_words(
@@ -3576,14 +3643,58 @@ def _merge_window_words(
         return shifted
 
     tail_text = merged[-1]["text"]
-    for idx, w in enumerate(shifted):
+    boundary_slop_s = 0.03
+    tail_aligned = False
+    for w in shifted:
         midpoint = (w["start"] + w["end"]) * 0.5
-        if w["end"] <= last_committed_end_s + 0.03 or midpoint <= last_committed_end_s + 0.01:
+        if w["end"] <= last_committed_end_s + boundary_slop_s or midpoint <= last_committed_end_s + 0.01:
+            tail_aligned = (
+                w["text"] == tail_text
+                and w["start"] < last_committed_end_s
+                and abs(w["end"] - last_committed_end_s) <= boundary_slop_s
+            )
             continue
-        if idx == 0 and w["text"] == tail_text and w["start"] <= last_committed_end_s + 0.08:
-            continue
+        # Earlier entries may have already been discarded. Deduplicate only
+        # the first new candidate and only when its audio actually overlaps.
+        if (
+            len(merged) == len(committed_words)
+            and w["text"] == tail_text
+            and w["start"] < last_committed_end_s
+        ):
+            # The window can contain both the committed word and a real
+            # repetition. Align their shared boundary if it drifted slightly.
+            if not tail_aligned or last_committed_end_s - w["start"] > boundary_slop_s:
+                continue
+            w["start"] = last_committed_end_s
         merged.append(w)
     return merged
+
+
+def _confirmed_final_pair(
+    anchor: dict[str, Any],
+    provisional: dict[str, Any],
+    window: list[dict[str, Any]],
+    origin_s: float,
+) -> bool:
+    """Require two final decodes of the same adjacent pair on the same audio."""
+    if len(window) < 2 or anchor["text"] == provisional["text"]:
+        return False
+    for previous, current in zip((anchor, provisional), window[-2:]):
+        if previous["text"] != current["text"]:
+            return False
+        start = max(float(previous["start"]), origin_s + float(current["start"]))
+        end = min(float(previous["end"]), origin_s + float(current["end"]))
+        if end <= start:
+            return False
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class _PreviewAdvance:
+    words: list[dict[str, Any]]
+    origin: int
+    last_end: float
+    sparse_cut: bool = False
 
 
 def _advance_bounded_window(
@@ -3593,15 +3704,15 @@ def _advance_bounded_window(
     committed_words: list[dict[str, Any]],
     window_words: list[dict[str, Any]],
     last_committed_end_s: float,
-) -> tuple[list[dict[str, Any]], int, float]:
-    """Advance active decode window origin so decode cost stays O(1) even on 15s utterances."""
+) -> _PreviewAdvance:
+    """Keep live decoding bounded and identify cuts made without a stable word boundary."""
     window_origin_s = window_origin_sample / float(_WS_TARGET_SR)
     merged = _merge_window_words(
         committed_words, window_words, window_origin_s, last_committed_end_s
     )
     active_samples = seg_total_samples - window_origin_sample
-    if active_samples <= _WS_ADVANCE_TRIGGER_SAMPLES or len(merged) < 3:
-        return merged, window_origin_sample, last_committed_end_s
+    if active_samples <= _WS_ADVANCE_TRIGGER_SAMPLES:
+        return _PreviewAdvance(committed_words, window_origin_sample, last_committed_end_s)
 
     # Prefer splitting at a natural micro-pause (>= 120ms) inside the active window,
     # otherwise commit all words except the trailing 2 words so acoustic boundaries stay intact.
@@ -3613,14 +3724,19 @@ def _advance_bounded_window(
             break
 
     if split_idx <= len(committed_words):
-        # Fallback if window still exceeds hard cap (~1.9s) without enough words
-        if active_samples > _WS_MAX_ACTIVE_WINDOW_SAMPLES:
-            new_origin = max(
-                window_origin_sample,
-                seg_total_samples - _WS_ADVANCE_TRIGGER_SAMPLES,
-            )
-            return merged, new_origin, last_committed_end_s
-        return merged, window_origin_sample, last_committed_end_s
+        if active_samples <= _WS_MAX_ACTIVE_WINDOW_SAMPLES:
+            return _PreviewAdvance(committed_words, window_origin_sample, last_committed_end_s)
+
+        # Slow speech may yield only one or two candidates. Keep words still
+        # fully audible in the next window provisional. Committing them with
+        # the old boundary would append the next decode twice.
+        new_origin = seg_total_samples - _WS_ADVANCE_TRIGGER_SAMPLES
+        keep = len(committed_words)
+        while keep < len(merged) and float(merged[keep]["start"]) * _WS_TARGET_SR < new_origin:
+            keep += 1
+        stable = merged[:keep]
+        boundary = float(stable[-1]["end"]) if stable else last_committed_end_s
+        return _PreviewAdvance(stable, new_origin, boundary, sparse_cut=True)
 
     new_committed = merged[:split_idx]
     new_last_end_s = float(new_committed[-1]["end"])
@@ -3632,7 +3748,7 @@ def _advance_bounded_window(
     min_bounded_origin = max(0, seg_total_samples - _WS_MAX_ACTIVE_WINDOW_SAMPLES)
     if new_origin < min_bounded_origin:
         new_origin = min_bounded_origin
-    return new_committed, new_origin, new_last_end_s
+    return _PreviewAdvance(new_committed, new_origin, new_last_end_s)
 
 
 @dataclass
@@ -3682,6 +3798,7 @@ class _WsSttSession:
         self.window_origin_sample: int = 0
         self.committed_words: list[dict[str, Any]] = []
         self.last_committed_end_s: float = 0.0
+        self.final_prefix_size: int | None = None
         self.last_interim_sample: int = 0
         self.latest_interim_seq: int = 0
         self.last_decoded_interim_seq: int = 0
@@ -3761,6 +3878,7 @@ class _WsSttSession:
         self.window_origin_sample = 0
         self.committed_words = []
         self.last_committed_end_s = 0.0
+        self.final_prefix_size = None
         self.last_interim_sample = 0
         self.pre_roll = (
             keep_pre_roll[-_WS_PRE_ROLL_SAMPLES:]
@@ -3768,7 +3886,9 @@ class _WsSttSession:
             else np.zeros(0, dtype=np.float32)
         )
 
-    def _snapshot_window(self) -> tuple[np.ndarray, int, list[dict[str, Any]], float]:
+    def _snapshot_window(
+        self, *, final: bool = False
+    ) -> tuple[np.ndarray, int, list[dict[str, Any]], float]:
         if not self.seg_chunks:
             return np.zeros(0, dtype=np.float32), 0, [], 0.0
         full = (
@@ -3778,12 +3898,18 @@ class _WsSttSession:
         )
         self.seg_chunks = [full]
         origin = min(self.window_origin_sample, full.size)
-        return (
-            full[origin:].copy(),
-            origin,
-            list(self.committed_words),
-            self.last_committed_end_s,
-        )
+        words = self.committed_words
+        last_end = self.last_committed_end_s
+        if final:
+            # A forced cut may have split a single syllable in the preview.
+            # Re-decode from the last reliable prefix, never by collapsing
+            # equal words. The final pass already slices long input.
+            if self.final_prefix_size is not None:
+                words = words[:self.final_prefix_size]
+                last_end = float(words[-1]["end"]) if words else 0.0
+            boundary = int(last_end * _WS_TARGET_SR)
+            origin = min(origin, max(0, boundary - _WS_ACOUSTIC_OVERLAP_SAMPLES))
+        return full[origin:].copy(), origin, list(words), last_end
 
     def enqueue_flush(
         self,
@@ -3817,13 +3943,20 @@ class _WsSttSession:
                 return
             self.reset_segment()
             return
-        win_audio, origin, committed, last_end = self._snapshot_window()
+        win_audio, origin, committed, last_end = self._snapshot_window(final=True)
+        quality = self._build_quality()
+        if self.seg_chunks and _is_stationary_noise_16k(self.seg_chunks[0]):
+            # An early partial may have been committed before we had enough
+            # audio to identify the noise. Still acknowledge this exact turn.
+            win_audio = np.zeros(0, dtype=np.float32)
+            origin, committed, last_end = 0, [], 0.0
+            quality = {**quality, "status": "AUDIO_TOO_SHORT", "speech_duration_ms": 0}
         full_tail = (
             self.seg_chunks[0][-min(self.silence_samples, _WS_PRE_ROLL_SAMPLES) :]
             if carry_tail and self.seg_chunks and self.silence_samples > 0
             else None
         )
-        voiced_ms = round(self.voiced_samples / float(_WS_TARGET_SR) * 1000.0, 1)
+        voiced_ms = round(self.voiced_samples / float(_WS_TARGET_SR) * 1000.0, 1) if win_audio.size else 0.0
         job = _PendingFlushJob(
             audio_window=win_audio,
             window_origin_sample=origin,
@@ -3834,7 +3967,7 @@ class _WsSttSession:
             session_id=self.session_id,
             page_id=self.page_id,
             audio_ended_ms=round(self.total_samples_received / _WS_TARGET_SR * 1000.0),
-            audio_quality=self._build_quality(),
+            audio_quality=quality,
             voiced_duration_ms=voiced_ms,
         )
         self.pending_flushes.append(job)
@@ -3853,7 +3986,7 @@ class _WsSttSession:
         clipped_count = int(np.sum(abs_chunk >= _WS_CLIP_SAMPLE_THRESHOLD))
         chunk_clip_ratio = clipped_count / float(chunk.size)
         onset_thresh = max(0.0028, self.noise_floor * 2.0)
-        hold_thresh = max(0.0016, self.noise_floor * 1.4)
+        hold_thresh = max(_WS_MIN_HOLD_RMS, self.noise_floor * 1.4)
         is_onset = rms >= onset_thresh or peak >= onset_thresh * 3.0
         is_voiced = rms >= hold_thresh or peak >= hold_thresh * 3.0
 
@@ -4012,24 +4145,17 @@ async def stt_stream(websocket: WebSocket) -> None:
                 total_decode_ms = 0.0
                 max_step_decode_ms = 0.0
                 _txt = ""
-
-                _txt = ""
                 if full_tail.size == 0:
                     final_words = committed
                 else:
-                    # Bound every Sherpa decode call to <= ~1.9s even if a client bursts audio
-                    # faster than real-time before interim ticks advance the window.
+                    # A delayed upload can arrive before the preview advances.
+                    # Keep every final decode bounded, including the last slice.
                     step_offset = 0
+                    provisional: dict[str, Any] | None = None
                     while True:
-                        remaining = full_tail.size - step_offset
-                        if remaining <= _WS_MAX_ACTIVE_WINDOW_SAMPLES:
-                            chunk_audio = full_tail[step_offset:]
-                            is_last_slice = True
-                        else:
-                            chunk_audio = full_tail[
-                                step_offset : step_offset + _WS_ADVANCE_TRIGGER_SAMPLES
-                            ]
-                            is_last_slice = False
+                        end_offset = step_offset + _WS_MAX_ACTIVE_WINDOW_SAMPLES
+                        chunk_audio = full_tail[step_offset:end_offset]
+                        is_last_slice = end_offset >= full_tail.size
 
                         await runtime.stt_semaphore.acquire()
                         runtime.active_stt_jobs += 1
@@ -4059,22 +4185,64 @@ async def stt_stream(websocket: WebSocket) -> None:
                             committed, win_words, slice_origin_s, last_end
                         )
                         if is_last_slice:
+                            # A short final syllable can drift across the last
+                            # committed timestamp. Restore it only when both
+                            # final slices independently heard the same pair.
+                            if (
+                                provisional is not None
+                                and committed
+                                and len(merged) == len(committed)
+                                and _confirmed_final_pair(
+                                    committed[-1], provisional, win_words, slice_origin_s
+                                )
+                            ):
+                                merged.append(provisional)
                             final_words = merged
                             break
 
-                        if len(merged) > len(committed) + 1:
-                            committed = merged[:-1]
-                        else:
-                            committed = merged
+                        added = len(merged) - len(committed)
+                        final_start = full_tail.size - _WS_MAX_ACTIVE_WINDOW_SAMPLES
+                        # A lone word may be two syllables once the remaining
+                        # audio arrives. Defer it only when the next, final
+                        # slice contains its entire onset plus pre-roll.
+                        replay_lone = (
+                            added == 1
+                            and final_start <= step_offset + _WS_TARGET_SR
+                            and round(float(merged[-1]["start"]) * _WS_TARGET_SR)
+                            >= origin + final_start + _WS_MIN_FLUSH_SAMPLES
+                        )
+                        committed = merged[:-1] if added > 1 or replay_lone else merged
                         if committed:
                             last_end = float(committed[-1]["end"])
                         next_offset = max(
                             step_offset + _WS_TARGET_SR,
                             int(last_end * _WS_TARGET_SR) - origin - _WS_ACOUSTIC_OVERLAP_SAMPLES,
                         )
-                        if next_offset <= step_offset:
-                            next_offset = step_offset + _WS_ADVANCE_TRIGGER_SAMPLES - _WS_ACOUSTIC_OVERLAP_SAMPLES
-                        step_offset = next_offset
+                        # If a complete syllable is followed by a long pause,
+                        # prefer that pause to replaying half the syllable.
+                        if (
+                            len(merged) > len(committed)
+                            and next_offset < end_offset
+                            and _has_quiet_slice_boundary(full_tail, end_offset)
+                        ):
+                            next_offset = end_offset
+                        # End-align the last slice to give a provisional word
+                        # the most context possible. Both bounds advance.
+                        step_offset = min(
+                            next_offset, full_tail.size - _WS_MAX_ACTIVE_WINDOW_SAMPLES
+                        )
+                        # Preserve a word left behind by a long pause. Word
+                        # timestamps alone can run early on repeated speech,
+                        # so confirm the actual cut is quiet after end-aligning.
+                        if len(merged) > len(committed):
+                            end = float(merged[-1]["end"])
+                            if (
+                                round(end * _WS_TARGET_SR) <= origin + step_offset
+                                and _has_quiet_slice_boundary(full_tail, step_offset)
+                            ):
+                                committed = merged
+                                last_end = end
+                        provisional = merged[-1] if len(merged) > len(committed) else None
 
                 final_text = unicodedata.normalize(
                     "NFC", " ".join(w["text"] for w in final_words).strip()
@@ -4154,17 +4322,19 @@ async def stt_stream(websocket: WebSocket) -> None:
                     continue
 
                 # Advance active window origin in O(1) while still on the same active segment
-                new_committed, new_origin, new_last_end = _advance_bounded_window(
+                advance = _advance_bounded_window(
                     seg_total_samples=total_seg_samples,
                     window_origin_sample=origin_sample,
                     committed_words=committed,
                     window_words=win_words,
                     last_committed_end_s=last_end,
                 )
-                if new_origin > session.window_origin_sample:
-                    session.committed_words = new_committed
-                    session.window_origin_sample = new_origin
-                    session.last_committed_end_s = new_last_end
+                if advance.origin > session.window_origin_sample:
+                    if advance.sparse_cut and session.final_prefix_size is None:
+                        session.final_prefix_size = len(committed)
+                    session.committed_words = advance.words
+                    session.window_origin_sample = advance.origin
+                    session.last_committed_end_s = advance.last_end
 
                 interim_words = _merge_window_words(
                     committed,

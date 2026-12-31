@@ -66,7 +66,7 @@ async function openTwoPages(page: Page, firstText = "Bé mở sách. Chim hót."
       return route.fulfill({
         headers,
         json: {
-          pack_version: 2,
+          pack_version: 3,
           generated_at: "2026-12-01T00:00:00Z",
           book: {
             book_id: ids.book,

@@ -33,6 +33,8 @@ from app.models import (
     PageRevision,
     PageRevisionWord,
     ParentBookPageSubmission,
+    TtsAudioCacheEntry,
+    TtsAudioCacheDailyUsage,
 )
 from app.repositories.admin_ocr_repository import AdminOcrRepository
 from app.repositories.book_repository import CatalogRepository
@@ -250,6 +252,12 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             await connection.run_sync(
                 lambda sync_connection: OcrInferenceJob.__table__.create(sync_connection)
+            )
+            await connection.run_sync(
+                lambda sync_connection: TtsAudioCacheEntry.__table__.create(sync_connection)
+            )
+            await connection.run_sync(
+                lambda sync_connection: TtsAudioCacheDailyUsage.__table__.create(sync_connection)
             )
             await connection.execute(
                 text("INSERT INTO profiles (id, role) VALUES (:id, 'admin')"),
@@ -562,22 +570,21 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 receipt = saved["ocr_metadata"]["page_review"]
                 self.assertEqual(receipt["text_sha256"], result["candidate_hash"])
                 if final_text:
-                    self.assertEqual(receipt["policy"], "viread-final-text-1")
-                    self.assertEqual(receipt["image_safety"], "NOT_CHECKED")
-                    self.assertEqual(saved["ocr_metadata"]["admin_ai_workflow"]["image_safety_status"], "NOT_CHECKED")
-                    self.assertEqual(result["safety_metadata"]["image_safety_status"], "NOT_CHECKED")
-                    self.assertNotIn("transcription_matches", receipt)
-                    vision.inspect.assert_not_awaited()
-                    vision.read_print.assert_not_awaited()
+                    self.assertEqual(receipt["image_safety"], "SAFE")
+                    self.assertEqual(saved["ocr_metadata"]["admin_ai_workflow"]["image_safety_status"], "AI_CONFIRMED_SAFE")
+                    self.assertEqual(result["safety_metadata"]["image_safety_status"], "AI_CONFIRMED_SAFE")
+                    self.assertIs(receipt["transcription_matches"], True)
+                    vision.inspect.assert_awaited()
+                    vision.read_print.assert_awaited()
                     with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED":"true"}):
                         async with self.sessions() as session:
-                            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+                            self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
                 else:
                     self.assertEqual(receipt["transcription_matches"], verified)
                 self.assertEqual(saved["ocr_metadata"]["admin_ai_workflow"]["workflow_id"], post.json()["workflow_id"])
                 vision.proofread.assert_awaited_once_with(corrected, "Test book")
 
-    async def test_http_worker_publishes_final_text_without_marking_the_image_safe(self):
+    async def test_http_worker_requires_full_image_review_even_with_the_legacy_switch_off(self):
         await self._run_http_worker(final_text=True)
 
     async def test_catalog_rechecks_instructions_to_harm_even_if_a_previous_model_signed_the_text(self):
@@ -817,6 +824,85 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 latest_pending, actor_id=uuid4(), actor_role="parent",
             ))
 
+    async def test_parent_scan_retry_keeps_corrected_text_and_allows_one_current_check(self):
+        from hashlib import sha256
+        from io import BytesIO
+        from PIL import Image
+        from app.jobs.scan_page_review import decision_for, save_decision
+        from app.services.local_ocr_scan_service import _decode_and_normalize_image_bytes
+        from app.services.ocr_ai.page_review import POLICY, PageDecision
+
+        parent, job_id = uuid4(), uuid4()
+        now = datetime.now(timezone.utc)
+        initial, corrected = "Nắng đã lên cao rồi.", "Nắng đã lên cao rồi!"
+        output = BytesIO()
+        with Image.new("RGB", (640, 480), "white") as image:
+            image.save(output, "PNG")
+        photo = output.getvalue()
+        _, digest = _decode_and_normalize_image_bytes(photo)
+        async with self.sessions() as db:
+            await db.execute(text("INSERT INTO profiles (id, role) VALUES (:id, 'parent')"), {"id": parent})
+            job = OcrInferenceJob(
+                Id=job_id, JobKind="LOCAL_PAGE_SCAN", Status="SUCCEEDED", OwnerUserId=parent,
+                CreatedAt=now, CompletedAt=now, ImagePath="test/edited-scan", ImageSha256=digest,
+                FencingToken=1, ProcessingMeta={"review_policy": POLICY, "submitted_sha256": sha256(photo).hexdigest()},
+                ResultPayload={"full_text": initial, "words": [{"text": word} for word in initial.split()]},
+            )
+            save_decision(job, PageDecision("APPROVED", "COMPLETE", receipt_for(initial, digest)))
+            db.add(job)
+            await db.commit()
+
+        started, release = asyncio.Event(), asyncio.Event()
+        attempts = []
+
+        async def checking(**kwargs):
+            self.assertTrue(kwargs["private"])
+            self.assertEqual(kwargs["text"], corrected)
+            self.assertEqual(kwargs["expected_sha256"], digest)
+            attempts.append(kwargs["text"])
+            if len(attempts) == 1:
+                return PageDecision("UNAVAILABLE", "AI_UNAVAILABLE")
+            started.set()
+            await asyncio.wait_for(release.wait(), timeout=10)
+            return PageDecision("APPROVED", "COMPLETE", receipt_for(corrected, digest))
+
+        app = self._test_app()
+        app.dependency_overrides[get_current_parent_id] = lambda: parent
+        url = f"/reading/scan-page-ocr/jobs/{job_id}/review"
+        with patch("app.services.local_ocr_scan_service.review_page", side_effect=checking):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                async def send(draft):
+                    return await client.post(
+                        url, files={"file": ("trang.png", photo, "image/png")}, data={"text": draft},
+                    )
+
+                failed = await send(corrected)
+                self.assertEqual(failed.status_code, 200)
+                self.assertEqual(failed.json()["review_status"], "UNAVAILABLE")
+                self.assertFalse(failed.json()["ocr_text"])
+                self.assertEqual((await send(initial)).status_code, 409)
+                retry = asyncio.create_task(send(corrected))
+                try:
+                    await asyncio.wait_for(started.wait(), timeout=6)
+                    async with self.sessions() as db:
+                        pending = await db.get(OcrInferenceJob, job_id)
+                        self.assertEqual(decision_for(pending).reason, "PARENT_EDIT_PENDING")
+                        self.assertNotIn(corrected, str(pending.ResultPayload))
+                    duplicate = await asyncio.wait_for(send(corrected), timeout=5)
+                    self.assertEqual(duplicate.status_code, 409)
+                finally:
+                    release.set()
+                    approved = await retry
+                self.assertEqual(approved.status_code, 200)
+                self.assertEqual(approved.json()["review_status"], "APPROVED")
+                self.assertEqual(approved.json()["ocr_text"], corrected)
+                self.assertEqual(attempts, [corrected, corrected])
+        async with self.sessions() as db:
+            current = await db.get(OcrInferenceJob, job_id)
+            self.assertTrue(decision_for(current).approved)
+            self.assertEqual(current.ResultPayload["full_text"], initial)
+            self.assertEqual(current.ResultPayload["reading_review"]["edited_text"], corrected)
+
     async def test_repeated_book_quality_requests_preserve_image_hold_and_only_retry_outage(self):
         from app.repositories.book_content_quality_repository import BookContentQualityRepository
         from app.services.book_content_quality_service import BookContentQualityService
@@ -901,9 +987,15 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             from app.services.book_service import AdminCatalogService
             page = (await AdminCatalogService(session).pages(BOOK_ID))[0]
             self.assertNotIn("ai_review_conflict", page.processing.ocr_preview_metadata)
+            if not uncertain:
+                row.SafetyMetadata = {**row.SafetyMetadata, "full_page_review_attempted": True}
+                await session.flush()
+                preview = (await AdminCatalogService(session).pages(BOOK_ID))[0].processing.ocr_preview_metadata
+                self.assertIs(preview.get("ai_review_conflict"), True)
+                await session.rollback()
         vision = inspector()
-        vision.inspect.side_effect = AssertionError("no image moderation")
-        vision.read_print.side_effect = AssertionError("no print comparison")
+        vision.inspect.return_value = {"image_safety": "SAFE", "legibility": "CLEAR", "printed_text": expected}
+        vision.read_print.return_value = expected
         if warning:
             vision.proofread.return_value = {
                 "spelling": "INCORRECT" if warning == "CHECK_SPELLING" else "CORRECT",
@@ -922,8 +1014,8 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 patch.dict(os.environ, {"ADMIN_AI_WORKFLOW_WORKER_ENABLED": "true"}),
             ):
                 previous = (await client.get(f"{path}/{workflow_id}")).json()
-                self.assertIs(previous["text_recheck_available"], True)
-                self.assertIs(previous["image_review_required"], False)
+                self.assertIs(previous["text_recheck_available"], False)
+                self.assertIs(previous["image_review_required"], True)
                 if edit:
                     queued = await client.patch(f"{path}/{workflow_id}/candidate", json={
                         "candidate_text": expected, "expected_candidate_version": 1,
@@ -959,16 +1051,16 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["safety_status"], "AUTO_CONFIRMED")
                 self.assertEqual(result["uncertain_word_indices"], [])
                 self.assertEqual(result["final_approved_text_hash"], safety_content_hash(expected))
-                self.assertEqual(result["safety_metadata"]["image_safety_status"], "NOT_CHECKED")
+                self.assertEqual(result["safety_metadata"]["image_safety_status"], "AI_CONFIRMED_SAFE")
                 safety.analyze.assert_awaited_once_with(expected)
                 self.assertEqual(vision.proofread.await_args.args[0], expected)
-                vision.read_print.assert_not_awaited()
-                vision.inspect.assert_not_awaited()
+                vision.read_print.assert_awaited()
+                vision.inspect.assert_awaited()
                 async with self.sessions() as session:
                     self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
                     self.assertEqual((await session.get(PageRevision, R1_ID)).VerifiedText, expected)
 
-    async def test_repeated_image_disagreement_can_be_resolved_with_one_text_review(self):
+    async def test_repeated_image_disagreement_can_be_resolved_with_a_full_review(self):
         await self._resolve_old_print_disagreement(edit=False)
 
     async def test_edited_text_replaces_the_old_print_disagreement_after_fresh_review(self):
@@ -1276,10 +1368,13 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(promoted)
             revision = await session.get(PageRevision, UUID(snapshot["page_revision_id"]))
             catalog = CatalogRepository(session)
+            reader = ReadingContentRepository(session)
             audio = TtsAudioCacheRepository(session)
             self.assertTrue(await catalog.is_eligible(BOOK_ID))
+            self.assertIsNotNone(await reader.verified_revision(UUID(snapshot["page_id"])))
             self.assertTrue(await audio.get_verified_catalog_texts(book_id=BOOK_ID))
-            for veto in ({"source_safety": "UNCERTAIN"}, {"correction": "DIFFERENT_MEANING"},
+            for veto in ({"policy": "viread-catalog-proofreading-1"},
+                         {"source_safety": "UNCERTAIN"}, {"correction": "DIFFERENT_MEANING"},
                          {"image_safety": "UNSAFE"}, {"spelling": "ERROR"}, {"text_safety": "UNSAFE"},
                          {"transcription_matches": True}, {"text_sha256": "1"*64}):
                 with self.subTest(veto=veto):
@@ -1288,6 +1383,7 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     revision.ProcessingMeta = {**revision.ProcessingMeta, "page_review": edited}
                     await session.flush()
                     self.assertFalse(await catalog.is_eligible(BOOK_ID))
+                    self.assertIsNone(await reader.verified_revision(UUID(snapshot["page_id"])))
                     self.assertFalse(await audio.get_verified_catalog_texts(book_id=BOOK_ID))
 
     async def test_automatic_review_is_bound_to_every_page_and_the_live_book(self):
@@ -1863,7 +1959,8 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "BATCH_CONTENT_SAFETY_CONFIRMED", "OCR_FINAL_APPROVED",
                 ])
 
-    async def test_api_supports_two_edit_cycles_and_history_remains_immutable(self):
+    @patch("app.services.tts_audio_cache_service.delete_stale_tts_objects")
+    async def test_api_supports_two_edit_cycles_and_history_remains_immutable(self, delete_audio):
         # A failure after staging the revision and its first word must roll back both.
         def fail_after_first_word(repository, revision, words):
             repository.db.add(revision)
@@ -2026,6 +2123,17 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await session.commit()
 
+            # Old narration must not survive publication of the corrected revision.
+            audio_id = uuid4()
+            async with self.sessions() as session:
+                session.add(TtsAudioCacheEntry(
+                    Id=audio_id, Scope="CATALOG", BookId=BOOK_ID, PageId=PAGE_ID,
+                    PageRevisionId=R1_ID, ContentSha256=safety_content_hash("Ngày xưa có bé."),
+                    NormalizedText="Ngày xưa có bé.", VoiceId="fixture", ModelVersion="fixture",
+                    AudioFormat="wav", StorageBucket="fixture", StoragePath="old.wav", ByteSize=44,
+                ))
+                await session.commit()
+
             verified = await client.post(
                 f"/books/admin/pages/{PAGE_ID}/verify",
                 json={
@@ -2043,6 +2151,10 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(verified.status_code, 200, verified.text)
             self.assertEqual(verified.json()["verification_status"], "VERIFIED")
             self.assertEqual(verified.json()["draft_text"], "Ngày xưa có em.")
+            async with self.sessions() as session:
+                old_audio = await session.get(TtsAudioCacheEntry, audio_id)
+                self.assertEqual(old_audio.Status, "STALE")
+            delete_audio.assert_any_await([("fixture", "old.wav")])
             self.assertEqual(
                 [word["ocr_review_status"] for word in verified.json()["words"]],
                 ["verified"] * 4,

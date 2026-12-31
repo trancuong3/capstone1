@@ -18,6 +18,15 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 // Mở thư viện để phụ huynh tìm sách và chọn cuốn phù hợp với hồ sơ bé đang dùng.
-export default function BooksPage() {
-  return <BookLibraryScreen />;
+export default async function BooksPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ childId?: string | string[] }>;
+}) {
+  const { childId } = await searchParams;
+  return (
+    <BookLibraryScreen
+      requestedChildId={Array.isArray(childId) ? childId[0] : childId}
+    />
+  );
 }

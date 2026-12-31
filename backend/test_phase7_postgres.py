@@ -36,12 +36,16 @@ from app.database.session import Base
 from app.models import (
     AdminAiWorkflow, AuditLog, Book, BookPage, ChildProfile, PageRevision,
     PageRevisionWord, ParentBookModerationRequest, ParentBookPageSubmission,
-    Profile, ReadingEvent, ReadingSession, ReadingSessionPage,
+    Profile, ReadingEvent, ReadingSession, ReadingSessionPage, LearningSkillEvidence,
+    BookPresentationAsset, PageOcrExtraction, ReadingPresenceAlert, ProgressReport,
 )
+from app.models.difficult_word_practice import DifficultWordPracticeAttempt
 from app.models.reading_comparison_report import ReadingComparisonReport
 from app.repositories.reading_content_repository import ReadingContentRepository
+from app.repositories.reading_comparison_repository import ReadingComparisonRepository
 from app.repositories.book_content_quality_repository import BookContentQualityRepository
 from app.services.book_content_quality_service import BookContentQualityService
+from app.services.phoneme_garden_service import PhonemeGardenService
 from app.policies.book_approval import BOOK_APPROVAL_POLICY_VERSION
 from app.schemas.reading import (
     CompareReadingRequest, ReadingEventCreate, ReadingPageNavigationCreate,
@@ -55,6 +59,10 @@ TEST_URL = os.getenv("VIREAD_PHASE7_TEST_DATABASE_URL")
 
 @unittest.skipUnless(TEST_URL, "Set VIREAD_PHASE7_TEST_DATABASE_URL to the dedicated Phase 7 loopback database")
 class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
+    # A fixture for several errors must also include correctly read words.
+    # A wholly unrelated three-word recording is intentionally unscored.
+    page_tokens = ("Bé", "mèo", "đọc")
+
     async def asyncSetUp(self):
         url = make_url(TEST_URL)
         if (url.host != "127.0.0.1" or url.port != 55439
@@ -72,7 +80,10 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
             Profile, ChildProfile, Book, BookPage, PageRevision, PageRevisionWord,
             ParentBookPageSubmission, ParentBookModerationRequest,
             ReadingSession, ReadingSessionPage, ReadingEvent, ReadingComparisonReport,
-            AdminAiWorkflow, AuditLog,
+            AdminAiWorkflow, AuditLog, LearningSkillEvidence, DifficultWordPracticeAttempt,
+            # The browser also fetches optional illustrations, layout, presence
+            # and progress. Exercise the real queries, not missing-table fallbacks.
+            BookPresentationAsset, PageOcrExtraction, ReadingPresenceAlert, ProgressReport,
         )]
         async with self.engine.begin() as connection:
             await connection.run_sync(lambda sync: Base.metadata.create_all(sync, tables=tables))
@@ -89,7 +100,12 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
             buffer = BytesIO()
             Image.new("RGB", (600, 800), paper).save(buffer, "PNG")
             self.page_images.append(buffer.getvalue())
-        self.words = [[UUID(f"90000000-0000-4000-8000-{index*10+position+1:012d}") for position in range(3)] for index in range(2)]
+        approved_text = " ".join(self.page_tokens)
+        step = min(0.2, 0.84 / len(self.page_tokens))
+        self.words = [
+            [UUID(f"90000000-0000-4000-8000-{index*10+position+1:012d}") for position in range(len(self.page_tokens))]
+            for index in range(2)
+        ]
         async with self.sessions() as db:
             db.add_all([
                 Profile(Id=self.actor, Role="parent"),
@@ -106,20 +122,19 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
             await db.flush()
             for index in range(2):
                 db.add(PageRevision(Id=self.revisions[index], PageId=self.pages[index], RevisionNo="1",
-                                    VerificationStatus="VERIFIED", VerifiedText="Bé mèo đọc", ContentHash="phase7-fixture"))
+                                    VerificationStatus="VERIFIED", VerifiedText=approved_text, ContentHash="phase7-fixture"))
             await db.flush()
             for index in range(2):
                 page = await db.get(BookPage, self.pages[index])
                 page.CurrentVerifiedRevisionId = self.revisions[index]
-                for position, token in enumerate(("Bé", "mèo", "đọc")):
+                for position, token in enumerate(self.page_tokens):
                     db.add(PageRevisionWord(Id=self.words[index][position], PageRevisionId=self.revisions[index],
                                             WordIndex=position, LineIndex=0, Text=token, NormalizedText=token.lower(),
-                                            BoundingBox=[0.1+position*0.2, 0.1, 0.15, 0.1]))
+                                            BoundingBox=[0.1+position*step, 0.1, 0.75*step, 0.1]))
             # The real catalog now requires both per-page Admin safety sign-off
             # and a current book-level approval snapshot. Build exactly that
             # evidence in this disposable test schema rather than bypassing
             # production authorization or changing reading service behavior.
-            approved_text = "Bé mèo đọc"
             approved_hash = hashlib.sha256(approved_text.encode("utf-8")).hexdigest()
             approval_time = datetime.now(timezone.utc)
             book = await db.get(Book, self.book)
@@ -312,6 +327,142 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
                     await catalog.reviewed_page_image(self.actor, *args)
                 self.assertEqual(denied.exception.status_code, 404)
                 download.assert_awaited_once()
+
+    async def test_earlier_model_reading_is_not_independent_mastery_in_old_retries(self):
+        """Older clients saved the example and the retry as separate events."""
+        from datetime import timedelta
+        from app.repositories.difficult_words_repository import DifficultWordsRepository
+        from app.services.active_weak_words import load_unified_weak_word_attempts
+        from app.services.difficult_words_service import DifficultWordsService
+        from app.services.phoneme_garden_service import PhonemeGardenService
+        from app.services.reading_assessment import ASSISTED_PRACTICE_VERSION
+
+        other = await self.new_session()
+        now = datetime.now(timezone.utc) - timedelta(seconds=30)
+
+        def event(session_id, kind, seconds, *, index=1, status="CONFIRMED"):
+            return ReadingEvent(
+                Id=uuid4(), SessionId=session_id, PageId=self.pages[0], PageRevisionId=self.revisions[0],
+                WordId=self.words[0][index], Type=kind, StartMs=0, Status=status,
+                Metadata={"target_word": self.page_tokens[index], "retry_attempt": 1},
+                CreatedAt=now + timedelta(seconds=seconds),
+            )
+
+        helped = event(self.session_id, "WORD_RETRY", 2)
+        independent = event(other, "WORD_RETRY", 3)
+        different_word = event(self.session_id, "WORD_RETRY", 3, index=2)
+        unsuccessful = event(self.session_id, "WORD_RETRY", 1, status="FAILED")
+        helped.Metadata = {"target_word": "mèo", "retry_attempt": 2}
+        # Report practice references the original word, but is a separate activity.
+        later_practice = event(self.session_id, "WORD_RETRY", 10)
+        later_practice.Metadata = {
+            "target_word": "mèo", "retry_attempt": 3, "practice_origin": "DIFFICULT_WORDS_REPORT",
+        }
+        async with self.sessions() as writer:
+            writer.add_all([
+                event(self.session_id, "READ_EXAMPLE", 0), unsuccessful, helped,
+                independent, event(other, "READ_EXAMPLE", 5), different_word, later_practice,
+            ])
+            await writer.commit()
+
+        async with self.sessions() as db:
+            unified = await load_unified_weak_word_attempts(db, self.child, parent_id=self.actor)
+            garden = await PhonemeGardenService(db)._load_all_phonics_attempts(
+                parent_id=self.actor, child_id=self.child,
+                sessions=[ReadingSession(Id=sid) for sid in (self.session_id, other)],
+            )
+            service = DifficultWordsService(DifficultWordsRepository(db), None, voice_provider=object())
+            _, _, history = await service._load_merged_attempts(self.child, self.actor, storage_ready=False)
+            for name, rows in (("review", unified), ("garden", garden)):
+                with self.subTest(source=name):
+                    self.assertEqual(
+                        {
+                            independent.Id: "CORRECT", different_word.Id: "CORRECT",
+                            later_practice.Id: "CORRECT", unsuccessful.Id: "INCORRECT",
+                        },
+                        {row.Id: row.AssessmentStatus for row in rows},
+                    )
+            versions = {row.Id: row.AssessmentVersion for row in history}
+            self.assertEqual(ASSISTED_PRACTICE_VERSION, versions[helped.Id])
+            self.assertNotEqual(ASSISTED_PRACTICE_VERSION, versions[independent.Id])
+            self.assertNotEqual(ASSISTED_PRACTICE_VERSION, versions[different_word.Id])
+            self.assertNotEqual(ASSISTED_PRACTICE_VERSION, versions[later_practice.Id])
+            self.assertNotEqual(ASSISTED_PRACTICE_VERSION, versions[unsuccessful.Id])
+
+    async def test_reused_reader_queries_recheck_ownership_and_withdrawal(self):
+        async with self.sessions() as db:
+            content = ReadingContentRepository(db)
+            comparisons = ReadingComparisonRepository(db)
+            # A shared book may be readable by both parents. The child is not.
+            first = await content.session_with_ownership_and_book(self.session_id, self.actor)
+            second = await content.session_with_ownership_and_book(self.session_id, self.foreign_actor)
+            self.assertIsNotNone(first)
+            self.assertTrue(first[2])
+            self.assertTrue(second is None or not second[2])
+            pages = await content.session_pages_with_content(self.session_id)
+            self.assertEqual(self.revisions, [rev.Id for _, _, rev in pages])
+            self.assertIsNotNone(await comparisons.lock_session(self.session_id, actor_id=self.actor))
+            await db.commit()
+
+        async with self.sessions() as writer:
+            revision = await writer.get(PageRevision, self.revisions[1])
+            revision.VerificationStatus = "DRAFT"
+            await writer.commit()
+
+        async with self.sessions() as db:
+            content = ReadingContentRepository(db)
+            comparisons = ReadingComparisonRepository(db)
+            pages = await content.session_pages_with_content(self.session_id)
+            self.assertIsNone(pages[1][2])
+            self.assertIsNone(await content.session_with_ownership_and_book(self.session_id, self.actor))
+            self.assertIsNone(await comparisons.lock_session(self.session_id, actor_id=self.actor))
+
+    async def test_unclear_microphone_never_creates_a_practice_word_or_penalty_on_replay(self):
+        def comparison(statuses):
+            return CompareReadingRequest(
+                transcript="Bé chó đọc", page_id=self.pages[0],
+                page_revision_id=self.revisions[0], finalize=True,
+                initial_assessment=[
+                    {"word_id": word_id, "status": mark}
+                    for word_id, mark in zip(self.words[0], statuses)
+                ],
+            )
+
+        unclear_middle = comparison(["CORRECT", "UNCERTAIN", "CORRECT"])
+        await self.compare(unclear_middle)
+        await self.compare(unclear_middle)
+        silent_session = await self.new_session()
+        await self.compare(comparison(["UNCERTAIN"] * 3), session_id=silent_session)
+
+        async with self.sessions() as db:
+            rows = (await db.scalars(select(LearningSkillEvidence))).all()
+            self.assertEqual(2, len(rows))
+            self.assertEqual({"phonics_decoding", "reading_fluency"}, {row.SkillKey for row in rows})
+            self.assertEqual(1, len({row.SourceRecordId for row in rows}))
+            for row in rows:
+                self.assertEqual(self.child, row.ChildId)
+                self.assertEqual(self.actor, row.ParentId)
+                self.assertEqual(1, row.ScoreNormalized)
+                self.assertEqual([], row.PracticeWords)
+                if row.SkillKey == "phonics_decoding":
+                    self.assertEqual({"correct_words": 2, "reached_words": 2}, row.MetadataJson)
+
+            # The garden combines two loaders. Neither a listen button nor an
+            # uncertain substitution should leak back in through the second loader.
+            for kind, status in (("READ_EXAMPLE", "CONFIRMED"), ("SUBSTITUTION", "UNCERTAIN")):
+                db.add(ReadingEvent(
+                    SessionId=silent_session, PageId=self.pages[0], PageRevisionId=self.revisions[0],
+                    WordId=self.words[0][1], Type=kind, Status=status, StartMs=0,
+                ))
+            await db.commit()
+            session_rows = (await db.scalars(select(ReadingSession))).all()
+            garden = await PhonemeGardenService(db)._load_all_phonics_attempts(
+                parent_id=self.actor, child_id=self.child, sessions=list(session_rows),
+            )
+            self.assertEqual(
+                [("bé", "CORRECT"), ("đọc", "CORRECT")],
+                sorted((attempt.NormalizedWord, attempt.AssessmentStatus) for attempt in garden),
+            )
 
     async def test_twenty_simultaneous_finalizations_persist_one_immutable_snapshot(self):
         results = await asyncio.gather(*(self.compare() for _ in range(20)))

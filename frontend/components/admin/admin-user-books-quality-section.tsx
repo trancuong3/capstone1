@@ -42,6 +42,11 @@ import { StatusMessage } from "@/components/common/status-message";
 import { useAdminServices } from "@/hooks/use-admin-services";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { isServiceError } from "@/lib/api/service-error";
+import {
+  completePrivatePageChecks,
+  reviewedAllText,
+  reviewedFullImage,
+} from "@/lib/books/private-page-review";
 import { cn } from "@/lib/utils/cn";
 import {
   type AdminUserBookDecisionType,
@@ -92,24 +97,12 @@ function getAdminErrorText(error: unknown, fallback: string): string {
 function isApprovalBlocked(detail: AdminUserBookSubmissionDetailDTO): boolean {
   // The API checks the exact snapshot and its review receipt. Never offer
   // approval if the visible review evidence contradicts that decision.
-  const scope = detail.tool_check_scope;
   return (
     !detail.can_approve ||
-    detail.tool_check_policy_blocked ||
-    !detail.snapshot_hash ||
+    !detail.snapshot_hash?.trim() ||
     detail.book_moderation_status === "SUSPENDED" ||
     !["PENDING_ADMIN", "NEEDS_ADMIN_REVIEW"].includes(detail.workflow_status) ||
-    detail.is_image_only ||
-    detail.ocr_status !== "COMPLETED" ||
-    detail.proofread_status !== "COMPLETED" ||
-    detail.uncertain_word_indices.length > 0 ||
-    !detail.candidate_text?.trim() ||
-    detail.tool_check_status !== "PASSED" ||
-    detail.tool_check_suitability !== "SUITABLE" ||
-    detail.tool_check_findings.length > 0 ||
-    !scope.covers_all_chunks ||
-    (!scope.image_visual_safety_checked && scope.modality !== "TEXT_ONLY") ||
-    scope.requires_admin_visual_review
+    !completePrivatePageChecks(detail)
   );
 }
 
@@ -530,6 +523,9 @@ export const AdminUserBooksQualitySection = memo(
 
     const summary = queue?.summary ?? {};
     const detailFindings = detail?.tool_check_findings ?? [];
+    const incompletePass =
+      detail?.tool_check_status === "PASSED" &&
+      !completePrivatePageChecks(detail);
     const findingsTotalPages = Math.max(
       1,
       Math.ceil(detailFindings.length / USER_BOOK_DRAWER_PAGE_SIZE),
@@ -1118,8 +1114,9 @@ export const AdminUserBooksQualitySection = memo(
                       <div className="rounded-xl border border-border bg-surface-subtle p-3 text-xs">
                         <p className="font-bold text-ink">
                           {t("userBooks.toolCheckHeading", {
-                            status:
-                              detail.tool_check_status === "PASSED"
+                            status: incompletePass
+                              ? t("userBooks.toolCheckNeedsReview")
+                              : detail.tool_check_status === "PASSED"
                                 ? tBooks("privateManager.statusLabels.PASSED")
                                 : detail.tool_check_status === "FLAGGED"
                                   ? tBooks(
@@ -1139,7 +1136,7 @@ export const AdminUserBooksQualitySection = memo(
                                             ? tCommon("states.inProgress")
                                             : tCommon("states.unavailable"),
                           })}
-                          {detail.tool_check_suitability
+                          {detail.tool_check_suitability && !incompletePass
                             ? ` (${
                                 detail.tool_check_suitability === "SUITABLE"
                                   ? "Phù hợp"
@@ -1188,15 +1185,12 @@ export const AdminUserBooksQualitySection = memo(
                                     : "Cần kiểm tra",
                           })}
                         </p>
-                        {!detail.tool_check_scope.covers_all_chunks ? (
+                        {!reviewedAllText(detail.tool_check_scope) ? (
                           <p className="mt-1 font-semibold text-warning">
                             {t("userBooks.toolScopeTextIncomplete")}
                           </p>
                         ) : null}
-                        {(!detail.tool_check_scope
-                          .image_visual_safety_checked &&
-                          detail.tool_check_scope.modality !== "TEXT_ONLY") ||
-                        detail.tool_check_scope.requires_admin_visual_review ? (
+                        {!reviewedFullImage(detail.tool_check_scope) ? (
                           <p className="mt-1 font-semibold text-warning">
                             {t("userBooks.toolScopeImageUnverified")}
                           </p>

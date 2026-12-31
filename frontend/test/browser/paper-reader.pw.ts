@@ -246,7 +246,7 @@ for (const change of ["same", "accent", "revision", "withdrawn"] as const) {
         return route.fulfill({
           headers,
           json: {
-            pack_version: 2,
+            pack_version: 3,
             generated_at: "2026-12-20",
             book: {
               book_id: ids.book,
@@ -566,6 +566,160 @@ for (const [hint, message] of [
     ).toBe(0);
   });
 }
+
+test("an interrupted edit retries the same text and file without restarting OCR", async ({
+  page,
+}, testInfo) => {
+  const { uploads } = await prepare(page);
+  const job = reviewedJob(lines.join("\n"));
+  const editPath = `${reviewPath}/${job.job_id}/review`;
+  const correction = "Nắng đã lên cao rồi!";
+  const photo = await pageFile(page);
+  const source = {
+    ...job.result,
+    review_status: "APPROVED",
+    matched: false,
+    matched_book_id: null,
+    match_confidence: 0,
+    matched_page: null,
+  };
+  const attempts: boolean[] = [];
+  await page.route("**" + reviewPath, async (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    if (route.request().method() !== "POST") return route.fallback();
+    return route.fulfill({
+      status: 202,
+      headers,
+      json: { ...job, result: source },
+    });
+  });
+  await page.route("**" + editPath, async (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataBuffer();
+    attempts.push(
+      Boolean(
+        body?.includes(photo.buffer) && body.includes(Buffer.from(correction)),
+      ),
+    );
+    const retry = attempts.length === 2;
+    const words = retry ? scanWords(correction) : [];
+    return route.fulfill({
+      headers,
+      json: {
+        ...source,
+        review_status: retry ? "APPROVED" : "UNAVAILABLE",
+        ocr_text: retry ? correction : "",
+        word_count: words.length,
+        words,
+      },
+    });
+  });
+  await page.getByTestId("local-ocr-file-input").setInputFiles(photo);
+  await page.getByTestId("scanner-quick-edit-ocr-btn").click();
+  const editor = page.getByTestId("scanner-inline-ocr-textarea");
+  const overLimit = "bé ".repeat(1249) + "bé.!";
+  await editor.fill(overLimit);
+  await expect(editor).toHaveValue(overLimit);
+  await expect(editor).toHaveAccessibleDescription(/Bản sửa quá dài/);
+  await expect(page.getByTestId("scanner-recheck")).toBeDisabled();
+  expect(attempts).toEqual([]);
+  await editor.fill(correction);
+  await expect(page.getByText(/Bản sửa quá dài/)).toHaveCount(0);
+  await page.getByTestId("scanner-recheck").click();
+  const retry = page.getByRole("button", {
+    name: "Kiểm tra lại với AI",
+    exact: true,
+  });
+  await expect(retry).toBeVisible();
+  await expect(page.getByTestId("local-ocr-result")).toContainText(
+    "Bản sửa vẫn ở tab này",
+  );
+  await expect(page.getByTestId("local-ocr-text")).toHaveCount(0);
+  await expect(page.getByTestId("instant-scan-readalong-cta")).toHaveCount(0);
+  await expect(page.getByTestId("save-scan-to-my-books-cta")).toHaveCount(0);
+  await expect(page.getByTestId("continue-reviewed-reading")).toBeVisible();
+  await page
+    .getByTestId("local-ocr-result")
+    .screenshot({ path: testInfo.outputPath("retry.png") });
+  await retry.click();
+  await expect(page.getByTestId("local-ocr-text")).toHaveText(correction);
+  await expect(page.getByTestId("instant-scan-readalong-cta")).toBeVisible();
+  expect(uploads).toEqual([reviewPath, editPath, editPath]);
+  expect(attempts).toEqual([true, true]);
+});
+
+test("a conflicting parent edit links to the current job without repeating OCR", async ({
+  page,
+}) => {
+  const { uploads } = await prepare(page);
+  const job = reviewedJob(lines.join("\n"));
+  const statusPath = `${reviewPath}/${job.job_id}`;
+  const editPath = `${statusPath}/review`;
+  const held = reviewedJob("", true).result;
+  Object.assign(job.result, {
+    review_status: "APPROVED",
+    matched: false,
+    matched_book_id: null,
+    match_confidence: 0,
+    matched_page: null,
+  });
+  await page.route("**" + reviewPath, (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    if (route.request().method() !== "POST") return route.fallback();
+    return route.fulfill({ status: 202, headers, json: job });
+  });
+  await page.route("**" + editPath, (route) =>
+    route.request().method() === "OPTIONS"
+      ? route.fulfill({ status: 204, headers })
+      : route.fulfill({
+          status: 409,
+          headers,
+          json: { detail: "test conflict" },
+        }),
+  );
+  await page.route("**" + statusPath, (route) =>
+    route.request().method() === "OPTIONS"
+      ? route.fulfill({ status: 204, headers })
+      : route.fulfill({
+          headers,
+          json: {
+            ...job,
+            result: {
+              ...held,
+              scan_job_id: job.job_id,
+              review_hint: "RETAKE_WITH_MARGIN",
+            },
+          },
+        }),
+  );
+  await page
+    .getByTestId("local-ocr-file-input")
+    .setInputFiles(await pageFile(page));
+  await page.getByTestId("scanner-quick-edit-ocr-btn").click();
+  await page
+    .getByTestId("scanner-inline-ocr-textarea")
+    .fill("Bé đang đọc sách.");
+  await page.getByTestId("scanner-recheck").click();
+  const current = page.getByRole("link", { name: "Xem kết quả quét" });
+  await expect(current).toHaveAttribute(
+    "href",
+    `/studio/tasks?scanId=${job.job_id}`,
+  );
+  await expect(page.getByTestId("instant-scan-readalong-cta")).toHaveCount(0);
+  await expect(page.getByTestId("local-ocr-text")).toHaveCount(0);
+  await expect(
+    page.getByText("Kiểm tra lại với AI", { exact: true }),
+  ).toHaveCount(0);
+  await current.click();
+  await expect(page.getByText(/Chữ sát mép ảnh/)).toBeVisible();
+  await expect(page.getByTestId("scan-task-text")).toHaveCount(0);
+  await expect(page.getByText("Bé đang đọc sách.")).toHaveCount(0);
+  expect(uploads).toEqual([reviewPath, editPath]);
+});
 
 test("stopping a parent edit keeps both versions hidden even when the AI finishes late", async ({
   page,
@@ -1038,6 +1192,8 @@ for (const scenario of [
   "held",
   "camera",
   "lostReceipt",
+  "secondReconnect",
+  "duringReconnect",
   "replacedWhileOffline",
   "moved",
   "failed",
@@ -1048,8 +1204,12 @@ for (const scenario of [
   const moved = scenario === "moved";
   const failed = scenario === "failed" || scenario === "adult";
   const approved = scenario === "approved" || scenario === "matched";
+  const duringReconnect = scenario === "duringReconnect";
+  const secondReconnect = scenario === "secondReconnect" || duringReconnect;
   const recovering =
-    scenario === "lostReceipt" || scenario === "replacedWhileOffline";
+    scenario === "lostReceipt" ||
+    secondReconnect ||
+    scenario === "replacedWhileOffline";
   const camera = scenario === "camera" || recovering;
   const childMode = scenario === "failed" || camera || approved;
   test(
@@ -1058,6 +1218,10 @@ for (const scenario of [
         "one camera upload goes through full review without interrupting the last approved word",
       lostReceipt:
         "one lost camera receipt recovers after reconnect while the child keeps reading",
+      secondReconnect:
+        "a second reconnect recovers one camera receipt after a failed lookup without moving the reader",
+      duringReconnect:
+        "a network change during a pending receipt lookup keeps the approved word and retries only the lookup",
       replacedWhileOffline:
         "a lost camera receipt cannot keep a replaced reading page open on reconnect",
       approved:
@@ -1099,6 +1263,7 @@ for (const scenario of [
       let submissionId = "";
       let receiptReads = 0;
       let reviewChecks = 0;
+      const pendingLookup = Promise.withResolvers<void>();
       if (camera) {
         const held = reviewedJob(blocked, true);
         const waiting = {
@@ -1147,6 +1312,10 @@ for (const scenario of [
               expect(lookup.searchParams.get("child_id")).toBe(ids.child);
               if (++receiptReads === 1)
                 return route.abort("internetdisconnected");
+              if (secondReconnect && receiptReads === 2) {
+                if (duringReconnect) await pendingLookup.promise;
+                return route.fulfill({ headers, status: 503, json: {} });
+              }
               return route.fulfill({ headers, json: waiting });
             },
           );
@@ -1252,7 +1421,7 @@ for (const scenario of [
           await route.fulfill({
             headers,
             json: {
-              pack_version: 2,
+              pack_version: 3,
               generated_at: "2026-12-01T00:00:00Z",
               book: {
                 book_id: ids.book,
@@ -1391,10 +1560,55 @@ for (const scenario of [
           await expect(page.getByTestId("scan-unavailable")).toBeVisible();
           await expect(word).toBeFocused();
           expect(receiptReads).toBe(1);
-          await page.evaluate(() => {
-            window.dispatchEvent(new Event("online"));
-            window.dispatchEvent(new Event("online"));
-          });
+          if (secondReconnect) {
+            const lookupFinished = page.waitForEvent(
+              "requestfinished",
+              (request) =>
+                request.method() === "GET" &&
+                new URL(request.url()).pathname ===
+                  "/reading/scan-page-ocr/submissions/" + submissionId,
+            );
+            const accessChecked = page.waitForEvent(
+              "requestfinished",
+              (request) =>
+                request.method() === "GET" &&
+                new URL(request.url()).pathname ===
+                  `/books/catalog/${ids.book}/preview`,
+            );
+            await page.evaluate(() =>
+              window.dispatchEvent(new Event("online")),
+            );
+            await accessChecked;
+            if (duringReconnect) {
+              await expect.poll(() => receiptReads).toBe(2);
+              // Simulate a new network before the old one responds.
+              await page.evaluate(() => {
+                window.dispatchEvent(new Event("offline"));
+                window.dispatchEvent(new Event("online"));
+                window.dispatchEvent(new Event("online"));
+              });
+              await expect.poll(() => reviewChecks).toBe(2);
+              await expect(word).toBeFocused();
+              expect(receiptReads).toBe(2);
+              pendingLookup.resolve();
+            }
+            await lookupFinished;
+            await expect(word).toBeFocused();
+            expect(uploads).toEqual(["/reading/match-page"]);
+            if (!duringReconnect) {
+              await expect(page.getByTestId("scan-unavailable")).toBeVisible();
+              expect(receiptReads).toBe(2);
+              await page.evaluate(() =>
+                window.dispatchEvent(new Event("offline")),
+              );
+            }
+          }
+          if (!duringReconnect) {
+            await page.evaluate(() => {
+              window.dispatchEvent(new Event("online"));
+              window.dispatchEvent(new Event("online"));
+            });
+          }
         }
         const outcome = approved
           ? page
@@ -1413,8 +1627,8 @@ for (const scenario of [
         } else await withheld(scenario === "held");
         expect(uploads).toEqual([camera ? "/reading/match-page" : reviewPath]);
         if (recovering) {
-          expect(receiptReads).toBe(2);
-          expect(reviewChecks).toBe(1);
+          expect(receiptReads).toBe(secondReconnect ? 3 : 2);
+          expect(reviewChecks).toBe(secondReconnect ? 2 : 1);
         }
         if (scenario === "replacedWhileOffline") {
           await expect(reader).toHaveCount(0);

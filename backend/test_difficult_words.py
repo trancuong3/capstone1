@@ -716,6 +716,52 @@ class DifficultWordsAggregationAndPracticeTests(unittest.IsolatedAsyncioTestCase
                     self.assertEqual(verdict, expected)
                 voice.transcribe.assert_awaited_once()
 
+    async def test_one_unscored_tone_in_a_phrase_is_not_a_strike(self):
+        for target, heard, expected in (
+            ("hai mươi mốt", "hai mươi một", "UNCERTAIN"),
+            ("hai mươi mốt", "hai mươi mốt", "CORRECT"),
+            ("Hai mươi mốt", "Hai mươi một!", "UNCERTAIN"),
+            ("cỏ xanh", "có xanh", "UNCERTAIN"),
+            ("cỏ xanh", "cọ xanh", "UNCERTAIN"),
+            ("con mèo", "con méo", "UNCERTAIN"),
+            ("lung linh", "lưng linh", "INCORRECT"),
+            ("quả cam", "quả quýt", "INCORRECT"),
+            ("bông hoa", "bông hoa", "CORRECT"),
+            ("hai mươi mốt", "hát như một", "INCORRECT"),
+        ):
+            with self.subTest(target=target, heard=heard):
+                voice = MagicMock()
+                voice.transcribe = AsyncMock(return_value=Transcription(
+                    text=heard, language_code="vi", language_probability=0.99, words=[],
+                ))
+                service = DifficultWordsService(InMemoryPracticeRepo(), make_access(), voice_provider=voice)
+                for origin, blob, transcript in (
+                    ("BROWSER_WASM_VERIFIED", None, heard),
+                    ("ANDROID_NATIVE_STT", None, heard),
+                    ("SPEECH_DETECTED", b"fake", None),
+                ):
+                    verdict, _, _, _ = await service._evaluate_audio_payload(
+                        display_text=target, audio_bytes=blob, filename="word.wav",
+                        content_type="audio/wav", audio_quality_status=origin,
+                        browser_transcript=transcript, browser_confidence=None,
+                        context_phrase="Hai mươi mốt bông hoa.",
+                    )
+                    self.assertEqual(verdict, expected, origin)
+                voice.transcribe.assert_awaited_once()
+
+        # A model that actually scored all three syllables still reports a mismatch.
+        voice = MagicMock()
+        voice.transcribe = AsyncMock(return_value=Transcription(
+            text="hai mươi một", language_code="vi", language_probability=0.99,
+            words=[{"text": text, "logprob": -0.1} for text in ("hai", "mươi", "một")],
+        ))
+        service = DifficultWordsService(InMemoryPracticeRepo(), make_access(), voice_provider=voice)
+        verdict, _, _, _ = await service._evaluate_audio_payload(
+            display_text="hai mươi mốt", audio_bytes=b"fake", filename="word.wav",
+            content_type="audio/wav", audio_quality_status="SPEECH_DETECTED",
+        )
+        self.assertEqual(verdict, "INCORRECT")
+
     async def test_unscored_browser_completion_does_not_persist_a_tonal_mistake(self):
         for confidence in (None, 0.0):
             with self.subTest(confidence=confidence):
@@ -862,6 +908,76 @@ class DifficultWordsAggregationAndPracticeTests(unittest.IsolatedAsyncioTestCase
                 completion_request_id=uuid4(), audio_bytes=b"bad", filename="p.txt", content_type="text/plain",
             )
         self.assertEqual(mime_exc.exception.status_code, 415)
+
+    async def test_direct_replay_keeps_the_recorded_resolution_and_storage_source(self):
+        for table_ready, with_session, assisted, source in (
+            (True, True, False, "PRACTICE_TABLE_AND_EVENT"),
+            (True, True, True, "PRACTICE_TABLE_AND_EVENT"),
+            (True, False, False, "PRACTICE_TABLE"),
+            (False, True, False, "READING_EVENT"),
+        ):
+            with self.subTest(source=source, assisted=assisted):
+                repo = InMemoryPracticeRepo(storage_ready=table_ready)
+                if with_session:
+                    session, report, events = self._sample_evidence()
+                    repo.sessions_rows, repo.reports_rows, repo.event_rows = [session], [report], events
+                service = DifficultWordsService(repo, make_access(), voice_provider=MagicMock())
+                args = dict(
+                    normalized_word="mèo", request_id=uuid4(), browser_transcript="mèo",
+                    audio_quality_status="ANDROID_NATIVE_STT", assisted=assisted,
+                    include_next_recommended=False,
+                )
+                original = await service.evaluate_word_direct(CHILD_A, ACTOR, **args)
+                self.assertEqual(original.persistence_backend, source)
+                self.assertEqual(original.resolved_in_session, with_session and not assisted)
+                args.update(browser_transcript="bút", assisted=not assisted)
+                replay = await service.evaluate_word_direct(CHILD_A, ACTOR, **args)
+                self.assertEqual(replay.attempt_id, original.attempt_id)
+                self.assertEqual(replay.resolved_in_session, original.resolved_in_session)
+                self.assertEqual(replay.persistence_backend, original.persistence_backend)
+                self.assertEqual(replay.assessment_status, original.assessment_status)
+                self.assertEqual(replay.assessment_version, original.assessment_version)
+                self.assertEqual(len(repo.attempts), int(table_ready))
+                self.assertEqual(len(repo.retry_events), int(with_session))
+
+    async def test_an_event_replay_is_not_rescored_when_practice_storage_becomes_available(self):
+        repo = InMemoryPracticeRepo(storage_ready=False)
+        session, report, events = self._sample_evidence()
+        repo.sessions_rows, repo.reports_rows, repo.event_rows = [session], [report], events
+        service = DifficultWordsService(repo, make_access(), voice_provider=MagicMock())
+        args = dict(
+            normalized_word="mèo", request_id=uuid4(), browser_transcript="mèo",
+            audio_quality_status="SILENCE", include_next_recommended=False,
+        )
+        first = await service.evaluate_word_direct(CHILD_A, ACTOR, **args)
+        self.assertEqual(first.assessment_status, "NO_CLEAR_AUDIO")
+        repo.storage_ready = True
+        args.update(audio_quality_status="ANDROID_NATIVE_STT")
+        replay = await service.evaluate_word_direct(CHILD_A, ACTOR, **args)
+        self.assertEqual(replay.attempt_id, first.attempt_id)
+        self.assertEqual(replay.assessment_status, "NO_CLEAR_AUDIO")
+        self.assertEqual(replay.persistence_backend, "READING_EVENT")
+        self.assertEqual(len(repo.retry_events), 1)
+        self.assertFalse(repo.attempts)
+
+    async def test_replay_finds_the_requested_event_outside_the_recent_history_window(self):
+        repo = InMemoryPracticeRepo(storage_ready=False)
+        session, report, events = self._sample_evidence()
+        repo.sessions_rows, repo.reports_rows, repo.event_rows = [session], [report], events
+        service = DifficultWordsService(repo, make_access(), voice_provider=MagicMock())
+        args = dict(
+            normalized_word="mèo", request_id=uuid4(), browser_transcript="mèo",
+            audio_quality_status="ANDROID_NATIVE_STT", include_next_recommended=False,
+        )
+        first = await service.evaluate_word_direct(CHILD_A, ACTOR, **args)
+        await service.evaluate_word_direct(
+            CHILD_A, ACTOR, **{**args, "request_id": uuid4(), "browser_transcript": "bút"}
+        )
+        repo.list_retry_events_for_child = AsyncMock(return_value=repo.retry_events[-1:])
+        again = await service.evaluate_word_direct(CHILD_A, ACTOR, **args)
+        self.assertEqual(again.attempt_id, first.attempt_id)
+        self.assertEqual(again.assessment_status, "CORRECT")
+        self.assertEqual(len(repo.retry_events), 2)
 
     async def test_ephemeral_game_never_prompts_the_decoder_with_the_missing_syllable(self):
         for partial in ("lung", "linh", ""):
@@ -1128,6 +1244,46 @@ class DifficultWordsHttpTests(unittest.TestCase):
         self.app.dependency_overrides[get_current_parent_id] = lambda: ACTOR
         self.app.dependency_overrides[get_db] = lambda: self.db
         self.client = TestClient(self.app)
+
+    def test_transcript_only_practice_cannot_turn_unusable_audio_into_a_score(self):
+        from unittest.mock import patch
+
+        for quality, heard in (
+            ("SILENCE", "mèo"),
+            ("SILENCE", "bút"),
+            ("NO_AUDIO", "mèo"),
+            ("INVALID_AUDIO", "bút"),
+            ("AUDIO_TOO_SHORT", "bút"),
+            ("AUDIO_TOO_SHORT", "mèo"),
+            (" silence ", "mèo"),
+        ):
+            with self.subTest(quality=quality, heard=heard):
+                repo = InMemoryPracticeRepo()
+                voice = MagicMock()
+                voice.transcribe = AsyncMock()
+                service = DifficultWordsService(repo, make_access(), voice_provider=voice)
+                with patch("app.api.routes.system._difficult_words_service", return_value=service):
+                    response = self.client.post(
+                        f"/system/difficult-words/{CHILD_A}/practice/evaluate",
+                        data={
+                            "normalized_word": "mèo",
+                            "request_id": str(uuid4()),
+                            "browser_transcript": heard,
+                            "browser_confidence": "0.98",
+                            "audio_quality_status": quality,
+                            "include_next_recommended": "false",
+                        },
+                    )
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                self.assertEqual(body["assessment_status"], "NO_CLEAR_AUDIO")
+                self.assertEqual(body["recognition_source"], "AUDIO_QUALITY_GATE")
+                self.assertIsNone(body["spoken_transcript"])
+                self.assertFalse(body["resolved_in_session"])
+                self.assertEqual(body["word_progress"]["practice_correct_count"], 0)
+                self.assertEqual(body["word_progress"]["practice_incorrect_count"], 0)
+                self.assertIsNone(repo.attempts[-1].SpokenTranscript)
+                voice.transcribe.assert_not_awaited()
 
     def test_requires_parent_role_and_validates_payloads(self):
         self.assertEqual(

@@ -1,9 +1,11 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createPortal } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AdminLayout } from "@/components/admin/admin-layout";
 import { AppShell } from "@/components/layout/app-shell";
+import { useAssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
 import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
 import { AppStoreProvider } from "@/components/providers/app-store-provider";
 import {
@@ -210,6 +212,80 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
     await user.keyboard("{Escape}");
     expect(more).toHaveFocus();
   });
+
+  it("keeps the assistant above the report instead of covering its values", async () => {
+    navigationState.pathname = "/reports";
+    function Launcher() {
+      const slot = useAssistantHeaderSlot();
+      return slot ? createPortal(<button>Trợ lý thử</button>, slot) : null;
+    }
+    render(
+      withAuthFixture(
+        <AppStoreProvider>
+          <AppShell>
+            <div>Tiến bộ của Bé An</div>
+          </AppShell>
+          <Launcher />
+        </AppStoreProvider>,
+        createAuthServiceFixture(),
+        { session: authSessionFixture },
+      ),
+    );
+    expect(
+      within(screen.getByRole("banner")).getByRole("button", {
+        name: "Trợ lý thử",
+      }),
+    ).toBeVisible();
+  });
+
+  it.each([
+    ["/reports", "period_start=2026-01-01&period_end=2026-01-31"],
+    ["/reports/difficult-words", "word=tre"],
+    ["/sessions", "page=4"],
+    ["/reading-management", ""],
+  ])(
+    "resets the previous reader's filters on %s",
+    async (pathname, filters) => {
+      navigationState.pathname = pathname;
+      const summary = await profileServiceMock.getDashboardSummary();
+      profileServiceMock.getDashboardSummary.mockResolvedValue({
+        ...summary,
+        children: [
+          ...summary.children,
+          { ...summary.children[0], id: "child-2", alias: "Bé Lan" },
+        ],
+      });
+      const user = userEvent.setup();
+      window.history.replaceState(
+        null,
+        "",
+        `${pathname}?childId=child-1&${filters}`,
+      );
+      try {
+        render(
+          withAuthFixture(
+            <AppStoreProvider initialChildId="child-1">
+              <AppShell>
+                <div>Tiến bộ của Bé An</div>
+              </AppShell>
+            </AppStoreProvider>,
+            createAuthServiceFixture(),
+            { session: authSessionFixture },
+          ),
+        );
+        const toggle = await screen.findByTestId("header-child-switcher");
+        await user.click(toggle);
+        await user.click(await screen.findByRole("option", { name: /Bé Lan/ }));
+        expect(navigationState.replace).toHaveBeenCalledWith(
+          `${pathname}?childId=child-2`,
+        );
+        // The old report is still mounted until the new route is ready.
+        expect(toggle).toHaveAccessibleName(/Bé An/);
+      } finally {
+        window.history.replaceState(null, "", "/");
+      }
+    },
+  );
 
   it("lets a keyboard user choose a child in the shared header without leaving the game", async () => {
     const user = userEvent.setup();

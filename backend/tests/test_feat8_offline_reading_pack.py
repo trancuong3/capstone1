@@ -566,6 +566,7 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res_cat.status_code, 200, res_cat.text)
             self.assertEqual(res_cat.headers.get("cache-control"), "private, no-store")
             body_cat = res_cat.json()
+            self.assertEqual(body_cat["manifest_version"], 3)
             self.assertEqual(body_cat["book_id"], str(self.catalog_book_id))
             self.assertEqual(body_cat["parent_account_id"], str(self.parent_a))
             self.assertEqual(body_cat["child_profile_id"], str(self.child_a))
@@ -623,6 +624,7 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res_priv.status_code, 200, res_priv.text)
             self.assertEqual(res_priv.headers.get("cache-control"), "private, no-store")
             body_priv = res_priv.json()
+            self.assertEqual(body_priv["manifest_version"], 3)
             self.assertEqual(body_priv["visibility_scope"], "PARENT_PRIVATE")
             priv_page = body_priv["pages"][0]
             self.assertEqual(priv_page["image_sha256"], "b" * 64)
@@ -801,6 +803,35 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
             ):
                 with self.subTest(meta=bad):
                     self.assertIsNone(resolve(bad))
+
+    def test_old_text_only_approval_cannot_issue_a_pack_or_reopen_cached_audio(self) -> None:
+        from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY
+
+        for book_id, page_id, revision_id in (
+            (self.catalog_book_id, self.catalog_page_id, self.catalog_rev_v1),
+            (self.private_book_id, self.private_page_id, self.private_rev_v1),
+        ):
+            root = f"/offline/children/{self.child_a}/books/{book_id}"
+            rev = self.sync_db.get(PageRevision, revision_id)
+            receipt = {**rev.ProcessingMeta["page_review"], "policy": FINAL_TEXT_POLICY, "image_safety": "NOT_CHECKED"}
+            rev.ProcessingMeta = {**rev.ProcessingMeta, "page_review": receipt}
+            workflow = self.sync_db.scalar(select(AdminAiWorkflow).where(AdminAiWorkflow.BookId == book_id))
+            if workflow:
+                workflow.SafetyMetadata = {
+                    **workflow.SafetyMetadata, "page_review": receipt,
+                    "page_review_status": "APPROVED", "image_safety_status": "NOT_CHECKED",
+                }
+            self.sync_db.commit()
+            with self.subTest(book=book_id), patch(
+                "app.services.offline_reading_pack_service.TtsAudioCacheService.lookup_cached_audio",
+            ) as lookup:
+                for path in ("pack-manifest", f"pages/{page_id}/tts-audio?page_revision_id={revision_id}"):
+                    self.assertIn(self.client.get(f"{root}/{path}").status_code, (404, 409))
+                self.assertIn(
+                    self.client.get(f"/reading/books/{book_id}/offline-pack?include_media=false").status_code,
+                    (404, 409),
+                )
+                lookup.assert_not_awaited()
 
     def test_stale_reviews_block_the_manifest_and_previously_cached_audio(self) -> None:
         for book_id, page_id, revision_id in (

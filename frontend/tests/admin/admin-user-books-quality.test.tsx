@@ -387,6 +387,31 @@ describe("Admin Chất lượng sách -> Sách người dùng tab", () => {
   it.each([
     ["a failed spelling check", { proofread_status: "FAILED" }],
     ["a remaining uncertain word", { uncertain_word_indices: [0] }],
+    ...(
+      [
+        [
+          "a text-only receipt from an older server",
+          { modality: "TEXT_ONLY", image_visual_safety_checked: false },
+        ],
+        [
+          "a text-only receipt with a contradictory image flag",
+          { modality: "TEXT_ONLY" },
+        ],
+        ["a partial chunk count", { chunks_checked: 1, total_chunks: 2 }],
+        ["no reviewed chunks", { chunks_checked: 0, total_chunks: 0 }],
+      ] as const
+    ).map(
+      ([title, values]) =>
+        [
+          title,
+          {
+            tool_check_scope: {
+              ...reviewedDetail().tool_check_scope,
+              ...values,
+            },
+          },
+        ] as const,
+    ),
     [
       "an incomplete image review",
       {
@@ -448,6 +473,7 @@ describe("Admin Chất lượng sách -> Sách người dùng tab", () => {
       expect(
         await screen.findByRole("button", { name: "Duyệt bản này" }),
       ).toBeDisabled();
+      expect(screen.queryByText(/Kết quả kiểm tra tự động.*Đạt/)).toBeNull();
       expect(
         services.bookContentQuality.decideUserBookSubmission,
       ).not.toHaveBeenCalled();

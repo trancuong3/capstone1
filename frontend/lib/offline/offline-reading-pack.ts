@@ -12,6 +12,7 @@ import {
   matchesReviewedText,
 } from "@/lib/offline/review-proof";
 import {
+  OFFLINE_REVIEW_VERSION,
   currentEdition,
   hasCurrentEdition,
   matchesEditionContents,
@@ -44,7 +45,7 @@ export const offlinePackBookSchema = z.object({
 });
 
 export const offlineReadingPackResponseSchema = z.object({
-  pack_version: z.literal(2),
+  pack_version: z.literal(OFFLINE_REVIEW_VERSION),
   parent_account_id: z.string().nullish(),
   context_sha256: z.string().nullish(),
   reviewed_text_sha256: z.record(z.string(), z.string()).nullish(),
@@ -248,7 +249,7 @@ function editionPages(pack: OfflineReadingPackDTO) {
   }));
 }
 
-// Version 1 could be saved before the page image was inspected. Keep the
+// Older copies could be saved before the page image was inspected. Keep the
 // progress outbox, but never list or open those books as reviewed copies.
 async function completeOfflineBook(
   pack: OfflineReadingPackDTO,
@@ -257,7 +258,7 @@ async function completeOfflineBook(
   const proof = pack?.reviewed_text_sha256;
   const images = pack?.reviewed_image_sha256;
   const complete =
-    pack?.pack_version === 2 &&
+    pack?.pack_version === OFFLINE_REVIEW_VERSION &&
     pack.parent_account_id === userId &&
     !!proof &&
     !!images &&

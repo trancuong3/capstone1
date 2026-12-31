@@ -79,7 +79,9 @@ def lab_asr():
     Skip IndexedDB to keep this demo independent of the signed-in reading flow.
     A change to the worker requires rechecking the scientific protocol.
     """
-    if digest(ASR) != "8bc6ba9a10d83e7978379b4be2c53b15fec2aba2c8ff757d4bd0da96e3fa5048":
+    # The current worker adds opt-in karaoke timestamps. Lab requests never
+    # set includeTokenTimings, and retain the same waveform and decoder.
+    if digest(ASR) != "fa714e70724c3e40b464c4afc5ab8bd6126492ee958fe5b1d122a57a3f2f8baf":
         raise ValueError("Review the changed ASR worker before using it in the lab")
     code = ASR.read_text("utf-8")
     begin = code.index("const HF_BASE_URL =")

@@ -107,6 +107,8 @@ export async function installReadingExperience(
     loseEventResponse?: boolean;
     /** Start on the preparation screen in tests that exercise the real handoff. */
     prepareFirst?: boolean;
+    /** Keep the quiz fixture in sync when reading requests go to the disposable API. */
+    persistedReading?: boolean;
   } = {},
 ) {
   const api = await installApiFixture(page);
@@ -121,6 +123,17 @@ export async function installReadingExperience(
   const unexpected: string[] = [];
   const base = `/reading/sessions/${ids.session}`;
   const reviewBase = `/tutor/sessions/${ids.session}/questions`;
+  if (options.persistedReading) {
+    page.on("response", (response) => {
+      if (
+        response.ok() &&
+        response.request().method() === "POST" &&
+        response.url() === "http://127.0.0.1:8000" + base + "/finish"
+      ) {
+        finished = true;
+      }
+    });
+  }
   const reviewQuestionId = "82000000-0000-4000-8000-000000000001";
   const now = "2026-11-11T00:00:00Z";
   let initialAssessment = readingWords.map((word) => ({

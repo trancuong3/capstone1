@@ -947,7 +947,9 @@ function ScannerForChild({
     [stopWatchingJob],
   );
 
-  useEffect(() => {
+  // Install and remove the listener in the same commit as the camera UI.
+  // An online event between paint and passive effects would otherwise be lost.
+  useLayoutEffect(() => {
     if (
       !manualCaptureOnly ||
       cameraStarted ||
@@ -966,10 +968,21 @@ function ScannerForChild({
       readStoredScanJobId(actorUserId, childReadyId, bookId) === pointer;
     // A return of connectivity may recover the exact receipt. No file, photo
     // or camera request is involved. A new selection cancels this lookup.
-    const recover = async () => {
+    let recovering = false;
+    let reconnectPending = false;
+    const recover = async (): Promise<void> => {
+      if (!ownsReceipt()) return;
+      if (recovering) {
+        reconnectPending = true;
+        return;
+      }
+      recovering = true;
       try {
         await waitUntilVisible(controller.signal);
         if (!ownsReceipt()) return;
+        // This request covers all events before it started, including
+        // duplicate notifications and reconnects while the tab was hidden.
+        reconnectPending = false;
         const job = await getCameraScanSubmission(
           submission,
           childReadyId,
@@ -980,11 +993,21 @@ function ScannerForChild({
         if (job.job_id.trim() && belongsToReader(job))
           handleCameraSubmission(job);
         else rememberJob(null);
+        return;
       } catch (error) {
-        if (ownsReceipt() && !isTransientPollError(error)) rememberJob(null);
+        if (!ownsReceipt()) return;
+        if (!isTransientPollError(error)) {
+          rememberJob(null);
+          return;
+        }
+      } finally {
+        recovering = false;
       }
+      // A second network may have come up while the old request was
+      // failing. Only retry a transient error, never resubmit the image.
+      if (reconnectPending) void recover();
     };
-    window.addEventListener("online", recover, { once: true });
+    window.addEventListener("online", recover);
     return () => {
       controller.abort();
       window.removeEventListener("online", recover);

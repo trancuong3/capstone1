@@ -136,7 +136,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         for held in ("SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED", "NOT_RECOMMENDED"):
             self.assertNotIn(held, str(positive.params))
         self.assertIn("SUITABLE", positive.params.values())
-        self.assertIn("REVIEW_REQUIRED", query.params.values())
+        self.assertIn(["CHECK_IMAGE", "CHECK_CONTENT"], query.params.values())
         self.assertIn(["NOT_RECOMMENDED", "SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED"], query.params.values())
         self.assertIn("PROOFREADING_CHANGED_CONTENT_HASH", str(query.params))
         self.assertIn("page_review", query.params.values())

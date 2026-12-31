@@ -1,0 +1,13 @@
+/* Keep the server-rendered link out of the way on a normal first load.
+   No timer or click handler can run if the browser missed the JS bundle. */
+.pending {
+  animation: waitForScripts 0s 6s backwards;
+}
+
+@keyframes waitForScripts {
+  from {
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+  }
+}

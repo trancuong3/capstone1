@@ -560,6 +560,30 @@ class ParentEmailNotificationRepository:
             ParentEmailDelivery, reclaimed_id, populate_existing=True
         )
 
+    async def defer_unstarted_delivery(
+        self, delivery_id: UUID, *, claimed_at: datetime, attempts: int,
+    ) -> bool:
+        """Refund only our own claim, before the transport has been called."""
+        released = await self.db.scalar(
+            update(ParentEmailDelivery)
+            .where(
+                ParentEmailDelivery.Id == delivery_id,
+                ParentEmailDelivery.Status == "SENDING",
+                ParentEmailDelivery.SentAt.is_(None),
+                ParentEmailDelivery.LastAttemptAt == claimed_at,
+                ParentEmailDelivery.Attempts == attempts,
+                ParentEmailDelivery.Attempts > 0,
+            )
+            .values(
+                Status="RETRY",
+                Attempts=ParentEmailDelivery.Attempts - 1,
+                NextAttemptAt=claimed_at,
+            )
+            .returning(ParentEmailDelivery.Id)
+        )
+        await self.db.commit()
+        return released is not None
+
     async def finish_delivery(
         self,
         delivery_id: UUID,

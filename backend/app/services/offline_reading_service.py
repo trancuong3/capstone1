@@ -176,7 +176,7 @@ class OfflineReadingService:
         page = cls._reviewed_page(preview)
         grade = max(1, min(5, int(preview.min_grade or 1)))
         return OfflineReadingPackResponse(
-            pack_version=2, generated_at=datetime.now(timezone.utc),
+            pack_version=3, generated_at=datetime.now(timezone.utc),
             book=OfflineReadingPackBookRead(
                 book_id=preview.book_id, title=str(preview.title or preview.name or "Sách ViRead").strip(),
                 author=preview.author, min_grade=grade,
@@ -327,7 +327,7 @@ class OfflineReadingService:
 
         def pack_response(pages: list[ReadingPageDTO]) -> OfflineReadingPackResponse:
             return OfflineReadingPackResponse(
-                pack_version=2,
+                pack_version=3,
                 parent_account_id=actor_id, context_sha256=context_sha, reviewed_text_sha256=reviewed,
                 reviewed_image_sha256=reviewed_images,
                 generated_at=datetime.now(timezone.utc),

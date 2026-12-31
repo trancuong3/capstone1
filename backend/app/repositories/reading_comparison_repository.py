@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.reading_comparison_report import ReadingComparisonReport
@@ -22,7 +23,18 @@ class ReadingComparisonRepository:
     async def lock_session(
         self, session_id: UUID, *, actor_id: UUID | None = None
     ) -> ReadingSession | None:
-        return await self.db.scalar(
+        params = {"id_session": session_id}
+        if actor_id is not None:
+            params["parentid_actor"] = actor_id
+        return await self.db.scalar(self._lock_statement(actor_id is not None), params)
+
+    @staticmethod
+    @lru_cache(maxsize=2)
+    def _lock_statement(with_actor: bool):
+        """Lock against current data even when the same SQL template was used before."""
+        session_id = bindparam("id_session", type_=ReadingSession.Id.type)
+        actor_id = bindparam("parentid_actor", type_=Book.OwnerParentId.type) if with_actor else None
+        return (
             select(ReadingSession)
             .join(Book, Book.Id == ReadingSession.BookId)
             .where(

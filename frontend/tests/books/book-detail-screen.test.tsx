@@ -139,7 +139,7 @@ describe("BookDetailScreen with real API adapters", () => {
       if (!url.pathname.endsWith("/offline-pack")) return readyResponse(input);
       loaded.push(url.search);
       return Response.json({
-        pack_version: 2,
+        pack_version: 3,
         generated_at: "2026-12-01T00:00:00Z",
         book: {
           book_id: TEST_BOOK_ID,

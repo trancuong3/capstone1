@@ -231,6 +231,8 @@ export interface AdminPageUploadInputUI {
 
 export interface AdminPageUploadProgressUI {
   readonly client_id: string;
+  /** Server jobs for this file only. A document can produce multiple pages. */
+  readonly ocr_job_ids?: readonly string[];
   readonly file_name?: string;
   readonly progress_percent: number;
   readonly status:

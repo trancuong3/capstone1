@@ -1201,6 +1201,7 @@ export async function tryTranscribeWithWarmWasm(
       ? await client.transcribeSamples(options.pcm16k, decodeOptions)
       : await client.transcribeBlob(audioBlob, decodeOptions);
     options.signal?.throwIfAborted();
+    if (res.noSpeech) return { handled: true, text: "" };
     const text = res.text.normalize("NFC").trim();
     if (text) {
       recordSttEngineUsage({

@@ -386,6 +386,43 @@ test("Admin OCR draft rejects a mismatched browser actor", async ({ page }) => {
   expect(api.unexpected).toEqual([]);
 });
 
+test("Admin OCR hides the draft and recovers when login navigation stalls", async ({
+  page,
+}) => {
+  const api = await installApiFixture(page);
+  const fixtureToken = process.env.PLAYWRIGHT_AUTH_FIXTURE_TOKEN;
+  if (!fixtureToken) throw new Error("Missing isolated auth fixture token");
+  await page.setExtraHTTPHeaders(
+    createPlaywrightAuthFixtureHeaders("admin", fixtureToken),
+  );
+  let release!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/admin/login*", async (route) => {
+    if (route.request().headers().rsc === "1") {
+      await stalled;
+      await route.abort();
+      return;
+    }
+    await route.fallback();
+  });
+  try {
+    await page.goto(`/admin/books/${ids.book}/pages/${ids.page}`);
+    await expect(
+      page.getByRole("link", { name: "Đăng nhập quản trị" }),
+    ).toHaveAttribute("href", "/admin/login");
+    await expect(page.getByTestId("review-advanced-toggle")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/admin\/login$/);
+    expect(api.workflowRequest).toBeNull();
+    expect(api.draftSaveRequest).toBeNull();
+    expect(api.verifyRequest).toBeNull();
+    expect(api.unexpected).toEqual([]);
+  } finally {
+    release();
+  }
+});
+
 test("Admin OCR draft → combined AI review → save → verify preserves bounding boxes", async ({
   page,
 }) => {

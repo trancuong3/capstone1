@@ -1,4 +1,4 @@
-"""Synthetic OCR submissions cover the temporary text-only book policy and its rollback."""
+"""Legacy settings must preserve draft spelling and require a complete visual decision."""
 from __future__ import annotations
 
 import asyncio
@@ -25,8 +25,6 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
         self.data = fixture()
         self.sha = hashlib.sha256(self.data).hexdigest()
         self.vision = inspector()
-        self.vision.inspect.side_effect = AssertionError("no image moderation service")
-        self.vision.read_print.side_effect = AssertionError("no second raster comparison")
         self.request = dict(image_bytes=self.data, expected_sha256=self.sha, text=TEXT,
                             text_report=clean_text(), config=OcrCorrectionConfig(), vision=self.vision,
                             context="Đêm trăng", private=True)
@@ -95,6 +93,8 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(text=text):
                 self.vision.reset_mock()
+                self.vision.inspect.return_value["printed_text"] = text
+                self.vision.read_print.return_value = text
                 result = await self.check(text=text, context="", text_report=clean_text(text))
                 self.assertTrue(result.approved, result.reason)
                 self.vision.proofread.assert_awaited_once_with(text, "")
@@ -119,22 +119,22 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(selected.gemini_api_key)
                 self.assertIsNone(selected.groq_api_key)
 
-    async def test_complete_admin_parent_and_scan_text_can_pass_without_visual_tools(self):
+    async def test_complete_admin_parent_and_scan_text_requires_visual_evidence(self):
         for private, correction, title in [(False, True, "Đêm trăng"), (True, False, "Truyện"), (True, False, "")]:
             with self.subTest(private=private, title=title):
                 self.vision.reset_mock()
                 decision = await self.check(private=private, admin_correction=correction, context=title)
                 self.assertTrue(decision.approved, decision.reason)
                 receipt = decision.receipt
-                self.assertEqual(receipt["policy"], "viread-final-text-1")
-                self.assertEqual(receipt["image_safety"], "NOT_CHECKED")
+                self.assertEqual(receipt["policy"], page.POLICY)
+                self.assertEqual(receipt["image_safety"], "SAFE")
                 self.assertEqual(receipt["text_safety"], "SUITABLE")
                 self.assertEqual(receipt["spelling"], "CORRECT")
-                self.assertNotIn("transcription_matches", receipt)
-                self.assertNotIn("vision_model", receipt)
+                self.assertIs(receipt["transcription_matches"], True)
+                self.assertEqual(receipt["vision_model"], self.vision.model)
                 self.assertNotIn(TEXT, json.dumps(receipt, ensure_ascii=False))
-                self.vision.inspect.assert_not_awaited()
-                self.vision.read_print.assert_not_awaited()
+                self.vision.inspect.assert_awaited()
+                self.vision.read_print.assert_awaited()
                 self.vision.review_correction.assert_not_awaited()
                 self.vision.proofread.assert_awaited_once_with(TEXT, title)
                 args = dict(text=TEXT, context=title, image_sha256=self.sha)
@@ -146,18 +146,18 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(page.current_review(altered, **args), attr)
                 for change in ({"text": TEXT+"!"}, {"context": title+"X"}, {"image_sha256": "b"*64}):
                     self.assertFalse(page.current_review(receipt, **{**args, **change}))
-                for change in ({"image_safety":"SAFE"}, {"spelling":"ERROR"}, {"text_chunks":True},
-                               {"text_safety":"UNSAFE"}, {"policy":page.POLICY}):
+                for change in ({"image_safety":"NOT_CHECKED"}, {"spelling":"ERROR"}, {"text_chunks":True},
+                               {"text_safety":"UNSAFE"}, {"policy":"viread-final-text-1"}):
                     self.assertFalse(page.current_review({**receipt, **change}, **args))
                 scope = page.reviewed_scope(receipt, local_ai_enforced=True)
-                self.assertEqual(scope["modality"], "TEXT_ONLY")
-                self.assertIs(scope["image_visual_safety_checked"], False)
+                self.assertEqual(scope["modality"], "TEXT_AND_FULL_PAGE_IMAGE")
+                self.assertIs(scope["image_visual_safety_checked"], True)
                 self.assertIs(scope["requires_admin_visual_review"], False)
                 self.assertIs(scope["covers_all_chunks"], True)
                 for enabled in ("true", "typo"):
                     with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": enabled}):
-                        self.assertFalse(page.current_review(receipt, **args))
-                        self.assertFalse(page.current_admin_review(receipt, **args))
+                        self.assertTrue(page.current_review(receipt, **args))
+                        self.assertTrue(page.current_admin_review(receipt, **args))
 
     async def test_missing_or_partial_report_unsafe_text_and_changed_file_never_pass(self):
         for change in ({"chunks_completed":1}, {"provider_events":[]}, {"all_chunks_completed":False},
@@ -190,7 +190,7 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
                               IsImageOnly=False, OcrStatus="COMPLETED", ProofreadStatus="COMPLETED",
                               ToolCheckStatus="PASSED", ToolCheckSuitability="SUITABLE", ToolCheckFindingsJson=[])
         self.assertTrue(_reviewed_submission(book, sub))
-        for change in ({"covers_all_chunks":False}, {"image_visual_safety_checked":True},
+        for change in ({"covers_all_chunks":False}, {"image_visual_safety_checked":False},
                        {"total_chunks":1}, {"requires_admin_visual_review":True}, {"modality":"UNKNOWN"}):
             sub.ToolCheckScopeJson = {**scope, **change}
             self.assertFalse(_reviewed_submission(book, sub))
@@ -203,7 +203,7 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
         scans.save_decision(job, await self.check(context=""))
         self.assertTrue(scans.decision_for(job).approved)
         with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED":"true"}):
-            self.assertFalse(scans.decision_for(job).approved)
+            self.assertTrue(scans.decision_for(job).approved)
         job.ProcessingMeta["child_id"] = "other"
         self.assertFalse(scans.decision_for(job).approved)
 
@@ -299,6 +299,18 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
                               SafetyConfirmedBy=None, CandidateVersion=1)
         self.assertTrue(Service.can_recheck_legacy_print(row))
         self.assertFalse(Service.has_review_hold(row, candidate_hash=page.content_hash(TEXT + " Đã sửa.")))
+        # A current, full inspection is not another legacy dispute to retry.
+        fresh = _review_metadata(
+            row, {"image_sha256": self.sha, "image_path": "fixture.png"},
+            page.PageDecision("REVIEW_REQUIRED", "READERS_DISAGREE"),
+        )
+        row.SafetyMetadata = {**fresh, "content_hash": digest}
+        self.assertFalse(Service.can_recheck_legacy_print(row))
+        self.assertTrue(Service.has_review_hold(row, candidate_hash=digest))
+        row.SafetyMetadata = held
+        row.SafetyHistory = [{"metadata": fresh, "suitability": "SUITABLE", "findings": []}]
+        self.assertFalse(Service.can_recheck_legacy_print(row))
+        row.SafetyHistory = []
         self.assertTrue(Service.has_review_hold(row, candidate_hash=digest))
         with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
             self.assertTrue(Service.has_review_hold(row, candidate_hash=page.content_hash(TEXT + " Đã sửa.")))
@@ -315,7 +327,7 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
         decision = await self.check(private=False, admin_correction=True)
         snap = {"image_sha256":self.sha, "image_path":"fixture.png"}
         metadata = _review_metadata(row, snap, decision)
-        self.assertEqual(metadata["image_safety_status"], "NOT_CHECKED")
+        self.assertEqual(metadata["image_safety_status"], "AI_CONFIRMED_SAFE")
         self.assertEqual(metadata["page_review_status"], "APPROVED")
         now = datetime.now(timezone.utc)
         Service._archive_safety_result(row, now)
@@ -351,11 +363,17 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(key=key):
                 changed = SimpleNamespace(**{**vars(row), key: value})
                 self.assertFalse(Service.can_resume_text_recheck(changed))
-        row.SafetyHistory.insert(0, {"metadata": {**held, "page_review_reason":"CHECK_CONTENT"}})
-        self.assertTrue(Service.has_review_hold(row))
-        self.assertFalse(Service.can_resume_text_recheck(row))
+        for conflict in ({"page_review_reason": "CHECK_CONTENT"},
+                         {"page_review_status": "APPROVED", "page_review_reason": "CHECK_IMAGE"},
+                         {"page_review_status": "APPROVED", "page_review_reason": "COMPLETE",
+                          "findings": [{"category": "CHECK_CONTENT"}]}):
+            with self.subTest(conflict=conflict):
+                row.SafetyHistory.insert(0, {"metadata": {**held, **conflict}})
+                self.assertTrue(Service.has_review_hold(row))
+                self.assertFalse(Service.can_resume_text_recheck(row))
+                row.SafetyHistory.pop(0)
 
-    async def test_uploaded_covers_are_displayed_without_visual_or_text_comparison(self):
+    async def test_uploaded_covers_are_checked_even_with_a_legacy_configuration(self):
         from fastapi import HTTPException
         from app.services.ocr_ai import artwork_review as covers
 
@@ -363,15 +381,19 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
             return SimpleNamespace(AssetHash=self.sha, MetadataJson={"artwork_review": receipt},
                                    AssetRole="COVER", IsActive=True, ModerationStatus="APPROVED")
 
-        with patch.object(covers, "PageVision", side_effect=AssertionError("no image service")) as model:
+        self.vision.inspect_artwork.return_value = {
+            "image_safety": "SAFE", "text_presence": "NONE", "printed_text": "",
+        }
+        self.vision.artwork_has_print.return_value = False
+        with patch.object(covers, "PageVision", return_value=self.vision):
             for private in (True, False):
+                self.vision.reset_mock()
                 receipt = await require_cover_review(self.data, private=private, allow_text=True)
-                self.assertEqual(receipt["image_safety"], "NOT_CHECKED")
-                self.assertNotIn("spelling", receipt)
+                self.vision.inspect_artwork.assert_awaited()
+                self.vision.artwork_has_print.assert_awaited_once()
+                self.assertEqual(receipt["image_safety"], "SAFE")
                 self.assertTrue(reviewed_artwork(asset(receipt)))
-                self.assertFalse(reviewed_artwork(asset({**receipt, "image_safety": "SAFE"})))
-                with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
-                    self.assertFalse(reviewed_artwork(asset(receipt)))
+                self.assertFalse(reviewed_artwork(asset({**receipt, "image_safety": "NOT_CHECKED"})))
                 for key, value in (("AssetHash", "b"*64), ("AssetRole", "PAGE_ILLUSTRATION"),
                                    ("IsActive", False), ("ModerationStatus", "REJECTED")):
                     stale = asset(receipt)
@@ -379,10 +401,9 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(reviewed_artwork(stale))
             with self.assertRaises(HTTPException):
                 await require_cover_review(b"bad file", private=True, allow_text=True)
-            model.assert_not_called()
+            self.vision.inspect_artwork.return_value = {"image_safety": "UNSAFE"}
             with self.assertRaises(HTTPException):
-                await require_cover_review(self.data, private=True, allow_text=False)
-            model.assert_called_once()
+                await require_cover_review(self.data, private=True, allow_text=True)
 
     async def test_text_safety_still_runs_on_new_scans(self):
         with patch.object(page.ChildSafetyOrchestrator, "analyze", new_callable=AsyncMock,

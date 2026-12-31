@@ -179,6 +179,18 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     };
   }, [auth, endSession, expectedActorId]);
 
+  useEffect(() => {
+    if (!sessionEnded || pathname === "/admin/login") return;
+    // A stalled client navigation must not leave a signed-out administrator
+    // on an empty protected screen. Never interrupt a later navigation.
+    const timer = window.setTimeout(() => {
+      if (window.location.pathname === pathname) {
+        window.location.replace("/admin/login");
+      }
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [pathname, sessionEnded]);
+
   // Only notify other tabs after a successful local logout.
   async function handleSignOut() {
     if (isSigningOut) return;
@@ -196,7 +208,22 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     }
   }
 
-  if (sessionEnded) return null;
+  if (sessionEnded) {
+    return (
+      <main className="flex min-h-dvh items-center justify-center bg-admin-canvas p-5">
+        <div className="flex flex-col items-center gap-4 text-center">
+          <h1 className="text-xl font-bold">{t("login.areaLabel")}</h1>
+          {/* A normal document request still works if the route bundle failed. */}
+          <a
+            className="rounded-xl bg-primary px-5 py-3 font-semibold text-white"
+            href="/admin/login"
+          >
+            {t("login.title")}
+          </a>
+        </div>
+      </main>
+    );
+  }
   if (pathname === "/admin/login") return <>{children}</>;
 
   return (

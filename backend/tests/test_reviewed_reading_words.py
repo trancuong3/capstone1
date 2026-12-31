@@ -132,6 +132,7 @@ class ReviewedReadingWordsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(error.exception.status_code, 409)
                 else:
                     pack = await operation
+                    self.assertEqual(pack.pack_version, 3)
                     self.assertEqual(pack.parent_account_id, self.parent)
                     self.assertEqual(pack.context_sha256, receipt["context_sha256"])
                     self.assertEqual(pack.reviewed_text_sha256, {self.rev.Id: receipt["text_sha256"]})

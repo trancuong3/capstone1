@@ -370,6 +370,47 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     }
   });
 
+  it("asks the child to wait while the teacher loads and never records after Pause", async () => {
+    let finish!: () => void;
+    const user = userEvent.setup();
+    speechPlayerMock.play.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const panel = (
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={vi.fn(async () => {})}
+        onSelectWord={vi.fn()}
+        word={wordItem}
+        words={[wordItem]}
+      />
+    );
+    render(panel);
+    try {
+      Object.assign(speechPlayerMock, { state: "loading", isPlaying: true });
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      await waitFor(() => expect(speechPlayerMock.play).toHaveBeenCalledOnce());
+      expect(screen.getByText("Đang chuẩn bị giọng đọc")).toBeVisible();
+      expect(screen.getByText(/Bé chờ.*Đang nghe bé/)).toBeVisible();
+      expect(screen.queryByText("Con đọc từ trên màn hình nhé.")).toBeNull();
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: /Tạm dừng/ }));
+      await act(async () => finish());
+      expect(
+        screen.getByRole("button", { name: /Tiếp tục luyện/ }),
+      ).toBeEnabled();
+      expect(screen.queryByText("Đang chuẩn bị giọng đọc")).toBeNull();
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(speechPlayerMock, { state: "idle", isPlaying: false });
+    }
+  });
+
   it("does not listen or evaluate after an instruction fails to play", async () => {
     speechPlayerMock.play.mockRejectedValueOnce(new Error("no audio"));
     render(
@@ -1144,129 +1185,146 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     }
   }, 20_000);
 
-  it("shows EVALUATING immediately on stop and aborts in-flight WASM decode cleanly on Pause", async () => {
-    setCachedVoiceEngineHealth({
-      default_mode: "local_only",
-      default_voice_id: "local_north_truc_ly",
-      local: {
-        available: false,
-        stt_ready: false,
-        tts_ready: false,
-        error_code: "LOCAL_VOICE_UNAVAILABLE",
-      },
-      google: {
-        stt_configured: false,
-        tts_configured: false,
-        stt_cooldown: false,
-        tts_cooldown: false,
-      },
-    });
-    vi.spyOn(browserWasmStt, "detectBrowserWasmSttSupport").mockReturnValue({
-      supported: true,
-      worker: true,
-      wasm: true,
-      simd: true,
-      indexedDb: true,
-      subtleCrypto: true,
-      isSecureContext: true,
-      reason: null,
-    });
-
-    let capturedSignal: AbortSignal | undefined;
-    let capturedOpts:
-      | { initTimeoutMs?: number; timeoutMs?: number; signal?: AbortSignal }
-      | undefined;
-    let resolveWasm:
-      | ((val: { readonly text: string; readonly decodeMs: number }) => void)
-      | undefined;
-
-    const fakeWasmClient = {
-      isReady: () => true,
-      transcribeSamples: vi.fn(),
-      transcribeBlob: vi.fn(
-        (
-          _blob: Blob,
-          opts?: {
-            initTimeoutMs?: number;
-            timeoutMs?: number;
-            signal?: AbortSignal;
-          },
-        ) => {
-          capturedOpts = opts;
-          capturedSignal = opts?.signal;
-          return new Promise<{
-            readonly text: string;
-            readonly decodeMs: number;
-          }>((resolve, reject) => {
-            resolveWasm = resolve;
-            opts?.signal?.addEventListener(
-              "abort",
-              () => reject(new DOMException("Aborted", "AbortError")),
-              { once: true },
-            );
-          });
+  it.each([
+    ["LOCAL_VOICE_UNAVAILABLE", 4_000, true],
+    ["LOCAL_VOICE_UNCONFIGURED", 30_000, true],
+    ["LOCAL_STT_UNAVAILABLE", 30_000, false],
+  ] as const)(
+    "keeps Pause available while loading the recognizer for %s",
+    async (errorCode, expectedInitMs, ready) => {
+      const ttsOnly = errorCode === "LOCAL_STT_UNAVAILABLE";
+      setCachedVoiceEngineHealth({
+        default_mode: "local_only",
+        default_voice_id: "local_north_truc_ly",
+        local: {
+          available: ttsOnly,
+          stt_ready: false,
+          tts_ready: ttsOnly,
+          configured: errorCode !== "LOCAL_VOICE_UNCONFIGURED",
+          error_code: errorCode,
         },
-      ),
-    };
-    vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue(
-      fakeWasmClient as unknown as browserWasmStt.BrowserWasmSttClient,
-    );
+        google: {
+          stt_configured: false,
+          tts_configured: false,
+          stt_cooldown: false,
+          tts_cooldown: false,
+        },
+      });
+      vi.spyOn(browserWasmStt, "detectBrowserWasmSttSupport").mockReturnValue({
+        supported: true,
+        worker: true,
+        wasm: true,
+        simd: true,
+        indexedDb: true,
+        subtleCrypto: true,
+        isSecureContext: true,
+        reason: null,
+      });
 
-    const user = userEvent.setup();
-    render(
-      <DifficultWordPracticePanel
-        child={childFixture}
-        onClose={vi.fn()}
-        onProgressSaved={vi.fn(async () => {})}
-        onSelectWord={vi.fn()}
-        word={wordItem}
-        words={[wordItem]}
-      />,
-    );
+      let capturedSignal: AbortSignal | undefined;
+      let capturedOpts:
+        | { initTimeoutMs?: number; timeoutMs?: number; signal?: AbortSignal }
+        | undefined;
+      let resolveWasm:
+        | ((val: { readonly text: string; readonly decodeMs: number }) => void)
+        | undefined;
 
-    await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
-    await waitFor(() =>
-      expect(speechRecorderMock.start).toHaveBeenCalledTimes(1),
-    );
+      const fakeWasmClient = {
+        isReady: () => ready,
+        subscribeProgress: () => () => {},
+        init: vi.fn(async () => {}),
+        transcribeSamples: vi.fn(),
+        transcribeBlob: vi.fn(
+          (
+            _blob: Blob,
+            opts?: {
+              initTimeoutMs?: number;
+              timeoutMs?: number;
+              signal?: AbortSignal;
+            },
+          ) => {
+            capturedOpts = opts;
+            capturedSignal = opts?.signal;
+            return new Promise<{
+              readonly text: string;
+              readonly decodeMs: number;
+            }>((resolve, reject) => {
+              resolveWasm = resolve;
+              opts?.signal?.addEventListener(
+                "abort",
+                () => reject(new DOMException("Aborted", "AbortError")),
+                { once: true },
+              );
+            });
+          },
+        ),
+      };
+      vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue(
+        fakeWasmClient as unknown as browserWasmStt.BrowserWasmSttClient,
+      );
 
-    await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+      const user = userEvent.setup();
+      render(
+        <DifficultWordPracticePanel
+          child={childFixture}
+          onClose={vi.fn()}
+          onProgressSaved={vi.fn(async () => {})}
+          onSelectWord={vi.fn()}
+          word={wordItem}
+          words={[wordItem]}
+        />,
+      );
 
-    // Immediately transitions to EVALUATING while WASM is still decoding
-    expect(await screen.findByText("Đang kiểm tra")).toBeInTheDocument();
-    expect(
-      screen.getByTestId("practice-evaluating-progress"),
-    ).toBeInTheDocument();
-    await waitFor(() =>
-      expect(fakeWasmClient.transcribeBlob).toHaveBeenCalledTimes(1),
-    );
-    expect(capturedOpts?.initTimeoutMs).toBe(4_000);
-    expect(capturedOpts?.timeoutMs).toBe(8_000);
-    expect(capturedSignal?.aborted).toBe(false);
-    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      await waitFor(() =>
+        expect(speechRecorderMock.start).toHaveBeenCalledTimes(1),
+      );
 
-    // Pause aborts the WASM AbortSignal and exits EVALUATING cleanly
-    await user.click(screen.getByRole("button", { name: /Tạm dừng/ }));
-    expect(capturedSignal?.aborted).toBe(true);
-    expect(
-      await screen.findByRole("button", { name: /Tiếp tục luyện/ }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByTestId("practice-evaluating-progress"),
-    ).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
 
-    // Late WASM resolution must never trigger backend evaluation
-    resolveWasm?.({ text: "một", decodeMs: 50 });
-    await Promise.resolve();
-    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+      // Immediately transitions to EVALUATING while WASM is still decoding
+      expect(await screen.findByText("Đang kiểm tra")).toBeInTheDocument();
+      const progress = screen.getByTestId("practice-evaluating-progress");
+      expect(progress).toHaveAttribute("role", "progressbar");
+      expect(progress).not.toHaveAttribute("aria-valuenow");
+      expect(progress).not.toHaveTextContent(/\d+%/);
+      await waitFor(() =>
+        expect(fakeWasmClient.transcribeBlob).toHaveBeenCalledTimes(1),
+      );
+      expect(capturedOpts?.initTimeoutMs).toBe(expectedInitMs);
+      expect(screen.getByText(/bé chưa cần đọc lại/i)).toBeVisible();
+      expect(capturedOpts?.timeoutMs).toBe(8_000);
+      expect(capturedSignal?.aborted).toBe(false);
+      expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
 
-    // Resuming works cleanly (stopCaptureLockRef and evaluationRef were reset)
-    await user.click(screen.getByRole("button", { name: /Tiếp tục luyện/ }));
-    await waitFor(() =>
-      expect(speechRecorderMock.start).toHaveBeenCalledTimes(2),
-    );
-  });
+      // Pause aborts the WASM AbortSignal and exits EVALUATING cleanly
+      await user.click(screen.getByRole("button", { name: /Tạm dừng/ }));
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(
+        await screen.findByRole("button", { name: /Tiếp tục luyện/ }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("practice-evaluating-progress"),
+      ).not.toBeInTheDocument();
 
-  it("omits WAV upload and sends BROWSER_WASM_VERIFIED on WASM match/mismatch under local_only, and skips cold WASM when cloud fallback is enabled", async () => {
+      // Late WASM resolution must never trigger backend evaluation
+      resolveWasm?.({ text: "một", decodeMs: 50 });
+      await Promise.resolve();
+      expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+
+      // Resuming works cleanly (stopCaptureLockRef and evaluationRef were reset)
+      await user.click(screen.getByRole("button", { name: /Tiếp tục luyện/ }));
+      await waitFor(() =>
+        expect(speechRecorderMock.start).toHaveBeenCalledTimes(2),
+      );
+    },
+  );
+
+  function prepareDeviceRecognition(unconfigured = false) {
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleSttFallback: false,
+    });
     setCachedVoiceEngineHealth({
       default_mode: "local_only",
       default_voice_id: "local_north_truc_ly",
@@ -1274,7 +1332,9 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
         available: false,
         stt_ready: false,
         tts_ready: false,
-        error_code: "LOCAL_VOICE_UNAVAILABLE",
+        error_code: unconfigured
+          ? "LOCAL_VOICE_UNCONFIGURED"
+          : "LOCAL_VOICE_UNAVAILABLE",
       },
       google: {
         stt_configured: true,
@@ -1304,6 +1364,171 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     vi.spyOn(shortWordAudio, "prepareShortWordAudio").mockResolvedValue(
       wavWithPcm as never,
     );
+  }
+
+  it.each([false, true])(
+    "does not upload or grade missing speech and stops after one retry (cloud allowed: %s)",
+    async (cloud) => {
+      prepareDeviceRecognition();
+      setVoicePolicyPreferences({
+        providerMode: cloud ? "local_with_google_fallback" : "local_only",
+        allowGoogleSttFallback: cloud,
+      });
+      const transcribeSamples = vi
+        .fn()
+        .mockResolvedValue(
+          cloud
+            ? { text: "", decodeMs: 0, noSpeech: true }
+            : { text: "  ", decodeMs: 8 },
+        );
+      vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue({
+        isReady: () => true,
+        transcribeSamples,
+      } as unknown as browserWasmStt.BrowserWasmSttClient);
+      const saved = vi.fn(async () => {});
+      const user = userEvent.setup();
+      render(
+        <DifficultWordPracticePanel
+          child={childFixture}
+          onClose={vi.fn()}
+          onProgressSaved={saved}
+          onSelectWord={vi.fn()}
+          word={wordItem}
+          words={[wordItem]}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      for (const attempt of [1, 2]) {
+        await waitFor(() =>
+          expect(speechRecorderMock.start).toHaveBeenCalledTimes(attempt),
+        );
+        await user.click(screen.getByRole("button", { name: /Dừng ghi âm/ }));
+        await waitFor(() =>
+          expect(transcribeSamples).toHaveBeenCalledTimes(attempt),
+        );
+        expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+        expect(saved).not.toHaveBeenCalled();
+      }
+      expect(
+        await screen.findByRole("button", { name: /Tiếp tục thử/ }),
+      ).toBeInTheDocument();
+      expect(screen.getAllByText(/Nghe chưa rõ/)).toHaveLength(1);
+      const retry = screen.getByRole("button", { name: /Tiếp tục thử/ });
+      const spelling = screen.getByRole("button", { name: /^Nghe đánh vần$/ });
+      expect(
+        retry.compareDocumentPosition(spelling) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+      expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+        retainStream: false,
+      });
+    },
+  );
+
+  it.each(["gửi vào", "suối", ""])(
+    "does not grade an unstable single-word decode when a second pass hears '%s'",
+    async (second) => {
+      prepareDeviceRecognition(true);
+      const transcribeSamples = vi
+        .fn()
+        .mockResolvedValueOnce({ text: "dưới", decodeMs: 90 })
+        .mockResolvedValueOnce({ text: second, decodeMs: 76 });
+      vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue({
+        isReady: () => true,
+        transcribeSamples,
+      } as unknown as browserWasmStt.BrowserWasmSttClient);
+      const item = {
+        ...wordItem,
+        normalized_word: "suối",
+        display_text: "suối",
+      };
+      const saved = vi.fn(async () => {});
+      const user = userEvent.setup();
+      render(
+        <DifficultWordPracticePanel
+          child={childFixture}
+          onClose={vi.fn()}
+          onProgressSaved={saved}
+          onSelectWord={vi.fn()}
+          word={item}
+          words={[item]}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      await user.click(
+        await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+      );
+      await waitFor(() => expect(transcribeSamples).toHaveBeenCalledTimes(2));
+      expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+      expect(saved).not.toHaveBeenCalled();
+      expect(transcribeSamples.mock.calls[1][0].length).toBe(3200 + 2 * 1920);
+      expect(transcribeSamples.mock.calls[1][0].slice(1920, 5120)).toEqual(
+        transcribeSamples.mock.calls[0][0],
+      );
+      expect(screen.getByText(/Nghe chưa rõ/)).toBeVisible();
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a failed device decode private when the host has no STT, then grades only the successful retry (unconfigured: %s)",
+    async (unconfigured) => {
+      prepareDeviceRecognition(unconfigured);
+      const transcribeSamples = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("WASM STT request timed out"))
+        .mockResolvedValueOnce({ text: "một", decodeMs: 15 });
+      vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue({
+        isReady: () => true,
+        transcribeSamples,
+      } as unknown as browserWasmStt.BrowserWasmSttClient);
+      evaluatePracticeWordMock.mockResolvedValue(makeAttempt("CORRECT", "một"));
+      const saved = vi.fn(async () => {});
+      const user = userEvent.setup();
+      render(
+        <DifficultWordPracticePanel
+          child={childFixture}
+          onClose={vi.fn()}
+          onProgressSaved={saved}
+          onSelectWord={vi.fn()}
+          word={wordItem}
+          words={[wordItem]}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+      await user.click(
+        await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+      );
+      await waitFor(() => expect(transcribeSamples).toHaveBeenCalledTimes(1));
+      expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+      expect(saved).not.toHaveBeenCalled();
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(1);
+      expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+        retainStream: false,
+      });
+      expect(
+        await screen.findByText(/Lượt này chưa tính điểm.*Tiếp tục thử/),
+      ).toBeVisible();
+      expect(screen.queryByText(/Dịch vụ nghe đọc đang tạm dừng/)).toBeNull();
+      await user.click(screen.getByRole("button", { name: /Tiếp tục thử/ }));
+      await user.click(
+        await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+      );
+      await waitFor(() =>
+        expect(evaluatePracticeWordMock).toHaveBeenCalledTimes(1),
+      );
+      expect(transcribeSamples).toHaveBeenCalledTimes(2);
+      expect(evaluatePracticeWordMock.mock.calls[0][1]).toMatchObject({
+        browser_transcript: "một",
+        audio_quality_status: "BROWSER_WASM_VERIFIED",
+        audio: undefined,
+      });
+      expect(screen.queryByText(/Lượt này chưa tính điểm/)).toBeNull();
+    },
+  );
+
+  it("omits WAV upload and sends BROWSER_WASM_VERIFIED on WASM match/mismatch under local_only, and skips cold WASM when cloud fallback is enabled", async () => {
+    prepareDeviceRecognition();
 
     let wasmReady = true;
     const transcribeSamples = vi

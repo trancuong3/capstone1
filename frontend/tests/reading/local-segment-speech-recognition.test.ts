@@ -956,6 +956,59 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
     },
   );
 
+  it.each([
+    { fragmentEnd: 0.04, first: 0.02, second: 0.26, expected: "mốt" },
+    {
+      fragmentEnd: 0.15,
+      first: 0.02,
+      second: 0.26,
+      expected: "ngày hai mươi mốt",
+    },
+    {
+      fragmentEnd: 0.04,
+      first: 0.14,
+      second: 0.38,
+      expected: "ngày hai mươi mốt",
+    },
+    {
+      fragmentEnd: 0.04,
+      first: 0.02,
+      second: 0.48,
+      expected: "ngày hai mươi mốt",
+    },
+  ])(
+    "handles an overlapping decoder fragment without dropping new speech ($fragmentEnd, $first, $second)",
+    async ({ fragmentEnd, first, second, expected }) => {
+      const { results, feed, settled } = captureTimedSegments(
+        {
+          text: "bài hai mươi",
+          words: [
+            word("bài", 3.1, 3.34),
+            word("hai", 3.37, 3.56),
+            word("mươi", 3.57, 3.61),
+          ],
+        },
+        {
+          text: "ngày hai mươi mốt",
+          words: [
+            word("ngày", 0, fragmentEnd),
+            word("hai", first, first + 0.24),
+            word("mươi", second, second + 0.16),
+            word("mốt", 0.65, 0.89),
+          ],
+        },
+      );
+      feed(3600, 0.05);
+      feed(700, 0.05);
+      feed(400, 0);
+      await settled();
+      expect(results[1][0].transcript).toBe(expected);
+      expect(results[1].words?.map(({ text }) => text)).toEqual(
+        expected.split(" "),
+      );
+    },
+  );
+
   it("preserves default 300ms silenceFlushMs for reading mode", async () => {
     const finals: string[] = [];
     const transcribe = vi.fn(async () => ({

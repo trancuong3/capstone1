@@ -40,6 +40,7 @@ import {
 } from "@/components/admin/admin-ui";
 import { SmartOcrBlockReviewLoader } from "@/components/admin/smart-ocr-block-review";
 import { PageIllustrationStudio } from "@/components/books/page-illustration-studio";
+import { AdminOcrQueueProgress } from "@/components/admin/admin-ocr-queue-progress";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { Card } from "@/components/common/card";
@@ -1189,34 +1190,6 @@ export function AdminOcrReviewScreen({
     expectedDurationMs: 16_000,
   });
 
-  const isQueuedJobOffline = Boolean(
-    queuedOcrJob &&
-    queuedOcrJob.worker_online === false &&
-    (queuedOcrJob.status === "QUEUED" ||
-      queuedOcrJob.status === "FAILED_RETRYABLE"),
-  );
-  const queuedOcrRealPercent = useMemo(() => {
-    if (!queuedOcrJob) return null;
-    if (isQueuedJobOffline) return 2;
-    if (
-      typeof queuedOcrJob.progress_pct === "number" &&
-      Number.isFinite(queuedOcrJob.progress_pct)
-    ) {
-      return queuedOcrJob.progress_pct;
-    }
-    if (queuedOcrJob.status === "RUNNING") return 55;
-    if (queuedOcrJob.status === "CLAIMED") return 30;
-    if (queuedOcrJob.status === "FAILED_RETRYABLE") return 15;
-    return 12;
-  }, [isQueuedJobOffline, queuedOcrJob]);
-
-  const queuedOcrBarProgress = useAiProgress({
-    active: Boolean(queuedOcrJob),
-    realPercent: queuedOcrRealPercent,
-    progressMode: isQueuedJobOffline ? "measured" : "staged",
-    expectedDurationMs: 14_000,
-  });
-
   const reprocessStages = useMemo(
     () => [
       { atPct: 0, label: tCommon("aiProgress.uploading") },
@@ -1236,6 +1209,9 @@ export function AdminOcrReviewScreen({
   const mountedRef = useRef(false);
   const wordRefs = useRef(new Map<number, HTMLElement>());
   const autoScrolledRevisionRef = useRef<string | null>(null);
+  const [unsupportedWorkflow, setUnsupportedWorkflow] = useState<string | null>(
+    null,
+  );
   const [observedApproval, setObservedApproval] = useState<string | null>(null);
   const aiCorrectionAbortRef = useRef<AbortController | null>(null);
   const candidateSyncRequestRef = useRef(0);
@@ -2264,7 +2240,7 @@ export function AdminOcrReviewScreen({
 
   async function correctWithAi() {
     if (
-      awaitingTextServer ||
+      awaitingImageReview ||
       !draftText.trim() ||
       !words.length ||
       wordSyncError ||
@@ -2411,6 +2387,12 @@ export function AdminOcrReviewScreen({
           workflow.safety_metadata.page_review_reason &&
         hasReviewConflict(workflow);
       setRepeatedReview(repeat ? workflow.workflow_id : null);
+      // An older API can finish the text pass without ever reviewing the image.
+      // Offer one full retry, then explain the missing check rather than looping.
+      if (outcome === "attention" && workflow.image_review_required === false) {
+        setUnsupportedWorkflow(workflow.workflow_id);
+        return;
+      }
       setCopyStatus(null);
       if (outcome === "clean") {
         setObservedApproval(workflow.updated_at + workflow.workflow_id);
@@ -2478,7 +2460,7 @@ export function AdminOcrReviewScreen({
           workflow.safety_status === "FAILED"
             ? t("ocrReview.notices.proofreadNoneSafetyFailed")
             : workflow.image_review_required === false
-              ? t("ocrReview.quick.textHint")
+              ? t("ocrReview.quick.textNotice")
               : t("ocrReview.notices.proofreadNoneSafetyOk"),
         );
         return;
@@ -2956,7 +2938,7 @@ export function AdminOcrReviewScreen({
 
   async function verifyRevision() {
     if (
-      awaitingTextServer ||
+      awaitingImageReview ||
       !detail ||
       detail.verification_status !== "NEEDS_REVIEW" ||
       busy !== null
@@ -3479,41 +3461,28 @@ export function AdminOcrReviewScreen({
   const imageReviewRequired =
     aiWorkflow?.image_review_required ??
     detail?.ocr_metadata.image_review_required;
-  // Older servers return the original print dispute without advertising a
-  // review policy. A repeat submission there would run the same image check.
-  // A missing policy is never proof of approval or permission to recheck.
-  const awaitingTextServer =
-    imageReviewRequired == null &&
+  const textOnlyReview = imageReviewRequired === false;
+  const awaitingImageReview =
+    textOnlyReview &&
+    !!aiWorkflow &&
+    unsupportedWorkflow === aiWorkflow.workflow_id &&
+    workflowOutcome === "attention" &&
     !hasLocalEdits &&
     !candidateEditPending &&
-    currentHold !== "warning" &&
-    aiWorkflow?.safety_metadata.page_review_status === "REVIEW_REQUIRED" &&
-    hasReviewConflict(aiWorkflow) &&
-    aiWorkflow.suitability === "SUITABLE" &&
-    aiWorkflow.findings.length === 0 &&
-    [
-      "READERS_DISAGREE",
-      "PRINT_DIFFERS",
-      "CHECK_DETAIL_TEXT",
-      "CHECK_FRAMING",
-      "CHECK_SOURCE",
-    ].includes(String(aiWorkflow.safety_metadata.page_review_reason));
-  const textOnlyReview = imageReviewRequired === false;
-  // The word and bounding-box editors also write to the current candidate.
-  // Keep them out of the waiting view even when opened via the history link.
-  const advanced = advancedRequested && !awaitingTextServer;
-  const showImageChecks = !textOnlyReview && !awaitingTextServer;
-  const textRecheck =
-    textOnlyReview &&
-    aiWorkflow?.text_recheck_available === true &&
+    currentHold !== "warning";
+  const advanced = advancedRequested && !awaitingImageReview;
+  const showImageChecks = !textOnlyReview;
+  const fullRecheck =
+    !!aiWorkflow &&
+    (textOnlyReview ||
+      (imageReviewRequired == null &&
+        repeatedReview !== aiWorkflow.workflow_id &&
+        hasReviewConflict(aiWorkflow))) &&
+    workflowOutcome === "attention" &&
     !workflowImageFlaggedUnsafe &&
     !hasLocalEdits &&
     !candidateEditPending;
-  const reviewHint = awaitingTextServer
-    ? t("ocrReview.quick.awaitTextServerHint")
-    : textOnlyReview
-      ? t("ocrReview.quick.textHint")
-      : t("ocrReview.quick.hint");
+  const reviewHint = t("ocrReview.quick.hint");
   const contentHoldHint = textOnlyReview
     ? t("contentQuality.reportIssueTypes.CHILD_SAFETY_CONCERN") +
       ". " +
@@ -3876,7 +3845,7 @@ export function AdminOcrReviewScreen({
     isLatest &&
     !hasLocalEdits &&
     !candidateEditPending &&
-    (awaitingTextServer ||
+    (awaitingImageReview ||
       recovery === "refresh" ||
       recovery === "changed" ||
       (reviewState === "clean" && !pageApproved && recovery !== "retry"));
@@ -3895,18 +3864,29 @@ export function AdminOcrReviewScreen({
   const showConflict =
     !!aiWorkflow && !hasLocalEdits && hasReviewConflict(aiWorkflow);
   const showIssue = showWarning || showConflict;
+  const waitingForAi =
+    busy === "ai_correct"
+      ? aiProgress?.status === "QUEUED"
+      : !busy &&
+        !recovery &&
+        !awaitingReceipt &&
+        aiWorkflow?.status === "QUEUED";
   const quickTitle = !isLatest
     ? t("ocrReview.quick.oldVersion")
     : checking
-      ? t("ocrReview.quick.running")
+      ? t(
+          waitingForAi
+            ? "ocrReview.draft.statusQueued"
+            : "ocrReview.quick.running",
+        )
       : showWarning
         ? t("ocrReview.quick.warning")
         : pageApproved
           ? t("ocrReview.quick.approved")
-          : refreshOnly && (currentHold !== "missing" || awaitingTextServer)
+          : refreshOnly && (currentHold !== "missing" || awaitingImageReview)
             ? t(
-                awaitingTextServer && recovery !== "changed"
-                  ? "ocrReview.quick.awaitTextServer"
+                awaitingImageReview && recovery !== "changed"
+                  ? "ocrReview.quick.failed"
                   : "ocrReview.quick.pending",
               )
             : (recovery === "retry" && !hasLocalEdits) ||
@@ -3921,22 +3901,23 @@ export function AdminOcrReviewScreen({
                     ? t("books.detail.aiPending")
                     : t("ocrReview.quick.ready");
   const quickHint = checking
-    ? busy === "refresh" || aiProgress?.status === "READY_FOR_ADMIN_REVIEW"
-      ? t("ocrReview.quick.checking")
-      : !showImageChecks
+    ? waitingForAi
+      ? t("books.aiBatch.queuedHint")
+      : busy === "refresh" || aiProgress?.status === "READY_FOR_ADMIN_REVIEW"
         ? t("ocrReview.quick.checking")
-        : t("ocrReview.quick.progress")
+        : !showImageChecks
+          ? t("ocrReview.quick.checking")
+          : t("ocrReview.quick.progress")
     : refreshOnly && !showWarning
       ? t(
           recovery === "changed"
             ? "ocrReview.quick.mismatch"
-            : awaitingTextServer
+            : awaitingImageReview
               ? "ocrReview.quick.awaitTextServerHint"
               : "ocrReview.quick.refreshHelp",
         )
       : pageApproved
-        ? t("ocrReview.quick.complete") +
-          (textOnlyReview ? " " + t("ocrReview.quick.textNotice") : "")
+        ? t("ocrReview.quick.complete")
         : showWarning
           ? (workflowImageFlaggedUnsafe
               ? t("ocrReview.draft.blockedUnsafeImage") + " "
@@ -3975,13 +3956,14 @@ export function AdminOcrReviewScreen({
       ? aiWorkflow.safety_metadata.page_review_reason
       : null;
   const printConflict =
+    !fullRecheck &&
     showImageChecks &&
     showConflict &&
     (reason === "READERS_DISAGREE" ||
       reason === "PRINT_DIFFERS" ||
       reason === "CHECK_DETAIL_TEXT");
   const sameResult =
-    !textRecheck &&
+    !fullRecheck &&
     !!aiWorkflow &&
     !showWarning &&
     printConflict &&
@@ -4048,7 +4030,7 @@ export function AdminOcrReviewScreen({
       document.getElementById(`ocr-workbench-tab-${tab}`)?.focus(),
     );
   }
-  const toolsToggle = awaitingTextServer ? null : (
+  const toolsToggle = awaitingImageReview ? null : (
     <button
       type="button"
       data-testid="review-advanced-toggle"
@@ -4138,7 +4120,9 @@ export function AdminOcrReviewScreen({
                 ? t("ocrReview.safetyPanel.imageUnsafeLabel")
                 : textOnlyReview
                   ? t("ocrReview.quick.textNotice")
-                  : pageCheckIncomplete
+                  : pageCheckIncomplete ||
+                      aiWorkflow.safety_metadata.image_safety_status !==
+                        "AI_CONFIRMED_SAFE"
                     ? t("ocrReview.safetyPanel.imageUnassessedLabel")
                     : t("ocrReview.safetyPanel.imageSafeLabel")}
             </p>
@@ -4657,17 +4641,15 @@ export function AdminOcrReviewScreen({
     ? t("ocrReview.header.processingBannerTitle")
     : busy === "reprocess"
       ? t("ocrReview.quick.rereading")
-      : !isLatest || checking || showWarning || awaitingTextServer
+      : !isLatest || checking || showWarning || awaitingImageReview
         ? quickTitle
-        : misaligned
+        : misaligned || fullRecheck
           ? t("ocrReview.quick.hold")
-          : textRecheck
-            ? t("ocrReview.quick.textReview")
-            : sameResult
-              ? t("ocrReview.quick.sameTitle")
-              : printConflict
-                ? t("ocrReview.quick.compare")
-                : quickTitle;
+          : sameResult
+            ? t("ocrReview.quick.sameTitle")
+            : printConflict
+              ? t("ocrReview.quick.compare")
+              : quickTitle;
   const guideHint =
     busy === "reprocess" || queuedOcrJob
       ? t("ocrReview.header.processingBannerDesc")
@@ -4683,7 +4665,7 @@ export function AdminOcrReviewScreen({
               t("ocrReview.quick.blocked")
             : misaligned
               ? t("ocrReview.quick.mismatchHelp")
-              : textRecheck
+              : fullRecheck
                 ? reviewHint
                 : offerReread
                   ? t("ocrReview.quick.rereadHelp")
@@ -4705,14 +4687,10 @@ export function AdminOcrReviewScreen({
       label: t("ocrReview.quick.content"),
       issue: (showWarning && !imageProblem) || reason === "CONTENT_CONFLICT",
     },
-    ...(showImageChecks
-      ? [
-          {
-            label: t("ocrReview.quick.picture"),
-            issue: imageProblem || printConflict,
-          },
-        ]
-      : []),
+    {
+      label: t("ocrReview.quick.picture"),
+      issue: imageProblem || printConflict || awaitingImageReview,
+    },
   ];
 
   return (
@@ -4856,6 +4834,10 @@ export function AdminOcrReviewScreen({
                 <ButtonLink href={bookHref} size="admin">
                   {t("ocrReview.quick.returnToBook")}
                 </ButtonLink>
+              ) : awaitingImageReview ? (
+                <ButtonLink href={bookHref} size="admin">
+                  {t("ocrReview.quick.returnToBook")}
+                </ButtonLink>
               ) : refreshOnly ? (
                 <Button
                   size="admin"
@@ -4909,7 +4891,7 @@ export function AdminOcrReviewScreen({
                 verified &&
                 showConflict &&
                 !printConflict &&
-                !textRecheck ? (
+                !fullRecheck ? (
                 <Button
                   size="admin"
                   disabled={busy !== null}
@@ -4926,11 +4908,9 @@ export function AdminOcrReviewScreen({
                 >
                   <Sparkles aria-hidden className="size-4" />
                   {t(
-                    textRecheck
-                      ? "ocrReview.quick.textCheck"
-                      : reviewState && !syncedDraftWords
-                        ? "ocrReview.quick.retry"
-                        : "ocrReview.quick.action",
+                    reviewState && !syncedDraftWords
+                      ? "ocrReview.quick.retry"
+                      : "ocrReview.quick.action",
                   )}
                 </Button>
               ) : null}
@@ -4944,7 +4924,7 @@ export function AdminOcrReviewScreen({
               </pre>
             </div>
           )}
-          {busy === "ai_correct" ? (
+          {busy === "ai_correct" && !waitingForAi ? (
             <div className="mt-3">
               <AiProgressBar
                 label={t("ocrReview.draft.progressAria")}
@@ -5076,11 +5056,9 @@ export function AdminOcrReviewScreen({
                 <Sparkles aria-hidden="true" className="size-4 shrink-0" />
                 {checking
                   ? t("ocrReview.draft.runningAiBtn")
-                  : textRecheck
-                    ? t("ocrReview.quick.textCheck")
-                    : reviewState
-                      ? t("ocrReview.quick.retry")
-                      : t("ocrReview.quick.action")}
+                  : reviewState
+                    ? t("ocrReview.quick.retry")
+                    : t("ocrReview.quick.action")}
               </Button>
             </div>
           ) : null}
@@ -5154,32 +5132,24 @@ export function AdminOcrReviewScreen({
                   ? t("books.detail.ocrQueueOfflineBanner", {
                       count: formatNumber(1),
                     })
-                  : t("books.detail.ocrQueueOnlineBanner", {
-                      count: formatNumber(1),
-                    })}
+                  : queuedOcrJob.status === "QUEUED" ||
+                      queuedOcrJob.status === "FAILED_RETRYABLE"
+                    ? tCommon("taskCenter.pillWaitingForWorker", {
+                        count: formatNumber(1),
+                      })
+                    : t("books.detail.ocrQueueOnlineBanner", {
+                        count: formatNumber(1),
+                      })}
               </p>
               <p className="mt-1 text-xs text-amber-900">
                 {queuedOcrJob.worker_online === false
                   ? t("books.detail.ocrQueueOfflineHint")
                   : t("books.detail.ocrQueueOnlineHint")}
               </p>
-              <AiProgressBar
-                active={!isQueuedJobOffline}
+              <AdminOcrQueueProgress
+                jobs={[queuedOcrJob]}
                 className="mt-2.5"
-                elapsedSeconds={
-                  isQueuedJobOffline
-                    ? undefined
-                    : queuedOcrBarProgress.elapsedSeconds
-                }
-                label={
-                  isQueuedJobOffline
-                    ? tCommon("aiProgress.waitingWorker")
-                    : tCommon("aiProgress.ocrExtracting")
-                }
-                percent={queuedOcrBarProgress.percent}
-                size="sm"
                 testId="admin-review-ocr-queued-progress"
-                tone={isQueuedJobOffline ? "warning" : "primary"}
               />
             </div>
           </div>
@@ -5306,11 +5276,11 @@ export function AdminOcrReviewScreen({
               lang="vi"
               className="viread-learning-content min-h-64 w-full flex-1 resize-y rounded-xl border border-border bg-white p-4 text-base leading-8 text-ink outline-none focus:border-primary focus:outline-3 focus:outline-primary/20 disabled:bg-surface-subtle disabled:text-ink sm:text-lg sm:leading-9"
               aria-describedby={
-                verified || workflowImageFlaggedUnsafe || awaitingTextServer
+                verified || workflowImageFlaggedUnsafe || awaitingImageReview
                   ? undefined
                   : "ocr-help"
               }
-              readOnly={awaitingTextServer}
+              readOnly={awaitingImageReview}
               disabled={
                 verified ||
                 workflowImageFlaggedUnsafe ||
@@ -5324,7 +5294,7 @@ export function AdminOcrReviewScreen({
             />
             {!verified &&
               !workflowImageFlaggedUnsafe &&
-              !awaitingTextServer && (
+              !awaitingImageReview && (
                 <p
                   className="mt-3 text-sm leading-relaxed text-muted"
                   id="ocr-help"
@@ -5629,29 +5599,31 @@ export function AdminOcrReviewScreen({
                         {t("ocrReview.draft.stopTrackingBtn")}
                       </Button>
                     </div>
-                    <AiProgressBar
-                      active={
-                        aiProgress?.status !== "READY_FOR_ADMIN_REVIEW" &&
-                        aiProgress?.status !== "FAILED"
-                      }
-                      detail={
-                        aiProgress && aiProgress.progress.total_chunks > 0
-                          ? `${formatNumber(aiProgress.progress.completed_chunks)}/${formatNumber(aiProgress.progress.total_chunks)}`
-                          : undefined
-                      }
-                      elapsedSeconds={aiCorrectBarProgress.elapsedSeconds}
-                      label={t("ocrReview.draft.progressAria")}
-                      percent={aiCorrectBarProgress.percent}
-                      size="sm"
-                      testId="ocr-review-ai-workflow-progress"
-                      tone={
-                        aiProgress?.status === "FAILED"
-                          ? "danger"
-                          : aiProgress?.status === "READY_FOR_ADMIN_REVIEW"
-                            ? "success"
-                            : "primary"
-                      }
-                    />
+                    {!waitingForAi && (
+                      <AiProgressBar
+                        active={
+                          aiProgress?.status !== "READY_FOR_ADMIN_REVIEW" &&
+                          aiProgress?.status !== "FAILED"
+                        }
+                        detail={
+                          aiProgress && aiProgress.progress.total_chunks > 0
+                            ? `${formatNumber(aiProgress.progress.completed_chunks)}/${formatNumber(aiProgress.progress.total_chunks)}`
+                            : undefined
+                        }
+                        elapsedSeconds={aiCorrectBarProgress.elapsedSeconds}
+                        label={t("ocrReview.draft.progressAria")}
+                        percent={aiCorrectBarProgress.percent}
+                        size="sm"
+                        testId="ocr-review-ai-workflow-progress"
+                        tone={
+                          aiProgress?.status === "FAILED"
+                            ? "danger"
+                            : aiProgress?.status === "READY_FOR_ADMIN_REVIEW"
+                              ? "success"
+                              : "primary"
+                        }
+                      />
+                    )}
                     <span className="text-[11px] text-purple-900">
                       {t("ocrReview.draft.suggestionOnlyNote")}
                     </span>

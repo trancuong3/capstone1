@@ -18,6 +18,8 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.adaptive_learning_repository import record_skill_evidence_safe
+from app.services.child_progress.metrics import first_pass_fluency_counts, normalize_word
+from app.services.reading_assessment import has_word_assessment, initial_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -48,48 +50,54 @@ async def emit_reading_comparison_skill_evidence(
         return
 
     try:
-        entries = [item for item in alignment if isinstance(item, dict)] if isinstance(alignment, list) else []
-        attempted = [
-            item.get("book_index")
-            for item in entries
-            if item.get("status") in ("MATCH", "SUBSTITUTE")
-            and isinstance(item.get("book_index"), int)
-        ]
-        if not attempted:
-            return
-        last_idx = max(attempted)
-        correct = substituted = skipped = 0
-        mispronounced_words: list[str] = []
-        for item in entries:
-            idx = item.get("book_index")
-            if not isinstance(idx, int) or idx > last_idx:
-                continue
-            status_val = item.get("status")
-            if status_val == "MATCH":
-                correct += 1
-            elif status_val == "SUBSTITUTE":
-                substituted += 1
-                bw = item.get("book_word")
-                if isinstance(bw, str) and bw.strip():
-                    mispronounced_words.append(bw.strip().lower())
-            elif status_val == "DELETE":
-                skipped += 1
+        if has_word_assessment(summary):
+            # The finalized word decisions include self-corrections and assistance.
+            # Raw microphone guesses must not override them or score unclear audio.
+            snapshot = initial_snapshot(summary)
+            if snapshot is None:
+                return
+            scored = [word for word in snapshot if word["status"] != "UNCERTAIN"]
+            reached = len(scored)
+            correct = sum(word["status"] == "CORRECT" for word in scored)
+            mispronounced_words = [
+                text for word in scored
+                if word["status"] == "MISPRONUNCIATION" and (text := normalize_word(word["text"]))
+            ]
+        else:
+            # Older clients only supplied a transcript alignment.
+            entries = [item for item in alignment if isinstance(item, dict)] if isinstance(alignment, list) else []
+            attempted = [
+                item.get("book_index")
+                for item in entries
+                if item.get("status") in ("MATCH", "SUBSTITUTE")
+                and isinstance(item.get("book_index"), int)
+            ]
+            if not attempted:
+                return
+            last_idx = max(attempted)
+            correct = substituted = skipped = 0
+            mispronounced_words = []
+            for item in entries:
+                idx = item.get("book_index")
+                if not isinstance(idx, int) or idx > last_idx:
+                    continue
+                status_val = item.get("status")
+                if status_val == "MATCH":
+                    correct += 1
+                elif status_val == "SUBSTITUTE":
+                    substituted += 1
+                    bw = item.get("book_word")
+                    if isinstance(bw, str) and bw.strip():
+                        mispronounced_words.append(bw.strip().lower())
+                elif status_val == "DELETE":
+                    skipped += 1
 
-        reached = correct + substituted + skipped
+            reached = correct + substituted + skipped
         if reached < 2:
             return
 
+        hesitations, repeated = first_pass_fluency_counts(summary)
         decoding_score = max(0.0, min(1.0, correct / float(reached)))
-        hesitations = 0
-        repeated = 0
-        if isinstance(summary, dict):
-            hes_list = summary.get("hesitations")
-            if isinstance(hes_list, list):
-                hesitations = len(hes_list)
-            rep_val = summary.get("repeated_count")
-            if isinstance(rep_val, int) and not isinstance(rep_val, bool) and rep_val > 0:
-                repeated = rep_val
-
         # Lượt lặp và ngập ngừng chỉ trừ ở kỹ năng lưu loát,
         # tối đa 0,3. Điểm nhận diện từ vẫn giữ nguyên.
         fluency_penalty = min(0.3, ((hesitations + repeated) / float(max(1, reached))) * 0.5)

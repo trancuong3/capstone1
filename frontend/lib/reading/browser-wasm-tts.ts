@@ -986,6 +986,10 @@ export class BrowserWasmTtsClient {
     return true;
   }
 
+  isInitializing(gender: VoiceGender): boolean {
+    return this.pendingInits.has(gender) && !this.isReady(gender);
+  }
+
   private cancelActiveWarmup(): void {
     const active = this.activeWarmup;
     if (!active) return;
@@ -1626,6 +1630,10 @@ export class BrowserWasmTtsClient {
 }
 
 let sharedTtsClient: BrowserWasmTtsClient | null = null;
+
+export function isDeviceVoiceInitializing(gender: VoiceGender): boolean {
+  return sharedTtsClient?.isInitializing(gender) ?? false;
+}
 
 export function getBrowserWasmTtsClient(): BrowserWasmTtsClient {
   if (!sharedTtsClient) {

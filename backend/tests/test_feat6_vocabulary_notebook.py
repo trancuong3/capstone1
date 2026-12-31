@@ -52,13 +52,15 @@ from app.models import (
     Profile,
     WordGlossaryCache,
 )
-from app.schemas.vocabulary_notebook import WordExplainRequest
+from app.schemas.vocabulary_notebook import FavoriteWordCreateRequest, WordExplainRequest
 from app.services.ai_capability_router import (
     ALL_TEXT_VISION_CAPABILITIES,
     AiCapabilityRouter,
     ProviderSpec,
 )
 from app.services.kid_glossary_service import KidGlossaryService
+from app.services.ocr_ai.child_safety import TARGET, ChildSafetyError, ChildSafetyOrchestrator, content_hash
+from app.services.ocr_ai.config import OcrCorrectionConfig
 from test_durable_workflows_and_router import FakeStudioAsyncSession, StudioDbState
 
 
@@ -153,7 +155,224 @@ def _build_test_client(
     return TestClient(app)
 
 
+def _complete_check(text: str) -> dict[str, Any]:
+    return {
+        "target": TARGET,
+        "content_hash": content_hash(text),
+        "chunks_total": 1,
+        "chunks_completed": 1,
+        "all_chunks_completed": True,
+        "suitability": "SUITABLE",
+        "findings": [],
+        "provider_events": [
+            {
+                "chunk_id": 0,
+                "stage": "CHILD_SAFETY_SCANNING",
+                "provider": "local-test",
+                "model": "fixture",
+                "availability": True,
+                "http_status": 200,
+                "error_code": None,
+                "successful_chunks": 1,
+                "failed_chunks": 0,
+            }
+        ],
+    }
+
+
+def _old_explanation(**updates) -> WordGlossaryCache:
+    return WordGlossaryCache(**{
+        "Id": uuid4(),
+        "NormalizedWord": "dũng cảm",
+        "GradeBand": "GRADE_1_2",
+        "DisplayWord": "dũng cảm",
+        "PartOfSpeechVi": "tính từ",
+        "DefinitionVi": "Cùng nhau vượt suối.",
+        "ExampleSentenceVi": "Em dũng cảm giúp bạn.",
+        "SafetySuitability": "SUITABLE",
+        "SourceProvider": "fixture",
+        **updates,
+    })
+
+
 class Feat6VocabularyNotebookTests(unittest.IsolatedAsyncioTestCase):
+    async def test_incomplete_or_unconfirmed_checks_do_not_publish_speak_or_cache_ai(self) -> None:
+        def generate(_request):
+            payload = {
+                "definition_vi": "Cùng nhau vượt suối.",
+                "example_sentence_vi": "Em dũng cảm giúp bạn.",
+                "part_of_speech_vi": "tính từ",
+            }
+            content = {"parts": [{"text": json.dumps(payload)}]}
+            return httpx.Response(200, json={"candidates": [{"content": content}]})
+
+        cases = {
+            "not configured": None,
+            "no response": lambda _: None,
+            "checker offline": lambda _: ChildSafetyError("PROVIDER_UNAVAILABLE", []),
+            "empty": lambda _: {},
+            "missing evidence": lambda _: {"suitability": "SUITABLE", "findings": []},
+            "missing decision": lambda t: {**_complete_check(t), "suitability": None},
+            "missing findings": lambda t: {**_complete_check(t), "findings": None},
+            "other text": lambda _: _complete_check("Một bài khác."),
+            "partial": lambda t: {**_complete_check(t), "chunks_total": 2},
+            "missing provider": lambda t: {**_complete_check(t), "provider_events": []},
+            "requires guidance": lambda t: {**_complete_check(t), "suitability": "SUITABLE_WITH_GUIDANCE"},
+            "warning": lambda t: {**_complete_check(t), "findings": [{"severity": "LOW"}]},
+        }
+        for case, outcome in cases.items():
+            with self.subTest(case=case):
+                state, ids = _seed_two_households()
+
+                async def check(text):
+                    report = outcome(text)
+                    if isinstance(report, Exception):
+                        raise report
+                    return report
+
+                env = {"GEMINI_API_KEY": "test-gemini-key"}
+                spec = ProviderSpec(
+                    provider_id="gemini_primary", family="google", model_id="fixture",
+                    capabilities=ALL_TEXT_VISION_CAPABILITIES, enabled=True,
+                )
+                service = KidGlossaryService(
+                    _VocabFakeAsyncSession(state),
+                    ai_router=AiCapabilityRouter(providers=[spec], env=env),
+                    safety_checker=check if outcome is not None else None,
+                    transport=httpx.MockTransport(generate),
+                    env=env,
+                )
+                with patch("app.services.kid_glossary_service.OcrCorrectionConfig.from_environment") as config:
+                    config.return_value.gemini_enabled = False
+                    config.return_value.groq_enabled = False
+                    config.return_value.local_enabled = False
+                    result = await service.explain_word(
+                        ids["parent_a"], ids["child_a_g1"], WordExplainRequest(word="dũng cảm")
+                    )
+                self.assertTrue(result.fallback_used)
+                self.assertEqual(result.source_provider, "FALLBACK_SAFE")
+                self.assertNotIn("vượt suối", result.spoken_tts_text)
+                self.assertIn("Mạnh dạn", result.definition_vi)
+                self.assertFalse(state.tables[WordGlossaryCache])
+
+    async def test_shared_explanation_must_be_verified_for_its_exact_fields(self) -> None:
+        state, ids = _seed_two_households()
+        row = _old_explanation()
+        state.tables[WordGlossaryCache].append(row)
+        calls = []
+
+        async def check(text):
+            calls.append(text)
+            return _complete_check(text) if len(calls) == 1 else None
+
+        service = KidGlossaryService(
+            _VocabFakeAsyncSession(state), ai_router=AiCapabilityRouter(providers=[], env={}),
+            safety_checker=check, env={},
+        )
+        payload = WordExplainRequest(word="dũng cảm")
+        first = await service.explain_word(ids["parent_a"], ids["child_a_g1"], payload)
+        self.assertTrue(first.cached)
+        self.assertIn("vượt suối", first.spoken_tts_text)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("tính từ", calls[0])
+        self.assertIn(row.ExampleSentenceVi, calls[0])
+        second = await service.explain_word(ids["parent_b"], ids["child_b_g2"], payload)
+        self.assertTrue(second.cached)
+        self.assertEqual(len(calls), 1)
+        row.PartOfSpeechVi = "từ ghép"
+        changed = await service.explain_word(ids["parent_a"], ids["child_a_g1"], payload)
+        self.assertTrue(changed.fallback_used)
+        self.assertNotIn("vượt suối", changed.spoken_tts_text)
+        self.assertEqual(len(calls), 2)
+
+    async def test_untrusted_old_cache_never_fills_an_explanation_or_a_saved_word(self) -> None:
+        for edits in (
+            {"SafetySuitability": "SUITABLE_WITH_GUIDANCE"},
+            {"PartOfSpeechVi": "ma túy"},
+            {"ExampleSentenceVi": "Một câu khác chưa được kiểm tra."},
+        ):
+            with self.subTest(edits=edits):
+                state, ids = _seed_two_households()
+                state.tables[WordGlossaryCache].append(_old_explanation(**edits))
+
+                async def offline(_text):
+                    return None
+
+                service = KidGlossaryService(
+                    _VocabFakeAsyncSession(state), ai_router=AiCapabilityRouter(providers=[], env={}),
+                    safety_checker=offline, env={},
+                )
+                parent, child = ids["parent_a"], ids["child_a_g1"]
+                result = await service.explain_word(parent, child, WordExplainRequest(word="dũng cảm"))
+                self.assertTrue(result.fallback_used)
+                self.assertNotIn("vượt suối", result.spoken_tts_text)
+                saved, created = await service.save_to_notebook(
+                    parent, child, FavoriteWordCreateRequest(word="dũng cảm")
+                )
+                self.assertTrue(created)
+                self.assertIn("Mạnh dạn", saved.definition_vi)
+                self.assertNotIn("vượt suối", saved.spoken_tts_text)
+
+    async def test_review_contract_accepts_a_real_orchestrator_only_for_a_completed_decision(self):
+        for decision in ("SUITABLE", "SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED"):
+            with self.subTest(decision=decision):
+                state, ids = _seed_two_households()
+                row = _old_explanation()
+                state.tables[WordGlossaryCache].append(row)
+                requests = []
+
+                def respond(request):
+                    requests.append(json.loads(request.content))
+                    answer = json.dumps({"suitability": decision, "findings": []})
+                    return httpx.Response(200, json={"candidates": [{
+                        "finishReason": "STOP", "content": {"parts": [{"text": answer}]},
+                    }]})
+
+                checker = ChildSafetyOrchestrator(
+                    OcrCorrectionConfig(
+                        cloud_enabled=True, gemini_api_key="test-gemini-key", local_enabled=False,
+                        gemini_primary_model="fixture", gemini_fallback_model="fixture",
+                    ),
+                    transport=httpx.MockTransport(respond),
+                )
+                service = KidGlossaryService(
+                    _VocabFakeAsyncSession(state), ai_router=AiCapabilityRouter(providers=[], env={}),
+                    safety_checker=checker, env={},
+                )
+                result = await service.explain_word(
+                    ids["parent_a"], ids["child_a_g1"], WordExplainRequest(word="dũng cảm")
+                )
+                self.assertTrue(requests)
+                self.assertIn("vượt suối", json.dumps(requests, ensure_ascii=False))
+                self.assertEqual(result.cached, decision == "SUITABLE")
+                self.assertEqual("vượt suối" in result.spoken_tts_text, decision == "SUITABLE")
+                self.assertEqual(result.fallback_used, decision != "SUITABLE")
+
+    async def test_notebook_hides_legacy_flagged_words_and_never_reads_a_flagged_example(self):
+        state, ids = _seed_two_households()
+        service = KidGlossaryService(
+            _VocabFakeAsyncSession(state), ai_router=AiCapabilityRouter(providers=[], env={}), env={},
+        )
+        parent, child = ids["parent_a"], ids["child_a_g1"]
+        payload = FavoriteWordCreateRequest(word="dũng cảm")
+        original, _ = await service.save_to_notebook(parent, child, payload)
+        await service.save_to_notebook(parent, child, FavoriteWordCreateRequest(word="chăm chỉ"))
+        old, other = state.tables[ChildFavoriteWord]
+        old.ExampleSentenceVi = "Lời cũ có cụm từ cờ bạc."
+        other.Word = other.NormalizedWord = "ma túy"
+        listed = await service.list_notebook(parent, child)
+        self.assertEqual(listed.total, 1)
+        self.assertEqual(listed.storytelling_words, ["dũng cảm"])
+        self.assertEqual([item.id for item in listed.items], [original.id])
+        duplicate, created = await service.save_to_notebook(parent, child, payload)
+        self.assertFalse(created)
+        for item in (duplicate, listed.items[0]):
+            self.assertNotIn("cờ bạc", item.spoken_tts_text)
+            self.assertNotIn("cờ bạc", item.example_sentence_vi)
+            self.assertEqual(item.example_sentence_vi, original.example_sentence_vi)
+        self.assertIn("cờ bạc", old.ExampleSentenceVi)  # reading must not rewrite stored data
+        self.assertEqual(len(state.tables[ChildFavoriteWord]), 2)
+
     async def test_practice_uses_a_short_target_and_context_even_with_a_generic_cache_hit(self):
         state, ids = _seed_two_households()
         state.tables[WordGlossaryCache].append(WordGlossaryCache(
@@ -174,6 +393,52 @@ class Feat6VocabularyNotebookTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("làm", result.example_sentence_vi.lower())
             self.assertNotIn("may bị", result.spoken_tts_text)
         self.assertEqual(len(state.tables[WordGlossaryCache]), 1)
+
+    async def test_private_lookups_skip_shared_rows_and_never_forward_private_excerpts(self):
+        for allow_local in (False, True):
+            with self.subTest(local=allow_local):
+                state, ids = _seed_two_households()
+                state.tables[WordGlossaryCache].append(_old_explanation())
+                calls = []
+
+                def generate(request):
+                    calls.append((request.url.host, json.loads(request.content)))
+                    payload = {
+                        "definition_vi": "Dám làm điều đúng dù đang lo sợ.",
+                        "example_sentence_vi": "Em dũng cảm nhận lỗi.",
+                    }
+                    return httpx.Response(200, json={"message": {"content": json.dumps(payload)}})
+
+                providers = [
+                    ProviderSpec(provider_id="gemini_primary", family="google", model_id="fixture",
+                                 capabilities=ALL_TEXT_VISION_CAPABILITIES, enabled=True, priority_order=1),
+                    ProviderSpec(provider_id="ollama_local", family="ollama", model_id="fixture",
+                                 capabilities=ALL_TEXT_VISION_CAPABILITIES, enabled=allow_local, is_local=True),
+                ]
+                env = {"GEMINI_API_KEY": "test-gemini-key"}
+
+                async def check(text):
+                    return _complete_check(text)
+
+                service = KidGlossaryService(
+                    _VocabFakeAsyncSession(state), ai_router=AiCapabilityRouter(providers=providers, env=env),
+                    safety_checker=check, transport=httpx.MockTransport(generate), env=env,
+                )
+                with patch.object(OcrCorrectionConfig, "private_book_allow_cloud_ai", return_value=False):
+                    for word in ("dũng cảm", "can đảm"):
+                        result = await service.explain_word(
+                            ids["parent_a"], ids["child_a_g1"],
+                            WordExplainRequest(
+                                word=word, private_source=True, context_sentence="Đoạn riêng của gia đình.",
+                            ),
+                        )
+                        self.assertEqual(result.fallback_used, not allow_local)
+                        self.assertNotIn("vượt suối", result.spoken_tts_text)
+                        self.assertIn(result.source_provider, ("FALLBACK", "ollama_local"))
+                self.assertEqual(len(calls), 2 if allow_local else 0)
+                self.assertTrue(all(host == "127.0.0.1" for host, _ in calls))
+                self.assertNotIn("Đoạn riêng", json.dumps(calls, ensure_ascii=False))
+                self.assertEqual(len(state.tables[WordGlossaryCache]), 1)
 
     async def test_explanation_still_checks_ownership_when_optional_dictionary_tables_are_missing(self):
         from sqlalchemy.exc import ProgrammingError
@@ -246,7 +511,7 @@ class Feat6VocabularyNotebookTests(unittest.IsolatedAsyncioTestCase):
 
         async def _safe_checker(text: str) -> dict[str, Any]:
             safety_calls.append(text)
-            return {"suitability": "SUITABLE", "findings": []}
+            return _complete_check(text)
 
         svc = KidGlossaryService(
             db,
@@ -293,6 +558,7 @@ class Feat6VocabularyNotebookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_cached.source_provider, "CACHE")
         self.assertEqual(res_cached.definition_vi, res_g1.definition_vi)
         self.assertFalse(res_cached.is_saved_in_notebook)
+        self.assertEqual(len(safety_calls), 2)
         self.assertEqual(len(gemini_calls), 2)
 
     async def test_offline_or_quota_exhausted_falls_back_to_safe_builtin_glossary(self) -> None:

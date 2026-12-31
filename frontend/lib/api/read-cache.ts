@@ -28,6 +28,20 @@ let activeActorScope = "anon";
 let crossRequestCacheEnabled = false;
 let cacheEpoch = 0;
 let actorGeneration = 0;
+let actorRequests: AbortController | undefined;
+
+/** Keep a chain of requests tied to one login, including delays between polls. */
+export function getApiActorSignal(): AbortSignal {
+  actorRequests ??= new AbortController();
+  return actorRequests.signal;
+}
+
+function advanceActorGeneration(): void {
+  actorGeneration += 1;
+  const previous = actorRequests;
+  actorRequests = undefined;
+  previous?.abort();
+}
 
 /** Đổi khi đăng xuất/đổi tài khoản, kể cả khi quay lại chính tài khoản trước đó. */
 export function getApiActorGeneration() {
@@ -71,11 +85,12 @@ export function setApiReadCacheEnabled(enabled: boolean): void {
 export function registerCacheResetListener(
   listener: () => void,
   options?: { readonly onActorSwitch?: boolean },
-): void {
-  resetListeners.add({
-    listener,
-    onActorSwitch: options?.onActorSwitch ?? true,
-  });
+): () => void {
+  const entry = { listener, onActorSwitch: options?.onActorSwitch ?? true };
+  resetListeners.add(entry);
+  return () => {
+    resetListeners.delete(entry);
+  };
 }
 
 export function resetAllApiCachesForTests(): void {
@@ -153,7 +168,7 @@ export function setApiReadCacheActorScope(
   const nextScope = userId ? `usr:${userId}` : "anon";
   if (nextScope === activeActorScope) return;
   // INITIAL_SESSION có thể đến trong lần đọc token đầu tiên. Chỉ phiên đã biết mới có thể bị thay thế.
-  if (activeActorScope !== "anon") actorGeneration += 1;
+  if (activeActorScope !== "anon") advanceActorGeneration();
   activeActorScope = nextScope;
   clearActorScopedReads();
 }
@@ -177,7 +192,7 @@ export function invalidateApiReadCache(): void {
  * Epoch ngăn response đến trễ ghi lại dữ liệu của tài khoản cũ.
  */
 export function resetApiReadCacheForActorSwitch(): void {
-  actorGeneration += 1;
+  advanceActorGeneration();
   clearActorScopedReads();
 }
 

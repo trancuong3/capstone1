@@ -15,6 +15,7 @@ describe("protected route policy", () => {
     ["/books/book-id", "parent"],
     ["/reading/session-id", "parent"],
     ["/reports/difficult-words", "parent"],
+    ["/achievements", "parent"],
     ["/karaoke", "parent"],
     ["/karaoke/song-id", "parent"],
     ["/studio/tasks", "parent"],
@@ -36,6 +37,7 @@ describe("protected route policy", () => {
     expect(getProtectedRouteArea("/dashboard-preview")).toBeNull();
     expect(getProtectedRouteArea("/administrator")).toBeNull();
     expect(getProtectedRouteArea("/karaoke-preview")).toBeNull();
+    expect(getProtectedRouteArea("/achievements-preview")).toBeNull();
   });
 
   it("redirects guests and cross-role users to fixed safe destinations", () => {
@@ -60,6 +62,12 @@ describe("protected route policy", () => {
 });
 
 describe("sanitizeNextPath and deep-link helpers", () => {
+  it("restores a legacy child report link only for a parent", () => {
+    const link = "/achievements?childId=child-9";
+    expect(sanitizeNextPath(link, "parent")).toBe(link);
+    expect(sanitizeNextPath(link, "admin")).toBe("/admin/books");
+  });
+
   it("preserves safe same-origin deep links with query and hash for the matching role", () => {
     expect(
       sanitizeNextPath("/books/book-1?page=2&childId=child-9#top", "parent"),

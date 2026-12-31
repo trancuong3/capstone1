@@ -36,7 +36,7 @@ from app.services.book_quality_analyzer import (
     content_fingerprint,
     duplicate_page_finding,
 )
-from app.services.ocr_ai.review_mode import complete_review_scope, final_text_only
+from app.services.ocr_ai.review_mode import complete_review_scope, final_text_only, preserve_draft_text
 from app.services.ocr_ai.page_review import (
     UNAVAILABLE, book_context, complete_text_report, current_review, review_page, reviewed_scope,
 )
@@ -373,7 +373,7 @@ async def process_submission_stages(
     ocr_text = row.OcrText
     ocr_words = list(row.OcrWordsJson or [])
     candidate_text = row.CandidateText
-    if final_text_only() and candidate_text:
+    if preserve_draft_text() and candidate_text:
         # A resumed job must keep the filtered/edited candidate and its boxes.
         ocr_text = candidate_text
         ocr_words = list(row.CandidateWordsJson or ocr_words)
@@ -648,7 +648,7 @@ async def process_submission_stages(
             uncertain_global.update(int(i) for i in indices)
 
         try:
-            if final_text_only():
+            if preserve_draft_text():
                 # review_page checks spelling and suitability on this exact
                 # candidate. A second transcription could change its meaning.
                 corrected_text = ocr_text or ""
@@ -722,7 +722,7 @@ async def process_submission_stages(
         locked.CandidateHash = new_candidate_hash
         # Auto-accept spelling only if there are zero suggested diffs and zero uncertain words;
         # otherwise parent reviews suggestions & accepts before adding.
-        if not final_text_only() and not suggestions and not uncertain_global:
+        if not preserve_draft_text() and not suggestions and not uncertain_global:
             locked.SpellingAcceptedAt = now
         else:
             locked.SpellingAcceptedAt = None
@@ -1161,7 +1161,7 @@ async def _persist_tool_check_result(
         )
     )
     if is_clean:
-        if final_text_only() and not locked.UncertainWordIndicesJson and not locked.ProofreadSuggestionsJson:
+        if preserve_draft_text() and not locked.UncertainWordIndicesJson and not locked.ProofreadSuggestionsJson:
             locked.SpellingAcceptedAt = now
         locked.ToolCheckStatus = "PASSED"
         locked.WorkflowStatus = "PASSED_READY_TO_ADD"

@@ -655,35 +655,47 @@ class ReadingContentRepository:
         self, session_id: UUID, actor_id: UUID
     ) -> tuple[ReadingSession, Book, bool] | None:
         """Fetch session, its book, and child ownership in one round-trip."""
+        row = (await self.db.execute(
+            self._owned_session_statement(),
+            {"id_session": session_id, "parentid_actor": actor_id},
+        )).first()
+        if row is None:
+            return None
+        return row[0], row[1], bool(row[2])
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _owned_session_statement():
+        """Reuse the SQL structure only. Ownership and approval are read on each request."""
+        actor_id = bindparam("parentid_actor", type_=ChildProfile.ParentId.type)
+        session_id = bindparam("id_session", type_=ReadingSession.Id.type)
         child_owned_expr = exists(
             select(ChildProfile.Id).where(
                 ChildProfile.Id == ReadingSession.ChildId,
                 ChildProfile.ParentId == actor_id,
             )
         )
-        row = (
-            await self.db.execute(
-                select(
-                    ReadingSession,
-                    Book,
-                    child_owned_expr.label("child_owned"),
-                )
-                .join(Book, Book.Id == ReadingSession.BookId)
-                .where(
-                    ReadingSession.Id == session_id,
-                    CatalogRepository.readable_book(actor_id),
-                )
+        return (
+            select(ReadingSession, Book, child_owned_expr.label("child_owned"))
+            .join(Book, Book.Id == ReadingSession.BookId)
+            .where(
+                ReadingSession.Id == session_id,
+                CatalogRepository.readable_book(actor_id),
             )
-        ).first()
-        if row is None:
-            return None
-        return row[0], row[1], bool(row[2])
+        )
 
     async def session_pages_with_content(
         self, session_id: UUID
     ) -> list[tuple[ReadingSessionPage, BookPage | None, PageRevision | None]]:
         """Fetch session page snapshots together with their BookPage and PageRevision."""
-        result = await self.db.execute(
+        result = await self.db.execute(self._session_pages_statement(), {"sessionid_reader": session_id})
+        return [(row[0], row[1], row[2]) for row in result.all()]
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _session_pages_statement():
+        session_id = bindparam("sessionid_reader", type_=ReadingSessionPage.SessionId.type)
+        return (
             select(ReadingSessionPage, BookPage, PageRevision)
             .options(_reader_revision_metadata())
             .outerjoin(BookPage, BookPage.Id == ReadingSessionPage.PageId)
@@ -698,7 +710,6 @@ class ReadingContentRepository:
             .where(ReadingSessionPage.SessionId == session_id)
             .order_by(ReadingSessionPage.PageOrder, ReadingSessionPage.Id)
         )
-        return [(row[0], row[1], row[2]) for row in result.all()]
 
     async def sessions_for_parent(self, parent_id: UUID) -> list[ReadingSession]:
         result = await self.db.execute(

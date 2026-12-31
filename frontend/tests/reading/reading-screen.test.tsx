@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
+import type { SpeechService } from "@/lib/api/speech-service";
 import * as offlineBridge from "@/lib/offline/offline-reading-bridge";
 import {
   currentEdition,
@@ -426,6 +427,75 @@ function renderReading(
 }
 
 describe("ReadingScreen presentation with typed test-local service responses", () => {
+  it.each(["pause", "stop"])(
+    "does not re-upload or score noise rejected on %s",
+    async (boundary) => {
+      class NoiseCapture
+        extends localRecognition.LocalSegmentSpeechRecognition
+      {
+        static instances: NoiseCapture[] = [];
+        private captureId = 0;
+        constructor() {
+          super(speechServiceMock as unknown as SpeechService);
+          NoiseCapture.instances.push(this);
+        }
+        override start() {
+          this.captureId++;
+        }
+        override getEpoch() {
+          return this.captureId;
+        }
+        override async whenAudioGraphReady() {
+          return true;
+        }
+        override stop() {
+          if (boundary === "stop") this.onBackgroundNoise?.();
+          this.onend?.();
+        }
+        override abort() {}
+      }
+      Object.defineProperty(window, "SpeechRecognition", {
+        configurable: true,
+        value: NoiseCapture,
+      });
+      services.readingService.getPageProgress.mockResolvedValue({
+        ...pageProgressFixture,
+        persisted: false,
+      });
+      // The recorder still returns a non-empty Blob. Re-decoding it would
+      // send a confident-looking final even though the segment had no speech.
+      speechServiceMock.transcribe.mockResolvedValue({
+        text: "tôi rồi",
+        words: [],
+      });
+      const user = userEvent.setup();
+      renderReading("reading");
+      await user.click(
+        await screen.findByRole("button", {
+          name: "Bé đọc với nhận diện giọng nói",
+        }),
+      );
+      if (boundary === "pause") {
+        await act(async () => NoiseCapture.instances[0].onBackgroundNoise?.());
+        expect(screen.getByRole("button", { name: "Bé" })).toHaveAttribute(
+          "data-reading-state",
+          "uncertain",
+        );
+      }
+      await user.click(
+        screen.getByRole("button", { name: "Kết thúc buổi đọc" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Lưu và dừng" }),
+      );
+      await waitFor(() =>
+        expect(services.readingService.finish).toHaveBeenCalledOnce(),
+      );
+      expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+      expect(compareTranscriptMock).not.toHaveBeenCalled();
+      expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+    },
+  );
   describe("continuous passage help", () => {
     class Recognition {
       static instances: Recognition[] = [];

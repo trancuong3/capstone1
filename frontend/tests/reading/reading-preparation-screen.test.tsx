@@ -121,7 +121,7 @@ function pageForTrial(meta = pagePreviewFixture, text = "Bé ngủ. Mẹ về.")
 }
 function quietResponse(...pages: ReturnType<typeof pageForTrial>[]) {
   return Response.json({
-    pack_version: 2,
+    pack_version: 3,
     generated_at: "2026-12-01T00:00:00Z",
     book: {
       book_id: TEST_BOOK_ID,

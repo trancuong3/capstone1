@@ -1,3 +1,8 @@
+import {
+  isBoundedNoiseBurst16k,
+  isStationaryNonSpeech16k,
+} from "./stationary-non-speech";
+
 /** Isolated beats can occupy many frames, but a syllable has adjacent energy. */
 function measureSpeechFrames(levels: readonly number[]) {
   let sustained = 0;
@@ -187,6 +192,26 @@ export async function prepareShortWordAudio(
   const frameLength = sampleRate / 50; // 20ms (320 samples)
   const frameRms: number[] = [];
   const input = repairShortClicks(audio.samples, sampleRate);
+  // A brief beep surrounded by silence can look like a word to the level
+  // meter. Check the unamplified capture before adding synthetic padding.
+  if (isBoundedNoiseBurst16k(input, true)) return null;
+  // Recorder codecs ring at abrupt starts and stops. Check the original
+  // signal before padding, filtering and gain change those edges further.
+  // Check the full window first. Removing codec edges up front would
+  // miss bursts just long enough for the sustained-noise check.
+  const edge = 128;
+  let start = 0;
+  let end = input.length;
+  while (start < end && Math.abs(input[start]) <= 0.0008) start++;
+  while (end > start && Math.abs(input[end - 1]) <= 0.0008) end--;
+  const active = input.subarray(start, end);
+  if (
+    isStationaryNonSpeech16k(active) ||
+    (active.length > 2 * edge &&
+      isStationaryNonSpeech16k(active.subarray(edge, active.length - edge)))
+  ) {
+    return null;
+  }
   const filteredSamples = new Float32Array(input.length);
   // Roll off rumble and mic DC below the speech band.
   const highPass = 1 / (1 + (2 * Math.PI * 75) / sampleRate);

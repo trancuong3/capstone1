@@ -72,6 +72,8 @@ const {
     play: vi.fn<(text: string, options?: unknown) => Promise<void>>(
       async () => {},
     ),
+    prepareSwitch: vi.fn<() => Promise<boolean> | undefined>(),
+    cancelSwitch: vi.fn<() => void>(),
     playWithWordTimings: vi.fn(async () => {}),
     playPhonicsLesson: vi.fn<
       (
@@ -365,6 +367,8 @@ beforeEach(() => {
   });
 
   speechPlayerMock.isPlaying = false;
+  speechPlayerMock.prepareSwitch.mockReset();
+  speechPlayerMock.cancelSwitch.mockReset();
   speechPlayerMock.play.mockReset().mockResolvedValue(undefined);
   speechPlayerMock.playWithWordTimings.mockReset().mockResolvedValue(undefined);
   speechPlayerMock.playPhonicsLesson
@@ -570,6 +574,71 @@ describe("ReadingScreen in-place step-by-step phonics ('mốt' & unsupported wor
     expect(motEl).not.toHaveClass("bg-success-surface");
     expect(motEl).toHaveClass("underline");
   });
+
+  it.each(["word", "spelling"])(
+    "keeps the current %s when the child goes back during a pending switch",
+    async (first) => {
+      servicesHook.mockReturnValue(
+        createReadingServices(makePage(["mốt"], 21)),
+      );
+      render(
+        <ReadingScreen
+          initialUiState="reading"
+          reconnectMode="recover"
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+      const spell = await screen.findByRole("button", {
+        name: "Nghe đánh vần",
+      });
+      const sample = screen.getByRole("button", { name: "mốt" });
+      const [original, alternate, playing, replacement] =
+        first === "word"
+          ? ([
+              sample,
+              spell,
+              speechPlayerMock.play,
+              speechPlayerMock.playPhonicsLesson,
+            ] as const)
+          : ([
+              spell,
+              sample,
+              speechPlayerMock.playPhonicsLesson,
+              speechPlayerMock.play,
+            ] as const);
+      let finish!: () => void;
+      const clip = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      playing.mockReturnValueOnce(clip);
+      fireEvent.click(original);
+      await waitFor(() => expect(playing).toHaveBeenCalledOnce());
+      speechPlayerMock.isPlaying = true;
+      let decide!: (proceed: boolean) => void;
+      speechPlayerMock.prepareSwitch.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            decide = resolve;
+          }),
+      );
+      speechPlayerMock.cancelSwitch.mockImplementationOnce(() => decide(false));
+      try {
+        fireEvent.click(alternate);
+        expect(speechPlayerMock.prepareSwitch).toHaveBeenCalledOnce();
+        fireEvent.click(original);
+        expect(speechPlayerMock.cancelSwitch).toHaveBeenCalledOnce();
+        await act(async () => decide(true));
+        expect(playing).toHaveBeenCalledOnce();
+        expect(replacement).not.toHaveBeenCalled();
+      } finally {
+        await act(async () => {
+          decide?.(false);
+          finish();
+          await clip;
+        });
+      }
+    },
+  );
 
   it("shows 'Chưa có mẫu đánh vần' for unsupported token 'pizza' without guessing phonics", async () => {
     const pizzaPage = makePage(["pizza", "ngon"], 23);

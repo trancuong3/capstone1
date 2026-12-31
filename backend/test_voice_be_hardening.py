@@ -596,9 +596,14 @@ class TestVoiceWorkerHardeningAndClientVad(unittest.IsolatedAsyncioTestCase):
         sr = 16000
         pre = np.zeros(int(sr * 0.45), dtype=np.float32)
         t = np.linspace(0, 0.60, int(sr * 0.60), dtype=np.float32)
-        speech = (0.15 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+        tone = (0.15 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+        # A single steady frequency surrounded by silence is now rejected.
+        # Keep it as the negative control, and frame a voiced harmonic signal.
+        speech = tone + (0.04 * np.sin(2 * np.pi * 600 * t)).astype(np.float32)
         tail = np.zeros(int(sr * 0.20), dtype=np.float32)
         clip = np.concatenate([pre, speech, tail])
+        self.assertTrue(vw._is_stationary_noise_16k(np.concatenate([pre, tone, tail])))
+        self.assertFalse(vw._is_stationary_noise_16k(clip))
         voiced_s = vw.estimate_voiced_duration_s(clip, sample_rate=sr)
         self.assertLess(voiced_s, 0.8)
 

@@ -43,6 +43,7 @@ from app.database.session import (
     AsyncSessionLocal,
     DatabaseConcurrencyLimitExceeded,
     engine,
+    local_api_database_state,
     probe_database_connection,
 )
 from app.diagnostic_logging import log_diagnostic
@@ -617,7 +618,8 @@ async def lifespan(_app: FastAPI):
         }
 
     try:
-        yield
+        async with local_api_database_state(hosted=_is_production_runtime()) as database_state:
+            yield database_state
     except asyncio.CancelledError:
         # Suppress runner/reloader task cancellation on Ctrl+C so Starlette
         # completes ASGI lifespan shutdown cleanly instead of logging a traceback.

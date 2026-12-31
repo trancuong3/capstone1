@@ -1,6 +1,7 @@
 // Only compare against audio that this player actually finished. A transcript
 // match is not evidence of echo: repeating the very same word is the exercise.
 const RATE = 16_000;
+const MIN_EXPLAINED_POWER = 0.9;
 const BLOCK = 80; // 20 ms at 4 kHz
 const REFERENCE_LIFETIME_MS = 8_000;
 const MAX_REFERENCE_SECONDS = 4;
@@ -17,6 +18,10 @@ async function decodePlayback(blob: Blob): Promise<Float32Array | null> {
   return audio.numberOfChannels ? audio.getChannelData(0) : null;
 }
 
+function averageFour(samples: Float32Array, j: number) {
+  return (samples[j] + samples[j + 1] + samples[j + 2] + samples[j + 3]) / 4;
+}
+
 function reduce(samples: Float32Array) {
   const down = new Float32Array(Math.floor(samples.length / 4));
   let power = 0;
@@ -24,8 +29,7 @@ function reduce(samples: Float32Array) {
   let peakIndex = 0;
   let block = 0;
   for (let i = 0, j = 0; i < down.length; i++, j += 4) {
-    const value =
-      (samples[j] + samples[j + 1] + samples[j + 2] + samples[j + 3]) / 4;
+    const value = averageFour(samples, j);
     down[i] = value;
     power += value * value;
     block += value * value;
@@ -45,7 +49,9 @@ function reduce(samples: Float32Array) {
 
 type Signal = NonNullable<ReturnType<typeof reduce>>;
 
-function isPlaybackCopy(ref: Signal, mic: Signal): boolean {
+function isPlaybackCopy(ref: Signal, samples: Float32Array): boolean {
+  const coarse = reduce(samples);
+  if (!coarse) return false;
   // Align on the loudest 160 ms. Only short practice clips use this bounded
   // search. The final check below scores the whole recording, including tails.
   const width = BLOCK * 8;
@@ -53,23 +59,52 @@ function isPlaybackCopy(ref: Signal, mic: Signal): boolean {
     0,
     Math.min(ref.peakIndex - 3 * BLOCK, ref.down.length - width),
   );
-  if (ref.down.length < width || mic.down.length < width) return false;
+  if (ref.down.length < width || coarse.down.length < width) return false;
   let best = 0;
   let shift = 0;
   let level = 0;
-  for (let j = 0; j < width; j++) level += mic.down[j] ** 2;
-  for (let i = 0; i <= mic.down.length - width; i++) {
-    if (i) level += mic.down[i + width - 1] ** 2 - mic.down[i - 1] ** 2;
-    if (level < mic.peakBlock * 0.5) continue;
+  for (let j = 0; j < width; j++) level += coarse.down[j] ** 2;
+  for (let i = 0; i <= coarse.down.length - width; i++) {
+    if (i) level += coarse.down[i + width - 1] ** 2 - coarse.down[i - 1] ** 2;
+    if (level < coarse.peakBlock * 0.5) continue;
     let dot = 0;
-    for (let j = 0; j < width; j++) dot += ref.down[from + j] * mic.down[i + j];
-    const match = (dot * Math.abs(dot)) / level;
+    for (let j = 0; j < width; j++)
+      dot += ref.down[from + j] * coarse.down[i + j];
+    // A microphone can invert polarity without changing the sound.
+    const match = (dot * dot) / level;
     if (match > best) {
       best = match;
       shift = i - from;
     }
   }
   if (!best) return false;
+
+  // A vowel can align one pitch period away when a 16 kHz take falls
+  // between 4 kHz samples. Refine just one 20 ms block around that peak.
+  const start = (from + shift) * 4;
+  const radius = (BLOCK * 4) / 2;
+  let aligned = start;
+  for (let offset = start - radius; offset <= start + radius; offset++) {
+    if (offset === start || offset < 0 || offset + width * 4 > samples.length)
+      continue;
+    let dot = 0;
+    let power = 0;
+    for (let j = 0; j < width; j++) {
+      const value = averageFour(samples, offset + 4 * j);
+      power += value * value;
+      dot += ref.down[from + j] * value;
+    }
+    if (power < coarse.peakBlock * 0.5) continue;
+    const score = (dot * dot) / power;
+    if (score > best) {
+      best = score;
+      aligned = offset;
+    }
+  }
+  const phase = aligned % 4;
+  const mic = phase ? reduce(samples.subarray(phase)) : coarse;
+  if (!mic) return false;
+  shift = Math.floor(aligned / 4) - from;
   let correlation = 0;
   let extraBlocks = 0;
   for (let i = 0; i < mic.down.length; i += BLOCK) {
@@ -92,7 +127,11 @@ function isPlaybackCopy(ref: Signal, mic: Signal): boolean {
       extraBlocks = 0;
     }
   }
-  return correlation / Math.sqrt(ref.power * mic.power) >= 0.9;
+  // Compare explained power, not signed amplitude. If another voice
+  // contributes appreciable energy, keep the take for assessment.
+  return (
+    correlation * correlation >= MIN_EXPLAINED_POWER * ref.power * mic.power
+  );
 }
 
 export class PlaybackEchoReference {
@@ -135,7 +174,6 @@ export class PlaybackEchoReference {
       performance.now() >= this.expiresAt
     )
       return false;
-    const mic = reduce(pcm);
-    return Boolean(mic && isPlaybackCopy(this.reference, mic));
+    return isPlaybackCopy(this.reference, pcm);
   };
 }

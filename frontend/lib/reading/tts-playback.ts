@@ -71,6 +71,7 @@ import {
   type VoiceRegion,
 } from "@/lib/reading/session-voice-lock";
 import { prepareWordSampleAudio } from "@/lib/reading/short-word-audio";
+import { createManualVoiceSwitch } from "@/lib/reading/manual-voice-switch";
 import {
   clampSpeed,
   getGlobalVoiceSelectionUpdatedAt,
@@ -297,6 +298,8 @@ let activeGuidancePlayback: { owner: TtsPlayback; stop: () => void } | null =
 interface ActiveMedia {
   pause(): void;
   resume(): Promise<void>;
+  prepareSwitch?(): Promise<boolean> | undefined;
+  cancelSwitch?(): void;
 }
 
 function resolveRuntimeLocale(): SupportedLocale {
@@ -2212,14 +2215,20 @@ export class TtsPlayback {
       options.pageRevisionId ??
       this.defaultCacheContext?.pageRevisionId ??
       null;
+    // A generic prompt may play over a private book. A caller that marks
+    // the utterance itself private (e.g. a child's notebook) always wins.
+    const privateUtterance =
+      options.cacheScope === "PRIVATE" || options.isPrivateBook === true;
     const isPrivateBook =
-      options.isPrivateBook ?? this.defaultCacheContext?.isPrivateBook;
-    const cacheScope: TtsCacheScope | undefined = options.coaching
-      ? "COACHING"
-      : isPrivateBook
-        ? "PRIVATE"
-        : (options.cacheScope ??
-          (this.defaultCacheContext ? defaultPublicScope : undefined));
+      privateUtterance ||
+      (options.isPrivateBook ?? this.defaultCacheContext?.isPrivateBook);
+    const cacheScope: TtsCacheScope | undefined =
+      options.coaching && !privateUtterance
+        ? "COACHING"
+        : isPrivateBook
+          ? "PRIVATE"
+          : (options.cacheScope ??
+            (this.defaultCacheContext ? defaultPublicScope : undefined));
     const attachBookRefs = cacheScope !== "COACHING";
     const resolvedIsPrivateBook =
       cacheScope === "COACHING" ? false : isPrivateBook;
@@ -2259,6 +2268,11 @@ export class TtsPlayback {
     // The active operation owns a voice snapshot. Apply new preferences on the
     // next turn, without cutting a sentence/phonics step already being heard.
   };
+
+  prepareSwitch = (): Promise<boolean> | undefined =>
+    this.media?.prepareSwitch?.();
+
+  cancelSwitch = (): void => this.media?.cancelSwitch?.();
 
   stop = (): void => this.stopCurrent(false);
 
@@ -6847,10 +6861,12 @@ export class TtsPlayback {
         end: word.end + offset,
       }));
       const signal = operation.controller.signal;
+      const voiceSwitch = createManualVoiceSwitch(audio);
       const active = () =>
         !settled && this.current === operation && !signal.aborted;
       const finish = (error?: unknown) => {
         if (settled) return;
+        voiceSwitch.finish(!error && !operation.paused && active());
         settled = true;
         if (stallWatchdogTimer !== null) {
           window.clearInterval(stallWatchdogTimer);
@@ -7064,7 +7080,15 @@ export class TtsPlayback {
           }
         }
       };
-      const media: ActiveMedia = { pause: () => audio.pause(), resume: begin };
+      const media: ActiveMedia = {
+        pause: () => {
+          audio.pause();
+          voiceSwitch.cancel();
+        },
+        resume: begin,
+        prepareSwitch: voiceSwitch.prepare,
+        cancelSwitch: voiceSwitch.cancel,
+      };
       this.media = media;
       const abort = () => finish(stopped());
       signal.addEventListener("abort", abort, { once: true });

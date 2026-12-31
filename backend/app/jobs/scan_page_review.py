@@ -72,8 +72,14 @@ def save_decision(job: OcrInferenceJob, result: PageDecision, *, edited_text: st
     }
     if edited_text is not None and result.approved:
         record["edited_text"] = edited_text
-    if result.reason == "PARENT_EDIT_PENDING":
+    if result.reason in {"PARENT_EDIT_PENDING", "PARENT_EDIT_RETRY"}:
         record["edit_claim"] = uuid4().hex
+        # The parent keeps the draft in the tab. A failed request must never
+        # restore the old approval or store the proposed words as a transcript.
+        if edited_text is not None and result.status == "REVIEW_REQUIRED":
+            record["edit_sha256"] = content_hash(edited_text)
+            if result.reason == "PARENT_EDIT_PENDING":
+                record["edit_until"] = (datetime.now(timezone.utc) + _LEASE).isoformat()
     job.ResultPayload = {**job.ResultPayload, "reading_review": record}
     # Small display hint for the task list, which deliberately never loads the
     # OCR body. It cannot grant access to even one word.
@@ -109,6 +115,27 @@ def decision_for(job: OcrInferenceJob) -> PageDecision:
 def scan_text(job: OcrInferenceJob, decision: PageDecision) -> str:
     raw = str((job.ResultPayload or {}).get("full_text") or "")
     return str(_record(job).get("edited_text", raw)) if decision.approved else raw
+
+
+def can_retry_parent_edit(job: OcrInferenceJob, text: str) -> bool:
+    """Permit only the same disputed draft after an outage or an expired claim."""
+    decision = decision_for(job)
+    record = _record(job)
+    if (
+        decision.status != "REVIEW_REQUIRED"
+        or decision.reason not in {"PARENT_EDIT_PENDING", "PARENT_EDIT_RETRY"}
+        or record.get("receipt") is not None
+        or not isinstance(record.get("edit_claim"), str)
+        or not re.fullmatch(r"[0-9a-f]{32}", record["edit_claim"])
+        or record.get("edit_sha256") != content_hash(text)
+    ):
+        return False
+    if decision.reason == "PARENT_EDIT_RETRY":
+        return "edit_until" not in record
+    try:
+        return datetime.fromisoformat(record["edit_until"]) <= datetime.now(timezone.utc)
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def _claim_active(job: OcrInferenceJob) -> bool:

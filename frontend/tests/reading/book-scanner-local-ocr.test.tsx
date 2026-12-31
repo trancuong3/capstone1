@@ -535,7 +535,7 @@ describe("BookScannerScreen local OCR photo upload", () => {
       if (path === `/reading/books/${MATCHED_BOOK_ID}/offline-pack`) {
         opened.push(new URL(String(input)));
         return Response.json({
-          pack_version: 2,
+          pack_version: 3,
           generated_at: "2026-12-01",
           book: {
             book_id: MATCHED_BOOK_ID,

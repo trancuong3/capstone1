@@ -911,6 +911,24 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     await timedPlay;
   });
 
+  it("keeps explicit family glossary audio private even with a teaching voice", async () => {
+    const { result } = renderHook(() => useSpeechPlayer());
+    const play = result.current.play("Mẹ cùng em đọc sách.", {
+      coaching: true,
+      cacheScope: "PRIVATE",
+      isPrivateBook: true,
+      bypassSessionLock: true,
+    });
+    const audio = await audioAt(0);
+    const sent = speech.synthesize.mock.calls.at(-1)?.[1];
+    act(() => audio.finish());
+    await play;
+    expect(sent).toMatchObject({
+      cacheScope: "PRIVATE",
+      isPrivateBook: true,
+    });
+  });
+
   it("prioritizes shared COACHING scope over isPrivateBook in resolveCacheMeta while keeping private book text isolated", async () => {
     const { result } = renderHook(() => useSpeechPlayer());
     act(() => {

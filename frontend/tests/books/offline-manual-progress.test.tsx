@@ -34,7 +34,7 @@ vi.mock("@/lib/offline/offline-reading-pack", () => ({
     userId: "parent",
     bookId: "book",
     pack: {
-      pack_version: 2,
+      pack_version: 3,
       book: {
         book_id: "book",
         title: "Sách thử",

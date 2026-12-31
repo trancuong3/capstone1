@@ -1855,6 +1855,7 @@ function ReadingSessionScreen({
   );
   const liveWordTimingsRef = useRef<WordTimestamp[] | null>([]);
   const liveWsTranscriptReceivedRef = useRef(false);
+  const captureContainsNoiseOnlySegmentRef = useRef(false);
   const captureScopeRef = useRef<CaptureScope | null>(null);
   const pendingSentenceReinforcementRef = useRef<{
     readonly active: ActiveSentenceReinforcement;
@@ -1956,6 +1957,20 @@ function ReadingSessionScreen({
     }
   }
 
+  function prepareManualVoiceSwitch() {
+    if (!speechPlayer.isPlaying) return;
+    const ready = speechPlayer.prepareSwitch?.();
+    if (!ready) return;
+    const generation = assistantAudioGenerationRef.current;
+    return ready.then(
+      (proceed) =>
+        proceed &&
+        mountedRef.current &&
+        !document.hidden &&
+        generation === assistantAudioGenerationRef.current,
+    );
+  }
+
   async function handleWordClick(
     word: Pick<ReadingPageWordDTO, "word_id" | "text">,
     keepPhonicsCard = false,
@@ -1967,8 +1982,12 @@ function ReadingSessionScreen({
       active.generation === assistantAudioGenerationRef.current &&
       active.wordId === word.word_id &&
       active.revision === revision
-    )
+    ) {
+      speechPlayer.cancelSwitch?.();
       return;
+    }
+    const ready = prepareManualVoiceSwitch();
+    if (ready && !(await ready)) return;
     if (uiStateRef.current === "tts-error") {
       setUiState("reading");
     }
@@ -4691,8 +4710,12 @@ function ReadingSessionScreen({
         active.generation === assistantAudioGenerationRef.current &&
         active.wordId === target.word_id &&
         active.revision === revision
-      )
+      ) {
+        speechPlayer.cancelSwitch?.();
         return;
+      }
+      const ready = prepareManualVoiceSwitch();
+      if (ready && !(await ready)) return;
       stopAssistantAudio();
       setIsReadingWord(false);
     }
@@ -4898,6 +4921,7 @@ function ReadingSessionScreen({
     browserTranscriptCollectorRef.current.reset();
     liveWordTimingsRef.current = [];
     liveWsTranscriptReceivedRef.current = false;
+    captureContainsNoiseOnlySegmentRef.current = false;
     passageContainsHelpRef.current = false;
     passageContainsSpellRef.current = false;
     const captureEngine = alignmentEngineRef.current;
@@ -5108,6 +5132,27 @@ function ReadingSessionScreen({
             return true;
           };
 
+          if (isLocalSegmentRec) {
+            rec.onBackgroundNoise = () => {
+              if (
+                !mountedRef.current ||
+                alignmentEngineRef.current !== captureEngine ||
+                captureScopeRef.current !== activeScope ||
+                rec.getEpoch() !== recEpoch
+              )
+                return;
+              // Stop advances the listening generation before it drains the
+              // final PCM. Block a second decode even while the UI is closing.
+              captureContainsNoiseOnlySegmentRef.current = true;
+              if (!isCurrent()) return;
+              markCaptureUncertain(captureEngine, capturePage);
+              setLatestTranscript(
+                adaptPersona(
+                  "Cô chưa nghe rõ tiếng vừa rồi, con đọc lại rõ hơn một chút nhé.",
+                ),
+              );
+            };
+          }
           rec.onresult = (event: BrowserSpeechEvent) => {
             if (
               assistantAudioPlayingRef.current ||
@@ -6360,6 +6405,8 @@ function ReadingSessionScreen({
     recordingStartedAtRef.current = null;
 
     const shouldUploadRecording = Boolean(
+      // A second decode of the same non-speech can invent words again.
+      !captureContainsNoiseOnlySegmentRef.current &&
       !passageContainsHelpRef.current &&
       !(handoff && browserText) &&
       !alreadyUsingEmergencyBrowserStt &&
@@ -9121,8 +9168,13 @@ function ReadingSessionScreen({
         : null;
       if (controller.signal.aborted || attemptId !== retryAttemptIdRef.current)
         return;
-      if (recording && speechPlayer.matchesRecentPlayback?.(recording.pcm16k)) {
-        // Hearing our own sample supplies no evidence about the reader.
+      if (
+        (rawRecording?.size && !recording) ||
+        (recording && speechPlayer.matchesRecentPlayback?.(recording.pcm16k))
+      ) {
+        // Decoded silence, noise or our own sample cannot support a grade,
+        // even with a confident browser guess. If decoding was unavailable,
+        // prepareShortWordAudio kept the original blob for another recognizer.
         setRetryRecording(null);
         setLatestTranscript(null);
         setRetryFeedback("input-noise");
@@ -11971,6 +12023,7 @@ function ReadingSessionScreen({
                 variant="inline"
               >
                 <PhonicsLessonCard
+                  privateSource={book.visibility_scope !== "CATALOG"}
                   activeStepIndex={activePhonicsStepIndex}
                   activeUnitIndex={activePhonicsUnitIndex}
                   autoHideDurationMs={PHONICS_AUTO_HIDE_DELAY_MS}

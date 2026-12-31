@@ -82,25 +82,25 @@ class HostedPrivatePageTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("page_review", self.row.ToolCheckScopeJson)
 
     @patch.dict("os.environ", {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
-    async def test_final_text_passes_without_an_image_service_or_a_second_transcription(self):
-        self.vision.inspect = AsyncMock(side_effect=AssertionError("no image moderation"))
-        self.vision.read_print = AsyncMock(side_effect=AssertionError("no print comparison"))
+    async def test_legacy_setting_cannot_skip_the_image_or_independent_transcription(self):
+        self.vision.inspect = AsyncMock(wraps=self.vision.inspect)
+        self.vision.read_print = AsyncMock(wraps=self.vision.read_print)
         self.assertEqual(await self.run_review(), "PASSED_READY_TO_ADD")
-        self.vision.inspect.assert_not_awaited()
-        self.vision.read_print.assert_not_awaited()
+        self.vision.inspect.assert_awaited()
+        self.vision.read_print.assert_awaited()
         scope = self.row.ToolCheckScopeJson
-        self.assertEqual(scope["modality"], "TEXT_ONLY")
-        self.assertFalse(scope["image_visual_safety_checked"])
-        self.assertEqual(scope["page_review"]["image_safety"], "NOT_CHECKED")
+        self.assertEqual(scope["modality"], "TEXT_AND_FULL_PAGE_IMAGE")
+        self.assertTrue(scope["image_visual_safety_checked"])
+        self.assertEqual(scope["page_review"]["image_safety"], "SAFE")
         self.assertEqual(scope["page_review"]["spelling"], "CORRECT")
         self.safety.analyze.assert_awaited_once_with(self.text)
 
     @patch.dict("os.environ", {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
-    async def test_text_hold_never_asks_for_visual_verification(self):
+    async def test_text_hold_never_implies_complete_visual_verification(self):
         self.safety.analyze.return_value["suitability"] = "NOT_RECOMMENDED"
         self.assertEqual(await self.run_review(), "NEEDS_ADMIN_REVIEW")
-        self.assertEqual(self.row.ToolCheckScopeJson["modality"], "TEXT_ONLY")
-        self.assertFalse(self.row.ToolCheckScopeJson["requires_admin_visual_review"])
+        self.assertEqual(self.row.ToolCheckScopeJson["modality"], "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD")
+        self.assertTrue(self.row.ToolCheckScopeJson["requires_admin_visual_review"])
         self.assertNotIn("page_review", self.row.ToolCheckScopeJson)
 
     @patch.dict("os.environ", {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})

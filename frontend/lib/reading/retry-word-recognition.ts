@@ -786,6 +786,27 @@ export function classifyPracticePhraseTranscript(
     return "UNCERTAIN";
   }
 
+  // With no word scores, one tone-only change in an otherwise identical
+  // phrase needs another take. Do not collapse distinct vowels or đ/d.
+  if (options?.uncalibrated && tokens.length === expectedTokens.length) {
+    const mismatch = expectedTokens.findIndex((word, i) => word !== tokens[i]);
+    if (
+      mismatch !== -1 &&
+      expectedTokens.every((word, i) => i === mismatch || word === tokens[i])
+    ) {
+      const a = decomposeVietnameseSyllable(expectedTokens[mismatch]);
+      const b = decomposeVietnameseSyllable(tokens[mismatch]);
+      if (
+        a &&
+        b &&
+        a.untonedSyllable === b.untonedSyllable &&
+        a.tone !== b.tone
+      ) {
+        return "UNCERTAIN";
+      }
+    }
+  }
+
   // Allow spelling out words inside a practice phrase as well.
   const reducedTokens: string[] = [];
   let expectedCursor = 0;

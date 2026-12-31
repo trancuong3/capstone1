@@ -493,7 +493,7 @@
     "reasonChecking": "正在识别文字、检查拼写并审核安全。",
     "reviewReasons": {
       "TEXT_CONTENT": "内容是否适合儿童需要进一步核查。请检查文字并请管理员审核。",
-      "IMAGE_REVIEW": "页面图片尚未完整核实。请检查原图是否清晰、是否包含四个边缘，并请管理员审核。",
+      "IMAGE_REVIEW": "页面图片尚未完全核实。请先查看已保存的图片，仅在图片模糊或文字被截断时更换。",
       "TEXT_QUALITY": "请检查不确定的字词，必要时修改草稿。",
       "RIGHTS_DECLARATION": "内容使用依据不明确。请检查来源和使用权限声明。"
     },
@@ -502,6 +502,9 @@
     "reasonRejected": "此页未通过审核，请修改内容或重新上传其他书页图片。",
     "reasonCheckFailed": "检查步骤出错。请在添加页面前点击“重试检查”。",
     "reasonNeedsRecheck": "内容已更改，在添加到书目之前需要重新检查。",
+    "reasonImageIncomplete": "图片尚未检查完毕。请选择“{action}”。",
+    "reasonTextIncomplete": "部分文字尚未检查。请选择“{action}”。",
+    "reasonReviewIncomplete": "此版本仍需审核。请选择“{action}”。",
     "reasonNeedProofreadAccept": "请在添加到书目之前查看并接受拼写建议。",
     "reasonFallback": "页面尚不符合添加到阅读书目的条件。",
     "workerErrorTimeout": "因网络或服务繁忙导致处理超时 — 请为此页面点击“重试检查”。",

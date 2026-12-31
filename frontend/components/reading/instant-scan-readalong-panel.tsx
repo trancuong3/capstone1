@@ -703,6 +703,7 @@ export function InstantScanReadAlongPanel({
         <div className="max-h-[42dvh] shrink-0 overflow-y-auto overscroll-contain">
           <PhonicsLessonCard
             key={selectedWord?.word_id}
+            privateSource
             activeStepIndex={phonicsStepIndex}
             activeUnitIndex={phonicsUnitIndex}
             autoHideDurationMs={PHONICS_AUTO_HIDE_DELAY_MS}

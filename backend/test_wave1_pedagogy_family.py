@@ -94,7 +94,10 @@ class PhonologyProfilerTests(unittest.TestCase):
                     {"book_word": "mả", "spoken_word": "mã", "book_index": 0, "status": "SUBSTITUTE"},
                     {"book_word": "cỏ", "spoken_word": "cỏ", "book_index": 1, "status": "MATCH"},
                 ],
-                summary={"assessment_version": 1, "initial_assessment": []},
+                summary={"assessment_version": 1, "initial_assessment": [
+                    {"word_id": str(uuid4()), "word_index": 0, "text": "mả", "status": "MISPRONUNCIATION"},
+                    {"word_id": str(uuid4()), "word_index": 1, "text": "cỏ", "status": "CORRECT"},
+                ]},
             ),
             ReportRow(
                 session_id=s2,

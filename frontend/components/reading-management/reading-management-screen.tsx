@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Target,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { Button } from "@/components/common/button";
@@ -32,6 +33,7 @@ import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useBookService } from "@/hooks/use-book-service";
 import { useChildService } from "@/hooks/use-child-service";
 import { useTranslations } from "@/hooks/use-i18n";
+import { useLinkedReportChild } from "@/hooks/use-linked-report-child";
 import { useReadingManagementService } from "@/hooks/use-reading-management-service";
 import { conflictMessage } from "@/lib/api/reading-management-messages";
 import {
@@ -72,10 +74,28 @@ interface Props {
 }
 
 export function ReadingManagementScreen({ requestedChildId }: Props) {
+  const auth = useAuthRuntime();
+  const parentUserId = auth.session?.user?.id ?? auth.initialUserId ?? "";
+  // A plan draft, completed fetch or save belongs to one reader and parent.
+  return (
+    <ReadingManagementContent
+      key={JSON.stringify([parentUserId, requestedChildId])}
+      parentUserId={parentUserId}
+      requestedChildId={requestedChildId}
+    />
+  );
+}
+
+function ReadingManagementContent({
+  requestedChildId,
+  parentUserId,
+}: Props & { parentUserId: string }) {
   const t = useTranslations("reports");
   const tCommon = useTranslations("common");
+  const tNav = useTranslations("navigation");
+  const tParent = useTranslations("parent");
   const isMobile = useIsMobileViewport();
-  const authRuntime = useAuthRuntime();
+  const router = useRouter();
   const appStore = useContext(AppStoreContext);
   const preferredChildId =
     requestedChildId ?? appStore?.selectedChildId ?? null;
@@ -161,19 +181,25 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
     [children, childId],
   );
 
-  useEffect(() => {
-    if (selectedChild) {
-      hydrateTeacherVoiceFromChildProfile(selectedChild);
-    }
-  }, [selectedChild]);
+  useLinkedReportChild(selectedChild, requestedChildId, parentUserId);
 
   function handleSelectChild(nextChildId: string) {
     if (nextChildId === childId) return;
     const nextChild =
       children.find((candidate) => candidate.id === nextChildId) ?? null;
-    if (nextChild) {
-      hydrateTeacherVoiceFromChildProfile(nextChild, { force: true });
+    if (!nextChild || (parentUserId && nextChild.parent_id !== parentUserId))
+      return;
+    if (requestedChildId && appStore && parentUserId) {
+      router.replace(
+        `/reading-management?${new URLSearchParams({ childId: nextChildId })}`,
+      );
+      return;
     }
+    if (appStore && parentUserId) {
+      appStore.selectChild(nextChild.id);
+      appStore.setValidatedSelectedChild(nextChild);
+    }
+    hydrateTeacherVoiceFromChildProfile(nextChild, { force: true });
     requestIdRef.current += 1;
     actionChildRef.current = nextChildId;
     setChildId(nextChildId);
@@ -207,11 +233,26 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
       .list()
       .then((items) => {
         if (!active) return;
+        if (
+          parentUserId &&
+          items.some((child) => child.parent_id !== parentUserId)
+        ) {
+          setChildren([]);
+          setChildId("");
+          setChildListFailed(true);
+          setError(t("readingManagement.loadChildFailed"));
+          return;
+        }
         setChildren(items);
         setChildListFailed(false);
         const requested = preferredChildId
           ? items.find((child) => child.id === preferredChildId)
           : undefined;
+        if (requestedChildId && !requested) {
+          setChildId("");
+          setError(tParent("dashboard.invalidSelectionNotice"));
+          return;
+        }
         setChildId((current) =>
           current && items.some((child) => child.id === current)
             ? current
@@ -230,7 +271,15 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
     return () => {
       active = false;
     };
-  }, [childService, preferredChildId, childListReloadKey, t]);
+  }, [
+    childService,
+    preferredChildId,
+    requestedChildId,
+    parentUserId,
+    childListReloadKey,
+    t,
+    tParent,
+  ]);
 
   useEffect(() => {
     if (!childId) {
@@ -290,8 +339,6 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
     t,
   ]);
 
-  const parentUserId =
-    authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? "";
   const selectedChildAlias = selectedChild?.alias ?? "";
 
   useEffect(() => {
@@ -846,6 +893,11 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
             value={childId}
             onChange={(event) => handleSelectChild(event.target.value)}
           >
+            {!childId && children.length > 0 ? (
+              <option disabled value="">
+                {tNav("childSwitcher.selectChild")}
+              </option>
+            ) : null}
             {children.map((child) => (
               <option key={child.id} value={child.id}>
                 {child.alias} ·{" "}
@@ -891,7 +943,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
           {success}
         </StatusMessage>
       ) : null}
-      {!childId && !isReadingDataLoading ? (
+      {!childId && !children.length && !error && !isReadingDataLoading ? (
         <EmptyState
           icon={<Target className="size-9" />}
           title={t("readingManagement.noChildTitle")}

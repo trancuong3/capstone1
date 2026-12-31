@@ -839,6 +839,8 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     expect(
       screen.getByText(/Chưa xác minh đầy đủ hình ảnh trang/),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/đủ bốn mép/)).toBeNull();
+    expect(screen.getByText(/Chỉ thay ảnh nếu.*mờ.*mất chữ/)).toBeVisible();
     expect(
       screen.getByText(/Hãy kiểm tra chính tả và các dòng bị thiếu hoặc trùng/),
     ).toBeInTheDocument();
@@ -944,6 +946,114 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
       screen.getByRole("button", { name: /Thêm trang vào sách/ }),
     ).toBeDisabled();
   });
+
+  function completeScope() {
+    return {
+      ...makeSubmission().tool_check_scope,
+      modality: "TEXT_AND_FULL_PAGE_IMAGE",
+      image_visual_safety_checked: true,
+    };
+  }
+
+  it.each([
+    [
+      "only the text was checked",
+      { tool_check_scope: makeSubmission().tool_check_scope },
+    ],
+    [
+      "admin approval conflicts with a safety flag",
+      { tool_check_status: "FLAGGED" },
+    ],
+    [
+      "safety covered only part of the page",
+      { tool_check_scope: { ...completeScope(), total_chunks: 2 } },
+    ],
+    ["a stale snapshot was approved", { approved_snapshot_hash: HASH_V1 }],
+    ["a different version was approved", { approved_submission_version: 1 }],
+    [
+      "an automatic pass conflicts with an admin request for changes",
+      {
+        admin_decision: "REQUEST_CHANGES",
+        workflow_status: "PASSED_READY_TO_ADD",
+        can_retry: true,
+      },
+    ],
+    ["a finding is still open", { tool_check_findings_count: 1 }],
+    ["spelling failed", { proofread_status: "FAILED" }],
+    ["a word is still uncertain", { uncertain_word_indices: [0] }],
+  ] as const)(
+    "locks contradictory ready submissions when %s",
+    async (_name, overrides) => {
+      const response = {
+        ...makeSubmission(),
+        submission_version: 2,
+        candidate_hash: HASH_V2,
+        workflow_status: "APPROVED_READY_TO_ADD",
+        workflow_status_label: "Đã duyệt — có thể thêm trang",
+        tool_check_status: "PASSED",
+        tool_check_suitability: "SUITABLE",
+        tool_check_scope: completeScope(),
+        tool_check_findings_count: 0,
+        tool_check_parent_notice: null,
+        admin_decision: "APPROVE",
+        approved_submission_version: 2,
+        approved_snapshot_hash: HASH_V2,
+        can_add_to_book: true,
+        can_request_admin_review: false,
+        ...overrides,
+      };
+      const write = vi.fn();
+      apiFetchFixture.mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (init?.method === "POST") write();
+        if (url.pathname === `/books/my-books/${BOOK_ID}`)
+          return Response.json({
+            book: makeBookSummary(),
+            pages: [],
+            submissions: [response],
+          });
+        if (url.pathname.endsWith("/image"))
+          return new Response(new Blob(["png"], { type: "image/png" }));
+        throw new Error(`Unexpected ${url.pathname}`);
+      });
+      const user = userEvent.setup();
+      render(
+        <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+          <AppServicesProvider>
+            <ParentPrivateBookManager bookId={BOOK_ID} />
+          </AppServicesProvider>
+        </AuthRuntimeContext.Provider>,
+      );
+      const add = await screen.findByRole("button", {
+        name: /Thêm trang vào sách/,
+      });
+      expect(add).toBeDisabled();
+      await user.click(add);
+      expect(write).not.toHaveBeenCalled();
+      expect(screen.queryByText(/Đã duyệt — có thể thêm trang/)).toBeNull();
+      expect(screen.queryByText(/Đã duyệt trang này/)).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Thử lại kiểm tra" }),
+      ).toBeNull();
+      expect(screen.queryByText(/Nội dung đã thay đổi/)).toBeNull();
+      if (_name === "only the text was checked") {
+        expect(
+          screen.getByText(/Chưa kiểm tra đủ hình ảnh.*Làm mới trạng thái/),
+        ).toBeVisible();
+      }
+      if (_name === "safety covered only part of the page") {
+        expect(
+          screen.getByText(/Chưa kiểm tra hết nội dung.*Làm mới trạng thái/),
+        ).toBeVisible();
+      }
+      expect(
+        screen.queryByText(/Trang đã vượt qua kiểm tra an toàn/),
+      ).toBeNull();
+      expect(
+        screen.getAllByText(/cần chạy kiểm tra lại/i).length,
+      ).toBeGreaterThan(0);
+    },
+  );
 
   it("ignores unknown parent review reasons and keeps the generic hold without raw model content", async () => {
     const detail = {
@@ -1068,7 +1178,11 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
               candidate_hash: HASH_V2,
               workflow_status: "APPROVED_READY_TO_ADD",
               workflow_status_label: "Đã duyệt — có thể thêm trang",
-              tool_check_status: "FLAGGED",
+              tool_check_status: "PASSED",
+              tool_check_scope: completeScope(),
+              tool_check_suitability: "SUITABLE",
+              tool_check_findings_count: 0,
+              tool_check_parent_notice: null,
               admin_decision: "APPROVE",
               admin_decision_reason: "Phù hợp cho bé lớp 2 đọc cùng phụ huynh.",
               approved_submission_version: 2,
@@ -2046,6 +2160,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
       source_page_number: 1,
       workflow_status: "PASSED_READY_TO_ADD",
       workflow_status_label: "Đạt — sẵn sàng thêm vào sách",
+      tool_check_scope: completeScope(),
       tool_check_status: "PASSED",
       tool_check_suitability: "SUITABLE",
       tool_check_findings_count: 0,
@@ -3120,6 +3235,11 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
           ocr_status: phase === "checking" ? "RUNNING" : "COMPLETED",
           proofread_status: phase === "checking" ? "PENDING" : "COMPLETED",
           tool_check_status: phase === "checking" ? "PENDING" : "PASSED",
+          tool_check_scope:
+            phase === "ready"
+              ? completeScope()
+              : makeSubmission().tool_check_scope,
+          tool_check_suitability: phase === "ready" ? "SUITABLE" : null,
           tool_check_findings_count: 0,
           can_add_to_book: phase === "ready",
           can_request_admin_review: false,

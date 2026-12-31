@@ -493,7 +493,7 @@
     "reasonChecking": "Đang nhận diện chữ, rà chính tả và kiểm tra an toàn.",
     "reviewReasons": {
       "TEXT_CONTENT": "Nội dung cần xem xét thêm về mức phù hợp với trẻ. Ba mẹ hãy đối chiếu văn bản và gửi Admin xem xét.",
-      "IMAGE_REVIEW": "Chưa xác minh đầy đủ hình ảnh trang. Ba mẹ hãy kiểm tra ảnh gốc có rõ, đủ bốn mép và gửi Admin xem xét.",
+      "IMAGE_REVIEW": "Chưa xác minh đầy đủ hình ảnh trang. Hãy xem ảnh đã lưu. Chỉ thay ảnh nếu ảnh mờ hoặc mất chữ.",
       "TEXT_QUALITY": "Hãy kiểm tra chính tả và các dòng bị thiếu hoặc trùng.",
       "RIGHTS_DECLARATION": "Căn cứ sử dụng nội dung chưa rõ. Ba mẹ hãy kiểm tra khai báo nguồn và quyền sử dụng."
     },
@@ -502,6 +502,9 @@
     "reasonRejected": "Trang này chưa được phê duyệt. Ba mẹ hãy chỉnh sửa nội dung hoặc tải lại ảnh trang khác nhé.",
     "reasonCheckFailed": "Bước kiểm tra gặp lỗi. Hãy bấm Thử lại kiểm tra trước khi thêm trang.",
     "reasonNeedsRecheck": "Nội dung đã thay đổi và cần kiểm tra lại trước khi thêm vào sách.",
+    "reasonImageIncomplete": "Chưa kiểm tra đủ hình ảnh. Hãy chọn “{action}”.",
+    "reasonTextIncomplete": "Chưa kiểm tra hết nội dung. Hãy chọn “{action}”.",
+    "reasonReviewIncomplete": "Chưa đủ kết quả cho bản trang này. Hãy chọn “{action}”.",
     "reasonNeedProofreadAccept": "Vui lòng xem và chấp nhận đề xuất chính tả trước khi thêm vào sách.",
     "reasonFallback": "Trang chưa đủ điều kiện để thêm vào sách đọc.",
     "workerErrorTimeout": "Kiểm tra lâu hơn dự kiến. Ba mẹ bấm “Thử lại kiểm tra”.",

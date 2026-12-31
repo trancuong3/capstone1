@@ -493,7 +493,7 @@
     "reasonChecking": "Recognizing text, reviewing spelling, and checking safety.",
     "reviewReasons": {
       "TEXT_CONTENT": "The content needs further review for suitability for children. Check the text and ask an admin to review.",
-      "IMAGE_REVIEW": "The page image has not been fully verified. Check that the original is clear and includes all four edges, and ask an admin to review.",
+      "IMAGE_REVIEW": "The page image has not been fully verified. Check the saved image. Replace it only if it is blurry or text is cut off.",
       "TEXT_QUALITY": "Check any uncertain words and correct the draft if needed.",
       "RIGHTS_DECLARATION": "The basis for using the content is unclear. Check the source and permission declaration."
     },
@@ -502,6 +502,9 @@
     "reasonRejected": "This page was not approved. Please edit the text or upload another page image.",
     "reasonCheckFailed": "Verification step encountered an error. Please click Retry verification before adding the page.",
     "reasonNeedsRecheck": "Content has changed and requires re-verification before adding to the book.",
+    "reasonImageIncomplete": "The image check is incomplete. Select “{action}”.",
+    "reasonTextIncomplete": "Some text is still unchecked. Select “{action}”.",
+    "reasonReviewIncomplete": "This version still needs review. Select “{action}”.",
     "reasonNeedProofreadAccept": "Please review and accept spelling suggestions before adding to the book.",
     "reasonFallback": "Page is not yet eligible to be added to the reading book.",
     "workerErrorTimeout": "Processing timed out due to network or busy service — click Retry verification for this page.",

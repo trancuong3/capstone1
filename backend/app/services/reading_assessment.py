@@ -37,6 +37,13 @@ def build_initial_snapshot(
     ]
 
 
+def has_word_assessment(summary: object) -> bool:
+    """Only reports without either marker may fall back to a raw transcript."""
+    return isinstance(summary, dict) and (
+        "assessment_version" in summary or "initial_assessment" in summary
+    )
+
+
 def initial_snapshot(summary):
     if not isinstance(summary, dict) or summary.get("assessment_version") != 1:
         return None

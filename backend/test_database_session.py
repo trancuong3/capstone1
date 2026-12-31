@@ -35,6 +35,111 @@ from app.database.session import (
 )
 
 
+class LocalApiPoolTests(unittest.IsolatedAsyncioTestCase):
+    def local_runtime(self, **changes):
+        from sqlalchemy.engine import make_url
+
+        options = {
+            "APP_ENVIRONMENT": "development",
+            "DATABASE_POOLER_MODE": "local",
+            "sqlalchemy_database_url": make_url("postgresql+asyncpg://127.0.0.1:1/test"),
+            "_running_test_cli": False,
+            "_force_null_pool": False,
+        }
+        return patch.multiple("app.database.session", **(options | changes))
+
+    async def test_local_http_requests_reuse_connections_but_never_sessions(self):
+        from starlette.requests import Request
+        from app.database import session as db
+
+        with self.local_runtime(DATABASE_CONCURRENCY_LIMIT=2):
+            async with db.local_api_database_state(hosted=False) as state:
+                first_request = Request({"type": "http", "state": dict(state)})
+                second_request = Request({"type": "http", "state": dict(state)})
+                dep1, dep2 = get_db(first_request), get_db(second_request)
+                try:
+                    one, two = await anext(dep1), await anext(dep2)
+                    self.assertIsNot(one, two)
+                    self.assertIsInstance(one, ConcurrencyLimitedAsyncSession)
+                    self.assertIs(one.bind, two.bind)
+                    self.assertIsNot(one.bind, engine)
+                    self.assertNotIsInstance(one.bind.pool, NullPool)
+                    self.assertLessEqual(one.bind.pool.size(), 2)
+                    # A worker, a script or another app on this loop has no request state.
+                    async with AsyncSessionLocal() as worker:
+                        self.assertIs(worker.bind, engine)
+                    no_state = get_db(Request({"type": "http"}))
+                    try:
+                        self.assertIs((await anext(no_state)).bind, engine)
+                    finally:
+                        await no_state.aclose()
+                    first_pool = one.bind.pool
+                finally:
+                    await dep1.aclose()
+                    await dep2.aclose()
+            self.assertIsNot(one.bind.pool, first_pool)
+
+    async def test_fastapi_injects_lifespan_binding_without_a_client_parameter(self):
+        from contextlib import asynccontextmanager
+
+        from fastapi import Depends, FastAPI
+        from fastapi.testclient import TestClient
+        from app.database import session as db
+
+        @asynccontextmanager
+        async def lifespan(_app):
+            async with db.local_api_database_state(hosted=False) as state:
+                yield state
+
+        app = FastAPI(lifespan=lifespan)
+        observed = []
+
+        @app.get("/probe")
+        async def probe(session=Depends(get_db)):
+            observed.append(session)
+            return {"request_scoped": session.bind is not engine}
+
+        with self.local_runtime(), TestClient(app) as client:
+            self.assertTrue(client.get("/probe").json()["request_scoped"])
+            self.assertTrue(client.get("/probe").json()["request_scoped"])
+            self.assertEqual(app.openapi()["paths"]["/probe"]["get"].get("parameters", []), [])
+            self.assertIsNot(observed[0], observed[1])
+            self.assertIs(observed[0].bind, observed[1].bind)
+
+    async def test_never_replace_test_hosted_remote_or_explicit_unpooled_engine(self):
+        from sqlalchemy.engine import make_url
+        from app.database import session as db
+
+        for hosted, options in [
+            (True, {}),
+            (False, {"_force_null_pool": True}),
+            (False, {"_running_test_cli": True}),
+            (False, {"APP_ENVIRONMENT": "test"}),
+            (False, {"APP_ENVIRONMENT": "production"}),
+            (False, {"DATABASE_POOLER_MODE": "transaction"}),
+            (False, {"sqlalchemy_database_url": make_url("postgresql+asyncpg://db.invalid/db")}),
+            (False, {"sqlalchemy_database_url": make_url("postgresql+asyncpg://localhost/db?host=db.invalid")}),
+        ]:
+            with self.subTest(hosted=hosted, options=options), self.local_runtime(**options):
+                with patch.object(db, "create_async_engine") as create:
+                    async with db.local_api_database_state(hosted=hosted) as state:
+                        self.assertIsNone(state)
+                    create.assert_not_called()
+
+    async def test_pool_is_disposed_and_not_reused_on_restart_after_an_error(self):
+        from app.database import session as db
+
+        with self.local_runtime():
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                async with db.local_api_database_state(hosted=False) as state:
+                    previous = state["viread_local_api_engine"]
+                    pool = previous.pool
+                    raise RuntimeError("stop")
+            self.assertIsNot(previous.pool, pool)
+            async with db.local_api_database_state(hosted=False) as state:
+                self.assertIsNot(state["viread_local_api_engine"], previous)
+
+
 class DatabaseEngineConfigurationTests(unittest.TestCase):
     def test_engine_uses_null_pool(self):
         self.assertIsInstance(engine.pool, NullPool)

@@ -32,6 +32,10 @@ import {
 } from "@/lib/reading/speech-band-meter";
 import { SPEECH_CAPTURE_WORKLET } from "@/lib/reading/speech-capture-worklet";
 import { SpeechPreRoll } from "@/lib/reading/speech-pre-roll";
+import {
+  isBoundedNoiseBurst16k,
+  isStationaryNonSpeech16k,
+} from "@/lib/reading/stationary-non-speech";
 import { tokenizeVietnameseText } from "@/lib/reading/vietnamese-text";
 import {
   fetchVoiceEngineHealth,
@@ -768,6 +772,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   lang = "vi-VN";
   maxAlternatives = 1;
   onresult: ((event: SegmentSpeechEvent) => void) | null = null;
+  onBackgroundNoise: (() => void) | null = null;
   onerror: ((event: SegmentSpeechErrorEvent) => void) | null = null;
   onend: (() => void) | null = null;
 
@@ -812,6 +817,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private segmentInterims: string[] = [];
   private carriedOverlapTail: CarriedOverlapWord[] = [];
   private overlapEndSample: number | null = null;
+  private overlapWasNoise = false;
   private browserStopWatchdog: ReturnType<typeof setTimeout> | null = null;
   private pendingUploads: Set<Promise<void>> = new Set();
   private uploadChain: Promise<void> = Promise.resolve();
@@ -980,6 +986,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.browserFatalError = false;
     this.carriedOverlapTail = [];
     this.overlapEndSample = null;
+    this.overlapWasNoise = false;
     this.clearBrowserRestartTimer();
     this.clearBrowserStopWatchdog();
     if (
@@ -1257,6 +1264,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.clearBrowserStopWatchdog();
     this.carriedOverlapTail = [];
     this.overlapEndSample = null;
+    this.overlapWasNoise = false;
     this.interimAbortController?.abort();
     this.interimAbortController = null;
     this.abortController?.abort();
@@ -3086,8 +3094,20 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         ? sharedSamples / TARGET_SAMPLE_RATE
         : 0;
     const emitsWithOverlapCarry = Boolean(carryOverlap && preservedPreRoll);
+    const continuesNoise =
+      this.overlapWasNoise && sharedSamples >= OVERLAP_CARRY_SAMPLES;
+    const noiseOnly =
+      isStationaryNonSpeech16k(
+        combined.subarray(
+          continuesNoise ? 0 : this.segmentPreRollSamples,
+          total - silenceTailSamples,
+        ),
+        continuesNoise,
+      ) ||
+      (!carryOverlap && !continuesNoise && isBoundedNoiseBurst16k(combined));
     this.resetSegmentState();
     this.overlapEndSample = emitsWithOverlapCarry ? this.capturedSamples : null;
+    this.overlapWasNoise = emitsWithOverlapCarry && noiseOnly;
     this.quietFrameStreak = 0;
     if (preservedPreRoll) {
       this.preRoll.append(preservedPreRoll);
@@ -3165,26 +3185,42 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           prevTail.length,
           rawNormalizedTokens.length,
         );
-        // Hai đoạn có thể dùng chung phần âm thanh ở ranh giới. So đuôi cũ với đầu mới và kiểm
-        // tra mốc nếu có để tránh đếm lặp do cách cắt đoạn.
-        for (let k = maxOverlap; k >= 1; k -= 1) {
-          const tailSlice = prevTail.slice(prevTail.length - k);
-          const sameAudio = tailSlice.every((previous, index) => {
-            if (previous.token !== rawNormalizedTokens[index]) return false;
-            const timing = hasMatchingTimings ? words?.[index] : undefined;
-            if (!timing || wordTimingOriginAt === undefined) return true;
-            if (timing.start >= leadingOverlapSec) return false;
+        const matchesTail = (count: number, offset = 0) =>
+          prevTail.slice(-count).every((previous, index) => {
+            const position = index + offset;
+            if (previous.token !== rawNormalizedTokens[position]) return false;
+            const timing = hasMatchingTimings ? words?.[position] : undefined;
+            if (!timing || wordTimingOriginAt === undefined)
+              return offset === 0;
+            if (timing.start < 0 || timing.start >= leadingOverlapSec)
+              return false;
+            if (previous.startAt === undefined) return offset === 0;
             return (
-              previous.startAt === undefined ||
               Math.abs(
                 previous.startAt - (wordTimingOriginAt + timing.start * 1000),
               ) <= OVERLAP_WORD_TIMING_TOLERANCE_MS
             );
           });
-          if (sameAudio) {
+        for (let k = maxOverlap; k >= 1; k -= 1) {
+          if (matchesTail(k)) {
             stripCount = k;
             break;
           }
+        }
+        // A split can leave a 40 ms decoder fragment at time zero on top
+        // of the first repeated word. Only discard it when two subsequent
+        // words match the previous audio in both text and absolute timing.
+        if (
+          stripCount === 0 &&
+          maxOverlap === 2 &&
+          hasMatchingTimings &&
+          words?.[0]?.start === 0 &&
+          words[0].end > 0 &&
+          words[0].end <= 0.04 &&
+          words[1]?.start < words[0].end &&
+          matchesTail(2, 1)
+        ) {
+          stripCount = 3;
         }
         if (stripCount > 0) {
           const remainingWords = rawSurfaceWords.slice(stripCount);
@@ -3249,6 +3285,33 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     if (canFlushViaWs) {
       this.wsCurrentTurnId = nextTurn;
     }
+    const sendFlush = () => {
+      this.ws!.send(
+        JSON.stringify({
+          type: "flush",
+          turn_id: turnId,
+          next_turn_id: nextTurn,
+          voiced_duration_ms: voicedDurationMs,
+        }),
+      );
+    };
+    if (noiseOnly) {
+      // The socket has already received PCM. Advance its turn, but never
+      // register a pending final or let a late "OK" trigger an HTTP retry.
+      if (canFlushViaWs) {
+        try {
+          sendFlush();
+        } catch {
+          this.wsDisabledForRun = true;
+          this.closeSttWebSocket();
+        }
+      }
+      this.uploadChain = this.uploadChain.then(() => {
+        if (capturedEpoch === this.epoch) this.carriedOverlapTail = [];
+      });
+      this.onBackgroundNoise?.();
+      return;
+    }
     let attemptedWasm = false;
 
     const responsePromise: Promise<ResolvedSegmentResult | null> = canFlushViaWs
@@ -3287,14 +3350,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           };
           this.wsPendingByTurnId.set(turnId, pending);
           try {
-            this.ws!.send(
-              JSON.stringify({
-                type: "flush",
-                turn_id: turnId,
-                next_turn_id: nextTurn,
-                voiced_duration_ms: voicedDurationMs,
-              }),
-            );
+            sendFlush();
           } catch {
             this.wsPendingByTurnId.delete(turnId);
             clearTimeout(pending.fallbackTimer);

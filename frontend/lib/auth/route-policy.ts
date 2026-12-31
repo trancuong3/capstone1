@@ -21,6 +21,7 @@ const parentRoutePrefixes = [
   "/reading-preparation",
   "/sessions",
   "/reports",
+  "/achievements",
   "/karaoke",
   "/settings",
   "/studio",

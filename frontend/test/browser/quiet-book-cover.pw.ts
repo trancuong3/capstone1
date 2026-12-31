@@ -42,7 +42,7 @@ const refs = [ids.page, "55555555-5555-4555-8555-555555555556"].map(
 function pack(index: number) {
   const text = index ? "Nắng lên." : "Bé mở sách. Chim hót.";
   return {
-    pack_version: 2,
+    pack_version: 3,
     generated_at: "2026-12-01T00:00:00Z",
     book: {
       ...book,

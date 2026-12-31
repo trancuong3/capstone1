@@ -804,7 +804,7 @@ export function DifficultWordsScreen({
         <ReportPageHeader
           action={
             <div className="flex flex-wrap items-center gap-2">
-              <VoiceEngineBadge compact />
+              {!selectedPracticeWord ? <VoiceEngineBadge compact /> : null}
               {!selectedPracticeWord ? (
                 <ReadingVoiceSettings
                   childId={state.child.id}

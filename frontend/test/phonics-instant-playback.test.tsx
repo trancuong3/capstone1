@@ -1067,11 +1067,16 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
     // Playback MUST NOT have been aborted by the old 16s total deadline!
     expect(speechPlayerMock.stop).not.toHaveBeenCalled();
     expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledTimes(1);
+    const progress = screen.getByTestId("practice-phonics-progress");
+    expect(progress).toHaveAttribute("role", "progressbar");
+    expect(progress).not.toHaveAttribute("aria-valuenow");
+    expect(progress).not.toHaveTextContent(/\d+%/);
 
     await act(async () => {
       finishPhonics();
       await Promise.resolve();
     });
+    expect(screen.queryByTestId("practice-phonics-progress")).toBeNull();
   });
 
   it("keeps the current word playing on a double tap, but switches immediately to another word", async () => {

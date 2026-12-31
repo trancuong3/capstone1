@@ -199,10 +199,13 @@ export function ActivityPlayground() {
             value={voice}
             className="min-h-12 rounded-xl border border-border bg-canvas px-3 text-base"
             onChange={(e) => {
+              const nextVoice = Number(e.currentTarget.value);
+              // The loader only runs when the voice or retry count changes.
+              if (nextVoice === voice) return;
               stop();
               setFailed(false);
               setAudio(null);
-              setVoice(Number(e.target.value));
+              setVoice(nextVoice);
             }}
           >
             {EXAMPLE_VOICES.map((item, i) => (
