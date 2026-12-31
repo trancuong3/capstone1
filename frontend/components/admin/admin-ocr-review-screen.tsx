@@ -27,6 +27,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1054,17 +1055,23 @@ function getWordRangeInText(
 
 // Mở bản sửa của trang để quản trị viên kiểm tra chữ OCR và xác minh nội dung trước khi trang đủ
 // điều kiện đọc.
-export function AdminOcrReviewScreen({
-  bookId,
-  pageId,
-}: {
+interface AdminOcrReviewProps {
   bookId: string;
   pageId: string;
-}) {
+}
+
+export function AdminOcrReviewScreen(props: AdminOcrReviewProps) {
+  const taskCenter = useOptionalAiTaskCenter();
+  // Keep in-flight reads across feed refreshes, but dispose of the old
+  // editor and its pending requests when the owning account changes.
+  return <ScopedOcrReviewScreen key={taskCenter?.scopeKey} {...props} />;
+}
+
+function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
   const { books, pages, ocr, revisions } = useAdminServices();
   const taskCenter = useOptionalAiTaskCenter();
   const taskCenterRef = useRef(taskCenter);
-  useEffect(() => {
+  useLayoutEffect(() => {
     taskCenterRef.current = taskCenter;
   }, [taskCenter]);
   const t = useTranslations("admin");
@@ -3131,8 +3138,10 @@ export function AdminOcrReviewScreen({
           typeof document === "undefined" ||
           document.visibilityState !== "hidden"
         ) {
-          taskCenter?.markTaskAlertSeen(nextJob.id, { includeNextSync: true });
-          taskCenter?.markTargetAlertsSeen(
+          taskCenterRef.current?.markTaskAlertSeen(nextJob.id, {
+            includeNextSync: true,
+          });
+          taskCenterRef.current?.markTargetAlertsSeen(
             { bookId, bookPageId: pageId },
             { includeNextSync: true },
           );
@@ -3152,8 +3161,10 @@ export function AdminOcrReviewScreen({
           (typeof document === "undefined" ||
             document.visibilityState !== "hidden")
         ) {
-          taskCenter?.markTaskAlertSeen(nextJob.id, { includeNextSync: true });
-          taskCenter?.markTargetAlertsSeen(
+          taskCenterRef.current?.markTaskAlertSeen(nextJob.id, {
+            includeNextSync: true,
+          });
+          taskCenterRef.current?.markTargetAlertsSeen(
             { bookId, bookPageId: pageId },
             { includeNextSync: true },
           );
@@ -3172,7 +3183,7 @@ export function AdminOcrReviewScreen({
       setQueuedOcrJob(nextJob);
       return "pending";
     },
-    [bookId, openProcessedRevision, pageId, pages, setNotice, t, taskCenter],
+    [bookId, openProcessedRevision, pageId, pages, setNotice, t],
   );
 
   const { check: pollQueuedOcrJob, isCurrent: isCurrentQueuedJob } =

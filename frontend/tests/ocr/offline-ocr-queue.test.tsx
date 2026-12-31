@@ -940,6 +940,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     "visible tab",
     "tab returns as the banner appears",
     "task feed refreshes during polling",
+    "task feed account changes during revision load",
     "initial empty queue arrives late",
     "manual check during revision load",
     "worker finishes before cancellation",
@@ -1101,6 +1102,11 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
             : {}),
         },
       };
+      const initialAck = vi.fn();
+      const refreshedAck = vi.fn();
+      const feedRefresh = timing === "task feed refreshes during polling";
+      const feedSwitch =
+        timing === "task feed account changes during revision load";
       const review = (
         refreshing: boolean,
         bookId = ADMIN_BOOK_ID,
@@ -1112,8 +1118,16 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
               {(ctx) => (
                 <AiTaskCenterContext.Provider
                   value={
-                    timing === "task feed refreshes during polling" && ctx
-                      ? { ...ctx, isRefreshing: refreshing }
+                    (feedRefresh || feedSwitch) && ctx
+                      ? {
+                          ...ctx,
+                          actorId,
+                          scopeKey: `admin:${actorId}`,
+                          isRefreshing: refreshing,
+                          markTaskAlertSeen: refreshing
+                            ? refreshedAck
+                            : initialAck,
+                        }
                       : null
                   }
                 >
@@ -1167,8 +1181,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         observer.disconnect();
       }
       if (!returning) fireEvent(document, new Event("visibilitychange"));
-      if (timing === "task feed refreshes during polling")
-        view.rerender(review(true));
+      if (feedRefresh) view.rerender(review(true));
       if (timing === "initial empty queue arrives late")
         await act(async () => restored.resolve([]));
       await waitFor(
@@ -1183,8 +1196,11 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      if (timing === "task feed refreshes during polling")
-        view.rerender(review(false));
+      if (feedRefresh) view.rerender(review(false));
+      if (feedSwitch) {
+        actorId = actorB;
+        view.rerender(review(true));
+      }
       if (timing === "manual check during revision load") {
         fireEvent.click(screen.getByTestId("admin-review-check-ocr-now"));
       }
@@ -1226,8 +1242,19 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
         );
       if (timing === "screen unmounts") view.unmount();
       await act(async () => delayed.resolve(next));
+      if (feedRefresh) {
+        expect(initialAck).toHaveBeenCalledWith(queued.id, {
+          includeNextSync: true,
+        });
+        expect(refreshedAck).not.toHaveBeenCalled();
+      }
+      if (feedSwitch) {
+        expect(initialAck).not.toHaveBeenCalled();
+        expect(refreshedAck).not.toHaveBeenCalled();
+      }
       if (
         [
+          "task feed account changes during revision load",
           "server actor changes",
           "cross-tab login to another account",
           "cross-tab logout",
