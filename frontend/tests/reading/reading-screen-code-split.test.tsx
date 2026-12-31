@@ -578,24 +578,78 @@ describe("M4-B ReadingScreen code-splitting", () => {
   );
 
   it.each([
-    {
-      name: "fast",
-      hints: { saveData: false, effectiveType: "4g" },
-      warm: true,
+    { saveData: false, effectiveType: "4g", warm: true },
+    { saveData: true, effectiveType: "4g", warm: false },
+    { saveData: false, effectiveType: "3g", warm: false },
+  ])(
+    "waits for a visible question before warming only report code with %o",
+    async ({ warm, ...hints }) => {
+      const original = Object.getOwnPropertyDescriptor(navigator, "connection");
+      Object.defineProperty(navigator, "connection", {
+        configurable: true,
+        value: hints,
+      });
+      vi.resetModules();
+      const imported = vi.fn();
+      const mounted = vi.fn(() => <div>Report mounted</div>);
+      vi.doMock("@/components/reading/session-complete", () => {
+        imported();
+        return { SessionComplete: mounted };
+      });
+      const services = createReadingFixtures();
+      const firstQuestion = Promise.withResolvers<void>();
+      const question = services.comprehensionService.getQuestion;
+      services.comprehensionService.getQuestion = vi.fn(async (id: string) => {
+        await firstQuestion.promise;
+        return question(id);
+      });
+      servicesHook.mockReturnValue(services);
+      try {
+        const { ReadingScreen: IsolatedReadingScreen } =
+          await import("@/components/reading/reading-screen");
+        render(
+          <IsolatedReadingScreen
+            initialUiState="question"
+            reconnectMode="recover"
+            sessionId={TEST_SESSION_ID}
+          />,
+        );
+        await waitFor(() =>
+          expect(services.comprehensionService.getQuestion).toHaveBeenCalled(),
+        );
+        expect(imported).not.toHaveBeenCalled();
+        await act(async () => firstQuestion.resolve());
+        expect(await screen.findByText("Bé mèo nằm ở đâu?")).toBeVisible();
+        await vi.dynamicImportSettled();
+        expect(imported).toHaveBeenCalledTimes(warm ? 1 : 0);
+        expect(mounted).not.toHaveBeenCalled();
+        expect(
+          services.readingService.getCompletionSummary,
+        ).not.toHaveBeenCalled();
+        expect(
+          services.comprehensionService.submitAnswer,
+        ).not.toHaveBeenCalled();
+      } finally {
+        if (original) Object.defineProperty(navigator, "connection", original);
+        else Reflect.deleteProperty(navigator, "connection");
+        vi.doUnmock("@/components/reading/session-complete");
+        vi.resetModules();
+      }
     },
+  );
+
+  it.each([
     {
       name: "data saver",
       hints: { saveData: true, effectiveType: "4g" },
-      warm: false,
     },
     {
       name: "slow",
       hints: { saveData: false, effectiveType: "3g" },
-      warm: false,
     },
   ])(
-    "loads report code at the permitted time on $name without mounting it",
-    async ({ hints, warm }) => {
+    "loads the report on demand when skipping a pending question on $name",
+    async ({ hints }) => {
       const original = Object.getOwnPropertyDescriptor(navigator, "connection");
       Object.defineProperty(navigator, "connection", {
         configurable: true,
@@ -640,14 +694,7 @@ describe("M4-B ReadingScreen code-splitting", () => {
         const skip = screen.getByRole("button", {
           name: "Bỏ qua và xem kết quả",
         });
-        if (warm) {
-          // Code loading runs concurrently with review, instead of starting
-          // only when the child asks to see the result.
-          await waitFor(() => expect(moduleImported).toHaveBeenCalledTimes(1));
-          await act(async () => moduleReady.resolve());
-        } else {
-          expect(moduleImported).not.toHaveBeenCalled();
-        }
+        expect(moduleImported).not.toHaveBeenCalled();
         expect(reportRendered).not.toHaveBeenCalled();
         expect(
           screen.queryByRole("heading", { name: "Prepared completion module" }),
@@ -656,12 +703,10 @@ describe("M4-B ReadingScreen code-splitting", () => {
         expect(speechRecorderMock.start).not.toHaveBeenCalled();
 
         await user.click(skip);
-        if (!warm) {
-          await waitFor(() => expect(moduleImported).toHaveBeenCalledTimes(1));
-          expect(screen.getByTestId("reading-complete-loading")).toBeVisible();
-          expect(reportRendered).not.toHaveBeenCalled();
-          await act(async () => moduleReady.resolve());
-        }
+        await waitFor(() => expect(moduleImported).toHaveBeenCalledTimes(1));
+        expect(screen.getByTestId("reading-complete-loading")).toBeVisible();
+        expect(reportRendered).not.toHaveBeenCalled();
+        await act(async () => moduleReady.resolve());
         expect(
           await screen.findByRole("heading", {
             name: "Prepared completion module",
@@ -715,6 +760,114 @@ describe("M4-B ReadingScreen code-splitting", () => {
         { timeout: 5000 },
       ),
     ).toBeInTheDocument();
+  });
+
+  it("retries the quiz chunk before asking for the first question", async () => {
+    vi.resetModules();
+    vi.doMock("next/dynamic", async () => ({
+      default: (await import("next/dist/shared/lib/app-dynamic")).default,
+    }));
+    vi.doMock("@/components/reading/comprehension-question", () => {
+      throw new Error("ChunkLoadError: Quiz offline");
+    });
+    const services = createReadingFixtures();
+    servicesHook.mockReturnValue(services);
+    try {
+      const { ReadingScreen: IsolatedReadingScreen } =
+        await import("@/components/reading/reading-screen");
+      render(
+        <IsolatedReadingScreen
+          initialUiState="question"
+          reconnectMode="recover"
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+      const failure = await screen.findByTestId("reading-question-load-error");
+      expect(services.comprehensionService.getQuestion).not.toHaveBeenCalled();
+      vi.doUnmock("@/components/reading/comprehension-question");
+      await userEvent
+        .setup()
+        .click(within(failure).getByRole("button", { name: "Thử lại" }));
+      expect(await screen.findByText("Bé mèo nằm ở đâu?")).toBeVisible();
+      expect(services.comprehensionService.getQuestion).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(services.comprehensionService.submitAnswer).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock("next/dynamic");
+      vi.doUnmock("@/components/reading/comprehension-question");
+      vi.resetModules();
+    }
+  });
+
+  it("retries a report preload lost after the last answer without saving twice", async () => {
+    vi.resetModules();
+    // App Router keeps a rejected React.lazy loader across boundary resets.
+    // Node's default next/dynamic entry point uses the Pages Router loader.
+    vi.doMock("next/dynamic", async () => ({
+      default: (await import("next/dist/shared/lib/app-dynamic")).default,
+    }));
+    const download = Promise.withResolvers<void>();
+    const started = vi.fn();
+    vi.doMock("@/components/reading/session-complete", async () => {
+      started();
+      await download.promise;
+      throw new Error("ChunkLoadError: Report offline");
+    });
+    const services = createReadingFixtures();
+    const quiz = services.comprehensionService;
+    const getQuestion = quiz.getQuestion;
+    quiz.getQuestion = vi.fn(async (id: string) => ({
+      ...(await getQuestion(id)),
+      position: 1,
+      total: 1,
+    }));
+    quiz.submitAnswer = vi.fn().mockResolvedValue({
+      is_correct: true,
+      correct_answer: "Trên bàn",
+      feedback_code: "CORRECT",
+      score: 1,
+    });
+    servicesHook.mockReturnValue(services);
+    try {
+      const user = userEvent.setup();
+      const { ReadingScreen: IsolatedReadingScreen } =
+        await import("@/components/reading/reading-screen");
+      render(
+        <IsolatedReadingScreen
+          initialUiState="question"
+          reconnectMode="recover"
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+      const choice = await screen.findByRole("button", { name: /Trên bàn/ });
+      await waitFor(() => expect(started).toHaveBeenCalledOnce());
+      await user.click(choice);
+      await user.click(
+        await screen.findByRole("button", { name: "Hoàn thành" }),
+      );
+      expect(
+        await screen.findByLabelText("Đang chuẩn bị buổi đọc"),
+      ).toBeVisible();
+      await act(async () => download.resolve());
+      const failure = await screen.findByTestId("reading-complete-load-error");
+      vi.doUnmock("@/components/reading/session-complete");
+      await user.click(
+        within(failure).getByRole("button", { name: "Thử lại" }),
+      );
+      expect(
+        await screen.findByRole("heading", { name: "Buổi đọc đã hoàn thành" }),
+      ).toBeVisible();
+      expect(services.readingService.finish).not.toHaveBeenCalled();
+      expect(quiz.getQuestion).toHaveBeenCalledOnce();
+      expect(quiz.submitAnswer).toHaveBeenCalledOnce();
+      expect(quiz.skipQuestion).not.toHaveBeenCalled();
+    } finally {
+      download.resolve();
+      vi.doUnmock("next/dynamic");
+      vi.doUnmock("@/components/reading/session-complete");
+      vi.resetModules();
+    }
   });
 
   it("keeps the review retryable when the comprehension chunk fails to load", async () => {

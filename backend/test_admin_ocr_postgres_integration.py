@@ -1770,6 +1770,71 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone((await session.get(BookPage, PAGE_ID)).CurrentVerifiedRevisionId)
                 self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
 
+    async def test_cancel_reports_a_completed_draft_and_is_idempotent_after_cancellation(self):
+        finished, waiting = uuid4(), uuid4()
+        async with self.sessions() as db:
+            for job_id, status in ((finished, "SUCCEEDED"), (waiting, "QUEUED")):
+                db.add(OcrInferenceJob(
+                    Id=job_id, JobKind="ADMIN_PAGE_REPROCESS", Status=status,
+                    BookId=BOOK_ID, PageId=PAGE_ID, RevisionId=R1_ID if job_id == finished else None,
+                    ImagePath="source/page.png", ImageSha256="a" * 64,
+                ))
+            await db.commit()
+
+        transport = httpx.ASGITransport(app=self._test_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for job_id, status, revision_id in (
+                (finished, "SUCCEEDED", str(R1_ID)),
+                (waiting, "CANCELLED", None),
+                (waiting, "CANCELLED", None),
+            ):
+                with self.subTest(job_id=job_id, status=status):
+                    response = await client.delete(f"/books/admin/ocr-jobs/{job_id}")
+                    self.assertEqual(response.status_code, 200, response.text)
+                    data = response.json()
+                    self.assertEqual(data["id"], str(job_id))
+                    self.assertEqual(data["page_id"], str(PAGE_ID))
+                    self.assertEqual(data["book_id"], str(BOOK_ID))
+                    self.assertEqual(data["status"], status)
+                    self.assertEqual(data["revision_id"], revision_id)
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(OcrInferenceJob, finished)).Status, "SUCCEEDED")
+            self.assertEqual((await db.get(OcrInferenceJob, waiting)).Status, "CANCELLED")
+
+    async def test_scan_cancellation_survives_a_cleanup_metadata_rollback(self):
+        from app.services.ocr_inference_job_service import (
+            JOB_KIND_LOCAL_SCAN,
+            OcrInferenceJobService,
+        )
+
+        job_id = uuid4()
+        async with self.sessions() as db:
+            db.add(OcrInferenceJob(
+                Id=job_id, JobKind=JOB_KIND_LOCAL_SCAN, Status="QUEUED", OwnerUserId=ACTOR,
+                ImagePath=f"local-scans/{ACTOR}/example.png", ImageSha256="b" * 64,
+            ))
+            await db.commit()
+        async with self.sessions() as db:
+            service = OcrInferenceJobService(db)
+            with (
+                patch("app.services.ocr_inference_job_service.storage_service.delete_object") as remove,
+                patch.object(
+                    service.repo, "lock_scan_cleanup_metadata", side_effect=RuntimeError("unavailable"),
+                ) as cleanup,
+            ):
+                result = await service.cancel_job(job_id, reason="USER_CANCELLED")
+            remove.assert_called_once()
+            cleanup.assert_awaited_once_with(job_id)
+            self.assertEqual(result["id"], str(job_id))
+            self.assertEqual(result["status"], "CANCELLED")
+            self.assertEqual(result["cancelled_reason"], "USER_CANCELLED")
+            self.assertFalse(db.in_transaction())
+        async with self.sessions() as db:
+            stored = await db.get(OcrInferenceJob, job_id)
+            self.assertEqual(stored.Status, "CANCELLED")
+            self.assertIsNone(stored.ResultPayload)
+            self.assertFalse((stored.ProcessingMeta or {}).get("temp_image_cleaned"))
+
     async def test_batch_review_serializes_competing_admin_confirmations(self):
         payload = await self._seed_batch_review()
         second_actor = uuid4()

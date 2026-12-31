@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { ids, installApiFixture, setRole } from "./real-data-fixture";
+import {
+  ids,
+  installApiFixture,
+  PLAYWRIGHT_ORIGIN,
+  setRole,
+} from "./real-data-fixture";
 
 test("Admin uploads two real PNGs, keeps page images distinct and replaces only the selected revision", async ({
   page,
@@ -18,7 +23,7 @@ test("Admin uploads two real PNGs, keeps page images distinct and replaces only 
   const uploads: string[] = [];
   let replacement = "";
   const headers = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers": "authorization,content-type,accept",
     "access-control-allow-methods": "GET,POST,OPTIONS",
   };
@@ -183,8 +188,14 @@ test("Admin uploads two real PNGs, keeps page images distinct and replaces only 
     .getByRole("button", { name: "Thay ảnh trang 1", exact: true })
     .click();
   await expect(
-    page.getByText("Ảnh mới đang chờ duyệt", { exact: true }),
+    page.getByText("Đã nhận trang mới", { exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByText(/kiểm tra chính tả và nội dung trước khi bé đọc/),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Ảnh mới đang chờ duyệt", { exact: true }),
+  ).toHaveCount(0);
   expect(pages[0].previous).toBe(ids.revision);
   expect(pages[0].revision).toBe(ids.draftRevision);
   expect(pages[1].revision).toBe(secondRevision);

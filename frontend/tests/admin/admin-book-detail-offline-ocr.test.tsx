@@ -732,6 +732,7 @@ describe("Admin offline OCR API & UI hardening", () => {
     expect(
       screen.queryByText(/Ảnh mới đang chờ duyệt/i),
     ).not.toBeInTheDocument();
+    expect(screen.queryByText("Đã nhận trang mới")).toBeNull();
     expect(booksGet.mock.calls.length).toBe(booksGetCountBefore);
   });
 

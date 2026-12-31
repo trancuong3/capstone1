@@ -136,9 +136,16 @@ export function createSupabaseAdminAuthService(
       };
     },
 
-    onSignedOut(listener) {
-      const { data } = supabase.auth.onAuthStateChange((event) => {
-        if (event === "SIGNED_OUT") listener();
+    onSignedOut(listener, expectedActorId) {
+      const { data } = supabase.auth.onAuthStateChange((event, session) => {
+        if (
+          event === "SIGNED_OUT" ||
+          (expectedActorId &&
+            session?.user?.id &&
+            session.user.id !== expectedActorId)
+        ) {
+          listener();
+        }
       });
       return () => data.subscription.unsubscribe();
     },

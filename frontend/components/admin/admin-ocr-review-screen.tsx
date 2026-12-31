@@ -51,12 +51,12 @@ import { StatusMessage } from "@/components/common/status-message";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
 import { useAdminServices } from "@/hooks/use-admin-services";
 import { withRequestDeadline } from "@/lib/api/request-deadline";
+import { useAdminOcrJobPolling } from "@/hooks/use-admin-ocr-job-polling";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useOcrWorkerStatus } from "@/hooks/use-ocr-worker-status";
 import {
   cancelAdminOcrJob,
-  getAdminOcrJob,
   isActiveAdminOcrJobStatus,
   isAdminOcrJobQueuedSignal,
   type AdminOcrJobDTO,
@@ -1106,7 +1106,13 @@ export function AdminOcrReviewScreen({
     message: string;
     tone: "info" | "error";
   } | null>(null);
-  const [queuedOcrJob, setQueuedOcrJob] = useState<AdminOcrJobDTO | null>(null);
+  const [pageJob, setQueuedOcrJob] = useState<AdminOcrJobDTO | null>(null);
+  const queuedOcrJob =
+    (pageJob?.book_id == null || pageJob.book_id === bookId) &&
+    (pageJob?.page_id == null || pageJob.page_id === pageId)
+      ? pageJob
+      : null;
+  const queueRestoreRef = useRef<AbortController | null>(null);
   const [busyQueuedJobAction, setBusyQueuedJobAction] = useState<
     "check" | "cancel" | null
   >(null);
@@ -3046,30 +3052,29 @@ export function AdminOcrReviewScreen({
   // Restore any active queued/running OCR job for this page across reloads.
   useEffect(() => {
     if (typeof pages.listOcrJobs !== "function") return;
-    let active = true;
     const controller = new AbortController();
+    queueRestoreRef.current = controller;
     void pages
       .listOcrJobs(bookId, controller.signal)
       .then((jobs) => {
-        if (!active || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
         const match =
           jobs.find(
             (job) =>
-              job.page_id === pageId && isActiveAdminOcrJobStatus(job.status),
+              job.page_id === pageId &&
+              (job.book_id == null || job.book_id === bookId) &&
+              isActiveAdminOcrJobStatus(job.status),
           ) ?? null;
         setQueuedOcrJob(match);
       })
       .catch(() => undefined);
     return () => {
-      active = false;
       controller.abort();
+      queueRestoreRef.current = null;
     };
   }, [bookId, pageId, pages]);
 
-  // Gently auto-poll queued OCR job (12s when laptop worker is offline, 3s when online)
-  // and refresh the new revision automatically as soon as the worker completes it.
   const queuedOcrJobId = queuedOcrJob?.id ?? null;
-  const queuedOcrWorkerOffline = queuedOcrJob?.worker_online === false;
 
   // OCR can enqueue a review before the browser receives the new draft.
   // Keep the previous screen locked until the entire new revision is ready.
@@ -3129,18 +3134,15 @@ export function AdminOcrReviewScreen({
   const applyPolledQueuedJob = useCallback(
     async (
       nextJob: AdminOcrJobDTO,
-      isCancelled?: () => boolean,
+      isCancelled: () => boolean,
     ): Promise<"done" | "pending"> => {
-      if (isCancelled?.()) return "done";
+      if (isCancelled()) return "done";
       if (nextJob.status === "SUCCEEDED") {
         const nextRevisionId =
           nextJob.revision_id ?? (await pages.reload(pageId)).page_revision_id;
         if (
-          isCancelled?.() ||
-          !(await openProcessedRevision(
-            nextRevisionId,
-            isCancelled ?? (() => false),
-          ))
+          isCancelled() ||
+          !(await openProcessedRevision(nextRevisionId, isCancelled))
         )
           return "done";
         if (
@@ -3175,10 +3177,14 @@ export function AdminOcrReviewScreen({
           );
         }
         emitStudioTasksChanged({ portal: "admin" });
-        setNotice(
-          nextJob.error_message || t("ocrReview.notices.reprocessError"),
-          "error",
-        );
+        if (nextJob.status === "CANCELLED") {
+          setNotice(t("ocrReview.notices.queuedJobCancelled"));
+        } else {
+          setNotice(
+            nextJob.error_message || t("ocrReview.notices.reprocessError"),
+            "error",
+          );
+        }
         return "done";
       }
       setQueuedOcrJob(nextJob);
@@ -3187,13 +3193,27 @@ export function AdminOcrReviewScreen({
     [bookId, openProcessedRevision, pageId, pages, setNotice, t, taskCenter],
   );
 
+  const { check: pollQueuedOcrJob, isCurrent: isCurrentQueuedJob } =
+    useAdminOcrJobPolling({
+      bookId,
+      pageId,
+      // Finish the initial page read before a restored job can replace it.
+      job:
+        !error &&
+        book?.id === bookId &&
+        image &&
+        history &&
+        detail?.page_id === pageId
+          ? queuedOcrJob
+          : null,
+      apply: applyPolledQueuedJob,
+    });
+
   const checkQueuedOcrJobNow = useCallback(async () => {
     if (!queuedOcrJobId || busyQueuedJobAction !== null) return;
     setBusyQueuedJobAction("check");
     try {
-      const nextJob = await getAdminOcrJob(queuedOcrJobId);
-      if (!mountedRef.current) return;
-      const outcome = await applyPolledQueuedJob(nextJob);
+      const outcome = await pollQueuedOcrJob();
       if (outcome === "pending" && mountedRef.current) {
         setNotice(
           t(
@@ -3216,32 +3236,31 @@ export function AdminOcrReviewScreen({
     } finally {
       if (mountedRef.current) setBusyQueuedJobAction(null);
     }
-  }, [applyPolledQueuedJob, busyQueuedJobAction, queuedOcrJobId, setNotice, t]);
+  }, [pollQueuedOcrJob, busyQueuedJobAction, queuedOcrJobId, setNotice, t]);
 
   const cancelQueuedOcrJob = useCallback(async () => {
     if (!queuedOcrJobId || busyQueuedJobAction !== null) return;
     setBusyQueuedJobAction("cancel");
     try {
-      if (typeof pages.cancelOcrJob === "function") {
-        await pages.cancelOcrJob(queuedOcrJobId);
-        taskCenter?.markTaskAlertSeen(queuedOcrJobId);
-        emitStudioTasksChanged({ portal: "admin" });
-      } else {
-        taskCenter?.markTaskAlertSeen(queuedOcrJobId);
-        await cancelAdminOcrJob(queuedOcrJobId);
+      const result = await (typeof pages.cancelOcrJob === "function"
+        ? pages.cancelOcrJob(queuedOcrJobId)
+        : cancelAdminOcrJob(queuedOcrJobId));
+      if (!isCurrentQueuedJob()) return;
+      if (
+        result.id !== queuedOcrJobId ||
+        (result.page_id != null && result.page_id !== pageId) ||
+        (result.book_id != null && result.book_id !== bookId)
+      )
+        throw new Error("Unexpected OCR cancellation identity");
+      if (result.status === "SUCCEEDED") {
+        await pollQueuedOcrJob(result);
+        return;
       }
-      if (!mountedRef.current) return;
-      setQueuedOcrJob(null);
-      setNotice(
-        t(
-          "ocrReview.notices.queuedJobCancelled",
-          undefined,
-          "Đã hủy yêu cầu chờ chạy OCR cho trang này.",
-        ),
-        "info",
-      );
+      if (result.status !== "CANCELLED")
+        throw new Error("OCR job not cancelled");
+      await applyPolledQueuedJob(result, () => !isCurrentQueuedJob());
     } catch {
-      if (mountedRef.current) {
+      if (isCurrentQueuedJob()) {
         setNotice(
           t(
             "ocrReview.notices.queuedJobCancelError",
@@ -3254,7 +3273,18 @@ export function AdminOcrReviewScreen({
     } finally {
       if (mountedRef.current) setBusyQueuedJobAction(null);
     }
-  }, [busyQueuedJobAction, pages, queuedOcrJobId, setNotice, t, taskCenter]);
+  }, [
+    bookId,
+    pageId,
+    busyQueuedJobAction,
+    applyPolledQueuedJob,
+    isCurrentQueuedJob,
+    pages,
+    pollQueuedOcrJob,
+    queuedOcrJobId,
+    setNotice,
+    t,
+  ]);
 
   const ocrWorkerStatus = useOcrWorkerStatus({
     onRecovered: () => {
@@ -3264,81 +3294,11 @@ export function AdminOcrReviewScreen({
     },
   });
 
-  useEffect(() => {
-    if (!queuedOcrJobId) return;
-    let active = true;
-    let timerId: ReturnType<typeof globalThis.setTimeout> | null = null;
-    const controller = new AbortController();
-
-    const clearTimer = () => {
-      if (timerId !== null) {
-        globalThis.clearTimeout(timerId);
-        timerId = null;
-      }
-    };
-
-    const schedule = (ms: number) => {
-      clearTimer();
-      if (!active) return;
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "hidden"
-      ) {
-        return;
-      }
-      timerId = globalThis.setTimeout(() => {
-        void tick();
-      }, ms);
-    };
-
-    const tick = async () => {
-      if (!active) return;
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState === "hidden"
-      ) {
-        return;
-      }
-      try {
-        const nextJob = await getAdminOcrJob(queuedOcrJobId, controller.signal);
-        const outcome = await applyPolledQueuedJob(
-          nextJob,
-          () => !active || controller.signal.aborted,
-        );
-        if (outcome === "done") return;
-        schedule(nextJob.worker_online === false ? 12_000 : 3_000);
-      } catch {
-        if (!active || controller.signal.aborted) return;
-        schedule(queuedOcrWorkerOffline ? 12_000 : 5_000);
-      }
-    };
-
-    const onVisibilityChange = () => {
-      if (!active) return;
-      if (document.visibilityState === "hidden") {
-        clearTimer();
-      } else {
-        schedule(400);
-      }
-    };
-
-    schedule(queuedOcrWorkerOffline ? 12_000 : 3_000);
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
-    return () => {
-      active = false;
-      clearTimer();
-      controller.abort();
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
-    };
-  }, [applyPolledQueuedJob, queuedOcrJobId, queuedOcrWorkerOffline]);
-
   async function reprocess() {
     if (!detail || detail.lifecycle_status !== "ACTIVE" || busy !== null)
       return;
+    // A late snapshot from before this submission must not erase its job.
+    queueRestoreRef.current?.abort();
     const generation = ++revisionChoiceRequestIdRef.current;
     setBusy("reprocess");
     setNotice(null);
@@ -3406,6 +3366,7 @@ export function AdminOcrReviewScreen({
       setNotice(t("ocrReview.notices.invalidImageSize"), "error");
       return;
     }
+    queueRestoreRef.current?.abort();
     setBusy("reupload");
     const generation = ++revisionChoiceRequestIdRef.current;
     setNotice(null);
@@ -5262,6 +5223,7 @@ export function AdminOcrReviewScreen({
       (advanced ||
         noticeTone === "error" ||
         queuedOcrJob ||
+        notice === t("ocrReview.notices.queuedJobCancelled") ||
         (!checking &&
           (notice === t("ocrReview.notices.reprocessCreated") ||
             notice === t("ocrReview.notices.reuploadCreated")))) ? (
