@@ -32,6 +32,7 @@ def scan_job():
     owner = uuid4()
     return SimpleNamespace(
         Id=uuid4(), OwnerUserId=owner, JobKind="LOCAL_PAGE_SCAN", BookId=None, PageId=None,
+        SubmissionId=None, WorkerId=None, CancelledReason=None,
         RevisionId=None, Status="SUCCEEDED", CompletedAt=now, ClaimedAt=now, CreatedAt=now,
         UpdatedAt=now, ImageBucket=worker.SUPABASE_PRIVATE_BOOKS_BUCKET,
         ImagePath=f"local-scans/{owner}/{uuid4()}.jpg", ImageSha256=SHA, FencingToken=3,
@@ -817,12 +818,17 @@ class ScanReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(worker.decision_for(self.job).approved)
 
     async def test_cancelling_during_review_invalidates_claim_and_clears_payload(self):
+        receipts = []
+
         async def cancel(**kwargs):
-            await OcrInferenceJobService(self.db).cancel_job(self.job.Id, reason="USER_CANCELLED")
+            receipt = await OcrInferenceJobService(self.db).cancel_job(self.job.Id, reason="USER_CANCELLED")
+            receipts.append((receipt["id"], receipt["status"], receipt["cancelled_reason"]))
             return await approve_fixture(**kwargs)
 
         self.review.side_effect = cancel
         await worker._evaluate(self.job.Id, SOURCE)
+        # A handled provider exception must not masquerade as a successful cancellation.
+        self.assertEqual(receipts, [(str(self.job.Id), "CANCELLED", "USER_CANCELLED")])
         self.assertEqual(self.job.Status, "CANCELLED")
         self.assertEqual(self.job.FencingToken, 4)
         self.assertIsNone(self.job.ResultPayload)

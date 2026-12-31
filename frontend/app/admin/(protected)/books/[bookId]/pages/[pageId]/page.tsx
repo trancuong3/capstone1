@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
-import { DynamicAdminOcrReviewScreen } from "@/components/admin/admin-dynamic-screens";
+import { AdminOcrReviewScreen } from "@/components/admin/admin-ocr-review-screen";
 import { translateMessage } from "@/lib/i18n/formatter";
 import { getServerAdminI18n } from "@/lib/i18n/server";
 
@@ -43,7 +43,7 @@ export default async function Page({
         </div>
       }
     >
-      <DynamicAdminOcrReviewScreen bookId={bookId} pageId={pageId} />
+      <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
     </Suspense>
   );
 }
