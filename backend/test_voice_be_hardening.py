@@ -365,9 +365,11 @@ class TestTtsCacheConcurrencyFormatAndPrivacy(unittest.IsolatedAsyncioTestCase):
                 ],
             )
 
-            # Verify storage paths live strictly under viread-private-books/private-books/{parent_a}/...
+            # Check the configured private bucket even when an isolated suite overrides its name.
+            from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
+            self.assertTrue(blobs)
             for bkt, path in blobs:
-                self.assertEqual(bkt, "viread-private-books")
+                self.assertEqual(bkt, SUPABASE_PRIVATE_BOOKS_BUCKET)
                 self.assertTrue(path.startswith(f"private-books/{parent_a}/{priv_book}/tts-cache/"))
 
             offline_local = MagicMock(spec=LocalVoiceProvider)

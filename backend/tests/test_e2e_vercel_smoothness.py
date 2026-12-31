@@ -337,6 +337,9 @@ class _FakeExecuteResult:
     def __init__(self, rows: list[Any]) -> None:
         self._rows = rows
 
+    def __iter__(self):
+        return iter(self._rows)
+
     def all(self) -> list[Any]:
         return list(self._rows)
 
