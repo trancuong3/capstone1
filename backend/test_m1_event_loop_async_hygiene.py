@@ -1603,7 +1603,11 @@ class GlobalTasksServiceAsyncHygieneTests(unittest.IsolatedAsyncioTestCase):
 
 class TtsAudioCacheAsyncHygieneTests(unittest.IsolatedAsyncioTestCase):
     def _make_tts_service(self, entry_path: str):
+        owner_id, book_id, page_id = uuid4(), uuid4(), uuid4()
         entry = SimpleNamespace(
+            OwnerParentId=owner_id,
+            BookId=book_id,
+            PageId=page_id,
             Id=uuid4(),
             ByteSize=42,
             StorageBucket="tts-cache",
@@ -1632,9 +1636,9 @@ class TtsAudioCacheAsyncHygieneTests(unittest.IsolatedAsyncioTestCase):
         svc.repo = fake_repo
         target = ResolvedCacheTarget(
             scope="PRIVATE",
-            owner_parent_id=uuid4(),
-            book_id=uuid4(),
-            page_id=uuid4(),
+            owner_parent_id=owner_id,
+            book_id=book_id,
+            page_id=page_id,
             page_revision_id=None,
             can_store_on_miss=True,
         )

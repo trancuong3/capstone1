@@ -655,7 +655,7 @@ class Wave2TtsCacheAndVoiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(priv_file.is_file())
 
         # 5. Exact-speed candidate appearing AFTER mismatched-speed candidate wins!
-        page_id = uuid4()
+        book_id, page_id = uuid4(), uuid4()
         cand_slow = SimpleNamespace(
             Id=uuid4(),
             NormalizedText="Mèo con đi học.",
@@ -669,6 +669,8 @@ class Wave2TtsCacheAndVoiceTests(unittest.IsolatedAsyncioTestCase):
             DurationSeconds=1.0,
             WordTimingsJson=[{"index": 0, "start": 0.0, "end": 1.0}],
             Scope="CATALOG",
+            BookId=book_id,
+            PageId=page_id,
         )
         cand_exact = SimpleNamespace(
             Id=uuid4(),
@@ -683,6 +685,8 @@ class Wave2TtsCacheAndVoiceTests(unittest.IsolatedAsyncioTestCase):
             DurationSeconds=1.0,
             WordTimingsJson=[{"index": 0, "start": 0.0, "end": 1.0}],
             Scope="CATALOG",
+            BookId=book_id,
+            PageId=page_id,
         )
         fake_repo = SimpleNamespace(
             get_daily_usage=AsyncMock(return_value={"bytes_served": 0, "hit_count": 0, "miss_count": 0}),
@@ -702,7 +706,7 @@ class Wave2TtsCacheAndVoiceTests(unittest.IsolatedAsyncioTestCase):
             return_value=b"ID3exact",
         ):
             hit = await svc2.lookup_cached_audio(
-                target=ResolvedCacheTarget("CATALOG", None, uuid4(), page_id, None, True),
+                target=ResolvedCacheTarget("CATALOG", None, book_id, page_id, None, True),
                 normalized_text="Mèo con đi học",
                 voice_id=DEFAULT_LOCAL_VOICE_ID,
                 speed=1.0,

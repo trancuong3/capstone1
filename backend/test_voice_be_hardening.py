@@ -1203,6 +1203,18 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(hit)
             self.assertEqual(lookup_scopes, ["CATALOG"])
 
+            # The same approved shared lesson remains available to explicit coaching.
+            lookup_scopes.clear()
+            shared_hit = await svc.lookup_cached_audio(
+                target=ResolvedCacheTarget("COACHING", None, None, None, None, False),
+                normalized_text=thuyet_key,
+                voice_id="local_north_truc_ly",
+                speed=0.9,
+                require_word_timings=True,
+            )
+            self.assertIsNotNone(shared_hit)
+            self.assertEqual(lookup_scopes, ["COACHING"])
+
             # PRIVATE must NEVER fall back to COACHING (Invariant #48)
             lookup_scopes.clear()
             priv_hit = await svc.lookup_cached_audio(

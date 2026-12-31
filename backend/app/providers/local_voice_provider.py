@@ -1160,10 +1160,10 @@ class LocalVoiceProvider:
         }
         if phonics_step:
             body["phonics_step"] = True
-        if cache_partition is not None:
-            body["cache_partition"] = cache_partition
         if audio_format:
             body["audio_format"] = audio_format
+        if cache_partition is not None:
+            body["cache_partition"] = cache_partition
         extra_headers = {"Accept": accept} if accept else None
         try:
             resp = await self._post_with_retry(
@@ -1184,9 +1184,8 @@ class LocalVoiceProvider:
             ) from exc
 
         if resp.status_code == 404:
-            if cache_partition is not None:
-                # An older worker cannot isolate scoped audio. Do not retry on v1.
-                raise LocalVoiceTechnicalError(status_code=503, code="LOCAL_TTS_UNAVAILABLE")
+            if cache_partition is not None and _extract_worker_error_code(resp) != "VOICE_NOT_FOUND":
+                raise VoiceProviderError(status_code=503, code="LOCAL_TTS_UNAVAILABLE")
             raise VoiceProviderError(status_code=404, code="VOICE_NOT_FOUND")
         if resp.status_code == 422:
             raise VoiceProviderError(status_code=422, code="TTS_INVALID_TEXT")
@@ -1237,10 +1236,10 @@ class LocalVoiceProvider:
             "speed": speed,
             "word_sample": False,
         }
-        if cache_partition is not None:
-            body["cache_partition"] = cache_partition
         if audio_format:
             body["audio_format"] = audio_format
+        if cache_partition is not None:
+            body["cache_partition"] = cache_partition
         extra_headers = {"Accept": accept} if accept else None
         timed_timeout = resolve_timed_tts_timeout_seconds(len(words))
         try:
@@ -1262,9 +1261,8 @@ class LocalVoiceProvider:
             ) from exc
 
         if resp.status_code == 404:
-            if cache_partition is not None:
-                # An older worker cannot isolate scoped audio. Do not retry on v1.
-                raise LocalVoiceTechnicalError(status_code=503, code="LOCAL_TTS_UNAVAILABLE")
+            if cache_partition is not None and _extract_worker_error_code(resp) != "VOICE_NOT_FOUND":
+                raise VoiceProviderError(status_code=503, code="LOCAL_TTS_UNAVAILABLE")
             raise VoiceProviderError(status_code=404, code="VOICE_NOT_FOUND")
         if resp.status_code == 422:
             raise VoiceProviderError(status_code=422, code="TTS_INVALID_TEXT")
@@ -1364,10 +1362,10 @@ class LocalVoiceProvider:
             "voice_id": target_voice,
             "speed": speed,
         }
-        if cache_partition is not None:
-            body["cache_partition"] = cache_partition
         if audio_format:
             body["audio_format"] = audio_format
+        if cache_partition is not None:
+            body["cache_partition"] = cache_partition
         extra_headers = {"Accept": accept} if accept else None
         try:
             resp = await self._post_with_retry(
@@ -1388,9 +1386,8 @@ class LocalVoiceProvider:
             ) from exc
 
         if resp.status_code == 404:
-            if cache_partition is not None:
-                # An older worker cannot isolate scoped audio. Do not retry on v1.
-                raise LocalVoiceTechnicalError(status_code=503, code="LOCAL_TTS_UNAVAILABLE")
+            if cache_partition is not None and _extract_worker_error_code(resp) != "VOICE_NOT_FOUND":
+                raise VoiceProviderError(status_code=503, code="LOCAL_TTS_UNAVAILABLE")
             raise VoiceProviderError(status_code=404, code="VOICE_NOT_FOUND")
         if resp.status_code == 422:
             raise VoiceProviderError(status_code=422, code="TTS_INVALID_TEXT")

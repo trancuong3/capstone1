@@ -907,7 +907,7 @@ class OfflineZeroErrorVoiceRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status_empty, "NO_CLEAR_AUDIO")
         self.assertEqual(source_empty, "BROWSER_SPEECH")
 
-    async def test_private_book_phonics_keeps_the_authorized_cache_scope(self) -> None:
+    async def test_private_book_phonics_requires_its_own_cache_partition(self) -> None:
         from app.repositories.tts_audio_cache_repository import TtsAudioCacheRepository
 
         fake_db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
@@ -941,6 +941,9 @@ class OfflineZeroErrorVoiceRegressionTests(unittest.IsolatedAsyncioTestCase):
             )
             kwargs = real_repo.get_best_active_entries.await_args.kwargs
             self.assertIs(kwargs["include_coaching_fallback"], False)
+            self.assertEqual(kwargs["book_id"], private_target.book_id)
+            self.assertEqual(kwargs["owner_parent_id"], private_target.owner_parent_id)
+            self.assertEqual(kwargs["scope"], "PRIVATE")
 
             await svc.lookup_cached_audio(
                 target=private_target,

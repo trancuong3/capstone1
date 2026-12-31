@@ -140,7 +140,13 @@ class LocalSpeechScopeTests(unittest.IsolatedAsyncioTestCase):
                         clear()
                         await play(mode, other)
                         self.assertEqual(len(fake.calls), start + 4 * cold, "missed same-revision disk hit")
-                        if not enabled:
+                        if enabled:
+                            for lookup in service.lookup_cached_audio.await_args_list:
+                                target = lookup.kwargs["target"]
+                                self.assertEqual(target.scope, "PRIVATE")
+                                self.assertEqual((target.book_id, target.page_id), (book, page))
+                                self.assertIsNotNone(target.page_revision_id)
+                        else:
                             service.lookup_cached_audio.assert_not_awaited()
                             service.schedule_store_cached_audio.assert_not_awaited()
                     service.lookup_cached_audio.reset_mock()
