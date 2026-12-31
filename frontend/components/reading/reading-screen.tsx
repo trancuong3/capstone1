@@ -413,6 +413,7 @@ function ReadingSubpanelSkeleton() {
   const t = useTranslations("reading");
   return (
     <section
+      data-testid="reading-complete-loading"
       aria-busy="true"
       aria-label={t("session.loadingAria")}
       className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 p-4"
