@@ -28,6 +28,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -2244,32 +2245,47 @@ function ReadingSessionScreen({
     [setSpeechCacheContext, activeCacheBookId, activeCacheIsPrivate],
   );
 
-  useEffect(() => {
+  // Focus and pointer events can reach the spelling button before passive
+  // effects run. Bind the verified page and its cancellation signal before paint.
+  useLayoutEffect(() => {
     bindSpeechPage(activeCachePageId, activeCachePageRevisionId);
   }, [bindSpeechPage, activeCachePageId, activeCachePageRevisionId]);
 
   // A page change replaces the context directly. Clearing it in between
   // would also cancel the new page's first retry prompt.
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => setSpeechCacheContext?.(null);
   }, [setSpeechCacheContext]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (readingPaused || !activeCachePageId || !page?.words?.length) return;
     const controller = new AbortController();
     pageCueController.current = controller;
+    return () => {
+      controller.abort();
+      pageCueController.current = null;
+    };
+  }, [
+    activeCacheBookId,
+    activeCacheIsPrivate,
+    activeCachePageId,
+    activeCachePageRevisionId,
+    readingPaused,
+    page?.words,
+  ]);
+
+  useEffect(() => {
+    const signal = pageCueController.current?.signal;
+    if (!signal || signal.aborted || readingPaused || !page?.words?.length)
+      return;
     void preloadReadingVoiceEngines({
       bookId: activeCacheBookId,
       pageId: activeCachePageId,
       pageRevisionId: activeCachePageRevisionId,
       isPrivateBook: activeCacheIsPrivate,
       previewWords: page.words.slice(0, 3).map((w) => w.text),
-      ttsCueSignal: controller.signal,
+      ttsCueSignal: signal,
     });
-    return () => {
-      controller.abort();
-      pageCueController.current = null;
-    };
   }, [
     activeCacheBookId,
     activeCacheIsPrivate,
@@ -5119,18 +5135,17 @@ function ReadingSessionScreen({
     ) {
       return;
     }
-    const activePage = pageRef.current ?? page;
-    if (!activePage?.words?.length) return;
-    const target = currentPhonicsTarget(alignmentEngineRef.current, activePage);
-    if (!target?.text || hasManualPhonicsFocus(activePage, target.word_id))
-      return;
+    // Use the page rendered with this button, even on the first frame of a turn.
+    if (!page?.words?.length) return;
+    const target = currentPhonicsTarget(alignmentEngineRef.current, page);
+    if (!target?.text || hasManualPhonicsFocus(page, target.word_id)) return;
     const plan = buildPhonicsLesson(target.text);
     if (!plan.supported) return;
     void speechPlayer.prefetchPhonics(plan, {
       signal: warmup,
       bookId: activeCacheBookId,
-      pageId: activePage.page_id ?? activeCachePageId,
-      pageRevisionId: activePage.page_revision_id ?? activeCachePageRevisionId,
+      pageId: activeCachePageId,
+      pageRevisionId: activeCachePageRevisionId,
       isPrivateBook: activeCacheIsPrivate,
     });
   }

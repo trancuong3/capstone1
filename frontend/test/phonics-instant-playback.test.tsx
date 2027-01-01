@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PhonicsLessonCard } from "@/components/reading/phonics-lesson-card";
@@ -1213,29 +1214,45 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
         visibility_scope: scope,
       });
       servicesHook.mockReturnValue(services);
+      const context = {
+        bookId: bookFixture.id,
+        pageId: activePage.page_id,
+        pageRevisionId: activePage.page_revision_id,
+        isPrivateBook,
+      };
+      // Observe the first commit with a spelling button, before passive effects.
+      let contextAtFirstWord: unknown;
       const { unmount } = render(
-        <ReadingScreen
-          initialUiState="reading"
-          reconnectMode="recover"
-          sessionId={TEST_SESSION_ID}
-        />,
+        <Profiler
+          id="spelling"
+          onRender={() => {
+            if (
+              contextAtFirstWord === undefined &&
+              screen.queryByRole("button", { name: "Nghe đánh vần" })
+            ) {
+              contextAtFirstWord =
+                speechPlayerMock.setCacheContext.mock.calls.at(-1)?.[0] ?? null;
+            }
+          }}
+        >
+          <ReadingScreen
+            initialUiState="reading"
+            reconnectMode="recover"
+            sessionId={TEST_SESSION_ID}
+          />
+        </Profiler>,
       );
       const spell = await screen.findByRole("button", {
         name: "Nghe đánh vần",
       });
-      expect(speechPlayerMock.setCacheContext).toHaveBeenCalledWith(
-        expect.objectContaining({
-          pageId: activePage.page_id,
-          isPrivateBook,
-        }),
+      expect(contextAtFirstWord).toMatchObject(context);
+      expect(speechPlayerMock.setCacheContext).toHaveBeenLastCalledWith(
+        expect.objectContaining(context),
       );
       speechPlayerMock.prefetchPhonics.mockClear();
       fireEvent.focus(spell);
       const options = speechPlayerMock.prefetchPhonics.mock.calls[0]?.[1];
-      expect(options).toMatchObject({
-        pageId: activePage.page_id,
-        isPrivateBook,
-      });
+      expect(options).toMatchObject(context);
       expect(options?.signal?.aborted).toBe(false);
       unmount();
       expect(options?.signal?.aborted).toBe(true);
