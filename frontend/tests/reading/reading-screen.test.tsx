@@ -4406,6 +4406,123 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     },
   );
 
+  it("keeps the page-save failure visible when final speech arrives during microphone startup", async () => {
+    class Recognition {
+      static started = false;
+      static stops = 0;
+      onresult:
+        | ((event: {
+            resultIndex: number;
+            results: Array<{
+              isFinal: boolean;
+              0: { transcript: string; confidence: number };
+            }>;
+          }) => void)
+        | null = null;
+      onerror: ((event: { error: string }) => void) | null = null;
+      onend: (() => void) | null = null;
+      start() {
+        if (Recognition.started) return;
+        Recognition.started = true;
+        // The provider can return a final before startListening's promise
+        // settles, e.g. when an already-running recognizer delivers queued speech.
+        this.onresult?.({
+          resultIndex: 0,
+          results: [
+            {
+              isFinal: true,
+              0: { transcript: "Bé mèo nhỏ đang", confidence: 0.95 },
+            },
+          ],
+        });
+      }
+      stop() {
+        Recognition.stops += 1;
+        this.onend?.();
+      }
+    }
+    Object.defineProperty(window, "SpeechRecognition", {
+      configurable: true,
+      value: Recognition,
+    });
+    const nextProgress: ReadingSessionPageProgressDTO = {
+      ...pageProgressFixture,
+      current_page_id: pageFive.page_id,
+      current_page_number: 5,
+      current_index: 1,
+      completed_pages: 1,
+      pages: [
+        { ...pageProgressFixture.pages[0], status: "COMPLETED" },
+        { ...pageProgressFixture.pages[1], status: "IN_PROGRESS" },
+      ],
+    };
+    services.readingService.getCurrentPage
+      .mockResolvedValueOnce(pageFour)
+      .mockResolvedValue(pageFive);
+    services.readingService.getPageProgress
+      .mockResolvedValueOnce(pageProgressFixture)
+      .mockResolvedValue(nextProgress);
+    speechRecorderMock.stop.mockResolvedValue(null);
+    services.readingService.completeCurrentPage.mockImplementationOnce(
+      async () => {
+        window.dispatchEvent(new Event("offline"));
+        throw new Error("Temporary network outage");
+      },
+    );
+    const user = userEvent.setup();
+    renderReading("reading");
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Bé đọc với nhận diện giọng nói",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        services.readingService.completeCurrentPage,
+      ).toHaveBeenCalledOnce(),
+    );
+    expect(await screen.findByText(/Chưa lưu được trang này/i)).toBeVisible();
+    expect(screen.getByLabelText("Trang sách 4")).toBeVisible();
+    expect(Recognition.stops).toBe(1);
+    expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+    expect(services.pageMatchService.selectPage).not.toHaveBeenCalled();
+    expect(services.readingService.completeCurrentPage).toHaveBeenCalledOnce();
+    for (const word of pageFour.words) {
+      expect(screen.getByRole("button", { name: word.text })).toHaveAttribute(
+        "data-reading-state",
+        "correct",
+      );
+    }
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(await screen.findByLabelText("Trang sách 5")).toBeVisible();
+    expect(services.readingService.completeCurrentPage.mock.calls).toEqual([
+      [TEST_SESSION_ID, pageFour.page_id],
+      [TEST_SESSION_ID, pageFour.page_id],
+    ]);
+    expect(
+      services.pageMatchService.selectPage,
+    ).toHaveBeenCalledExactlyOnceWith(TEST_SESSION_ID, pageFive.page_id);
+    expect(
+      screen.queryByText(/Chưa lưu được trang này/i),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Kết thúc buổi đọc" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Lưu và dừng" }),
+    );
+    await waitFor(() =>
+      expect(compareTranscriptMock).toHaveBeenCalledExactlyOnceWith(
+        TEST_SESSION_ID,
+        "Bé mèo nhỏ đang",
+        [],
+        {
+          page_id: pageFour.page_id,
+          page_revision_id: pageFour.page_revision_id,
+          initial_assessment: assessmentFor(pageFour),
+        },
+      ),
+    );
+  });
+
   it("does not apply a late first-page STT response to the next page", async () => {
     let resolveTranscript: (value: { text: string; words: [] }) => void = () =>
       undefined;

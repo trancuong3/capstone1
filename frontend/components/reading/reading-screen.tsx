@@ -4067,13 +4067,38 @@ function ReadingSessionScreen({
           const progress = pageProgressRef.current;
           if (!progress?.persisted) return true;
           const activePage = pageRef.current;
-          if (activePage && activePage.page_id === targetPageId) {
-            freezeCompletedPageAssessment(activePage);
+          const activeEngine = alignmentEngineRef.current;
+          if (
+            !activePage ||
+            activePage.page_id !== targetPageId ||
+            activePage.page_revision_id !== targetRevisionId
+          ) {
+            return false;
           }
           try {
+            // A final result can arrive during microphone startup, when the
+            // screen's direct completion handler is still busy. In that case
+            // the automation runtime owns the first save. Drain the confirmed
+            // transcript before marking the page complete, just as the direct
+            // path does. A reconnect retry must not decode it a second time.
+            if (attempt === 1) {
+              if (
+                !(await finalizeCompletedPageCapture(activePage, activeEngine))
+              )
+                return false;
+              if (mountedRef.current) setIsMicRecording(false);
+            }
+            if (savedPageProgressKeysRef.current.has(key)) return true;
             await persistPageProgress(targetPageId, targetRevisionId);
             return true;
           } catch {
+            if (
+              mountedRef.current &&
+              pageRef.current?.page_id === targetPageId &&
+              pageRef.current?.page_revision_id === targetRevisionId
+            ) {
+              setPageNavigationError(t("session.savePageRetryHint"));
+            }
             return false;
           }
         },
@@ -8136,6 +8161,44 @@ function ReadingSessionScreen({
     }
   }
 
+  async function finalizeCompletedPageCapture(
+    completedPage: ReadingPageDTO,
+    completedEngine: RealtimeAlignmentEngine | null,
+  ): Promise<boolean> {
+    if (
+      !mountedRef.current ||
+      pageRef.current?.page_id !== completedPage.page_id ||
+      pageRef.current?.page_revision_id !== completedPage.page_revision_id ||
+      alignmentEngineRef.current !== completedEngine
+    ) {
+      return false;
+    }
+    // Stop capture and save the child's final utterance without replaying
+    // that already-aligned transcript through scoring a second time.
+    await stopListeningAndTranscribe({
+      finishAlignment: false,
+      preserveAlignment: true,
+      confirmedTranscriptOnly: Boolean(
+        browserTranscriptCollectorRef.current.getTranscript().trim(),
+      ),
+    });
+    if (
+      !mountedRef.current ||
+      pageRef.current?.page_id !== completedPage.page_id ||
+      pageRef.current?.page_revision_id !== completedPage.page_revision_id ||
+      alignmentEngineRef.current !== completedEngine
+    ) {
+      return false;
+    }
+    if (completedEngine)
+      applyRealtimeSnapshot(
+        completedEngine,
+        finishPassageAlignment(completedEngine),
+      );
+    freezeCompletedPageAssessment(completedPage);
+    return true;
+  }
+
   async function autoCompletePageAfterFinalWord(
     snapshot: RealtimeAlignmentSnapshot,
   ): Promise<void> {
@@ -8193,22 +8256,8 @@ function ReadingSessionScreen({
     setPageNavigationError(null);
 
     try {
-      // Stop capture and save the child's final utterance without replaying
-      // that already-aligned transcript through scoring a second time.
-      await stopListeningAndTranscribe({
-        finishAlignment: false,
-        preserveAlignment: true,
-        confirmedTranscriptOnly: Boolean(
-          browserTranscriptCollectorRef.current.getTranscript().trim(),
-        ),
-      });
-      if (!mountedRef.current || alignmentEngineRef.current !== completedEngine)
+      if (!(await finalizeCompletedPageCapture(completedPage, completedEngine)))
         return;
-
-      const engine = alignmentEngineRef.current;
-      if (engine) applyRealtimeSnapshot(engine, finishPassageAlignment(engine));
-
-      freezeCompletedPageAssessment(completedPage);
       const nextProgress = await persistPageProgress(
         completedPageId,
         completedRevisionId,
