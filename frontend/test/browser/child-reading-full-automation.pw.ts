@@ -971,7 +971,50 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
 
       // Flow 4: SessionComplete CTA -> /reports/difficult-words -> finish queue -> reload 100%
       const cta = page.getByTestId("practice-difficult-words-cta");
-      await expect(cta).toBeVisible({ timeout: 15_000 });
+      try {
+        await expect(cta).toBeVisible({ timeout: 15_000 });
+      } catch (error) {
+        let browser: unknown = null;
+        try {
+          browser = await page.evaluate(() => {
+            const has = (testId: string) =>
+              Boolean(document.querySelector(`[data-testid="${testId}"]`));
+            const speech = (
+              window as unknown as {
+                __goldenSpeech?: { diagnostics: () => unknown };
+              }
+            ).__goldenSpeech;
+            return {
+              speech: speech?.diagnostics() ?? null,
+              sessionLoading: has("reading-session-loading-progress"),
+              completionLoading: has("reading-complete-loading"),
+              completionLoadError: has("reading-complete-load-error"),
+              completionActions: has("reading-next-actions"),
+              practiceLink: has("practice-difficult-words-cta"),
+              reviewTransition: has("reading-review-transition"),
+              visibility:
+                document.visibilityState === "visible" ? "visible" : "hidden",
+              online: navigator.onLine,
+            };
+          });
+        } catch {
+          /* Preserve network diagnostics if the page is no longer reachable. */
+        }
+        const evidence = JSON.stringify({
+          network: diagnostic.snapshot(),
+          browser,
+        });
+        console.log("GOLDEN_COMPLETION_DIAGNOSTIC", evidence);
+        try {
+          await testInfo.attach("golden-completion-diagnostic", {
+            body: evidence,
+            contentType: "application/json",
+          });
+        } catch {
+          /* Do not mask the original assertion. */
+        }
+        throw error;
+      }
       const overflowBeforeNav = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,
       );
