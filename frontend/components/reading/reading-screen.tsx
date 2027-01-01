@@ -2232,23 +2232,27 @@ function ReadingSessionScreen({
   const pageCueController = useRef<AbortController | null>(null);
   const readingPaused = uiState === "paused";
 
+  const bindSpeechPage = useCallback(
+    (pageId: string | null, pageRevisionId: string | null) => {
+      setSpeechCacheContext?.({
+        bookId: activeCacheBookId,
+        pageId,
+        pageRevisionId,
+        isPrivateBook: activeCacheIsPrivate,
+      });
+    },
+    [setSpeechCacheContext, activeCacheBookId, activeCacheIsPrivate],
+  );
+
   useEffect(() => {
-    setSpeechCacheContext?.({
-      bookId: activeCacheBookId,
-      pageId: activeCachePageId,
-      pageRevisionId: activeCachePageRevisionId,
-      isPrivateBook: activeCacheIsPrivate,
-    });
-    return () => {
-      setSpeechCacheContext?.(null);
-    };
-  }, [
-    setSpeechCacheContext,
-    activeCacheBookId,
-    activeCacheIsPrivate,
-    activeCachePageId,
-    activeCachePageRevisionId,
-  ]);
+    bindSpeechPage(activeCachePageId, activeCachePageRevisionId);
+  }, [bindSpeechPage, activeCachePageId, activeCachePageRevisionId]);
+
+  // A page change replaces the context directly. Clearing it in between
+  // would also cancel the new page's first retry prompt.
+  useEffect(() => {
+    return () => setSpeechCacheContext?.(null);
+  }, [setSpeechCacheContext]);
 
   useEffect(() => {
     if (readingPaused || !activeCachePageId || !page?.words?.length) return;
@@ -10562,10 +10566,11 @@ function ReadingSessionScreen({
 
     // Retry candidates can belong to pages visited earlier in a multi-page
     // session. Re-open the candidate's verified page before highlighting it.
+    const displayedPage = pageRef.current;
     if (
-      !page ||
-      page.page_id !== candidate.pageId ||
-      page.page_revision_id !== candidate.pageRevisionId
+      !displayedPage ||
+      displayedPage.page_id !== candidate.pageId ||
+      displayedPage.page_revision_id !== candidate.pageRevisionId
     ) {
       setIsBusy(true);
       try {
@@ -10588,6 +10593,9 @@ function ReadingSessionScreen({
             "The retry page revision no longer matches the session.",
           );
         }
+        // The prompt below can start before React commits the page update.
+        // Bind it to the verified revision now, never to the previous page.
+        bindSpeechPage(retryPage.page_id, retryPage.page_revision_id);
         setPageProgress(progress);
         setPage(retryPage);
       } catch {

@@ -18,6 +18,7 @@ test("one tap after the reading review opens the selected child's word game with
   const fixture = await installReadingExperience(page, {
     restored: true,
     incorrectCount: 2,
+    stt: "mèo",
   });
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
   await expect.poll(() => fixture.events.length, { timeout: 25_000 }).toBe(1);

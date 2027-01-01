@@ -358,7 +358,16 @@ test("a cover tap survives lost connectivity once but never reopens a dismissed 
   await expect(waiting).toContainText("Khi có mạng");
   await page.keyboard.press("Escape");
   await expect(cover).toBeFocused();
+  // Reconnecting refreshes the shelf. Let that request finish before
+  // simulating the next outage so it cannot interrupt the access check.
+  const refreshed = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === "/books/catalog",
+  );
   await connected(true);
+  expect((await refreshed).ok()).toBe(true);
+  await expect(cover).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await connected(false);
   await cover.click();
@@ -433,7 +442,10 @@ test("reading aids keep the same phrase, require consent and release camera on A
   const { cover, calls } = await shelf(page);
   await page.route("**/quiet-start", (route) =>
     route.request().method() === "GET"
-      ? route.fulfill({ headers, json: { pack: pack(0), page_refs: refs } })
+      ? route.fulfill({
+          headers,
+          json: { pack: pack(0), page_refs: [refs[0]] },
+        })
       : route.fallback(),
   );
   await cover.click();

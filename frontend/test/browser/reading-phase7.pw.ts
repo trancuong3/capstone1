@@ -137,6 +137,7 @@ test("Phase 7: a disconnected retry preserves the original error and incorrect-a
   const fixture = await installReadingExperience(page, {
     restored: true,
     incorrectCount: 2,
+    stt: "mèo",
   });
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
   await expect(page.getByRole("button", { name: stopName })).toBeVisible();

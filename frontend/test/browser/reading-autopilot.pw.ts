@@ -8,6 +8,7 @@ import {
   PLAYWRIGHT_ORIGIN,
   readyVoiceStatus,
 } from "./real-data-fixture";
+import { allowSyntheticSpeechUpload } from "./synthetic-speech-consent";
 
 const EVIDENCE_DIR = resolve(process.cwd(), "../docs/reading/evidence");
 
@@ -305,6 +306,9 @@ async function installAutopilotSession(
       completeCalls.push(pageId);
       if (failCompleteRemaining > 0) {
         failCompleteRemaining -= 1;
+        // Signal the simulated outage before the 503 so the automatic save
+        // retry cannot win the race with the manual retry or reconnection.
+        await page.evaluate(() => window.dispatchEvent(new Event("offline")));
         return json(route, { detail: "Temporary network outage" }, 503);
       }
       const idx = pages.findIndex((p) => p.page_id === pageId);
@@ -1715,6 +1719,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
   test("AUTO-READ-01: fluent and retried reading both reach the review", async ({
     page,
   }) => {
+    await allowSyntheticSpeechUpload(page);
     // Sub-flow A: fluent 2-page reading with quiz enabled -> transitions straight to ComprehensionQuestion with 0 clicks after Start
     const harnessA = await installAutopilotSession(page, {
       initialState: "ready",
@@ -1951,7 +1956,6 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     expect(harness.completeCalls).toHaveLength(1);
 
     await page.evaluate(() => {
-      window.dispatchEvent(new Event("offline"));
       window.dispatchEvent(new Event("online"));
     });
     await expect(page.getByLabel("Trang sách 2")).toBeVisible({
@@ -1963,6 +1967,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
   test("AUTO-RETRY-04: voice wrap-up Có/Không + no-speech recovery, Có preserves word #1 TTS, 'đánh vần'/'bỏ qua từ này', and STT 503 preserves attempts", async ({
     page,
   }) => {
+    await allowSyntheticSpeechUpload(page);
     // Part A: "Không" skips word practice and proceeds to the review.
     const harnessA = await installAutopilotSession(page, {
       initialState: "reading",

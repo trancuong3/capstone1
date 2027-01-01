@@ -325,11 +325,24 @@ async function probeFirstDecodedPhonicsAudio(page: Page) {
   await page.addInitScript(() => {
     let clickedAt: number | null = null;
     let context: AudioContext | null = null;
-    const attached = new WeakSet<HTMLMediaElement>();
+    // Chromium allows only one MediaElementAudioSourceNode per player. Observe
+    // the existing speech graph without creating a second audible output.
+    const sources = new WeakMap<
+      HTMLMediaElement,
+      MediaElementAudioSourceNode
+    >();
+    const createSource = AudioContext.prototype.createMediaElementSource;
+    AudioContext.prototype.createMediaElementSource = function (element) {
+      const source = createSource.call(this, element);
+      sources.set(element, source);
+      return source;
+    };
+    let attached = new WeakSet<HTMLMediaElement>();
     const probe: PhonicsSignalProbe = {
       arm() {
         context ??= new AudioContext();
         clickedAt = performance.now();
+        attached = new WeakSet<HTMLMediaElement>();
         probe.elapsedMs = null;
         void context.resume();
       },
@@ -346,9 +359,11 @@ async function probeFirstDecodedPhonicsAudio(page: Page) {
         !attached.has(this)
       ) {
         attached.add(this);
-        const analyzer = context.createAnalyser();
-        context.createMediaElementSource(this).connect(analyzer);
-        analyzer.connect(context.destination);
+        const existing = sources.get(this);
+        const source = existing ?? context.createMediaElementSource(this);
+        const analyzer = source.context.createAnalyser();
+        source.connect(analyzer);
+        if (!existing) analyzer.connect(context.destination);
         const samples = new Uint8Array(analyzer.fftSize);
         const measure = () => {
           if (clickedAt === null || probe.elapsedMs !== null) return;

@@ -6,6 +6,7 @@ import {
   installApiFixture,
   PLAYWRIGHT_ORIGIN,
 } from "./real-data-fixture";
+import { allowSyntheticSpeechUpload } from "./synthetic-speech-consent";
 
 export const readingWords = ["Bé", "mèo", "đọc"].map((text, index) => ({
   word_id: `90000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
@@ -112,6 +113,9 @@ export async function installReadingExperience(
   } = {},
 ) {
   const api = await installApiFixture(page);
+  if (options.stt !== undefined || options.sttTexts || options.sttUnavailable) {
+    await allowSyntheticSpeechUpload(page);
+  }
   let finished = false;
   let reviewPrepared = false;
   let reviewAnswered = false;

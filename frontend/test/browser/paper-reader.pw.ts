@@ -714,7 +714,14 @@ test("a conflicting parent edit links to the current job without repeating OCR",
   await expect(
     page.getByText("Kiểm tra lại với AI", { exact: true }),
   ).toHaveCount(0);
+  const refreshedJob = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === statusPath,
+  );
   await current.click();
+  await page.waitForURL(`**/studio/tasks?scanId=${job.job_id}`);
+  expect((await refreshedJob).ok()).toBe(true);
   await expect(page.getByText(/Chữ sát mép ảnh/)).toBeVisible();
   await expect(page.getByTestId("scan-task-text")).toHaveCount(0);
   await expect(page.getByText("Bé đang đọc sách.")).toHaveCount(0);

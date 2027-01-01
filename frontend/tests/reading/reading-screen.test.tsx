@@ -76,6 +76,7 @@ const {
     resume: vi.fn(),
     play: vi.fn(),
     playWithWordTimings: vi.fn(),
+    setCacheContext: vi.fn(),
     stop: vi.fn(),
   },
   speechServiceMock: {
@@ -382,6 +383,7 @@ beforeEach(() => {
   speechPlayerMock.isPlaying = false;
   speechPlayerMock.isPaused = false;
   speechPlayerMock.resume.mockReset();
+  speechPlayerMock.setCacheContext.mockReset();
   speechPlayerMock.play.mockReset().mockResolvedValue(undefined);
   speechPlayerMock.playWithWordTimings.mockReset().mockResolvedValue(undefined);
   speechPlayerMock.stop.mockReset();
@@ -2795,6 +2797,8 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     ).toBeDisabled();
     expect(services.readingService.finish).not.toHaveBeenCalled();
 
+    speechPlayerMock.setCacheContext.mockClear();
+    speechPlayerMock.play.mockClear();
     await user.click(screen.getByRole("button", { name: "Thử mở lại trang" }));
     await waitFor(() => {
       expect(services.readingService.navigateToPage).toHaveBeenCalledTimes(2);
@@ -2805,6 +2809,23 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       );
     });
     const restoredPage = await screen.findByLabelText("Trang sách 4");
+    await waitFor(() =>
+      expect(speechPlayerMock.play).toHaveBeenCalledWith(
+        "mèo",
+        expect.objectContaining({ wordSample: true }),
+      ),
+    );
+    // A late context reset would stop the new prompt before the child hears it.
+    expect(speechPlayerMock.setCacheContext).toHaveBeenCalledBefore(
+      speechPlayerMock.play,
+    );
+    expect(speechPlayerMock.setCacheContext).not.toHaveBeenCalledWith(null);
+    expect(speechPlayerMock.setCacheContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pageId: pageFour.page_id,
+        pageRevisionId: pageFour.page_revision_id,
+      }),
+    );
     await waitFor(() => {
       expect(restoredPage).toHaveAttribute(
         "data-page-revision-id",

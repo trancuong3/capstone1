@@ -12,6 +12,7 @@ import {
   PLAYWRIGHT_ORIGIN,
   readyVoiceStatus,
 } from "./real-data-fixture";
+import { allowSyntheticSpeechUpload } from "./synthetic-speech-consent";
 
 const PAGE_1_ID = ids.page;
 const PAGE_1_REV = ids.revision;
@@ -86,6 +87,7 @@ function watchGoldenNetwork(page: Page) {
 
 async function installFullGoldenPathFixture(page: Page) {
   await installApiFixture(page);
+  await allowSyntheticSpeechUpload(page);
 
   const now = "2026-11-26T10:00:00Z";
   const base = `/reading/sessions/${ids.session}`;

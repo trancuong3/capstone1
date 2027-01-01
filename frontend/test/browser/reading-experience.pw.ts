@@ -235,6 +235,7 @@ test("A decoded retry after the spoken example preserves the first-pass assessme
   const fixture = await installReadingExperience(page, {
     restored: true,
     incorrectCount: 2,
+    stt: "mèo",
   });
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
   await expect.poll(() => fixture.events.length, { timeout: 25000 }).toBe(1);
@@ -276,7 +277,10 @@ test("A decoded retry after the spoken example preserves the first-pass assessme
 test("A confirmed retry hands off to the first question without reopening the mic or losing the book", async ({
   page,
 }, testInfo) => {
-  const fixture = await installReadingExperience(page, { restored: true });
+  const fixture = await installReadingExperience(page, {
+    restored: true,
+    stt: "mèo",
+  });
   const generation = Promise.withResolvers<void>();
   const question = Promise.withResolvers<void>();
   await page.route("**/tutor/sessions/*/questions/generate", async (route) => {
@@ -382,6 +386,7 @@ test("A committed retry with a lost response is resubmitted identically and only
   const fixture = await installReadingExperience(page, {
     restored: true,
     loseEventResponse: true,
+    stt: "mèo",
   });
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
   await expect(

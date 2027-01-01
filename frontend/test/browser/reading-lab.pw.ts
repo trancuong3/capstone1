@@ -408,9 +408,15 @@ test("one tap narrates four phrases locally and a panel switch silences the stor
 }) => {
   await page.addInitScript(() => {
     let current: SpeechSynthesisUtterance | null = null;
+    const narrator = {
+      lang: "vi-VN",
+      localService: true,
+      name: "Vietnamese fixture",
+      voiceURI: "fixture:vi-VN",
+    };
     Object.defineProperty(window, "speechSynthesis", {
       value: {
-        getVoices: () => [{ lang: "vi-VN", localService: true }],
+        getVoices: () => [narrator],
         speak: (value: SpeechSynthesisUtterance) => {
           current = value;
           document.documentElement.dataset.spokenPhrase = value.text;

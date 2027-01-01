@@ -36,6 +36,15 @@ export function fulfillReviewedImage(
   });
 }
 
+// The device-only recognizer probes these four immutable model assets.
+// Model downloads are unavailable in the isolated browser suite.
+const offlineSttWeights = new Set(
+  ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"].map(
+    (file) =>
+      `https://huggingface.co/csukuangfj2/sherpa-onnx-zipformer-vi-30M-int8-2026-02-09/resolve/main/${file}`,
+  ),
+);
+
 export function readyVoiceStatus(
   defaultVoiceId: string,
 ): VoiceEngineHealthSnapshot {
@@ -549,6 +558,14 @@ export async function installApiFixture(
             updated_at: timestamp,
           }),
         });
+    }
+    if (
+      request.method() === "GET" &&
+      offlineSttWeights.has(request.url()) &&
+      !request.headers().authorization &&
+      !request.postDataBuffer()
+    ) {
+      return route.fulfill({ status: 503, headers, body: "Model offline" });
     }
     // Every other origin is intercepted: no real network calls can escape.
     if (url.origin !== "http://127.0.0.1:8000") {
