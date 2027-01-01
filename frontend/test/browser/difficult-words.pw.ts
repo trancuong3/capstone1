@@ -1,4 +1,10 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+} from "@playwright/test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DifficultWordDTO } from "../../types/reports";
@@ -795,10 +801,32 @@ test("Difficult words let children look up a private-book word without a spellin
   expect(fixtureState.evaluateRequests).toHaveLength(0);
 });
 
+async function playPracticeSample(page: Page, button: Locator) {
+  // The fixture uses silent PCM. Verify the transport entering playback,
+  // not sound quality. The player may detach the source before "ended".
+  await page.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      HTMLMediaElement.prototype.play = play;
+      this.addEventListener(
+        "playing",
+        () => Reflect.set(window, "samplePlayed", true),
+        { once: true },
+      );
+      return play.call(this);
+    };
+  });
+  await button.click();
+  await expect
+    .poll(() => page.evaluate(() => Reflect.get(window, "samplePlayed")))
+    .toBe(true);
+}
+
 test("Difficult words end-to-end flow: select child, practice, evaluate, persist across reload, and check 4 responsive widths", async ({
   page,
 }, testInfo) => {
-  const { childBId } = await installDifficultWordsE2EFixture(page);
+  const { childBId, fixtureState, wordListA } =
+    await installDifficultWordsE2EFixture(page);
   await page.addInitScript(() => {
     const originalPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
@@ -861,9 +889,15 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
   ).toBeVisible();
   await expect(page.getByText(/Bé có một bông hoa\./)).toBeVisible();
 
-  // The word chip starts practice. Pause before testing standalone playback.
+  // Hear a sample first, then verify a separate independent attempt after reload.
   await page.getByRole("button", { name: "Tạm dừng", exact: true }).click();
-  await page.getByRole("button", { name: "Nghe phát âm mẫu" }).click();
+  await playPracticeSample(
+    page,
+    page.getByRole("button", { name: "Nghe phát âm mẫu" }),
+  );
+  await expect(
+    page.getByRole("button", { name: "Nghe đánh vần" }),
+  ).toBeEnabled();
 
   // Check responsive widths inside practice panel
   for (const width of [1440, 1024, 768, 390]) {
@@ -887,6 +921,10 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
   await page.getByRole("button", { name: "Dừng ghi âm" }).click();
 
   await expect(page.getByText(/Chính xác rồi! Con giỏi lắm!/)).toBeVisible();
+  await expect(page.getByTestId("word-mastery-outcome")).toHaveAttribute(
+    "data-mastery-outcome",
+    "CORRECT_AFTER_HINT",
+  );
   await page.getByRole("button", { name: "Nghe lại giọng bé" }).click();
   await expect
     .poll(() =>
@@ -907,7 +945,45 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
     ),
   });
 
-  // 3) Pause/return to list & verify persisted green status across reload!
+  // Listening to the example made the first correct reading assisted.
+  expect(fixtureState.evaluateRequests).toHaveLength(1);
+  expect(fixtureState.evaluateRequests[0]).toMatchObject({
+    normalized_word: "có",
+    assisted: true,
+  });
+  expect(wordListA[0]).toMatchObject({
+    practice_assisted_count: 1,
+    practice_correct_count: 0,
+    practice_status: "IN_PROGRESS",
+  });
+  await page.getByRole("button", { name: "Quay về danh sách" }).click();
+  await expect(page.getByText(/Đã luyện đúng 0\/2 từ/)).toBeVisible();
+  await page.reload();
+  const repeat = page.getByRole("button", { name: "Luyện từ có (Đang luyện)" });
+  await expect(repeat).toBeVisible();
+  await expect(page.getByText(/Đã luyện đúng 0\/2 từ/)).toBeVisible();
+
+  // Only a new independent reading may increase the completed tally.
+  await repeat.click();
+  const stop = page.getByRole("button", { name: "Dừng ghi âm" });
+  await expect(stop).toBeVisible();
+  await page.waitForTimeout(450);
+  await stop.click();
+  await expect(page.getByTestId("word-mastery-outcome")).toHaveAttribute(
+    "data-mastery-outcome",
+    "FIRST_PASS_CORRECT",
+  );
+  await expect(page.getByText("Hoàn thành từ này")).toBeVisible();
+  expect(fixtureState.evaluateRequests).toHaveLength(2);
+  expect(fixtureState.evaluateRequests[1]).toMatchObject({
+    normalized_word: "có",
+    assisted: false,
+  });
+  expect(wordListA[0]).toMatchObject({
+    practice_assisted_count: 1,
+    practice_correct_count: 1,
+    practice_status: "COMPLETED",
+  });
   await page.getByRole("button", { name: "Quay về danh sách" }).click();
   await expect(page.getByText(/Đã luyện đúng 1\/2 từ/)).toBeVisible();
 
