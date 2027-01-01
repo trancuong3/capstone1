@@ -781,6 +781,126 @@ class ScanReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(result.parent_draft)
             self.assertEqual(worker.decision_for(self.job).approved, outcome == "APPROVED")
 
+    async def test_retry_after_unavailable_review_checks_only_the_same_disputed_edit(self):
+        correction = "Nắng đã lên cao rồi!"
+        worker.save_decision(self.job, await approve_fixture(image_bytes=SOURCE, expected_sha256=SHA, text=TEXT))
+        self.service._validated_upload = AsyncMock(return_value=(SOURCE, SHA, SHA))
+
+        async def submit(text):
+            return await self.service.review_edited_scan(
+                self.job.OwnerUserId, self.job.Id, None, text, request_id="retry",
+            )
+
+        async def unavailable_then_clear(**kwargs):
+            if check.await_count == 1:
+                return PageDecision("UNAVAILABLE", "AI_UNAVAILABLE")
+            self.assertEqual(worker.decision_for(self.job).reason, "PARENT_EDIT_PENDING")
+            return await approve_fixture(**kwargs)
+
+        with patch("app.services.local_ocr_scan_service.review_page", side_effect=unavailable_then_clear) as check:
+            first = await submit(correction)
+            self.assertEqual(first.review_status, "UNAVAILABLE")
+            self.assertEqual((first.ocr_text, first.words, first.parent_draft), ("", [], None))
+            self.assertFalse(worker.decision_for(self.job).approved)
+            self.assertFalse(worker.review_pending(self.job))
+            self.assertNotIn(correction, str(self.job.ResultPayload))
+            with self.assertRaises(HTTPException) as other:
+                await submit(TEXT)
+            self.assertEqual(other.exception.status_code, 409)
+            self.assertEqual(check.await_count, 1)
+            second = await submit(correction)
+        self.assertEqual(check.await_count, 2)
+        self.assertEqual(second.review_status, "APPROVED")
+        self.assertEqual(second.ocr_text, correction)
+        self.assertEqual(self.job.ResultPayload["full_text"], TEXT)
+        self.assertTrue(worker.decision_for(self.job).approved)
+
+    async def test_interrupted_edit_requires_expiry_same_text_and_fresh_ownership(self):
+        actor = self.job.OwnerUserId
+        adjusted = "Nắng đã lên cao rồi!"
+        self.service._validated_upload = AsyncMock(return_value=(SOURCE, SHA, SHA))
+        worker.save_decision(self.job, await approve_fixture(image_bytes=SOURCE, expected_sha256=SHA, text=TEXT))
+
+        async def submit(text=adjusted):
+            return await self.service.review_edited_scan(actor, self.job.Id, None, text, request_id="recover")
+
+        with patch("app.services.local_ocr_scan_service.review_page", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await submit()
+        pending = self.job.ResultPayload["reading_review"]
+        self.assertEqual(pending["reason"], "PARENT_EDIT_PENDING")
+        self.assertNotIn(adjusted, str(pending))
+        self.assertFalse(worker.decision_for(self.job).approved)
+        with patch("app.services.local_ocr_scan_service.review_page", side_effect=approve_fixture) as check:
+            with self.assertRaises(HTTPException) as busy:
+                await submit()
+            self.assertEqual(busy.exception.status_code, 409)
+            for invalid in (None, "not-a-date", datetime.now().isoformat()):
+                pending["edit_until"] = invalid
+                with self.assertRaises(HTTPException):
+                    await submit()
+            pending["edit_until"] = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+            with self.assertRaises(HTTPException):
+                await submit(TEXT)
+            self.repo.child_belongs_to_parent.return_value = False
+            with self.assertRaises(HTTPException) as removed:
+                await submit()
+            self.assertEqual(removed.exception.status_code, 404)
+            self.repo.child_belongs_to_parent.return_value = True
+            self.service._validated_upload.return_value = (SOURCE, SHA, "1" * 64)
+            with self.assertRaises(HTTPException) as replaced:
+                await submit()
+            self.assertEqual(replaced.exception.status_code, 409)
+            check.assert_not_awaited()
+            self.service._validated_upload.return_value = (SOURCE, SHA, SHA)
+            result = await submit()
+            self.assertEqual(result.ocr_text, adjusted)
+            check.assert_awaited_once()
+
+    async def test_failed_retry_does_not_overwrite_a_newer_objection(self):
+        adjusted = "Nắng đã lên cao rồi!"
+        worker.save_decision(self.job, PageDecision("REVIEW_REQUIRED", "PARENT_EDIT_RETRY"), edited_text=adjusted)
+        self.service._validated_upload = AsyncMock(return_value=(SOURCE, SHA, SHA))
+
+        async def supersede(**kwargs):
+            worker.save_decision(self.job, PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE"))
+            return PageDecision("UNAVAILABLE", "AI_UNAVAILABLE")
+
+        with patch("app.services.local_ocr_scan_service.review_page", side_effect=supersede) as check:
+            with self.assertRaises(HTTPException) as stale:
+                await self.service.review_edited_scan(
+                    self.job.OwnerUserId, self.job.Id, None, adjusted, request_id="older",
+                )
+            self.assertEqual(stale.exception.status_code, 409)
+            check.assert_awaited_once()
+        self.assertEqual(worker.decision_for(self.job).reason, "CHECK_IMAGE")
+        self.assertFalse(worker.can_retry_parent_edit(self.job, adjusted))
+
+    async def test_hard_objection_to_an_edit_survives_reopening_the_original_draft(self):
+        for reason in ("CHECK_IMAGE", "CHECK_CONTENT", "CHECK_DETAIL_TEXT", "READERS_DISAGREE"):
+            with self.subTest(reason=reason):
+                self.job = scan_job()
+                worker.save_decision(self.job, PageDecision("REVIEW_REQUIRED", "CHECK_SPELLING"))
+                self.service._validated_upload = AsyncMock(return_value=(SOURCE, SHA, SHA))
+                with patch("app.services.local_ocr_scan_service.review_page",
+                           return_value=PageDecision("REVIEW_REQUIRED", reason)) as check:
+                    result = await self.service.review_edited_scan(
+                        self.job.OwnerUserId, self.job.Id, None, TEXT, request_id="objection",
+                    )
+                    self.assertEqual((result.ocr_text, result.words, result.parent_draft), ("", [], None))
+                    self.assertEqual(worker.decision_for(self.job).reason, reason)
+                    reopened = await self.service._serialize_scan_job(
+                        self.job, worker_online=False, request_id="reopen",
+                    )
+                    self.assertEqual((reopened.result.ocr_text, reopened.result.words), ("", []))
+                    self.assertIsNone(reopened.result.parent_draft)
+                    with self.assertRaises(HTTPException) as retry:
+                        await self.service.review_edited_scan(
+                            self.job.OwnerUserId, self.job.Id, None, TEXT, request_id="again",
+                        )
+                    self.assertEqual(retry.exception.status_code, 409)
+                    check.assert_awaited_once()
+
     async def test_approval_needs_consistent_terminal_state_and_image_identity(self):
         for change in (
             lambda j: j.ProcessingMeta.pop("submitted_sha256"),

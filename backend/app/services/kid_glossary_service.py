@@ -13,6 +13,7 @@ Implements:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -43,6 +44,7 @@ from app.schemas.vocabulary_notebook import (
     build_spoken_glossary_tts,
     normalize_glossary_word,
 )
+from app.services.admin_ocr_local import LocalCorrectionError, _validate_loopback_url
 from app.services.ai_capability_router import (
     AiCapability,
     AiCapabilityRouter,
@@ -50,6 +52,7 @@ from app.services.ai_capability_router import (
     AiProviderCallError,
     AiRoutingError,
     ProviderSpec,
+    TenantAiCache,
     build_tenant_cache_key,
     classify_http_error,
 )
@@ -62,13 +65,18 @@ from app.services.cloud_ai_defaults import (
 from app.services.ocr_ai.child_safety import ChildSafetyError, ChildSafetyOrchestrator
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.exceptions import OcrConfigurationError
+from app.services.ocr_ai.page_review import complete_text_report
 
 logger = logging.getLogger("viread.kid_glossary")
 
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 _GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 _PROMPT_VERSION = "feat6-kid-glossary-v1"
-_POLICY_VERSION = "grade-1-5-child-safe-v1"
+_POLICY_VERSION = "grade-1-5-child-safe-v2"
+_SHARED_SCOPE = "shared-kid-glossary"
+# Older rows may say SUITABLE even if the checker was unavailable. A positive
+# in-process receipt stores only a digest and expires with the normal AI LRU.
+_shared_checks = TenantAiCache()
 
 # Deterministic lexical safety blocklist for elementary children (Grades 1–5).
 # Prevents explaining inappropriate words or returning unsafe AI output even when safety LLMs are offline.
@@ -160,6 +168,44 @@ class _GlossaryCandidate:
     definition_vi: str
     example_sentence_vi: str
     nuance_note_vi: str | None
+
+    def review_text(self, word: str) -> str:
+        return " ".join(
+            field for field in (
+                word, self.definition_vi, self.example_sentence_vi, self.nuance_note_vi, self.part_of_speech_vi,
+            ) if field
+        )
+
+
+def _shared_candidate(row: WordGlossaryCache) -> tuple[_GlossaryCandidate, str] | None:
+    """Snapshot scalars before rollback. Never trust a legacy suitability label alone."""
+    if (
+        row.SafetySuitability != "SUITABLE"
+        or not row.DefinitionVi or len(row.DefinitionVi.strip()) < 6
+        or not row.ExampleSentenceVi or len(row.ExampleSentenceVi.strip()) < 6
+    ):
+        return None
+    candidate = _GlossaryCandidate(
+        part_of_speech_vi=row.PartOfSpeechVi,
+        definition_vi=row.DefinitionVi,
+        example_sentence_vi=row.ExampleSentenceVi,
+        nuance_note_vi=row.NuanceNoteVi,
+    )
+    if contains_unsafe_child_text(candidate.review_text(row.NormalizedWord)):
+        return None
+    fields = [
+        _POLICY_VERSION, str(row.Id), row.NormalizedWord, row.GradeBand, candidate.part_of_speech_vi,
+        candidate.definition_vi, candidate.example_sentence_vi, candidate.nuance_note_vi,
+    ]
+    key = hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode("utf-8")).hexdigest()
+    return candidate, key
+
+
+def _remember_shared_check(key: str) -> None:
+    _shared_checks.put(
+        key, value=True, provider_id="child_safety", model_id=_POLICY_VERSION,
+        family="glossary", tenant_scope=_SHARED_SCOPE,
+    )
 
 
 @dataclass(frozen=True)
@@ -465,7 +511,15 @@ def _decode_json_dict(raw_text: str | None) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-SafetyCheckerFn = Callable[[str], Awaitable[Mapping[str, Any]]]
+def _notebook_word_allowed(row: ChildFavoriteWord) -> bool:
+    try:
+        _, normalized = normalize_glossary_word(row.Word)
+    except ValueError:
+        return False
+    return normalized == row.NormalizedWord and not contains_unsafe_child_text(normalized)
+
+
+SafetyCheckerFn = Callable[[str], Awaitable[Mapping[str, Any] | None]]
 
 
 class KidGlossaryService:
@@ -523,8 +577,10 @@ class KidGlossaryService:
             return None
         return row
 
-    async def _verify_text_child_safe(self, provider_id: str, text_to_check: str) -> None:
-        """Enforce both deterministic lexical guard and `child_safety` LLM check when configured."""
+    async def _verify_text_child_safe(
+        self, provider_id: str, text_to_check: str, *, private: bool = False
+    ) -> None:
+        """Require a complete verdict for the exact material offered to the child."""
         if contains_unsafe_child_text(text_to_check):
             raise AiProviderCallError(
                 provider_id=provider_id,
@@ -532,38 +588,34 @@ class KidGlossaryService:
                 code="CHILD_SAFETY_LEXICAL_REJECTED",
             )
 
-        verdict: Mapping[str, Any] | None = None
-        if self._safety_checker is not None:
-            try:
-                if isinstance(self._safety_checker, ChildSafetyOrchestrator):
-                    verdict = await self._safety_checker.analyze(text_to_check)
-                else:
-                    verdict = await self._safety_checker(text_to_check)
-            except (ChildSafetyError, OcrConfigurationError):
-                verdict = None
-        else:
-            try:
-                cfg = OcrCorrectionConfig.from_environment()
-                if cfg.gemini_enabled or cfg.groq_enabled or cfg.local_enabled:
-                    orchestrator = ChildSafetyOrchestrator(cfg, transport=self._transport)
-                    verdict = await orchestrator.analyze(text_to_check)
-            except (ChildSafetyError, OcrConfigurationError):
-                verdict = None
-
-        if verdict is not None:
-            suitability = str(verdict.get("suitability") or "SUITABLE").upper()
-            findings = verdict.get("findings") or []
-            has_blocking_finding = any(
-                isinstance(f, Mapping)
-                and str(f.get("severity") or "").upper() in {"MEDIUM", "HIGH"}
-                for f in findings
-            )
-            if suitability in {"REVIEW_REQUIRED", "NOT_RECOMMENDED"} or has_blocking_finding:
-                raise AiProviderCallError(
-                    provider_id=provider_id,
-                    kind=AiErrorKind.UNSAFE_OUTPUT,
-                    code="CHILD_SAFETY_REJECTED",
+        verdict = None
+        try:
+            checker = self._safety_checker
+            if checker is None:
+                cfg = (
+                    OcrCorrectionConfig.from_environment_for_private_book()
+                    if private else OcrCorrectionConfig.from_environment()
                 )
+                if cfg.gemini_enabled or cfg.groq_enabled or cfg.local_enabled:
+                    checker = ChildSafetyOrchestrator(cfg, transport=self._transport)
+            if isinstance(checker, ChildSafetyOrchestrator):
+                verdict = await checker.analyze(text_to_check)
+            elif checker is not None:
+                verdict = await checker(text_to_check)
+        except (ChildSafetyError, OcrConfigurationError, httpx.HTTPError, TimeoutError):
+            pass
+
+        if not (
+            isinstance(verdict, dict)
+            and verdict.get("suitability") == "SUITABLE"
+            and verdict.get("findings") == []
+            and complete_text_report(verdict, text_to_check)
+        ):
+            raise AiProviderCallError(
+                provider_id=provider_id,
+                kind=AiErrorKind.UNSAFE_OUTPUT,
+                code="CHILD_SAFETY_REJECTED",
+            )
 
     async def _invoke_glossary_provider(
         self,
@@ -573,6 +625,7 @@ class KidGlossaryService:
         display_word: str,
         grade_band: GradeBand,
         safe_context: str | None,
+        private: bool,
     ) -> _GlossaryCandidate:
         system_prompt = _system_prompt_for_grade_band(grade_band)
         user_lines = [f'Từ cần giải nghĩa: "{display_word}"']
@@ -671,6 +724,14 @@ class KidGlossaryService:
                 strip_env_value(self._env.get("LOCAL_OCR_BASE_URL"))
                 or "http://127.0.0.1:11434"
             ).rstrip("/")
+            if private:
+                try:
+                    base_url = _validate_loopback_url(base_url)
+                except LocalCorrectionError:
+                    raise AiProviderCallError(
+                        provider_id=provider.provider_id, kind=AiErrorKind.PERMISSION_FAILURE,
+                        code="PRIVATE_GLOSSARY_LOCAL_ENDPOINT_REQUIRED",
+                    ) from None
             payload = {
                 "model": provider.model_id,
                 "stream": False,
@@ -728,17 +789,16 @@ class KidGlossaryService:
                 code="EMPTY_GLOSSARY_FIELDS",
             )
 
-        combined_for_safety = " ".join(
-            part for part in (definition_vi, example_vi, nuance_vi or "", pos_vi or "") if part
-        )
-        await self._verify_text_child_safe(provider.provider_id, combined_for_safety)
-
-        return _GlossaryCandidate(
+        candidate = _GlossaryCandidate(
             part_of_speech_vi=pos_vi,
             definition_vi=definition_vi,
             example_sentence_vi=example_vi,
             nuance_note_vi=nuance_vi,
         )
+        await self._verify_text_child_safe(
+            provider.provider_id, candidate.review_text(display_word.casefold()), private=private
+        )
+        return candidate
 
     async def explain_word(
         self,
@@ -768,7 +828,7 @@ class KidGlossaryService:
         grade_band = grade_to_band(effective_grade)
         safe_context = (
             None
-            if contains_unsafe_child_text(payload.context_sentence)
+            if payload.private_source or contains_unsafe_child_text(payload.context_sentence)
             else payload.context_sentence
         )
 
@@ -778,7 +838,9 @@ class KidGlossaryService:
         cached_row = None
         # Một từ có thể mang nghĩa khác trong câu. Khóa dùng chung chỉ gồm
         # từ và nhóm lớp, không đại diện cho cách dùng trong một đoạn sách.
-        use_shared_cache = safe_context is None
+        # Family books and scans deliberately omit their excerpt. Its absence
+        # is not permission to look up or persist the headword across families.
+        use_shared_cache = not payload.private_source and payload.context_sentence is None
         try:
             saved_row = await self._find_saved_notebook_item(
                 parent_id=parent_id,
@@ -797,40 +859,36 @@ class KidGlossaryService:
                 raise
             await self.db.rollback()
             use_shared_cache = False
-        is_saved = saved_item_id is not None
-        if cached_row is not None:
-            cached_def = str(cached_row.DefinitionVi)
-            cached_ex = str(cached_row.ExampleSentenceVi)
-            cached_nuance = str(cached_row.NuanceNoteVi) if cached_row.NuanceNoteVi else None
-            cached_pos = str(cached_row.PartOfSpeechVi) if cached_row.PartOfSpeechVi else None
-            if not contains_unsafe_child_text(f"{cached_def} {cached_ex} {cached_nuance or ''}"):
-                return WordExplainResponse(
-                    word=display_word,
-                    normalized_word=normalized_word,
-                    grade_band=grade_band,
-                    part_of_speech_vi=cached_pos,
-                    definition_vi=cached_def,
-                    example_sentence_vi=cached_ex,
-                    nuance_note_vi=cached_nuance,
-                    spoken_tts_text=build_spoken_glossary_tts(
-                        display_word,
-                        cached_def,
-                        cached_ex,
-                        cached_nuance,
-                    ),
-                    source_provider="CACHE",
-                    cached=True,
-                    fallback_used=False,
-                    safety_checked=True,
-                    is_saved_in_notebook=is_saved,
-                    notebook_item_id=saved_item_id,
-                )
-
-        # Release read transaction BEFORE outbound HTTP AI / safety calls (backend invariant #11).
+        has_cached_row = cached_row is not None
+        shared = _shared_candidate(cached_row) if cached_row is not None else None
+        # Release the read transaction before any generation or revalidation.
         await self.db.rollback()
+        if has_cached_row:
+            if shared is not None:
+                candidate, key = shared
+                if _shared_checks.get(key, expected_tenant_scope=_SHARED_SCOPE) is None:
+                    try:
+                        await asyncio.wait_for(
+                            self._verify_text_child_safe("CACHE", candidate.review_text(normalized_word)),
+                            timeout=10.0,
+                        )
+                    except (AiProviderCallError, TimeoutError):
+                        shared = None
+                    else:
+                        _remember_shared_check(key)
+            # A warning or an unavailable check cannot be bypassed by re-generating the same word.
+            if shared is None:
+                candidate = build_deterministic_kid_glossary(display_word, normalized_word, grade_band)
+            return self._explanation(
+                display_word, normalized_word, grade_band, candidate, saved_item_id,
+                provider="CACHE" if shared else "FALLBACK_SAFE", cached=bool(shared), fallback=not shared,
+            )
 
         # 2. Route through AiCapabilityRouter + child_safety verification.
+        allow_cloud = not payload.private_source or OcrCorrectionConfig.private_book_allow_cloud_ai()
         tenant_scope = f"parent:{parent_id}"
+        if payload.private_source:
+            tenant_scope += f":child:{child_id}:private:cloud:{int(allow_cloud)}"
         source_hash = hashlib.sha256(
             f"{normalized_word}|{grade_band}|{safe_context or ''}".encode("utf-8")
         ).hexdigest()
@@ -859,7 +917,9 @@ class KidGlossaryService:
                     display_word=display_word,
                     grade_band=grade_band,
                     safe_context=safe_context,
+                    private=payload.private_source,
                 ),
+                allow_cloud=allow_cloud,
                 total_budget_seconds=10.0,
                 cache_key=router_cache_key,
                 tenant_scope=tenant_scope,
@@ -907,12 +967,27 @@ class KidGlossaryService:
                 CreatedAt=now,
                 UpdatedAt=now,
             )
+            verified = _shared_candidate(cache_entry)
             self.db.add(cache_entry)
             try:
                 await self.db.commit()
             except IntegrityError:
                 await self.db.rollback()
+            else:
+                if verified is not None:
+                    _remember_shared_check(verified[1])
 
+        return self._explanation(
+            display_word, normalized_word, grade_band, candidate, saved_item_id,
+            provider=provider_label, cached=router_cached, fallback=fallback_used,
+        )
+
+    @staticmethod
+    def _explanation(
+        display_word: str, normalized_word: str, grade_band: GradeBand,
+        candidate: _GlossaryCandidate, saved_item_id: UUID | None, *,
+        provider: str, cached: bool, fallback: bool,
+    ) -> WordExplainResponse:
         return WordExplainResponse(
             word=display_word,
             normalized_word=normalized_word,
@@ -927,11 +1002,11 @@ class KidGlossaryService:
                 candidate.example_sentence_vi,
                 candidate.nuance_note_vi,
             ),
-            source_provider=provider_label,
-            cached=router_cached,
-            fallback_used=fallback_used,
+            source_provider=provider,
+            cached=cached,
+            fallback_used=fallback,
             safety_checked=True,
-            is_saved_in_notebook=is_saved,
+            is_saved_in_notebook=saved_item_id is not None,
             notebook_item_id=saved_item_id,
         )
 
@@ -941,6 +1016,11 @@ class KidGlossaryService:
         *,
         already_saved: bool = False,
     ) -> FavoriteWordRead:
+        if not _notebook_word_allowed(row):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="WORD_NOT_SUITABLE_FOR_CHILDREN",
+            )
         word = str(row.Word)
         definition_vi = str(row.DefinitionVi)
         example_vi = str(row.ExampleSentenceVi)
@@ -948,6 +1028,13 @@ class KidGlossaryService:
         grade_band: GradeBand = (
             "GRADE_3_5" if str(row.GradeBand) == "GRADE_3_5" else "GRADE_1_2"
         )
+        # Old saves could fill missing fields directly from an unchecked cache.
+        # Keep the original row, but do not display or speak a flagged example.
+        if contains_unsafe_child_text(f"{definition_vi} {example_vi} {nuance_vi or ''}"):
+            safe = build_deterministic_kid_glossary(word, row.NormalizedWord, grade_band)
+            definition_vi = safe.definition_vi
+            example_vi = safe.example_sentence_vi
+            nuance_vi = safe.nuance_note_vi
         now = datetime.now(timezone.utc)
         return FavoriteWordRead(
             id=row.Id,
@@ -1004,6 +1091,8 @@ class KidGlossaryService:
                     items=[],
                 )
             raise
+        # Filter before pagination, totals and the storytelling game share these words.
+        rows = [row for row in rows if _notebook_word_allowed(row)]
         visible_rows = rows[:safe_limit]
 
         # Prioritize least-practiced-in-games then newest saved words (up to 3) as storytelling bonus prompts.
@@ -1131,12 +1220,6 @@ class KidGlossaryService:
         provided_ex = _clean_sentence(payload.example_sentence_vi, max_chars=320)
         provided_nuance = _clean_sentence(payload.nuance_note_vi, max_chars=240) or None
 
-        if contains_unsafe_child_text(f"{provided_def} {provided_ex} {provided_nuance or ''}"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="CONTENT_NOT_SUITABLE_FOR_CHILDREN",
-            )
-
         if not provided_def or not provided_ex:
             cached_row = (
                 await self.db.execute(
@@ -1146,21 +1229,20 @@ class KidGlossaryService:
                     )
                 )
             ).scalar_one_or_none()
-            if cached_row is not None:
-                provided_def = provided_def or str(cached_row.DefinitionVi)
-                provided_ex = provided_ex or str(cached_row.ExampleSentenceVi)
-                if provided_nuance is None and cached_row.NuanceNoteVi:
-                    provided_nuance = str(cached_row.NuanceNoteVi)
+            shared = _shared_candidate(cached_row) if cached_row is not None else None
+            if shared and _shared_checks.get(shared[1], expected_tenant_scope=_SHARED_SCOPE):
+                supplement = shared[0]
             else:
-                builtin = build_deterministic_kid_glossary(
-                    display_word,
-                    normalized_word,
-                    grade_band,
-                )
-                provided_def = provided_def or builtin.definition_vi
-                provided_ex = provided_ex or builtin.example_sentence_vi
-                if provided_nuance is None:
-                    provided_nuance = builtin.nuance_note_vi
+                supplement = build_deterministic_kid_glossary(display_word, normalized_word, grade_band)
+            provided_def = provided_def or supplement.definition_vi
+            provided_ex = provided_ex or supplement.example_sentence_vi
+            provided_nuance = provided_nuance or supplement.nuance_note_vi
+
+        if contains_unsafe_child_text(f"{provided_def} {provided_ex} {provided_nuance or ''}"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="CONTENT_NOT_SUITABLE_FOR_CHILDREN",
+            )
 
         now = datetime.now(timezone.utc)
         new_row = ChildFavoriteWord(

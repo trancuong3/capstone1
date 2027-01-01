@@ -3,6 +3,7 @@ import path from "node:path";
 import vm from "node:vm";
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import {
   createSpeechService,
@@ -296,10 +297,13 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       data: Record<string, unknown>;
     }) => Promise<void>;
 
-    const makeSine = (len: number, amp = 0.005, freq = 320) => {
+    // Harmonic input exercises voice gain and padding. A single stable sine
+    // belongs to the worker's non-speech cases.
+    const makeHarmonics = (len: number, amp = 0.005, freq = 320) => {
       const arr = new Float32Array(len);
       for (let i = 0; i < len; i += 1) {
-        arr[i] = amp * Math.sin((2 * Math.PI * freq * i) / 16000);
+        const phase = (2 * Math.PI * freq * i) / 16000;
+        arr[i] = amp * (0.8 * Math.sin(phase) + 0.2 * Math.sin(2 * phase));
       }
       return arr;
     };
@@ -310,7 +314,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       data: {
         type: "transcribe",
         id: "short-preroll",
-        samples: makeSine(19360, 0.005),
+        samples: makeHarmonics(19360, 0.005),
         sampleRate: 16000,
         voicedDurationMs: 600,
       },
@@ -321,7 +325,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     // Index 0 is the 0.25s (4000 samples @ 16kHz) JIT warmup stream inside ensureRecognizer().
     expect(acceptedLengths[0]).toBe(4000);
     expect(acceptedLengths[1]).toBe(2880 + 19360);
-    // Child-voice AGC lifts quiet 0.005 sine wave above 0.05!
+    // Child-voice AGC raises a quiet harmonic input above 0.05.
     const boostedPeak = acceptedWaveforms[1].reduce(
       (max, v) => Math.max(max, Math.abs(v)),
       0,
@@ -334,7 +338,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
         type: "transcribe",
         id: "long-1",
         includeTokenTimings: true,
-        samples: makeSine(24000, 0.08),
+        samples: makeHarmonics(24000, 0.08),
         sampleRate: 16000,
         voicedDurationMs: 1400,
       },
@@ -402,7 +406,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     expect(recognizerFreed).toBe(true);
   });
 
-  it("wires WASM STT into LocalSegmentSpeechRecognition under local_only outage & recovers to local_offline", async () => {
+  it("stays on WASM when a worker recovers and uses the recovered worker only after opt-in", async () => {
     class MockWorker {
       onmessage: ((e: MessageEvent) => void) | null = null;
       onerror: ((e: ErrorEvent) => void) | null = null;
@@ -485,7 +489,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     expect(direct.text).toBe("con mèo");
     expect(new BrowserWasmSttClient()).toBeInstanceOf(BrowserWasmSttClient);
 
-    // Now local :8010 recovers -> switches back to local_offline automatically
+    // A recovered worker still runs outside the browser.
     setCachedVoiceEngineHealth({
       default_mode: "local_only",
       default_voice_id: "local_north_truc_ly",
@@ -502,8 +506,17 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       () => ({ sessionId: "s-wasm-2", pageId: "p-1" }),
     );
     rec2.start();
-    expect(getVoiceEngineStatus().stt.tier).toBe("local_offline");
+    expect(getVoiceEngineStatus().stt.tier).toBe("browser_wasm");
+    expect(transcribe).not.toHaveBeenCalled();
     rec2.abort();
+    allowFixtureSpeechUpload();
+    const optedIn = new LocalSegmentSpeechRecognition(
+      { transcribe } as unknown as SpeechService,
+      () => ({ sessionId: "s-wasm-3", pageId: "p-1" }),
+    );
+    optedIn.start();
+    expect(getVoiceEngineStatus().stt.tier).toBe("local_offline");
+    optedIn.abort();
   });
 
   it("caches CATALOG/COACHING TTS in 50MB LRU IndexedDB gated on X-TTS-Scope (decoupled from Cache-Control: no-store) and NEVER persists PRIVATE", async () => {
@@ -897,7 +910,8 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       "LOCAL_VOICE_UNCONFIGURED",
     );
 
-    // 4. awaitSttReadyBeforeListening returns immediately when local STT is healthy
+    // 4. An allowed healthy server should be immediately available.
+    allowFixtureSpeechUpload();
     setCachedVoiceEngineHealth({
       default_mode: "local_only",
       default_voice_id: "local_north_truc_ly",

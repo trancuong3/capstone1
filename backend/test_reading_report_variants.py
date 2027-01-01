@@ -181,10 +181,16 @@ class RegionalReportTests(unittest.IsolatedAsyncioTestCase):
         session = await ReadingContentRepository(db).report_session(SESSION_ID, ACTOR_ID)
         self.assertEqual(session.phonetic_profile, "SOUTH_TOLERANT")
         db.execute.assert_awaited_once()
-        sql = str(db.execute.await_args.args[0].compile(
-            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
-        ))
-        self.assertIn("childprofiles.parentid =", sql)
-        self.assertIn(str(ACTOR_ID), sql)
-        self.assertIn("childprofiles.settings ->> 'phonetic_profile'", sql)
+        # The readability predicate binds a JSONB array. Check the actual
+        # PostgreSQL parameters instead of forcing a non-renderable literal.
+        query = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+        sql = str(query)
+        for column, value in (
+            ("childprofiles.parentid =", ACTOR_ID),
+            ("childprofiles.settings ->>", "phonetic_profile"),
+        ):
+            self.assertTrue(
+                any(f"{column} %({key})s" in sql and param == value for key, param in query.params.items()),
+                column,
+            )
         self.assertNotIn("readingsessions.clientmeta", sql)

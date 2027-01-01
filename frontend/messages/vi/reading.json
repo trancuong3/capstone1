@@ -1,4 +1,8 @@
 {
+  "lineChoice": {
+    "question": "Con đang đọc dòng nào?",
+    "line": "Dòng {number}"
+  },
   "session": {
     "finishing": "Đang hoàn thành buổi đọc…",
     "pageProgress": "Trang {current} / {total}",
@@ -341,6 +345,7 @@
     "closeSr": "Đóng",
     "titleAria": "Đánh vần từng bước tiếng {syllable}",
     "title": "Đánh vần từng bước",
+    "preparing": "Đang chuẩn bị…",
     "stopPhonics": "Dừng đánh vần",
     "listenPhonics": "Nghe đánh vần",
     "listeningRetry": "Đang nghe bé…",
@@ -407,7 +412,7 @@
     "pauseVoice": "Tạm dừng nghe",
     "correctPraise": "Đúng rồi. Bé nhớ rất tốt.",
     "readingOptionsStatus": "Cô đang đọc câu hỏi và các đáp án cho bé nghe…",
-    "voicePromptStatus": "Bé nói đáp án A, B, C hoặc chạm vào lựa chọn bé thích nhé.",
+    "voicePromptStatus": "Con cũng có thể đọc nội dung đáp án.",
     "noRushHint": "Không cần vội. Bé cứ nghĩ một chút nhé.",
     "finish": "Hoàn thành",
     "autoNext": "Tự chuyển câu",
@@ -420,7 +425,8 @@
     "choiceStateCorrect": "Đáp án đúng",
     "choiceStateWrong": "Chưa đúng",
     "heardTranscript": "Bé vừa nói: “{transcript}”",
-    "voiceHintChip": "Chạm đáp án hoặc nói A, B, C hay đọc nội dung",
+    "voiceHintChip": "Chạm đáp án hoặc nói {letters}",
+    "touchHintChip": "Chạm vào đáp án con chọn.",
     "askClue": "Gợi ý",
     "findClue": "Con tìm một từ trong câu hỏi ở bài vừa đọc rồi thử chọn nhé.",
     "skipQuestion": "Bỏ qua câu này",

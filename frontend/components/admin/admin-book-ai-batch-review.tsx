@@ -15,6 +15,7 @@ import { AdminBadge } from "@/components/admin/admin-ui";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
+import { LinkPendingFeedback } from "@/components/common/route-navigation-link";
 import { StatusMessage } from "@/components/common/status-message";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
 import { useAdminServices } from "@/hooks/use-admin-services";
@@ -44,6 +45,7 @@ import type {
 } from "@/types/admin";
 
 type BatchProgress = {
+  readonly queued?: boolean;
   readonly current: number;
   readonly total: number;
   readonly pageNumber: number;
@@ -168,6 +170,7 @@ function BookAssessmentLink({ bookId }: { bookId: string }) {
       className="inline-block whitespace-nowrap font-bold text-primary underline underline-offset-4"
     >
       {t("ocrReview.quick.inspect")}
+      <LinkPendingFeedback />
     </Link>
   );
 }
@@ -426,11 +429,12 @@ function BatchReview({
             source.page_revision_id,
             draft,
             source.words,
-            ({ progress }) => {
+            ({ status, progress }) => {
               if (!isCurrent() || controller.signal.aborted) return;
               updateBatchSession(sessionKey, {
                 progress: {
                   ...current,
+                  queued: status === "QUEUED",
                   completedChunks: progress.completed_chunks,
                   totalChunks: progress.total_chunks,
                 },
@@ -634,27 +638,38 @@ function BatchReview({
               <p className="text-sm text-muted">
                 {t("books.aiBatch.description")}
               </p>
-              <AiProgressBar
-                active
-                label={t("books.aiBatch.progressLine", {
-                  pageNumber: formatNumber(progress.pageNumber),
-                  current: formatNumber(progress.current),
-                  total: formatNumber(progress.total),
-                })}
-                percent={Math.min(
-                  99,
-                  Math.floor(
-                    (100 *
-                      (progress.current -
-                        1 +
-                        progress.completedChunks /
-                          Math.max(1, progress.totalChunks))) /
-                      progress.total,
-                  ),
-                )}
-                size="sm"
-                testId="ai-batch-review-progress"
-              />
+              {progress.queued ? (
+                <div className="space-y-1 text-sm">
+                  <p className="font-bold text-ink">
+                    {t("books.aiBatch.pageLabel", {
+                      pageNumber: formatNumber(progress.pageNumber),
+                    })}
+                  </p>
+                  <p>{t("books.aiBatch.queuedHint")}</p>
+                </div>
+              ) : (
+                <AiProgressBar
+                  active
+                  label={t("books.aiBatch.progressLine", {
+                    pageNumber: formatNumber(progress.pageNumber),
+                    current: formatNumber(progress.current),
+                    total: formatNumber(progress.total),
+                  })}
+                  percent={Math.min(
+                    99,
+                    Math.floor(
+                      (100 *
+                        (progress.current -
+                          1 +
+                          progress.completedChunks /
+                            Math.max(1, progress.totalChunks))) /
+                        progress.total,
+                    ),
+                  )}
+                  size="sm"
+                  testId="ai-batch-review-progress"
+                />
+              )}
               <Button
                 onClick={() => batchControllers.get(sessionKey)?.abort()}
                 size="admin"
@@ -747,7 +762,9 @@ function BatchReview({
                       </AdminBadge>
                       <p className="wrap-anywhere text-muted">
                         {issue.kind === "warning"
-                          ? t("books.aiBatch.helpSafety")
+                          ? t("books.aiBatch.helpSafety", {
+                              action: t("books.aiBatch.openPageForVerify"),
+                            })
                           : issue.message}
                       </p>
                     </li>

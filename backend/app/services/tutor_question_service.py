@@ -18,6 +18,7 @@ from app.schemas.tutor_question import (
     TutorQuestionSetRead,
     TutorSourceSpanRead,
 )
+from app.services.reading_assessment import has_word_assessment, initial_snapshot
 from app.services.tutor_questions import SourcePage, TutorQuestionGenerator
 from app.services.tutor_questions.config import TutorQuestionConfig
 from app.services.tutor_questions.text_utils import normalize_text, tokenize
@@ -159,7 +160,10 @@ class TutorQuestionService:
 
             report = reports.get((page_id, revision_id))
             summary = report.Summary if report is not None else None
-            assessment = summary.get("initial_assessment") if isinstance(summary, dict) else None
+            assessment = initial_snapshot(summary)
+            # Older partial-page reports only included the touched word IDs.
+            if isinstance(summary, dict) and "assessment_version" not in summary:
+                assessment = summary.get("initial_assessment")
             statuses = {
                 str(word.get("word_id")): word.get("status")
                 for word in assessment
@@ -174,7 +178,7 @@ class TutorQuestionService:
                     i for i, (word_id, _) in enumerate(words)
                     if statuses.get(str(word_id)) in ("CORRECT", "MISPRONUNCIATION")
                 ] if words_match else []
-                if not read_indices and report is not None:
+                if not read_indices and report is not None and not has_word_assessment(summary):
                     read_indices = _compared_word_indices(tokens, report.Alignment)
                 if not read_indices:
                     continue

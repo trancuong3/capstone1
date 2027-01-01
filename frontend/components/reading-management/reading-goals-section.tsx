@@ -63,7 +63,7 @@ export function ReadingGoalsSection({
       className="min-w-0 rounded-card border border-border bg-white p-3.5"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-1 basis-[11.5rem] items-center gap-2">
           <span
             aria-hidden="true"
             className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-sky/70 text-primary"

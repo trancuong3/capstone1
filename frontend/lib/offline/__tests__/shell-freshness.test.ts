@@ -19,11 +19,17 @@ function harness(
   cachedPolicy: string,
   onlinePolicy: string,
   pathName = "/_next/static/chunks/app.css",
+  cachedPath = pathName,
 ) {
   const origin = "http://localhost:3000";
   const old = asset(cachedPolicy, "old");
   const fresh = asset(onlinePolicy, "fresh");
-  const cache = { match: vi.fn(async () => old), put: vi.fn(async () => {}) };
+  const cache = {
+    match: vi.fn(async (request: Request) =>
+      request.url === origin + cachedPath ? old : undefined,
+    ),
+    put: vi.fn(async () => {}),
+  };
   const fetch = vi.fn(async () => fresh);
   type Event = {
     request: Request;
@@ -55,6 +61,27 @@ function harness(
 }
 
 describe("Offline shell keeps development assets and expiring responses fresh", () => {
+  it("requests the updated speech worker instead of replaying the cached v3 decoder", async () => {
+    const client = readFileSync(
+      path.resolve("lib/reading/browser-wasm-stt.ts"),
+      "utf8",
+    );
+    const workerUrl = client.match(
+      /new Worker\("([^"]+sherpa-stt-worker\.js[^"]*)"/,
+    )?.[1];
+    expect(workerUrl).toBeDefined();
+    const shell = readFileSync(path.resolve("public/sw.js"), "utf8");
+    expect(shell).toContain(`"${workerUrl}"`);
+    const { get, fetch, cache, fresh } = harness(
+      "public",
+      "public",
+      workerUrl,
+      "/workers/sherpa-stt-worker.js?v=3",
+    );
+    expect(await get()).toBe(fresh);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(cache.put).toHaveBeenCalledOnce();
+  });
   it.each([
     "must-revalidate, no-cache",
     "private, no-store",

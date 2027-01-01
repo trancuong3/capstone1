@@ -46,7 +46,10 @@ vi.mock("@/lib/api/child-service", () => ({
   }),
 }));
 
-vi.mock("@/lib/reading/session-voice-lock", () => ({
+vi.mock("@/lib/reading/session-voice-lock", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/reading/session-voice-lock")
+  >()),
   hydrateTeacherVoiceFromChildProfile: vi.fn(),
 }));
 

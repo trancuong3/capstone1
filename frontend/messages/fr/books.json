@@ -493,7 +493,7 @@
     "reasonChecking": "Reconnaissance du texte, orthographe et sécurité en cours.",
     "reviewReasons": {
       "TEXT_CONTENT": "Le contenu doit faire l’objet d’un examen supplémentaire pour les enfants. Vérifiez le texte et demandez un examen à l’administrateur.",
-      "IMAGE_REVIEW": "L’image de la page n’a pas été entièrement vérifiée. Vérifiez que l’original est net et comprend les quatre bords, puis demandez un examen.",
+      "IMAGE_REVIEW": "L’image de la page n’a pas été entièrement vérifiée. Consultez l’image enregistrée. Remplacez-la uniquement si elle est floue ou si le texte est coupé.",
       "TEXT_QUALITY": "Vérifiez les mots incertains et corrigez le brouillon si nécessaire.",
       "RIGHTS_DECLARATION": "Le fondement de l’utilisation du contenu n’est pas clair. Vérifiez la déclaration de source et d’autorisation."
     },
@@ -502,6 +502,9 @@
     "reasonRejected": "Cette page n'a pas été approuvée. Modifiez le texte ou importez une autre image.",
     "reasonCheckFailed": "L'étape de vérification a rencontré une erreur. Veuillez cliquer sur Réessayer le test avant d'ajouter la page.",
     "reasonNeedsRecheck": "Le contenu a changé et nécessite une nouvelle vérification avant d'être ajouté au livre.",
+    "reasonImageIncomplete": "La vérification de l’image est incomplète. Sélectionnez « {action} ».",
+    "reasonTextIncomplete": "Une partie du texte reste à vérifier. Sélectionnez « {action} ».",
+    "reasonReviewIncomplete": "Cette version doit encore être vérifiée. Sélectionnez « {action} ».",
     "reasonNeedProofreadAccept": "Veuillez examiner et accepter les suggestions orthographiques avant d'ajouter la page au livre.",
     "reasonFallback": "La page n'est pas encore éligible pour être ajoutée au livre de lecture.",
     "workerErrorTimeout": "Délai d'attente dépassé en raison du réseau ou du service occupé — cliquez sur Réessayer le test pour cette page.",

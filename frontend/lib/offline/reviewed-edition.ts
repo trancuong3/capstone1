@@ -3,6 +3,9 @@
 // an unopened store, in other tabs and while a previous request is in flight.
 // This is only an invalidation mechanism. Both readers must still validate
 // the complete server review, account, revision and bytes independently.
+// Versions 1 and 2 could predate a full image review. Never reuse their
+// edition markers, including when both the text and image bytes are identical.
+export const OFFLINE_REVIEW_VERSION = 3;
 const prefix = "viread:offline-edition:";
 const changed = "viread:offline-edition-changed";
 // A blocked or full storage area must still retire an in-flight response
@@ -198,6 +201,7 @@ async function editionDigest(
   pages: readonly EditionPage[],
 ) {
   const edition = JSON.stringify([
+    OFFLINE_REVIEW_VERSION,
     context,
     scope,
     [...pages]

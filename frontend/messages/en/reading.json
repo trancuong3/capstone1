@@ -1,4 +1,8 @@
 {
+  "lineChoice": {
+    "question": "Which line are you reading?",
+    "line": "Line {number}"
+  },
   "session": {
     "finishing": "Finishing your reading session…",
     "pageProgress": "Page {current} of {total}",
@@ -341,6 +345,7 @@
     "closeSr": "Close",
     "titleAria": "Step-by-step phonics: {syllable}",
     "title": "Step-by-step phonics",
+    "preparing": "Getting ready…",
     "stopPhonics": "Stop phonics",
     "listenPhonics": "Listen to phonics",
     "listeningRetry": "Listening to your child…",
@@ -407,7 +412,7 @@
     "pauseVoice": "Pause listening",
     "correctPraise": "That's right. Great memory.",
     "readingOptionsStatus": "Reading the question and options…",
-    "voicePromptStatus": "Say A, B, or C, or tap the option you like.",
+    "voicePromptStatus": "You can also read your answer aloud.",
     "noRushHint": "No rush. Take a moment to think.",
     "finish": "Completed",
     "autoNext": "Move on automatically",
@@ -420,7 +425,8 @@
     "choiceStateCorrect": "Correct",
     "choiceStateWrong": "Not quite",
     "heardTranscript": "You said: “{transcript}”",
-    "voiceHintChip": "Tap an answer, say A, B, C, or read the option aloud",
+    "voiceHintChip": "Tap an answer or say {letters}",
+    "touchHintChip": "Tap your answer.",
     "askClue": "Hint",
     "findClue": "Find a word from the question in the story, then choose your answer.",
     "skipQuestion": "Skip this question",

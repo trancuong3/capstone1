@@ -34,6 +34,7 @@ from app.models import (
 )
 from app.models.difficult_word_practice import DifficultWordPracticeAttempt
 from app.models.entertainment_v4 import LearningSkillEvidence
+from app.repositories.difficult_words_repository import retry_followed_word_example
 from app.services.child_progress.metrics import (
     ReportRow,
     analyze_first_pass,
@@ -306,6 +307,7 @@ async def load_unified_weak_word_attempts(
                 .where(
                     ReadingSession.ChildId == child_id,
                     ReadingSession.StartedAt >= since,
+                    ~retry_followed_word_example(),
                     ReadingEvent.Type.in_(
                         (
                             "MISPRONUNCIATION",

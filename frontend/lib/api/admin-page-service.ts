@@ -11,6 +11,7 @@ import type {
 } from "@/types/admin";
 import { z } from "zod";
 import { requestApi, unavailableOperation } from "@/lib/api/api-client";
+import { getApiActorSignal } from "@/lib/api/read-cache";
 import { isServiceError, ServiceError } from "@/lib/api/service-error";
 import { adminRevisionDetailSchema } from "@/lib/api/ocr-review-service";
 import { translateRuntime } from "@/lib/i18n/runtime";
@@ -112,7 +113,7 @@ export async function getAdminOcrJob(
 ): Promise<AdminOcrJobDTO> {
   return requestApi(
     `/books/admin/ocr-jobs/${encodeURIComponent(jobId)}`,
-    adminOcrJobSchema,
+    adminOcrJobSchema.refine((item) => item.id === jobId),
     signal,
     { method: "GET", bypassCache: true },
   );
@@ -125,7 +126,11 @@ export async function listAdminBookOcrJobs(
 ): Promise<readonly AdminOcrJobDTO[]> {
   return requestApi(
     `/books/admin/catalog/${encodeURIComponent(bookId)}/ocr-jobs`,
-    z.array(adminOcrJobSchema),
+    z
+      .array(adminOcrJobSchema)
+      .transform((jobs) =>
+        jobs.filter((job) => !job.book_id || job.book_id === bookId),
+      ),
     signal,
     { method: "GET", bypassCache: true },
   );
@@ -270,7 +275,17 @@ export async function pollAdminOcrJob(
     await waitAdminPollDelay(delayMs, options.signal);
     await waitForVisibleTab(options.signal);
     try {
-      current = await getAdminOcrJob(current.id, options.signal);
+      const next = await getAdminOcrJob(current.id, options.signal);
+      if (
+        (initialJob.book_id &&
+          next.book_id &&
+          next.book_id !== initialJob.book_id) ||
+        (initialJob.page_id &&
+          next.page_id &&
+          next.page_id !== initialJob.page_id)
+      )
+        return current;
+      current = next;
       consecutiveErrors = 0;
       options.onTick?.(current);
     } catch (error) {
@@ -281,9 +296,11 @@ export async function pollAdminOcrJob(
         throw error;
       }
       consecutiveErrors += 1;
-      if (!isTransientAdminPollError(error) || consecutiveErrors > 3) {
-        throw error;
-      }
+      // The server already accepted the file. Hand the last known job back
+      // to the queue if this status endpoint is missing or unavailable.
+      if (isAsyncRouteUnsupported(error)) return current;
+      if (!isTransientAdminPollError(error)) throw error;
+      if (consecutiveErrors > 3) return current;
     }
   }
   return current;
@@ -415,6 +432,7 @@ export async function pollAdminBookOcrJobsBatch(
           pending.map((item) => getAdminOcrJob(item.id, options.signal)),
         );
         for (const item of refreshed) {
+          if (item.book_id && item.book_id !== bookId) continue;
           jobMap.set(item.id, item);
         }
         consecutiveErrors = 0;
@@ -427,9 +445,9 @@ export async function pollAdminBookOcrJobsBatch(
         throw error;
       }
       consecutiveErrors += 1;
-      if (!isTransientAdminPollError(error) || consecutiveErrors > 3) {
-        throw error;
-      }
+      if (isAsyncRouteUnsupported(error)) return Array.from(jobMap.values());
+      if (!isTransientAdminPollError(error)) throw error;
+      if (consecutiveErrors > 3) return Array.from(jobMap.values());
       stagnantAttempts += 1;
       continue;
     }
@@ -461,9 +479,21 @@ function isAsyncRouteUnsupported(error: unknown): boolean {
   );
 }
 
+// Only an unsupported initial enqueue permits a synchronous submission.
+// A missing status or revision after acceptance must never replay a POST.
+export async function submitOcrJob<T>(request: Promise<T>): Promise<T | null> {
+  try {
+    return await request;
+  } catch (error) {
+    if (isAsyncRouteUnsupported(error)) return null;
+    throw error;
+  }
+}
+
 async function fetchRevisionForCompletedJob(
   pageId: string,
   job: AdminOcrJobDTO,
+  signal: AbortSignal,
 ): Promise<AdminPageRevisionDetailDTO> {
   if (job.status === "DEAD_LETTER" || job.status === "CANCELLED") {
     throw new ServiceError({
@@ -487,15 +517,18 @@ async function fetchRevisionForCompletedJob(
     return requestApi(
       `/books/admin/pages/${encodeURIComponent(targetPageId)}/revisions/${encodeURIComponent(job.revision_id)}`,
       adminRevisionDetailSchema.refine((item) => item.page_id === targetPageId),
+      signal,
     );
   }
   const processing = await requestApi(
     `/books/admin/pages/${encodeURIComponent(targetPageId)}/processing`,
     adminProcessingSchema.refine((item) => item.page_id === targetPageId),
+    signal,
   );
   return requestApi(
     `/books/admin/pages/${encodeURIComponent(targetPageId)}/revisions/${encodeURIComponent(processing.page_revision_id)}`,
     adminRevisionDetailSchema.refine((item) => item.page_id === targetPageId),
+    signal,
   );
 }
 
@@ -694,29 +727,33 @@ export function createAdminPageService(options?: {
         adminProcessingSchema.refine((item) => item.page_id === pageId),
       ),
     replaceImageAndReprocess: async (pageId, file) => {
+      const signal = getApiActorSignal();
       const form = new FormData();
       form.append("image", file, file.name);
       form.append("upload_id", uploadIdFor(file));
-      try {
-        const job = await requestApi(
+      const job = await submitOcrJob(
+        requestApi(
           `/books/admin/pages/${encodeURIComponent(pageId)}/reupload-ocr/jobs`,
           adminOcrJobSchema,
-          undefined,
+          signal,
           { method: "POST", body: form },
-        );
+        ),
+      );
+      signal.throwIfAborted();
+      if (job) {
         notifyTasksChanged();
         const finalJob = await pollAdminOcrJob(job, {
           pollIntervalMs,
           maxAttempts: maxPollAttempts,
+          signal,
         });
         notifyTasksChanged();
-        return fetchRevisionForCompletedJob(pageId, finalJob);
-      } catch (error) {
-        if (!isAsyncRouteUnsupported(error)) throw error;
+        return fetchRevisionForCompletedJob(pageId, finalJob, signal);
+      } else {
         const detail = await requestApi(
           `/books/admin/pages/${encodeURIComponent(pageId)}/reupload-ocr`,
           adminRevisionDetailSchema.refine((item) => item.page_id === pageId),
-          undefined,
+          signal,
           { method: "POST", body: form },
         );
         notifyTasksChanged();
@@ -724,7 +761,9 @@ export function createAdminPageService(options?: {
       }
     },
     upload: async (bookId, pages, onProgress) => {
+      const signal = getApiActorSignal();
       for (const page of pages) {
+        signal.throwIfAborted();
         onProgress?.({
           client_id: page.client_id,
           file_name: page.file_name,
@@ -739,22 +778,28 @@ export function createAdminPageService(options?: {
           page.file_name,
         );
         form.append("upload_id", uploadIdFor(page.file));
+        let acceptedIds: readonly string[] | undefined;
         try {
           if (documentMode) {
-            try {
-              const enqueued = await requestApi(
+            const enqueued = await submitOcrJob(
+              requestApi(
                 `/books/admin/catalog/${encodeURIComponent(bookId)}/documents/jobs`,
                 adminDocumentJobsResponseSchema.refine(
                   (res) => res.book_id === bookId,
                 ),
-                undefined,
+                signal,
                 { method: "POST", body: form },
-              );
+              ),
+            );
+            signal.throwIfAborted();
+            if (enqueued) {
+              acceptedIds = enqueued.job_ids;
               notifyTasksChanged();
               if (!enqueued.worker_online) {
                 onProgress?.({
                   client_id: page.client_id,
                   file_name: page.file_name,
+                  ocr_job_ids: enqueued.job_ids,
                   progress_percent: 0,
                   status: "QUEUED_OFFLINE",
                   queued_offline: true,
@@ -767,20 +812,28 @@ export function createAdminPageService(options?: {
                   ),
                 });
               } else {
-                const jobsToPoll =
-                  enqueued.jobs && enqueued.jobs.length > 0
-                    ? enqueued.jobs
-                    : enqueued.job_ids.map((id): AdminOcrJobDTO => ({
-                        id,
-                        job_kind: "ADMIN_PAGE_UPLOAD",
-                        status: "QUEUED",
-                      }));
+                // Optional status snapshots can be partial. Never replace the
+                // accepted job list with unrelated or missing details.
+                const jobsToPoll = enqueued.job_ids.map(
+                  (id): AdminOcrJobDTO =>
+                    enqueued.jobs?.find(
+                      (item) =>
+                        item.id === id &&
+                        (!item.book_id || item.book_id === bookId),
+                    ) ?? {
+                      id,
+                      book_id: bookId,
+                      job_kind: "ADMIN_PAGE_UPLOAD",
+                      status: "QUEUED",
+                    },
+                );
                 const settledJobs = await pollAdminBookOcrJobsBatch(
                   bookId,
                   jobsToPoll,
                   {
                     pollIntervalMs,
                     maxAttempts: maxPollAttempts,
+                    signal,
                     onProgress: ({
                       completedCount,
                       failedCount,
@@ -797,6 +850,7 @@ export function createAdminPageService(options?: {
                       onProgress?.({
                         client_id: page.client_id,
                         file_name: page.file_name,
+                        ocr_job_ids: enqueued.job_ids,
                         progress_percent: pct,
                         status: "PROCESSING",
                         created_pages_count: completedCount,
@@ -827,8 +881,13 @@ export function createAdminPageService(options?: {
                 onProgress?.({
                   client_id: page.client_id,
                   file_name: page.file_name,
-                  progress_percent: pendingOffline ? 0 : 100,
-                  status: pendingOffline ? "QUEUED_OFFLINE" : "PROCESSING",
+                  ocr_job_ids: enqueued.job_ids,
+                  progress_percent: pendingCount > 0 ? 0 : 100,
+                  status: pendingOffline
+                    ? "QUEUED_OFFLINE"
+                    : pendingCount > 0
+                      ? "QUEUED"
+                      : "PROCESSING",
                   queued_offline: pendingOffline || undefined,
                   created_pages_count: completedCount,
                   skipped_empty_count: 0,
@@ -852,12 +911,11 @@ export function createAdminPageService(options?: {
                         ),
                 });
               }
-            } catch (docError) {
-              if (!isAsyncRouteUnsupported(docError)) throw docError;
+            } else {
               const summary = await requestApi(
                 `/books/admin/catalog/${encodeURIComponent(bookId)}/documents`,
                 createAdminDocumentUploadResponseSchema(bookId),
-                undefined,
+                signal,
                 { method: "POST", body: form },
               );
               notifyTasksChanged();
@@ -873,13 +931,17 @@ export function createAdminPageService(options?: {
               });
             }
           } else {
-            try {
-              const job = await requestApi(
+            const job = await submitOcrJob(
+              requestApi(
                 `/books/admin/catalog/${encodeURIComponent(bookId)}/pages/jobs`,
                 adminOcrJobSchema,
-                undefined,
+                signal,
                 { method: "POST", body: form },
-              );
+              ),
+            );
+            signal.throwIfAborted();
+            if (job) {
+              acceptedIds = [job.id];
               notifyTasksChanged();
               if (
                 job.worker_online === false &&
@@ -888,6 +950,7 @@ export function createAdminPageService(options?: {
                 onProgress?.({
                   client_id: page.client_id,
                   file_name: page.file_name,
+                  ocr_job_ids: [job.id],
                   progress_percent: 0,
                   status: "QUEUED_OFFLINE",
                   queued_offline: true,
@@ -899,6 +962,7 @@ export function createAdminPageService(options?: {
                 onProgress?.({
                   client_id: page.client_id,
                   file_name: page.file_name,
+                  ocr_job_ids: [job.id],
                   progress_percent: 35,
                   status: "PROCESSING",
                   summary_message:
@@ -913,6 +977,7 @@ export function createAdminPageService(options?: {
                 const finalJob = await pollAdminOcrJob(job, {
                   pollIntervalMs,
                   maxAttempts: maxPollAttempts,
+                  signal,
                 });
                 notifyTasksChanged();
                 if (
@@ -922,6 +987,7 @@ export function createAdminPageService(options?: {
                   onProgress?.({
                     client_id: page.client_id,
                     file_name: page.file_name,
+                    ocr_job_ids: [finalJob.id],
                     progress_percent: 0,
                     status: "FAILED",
                     error_message:
@@ -931,20 +997,28 @@ export function createAdminPageService(options?: {
                       ),
                   });
                 } else if (finalJob.status !== "SUCCEEDED") {
+                  const waitingOffline =
+                    finalJob.worker_online === false &&
+                    (finalJob.status === "QUEUED" ||
+                      finalJob.status === "FAILED_RETRYABLE");
                   onProgress?.({
                     client_id: page.client_id,
                     file_name: page.file_name,
+                    ocr_job_ids: [finalJob.id],
                     progress_percent: 0,
-                    status: "QUEUED_OFFLINE",
-                    queued_offline: true,
+                    status: waitingOffline ? "QUEUED_OFFLINE" : "QUEUED",
+                    queued_offline: waitingOffline || undefined,
                     summary_message: translateRuntime(
-                      "admin.pageUploadRuntime.singlePageWaitingWorker",
+                      waitingOffline
+                        ? "admin.pageUploadRuntime.singlePageWaitingWorker"
+                        : "admin.pageUploadRuntime.singlePageQueued",
                     ),
                   });
                 } else {
                   onProgress?.({
                     client_id: page.client_id,
                     file_name: page.file_name,
+                    ocr_job_ids: [finalJob.id],
                     progress_percent: 100,
                     status: "PROCESSING",
                     summary_message: translateRuntime(
@@ -953,12 +1027,11 @@ export function createAdminPageService(options?: {
                   });
                 }
               }
-            } catch (pageJobError) {
-              if (!isAsyncRouteUnsupported(pageJobError)) throw pageJobError;
+            } else {
               await requestApi(
                 `/books/admin/catalog/${encodeURIComponent(bookId)}/pages`,
                 adminRevisionDetailSchema,
-                undefined,
+                signal,
                 { method: "POST", body: form },
               );
               notifyTasksChanged();
@@ -971,9 +1044,11 @@ export function createAdminPageService(options?: {
             }
           }
         } catch (cause) {
+          signal.throwIfAborted();
           onProgress?.({
             client_id: page.client_id,
             file_name: page.file_name,
+            ocr_job_ids: acceptedIds,
             progress_percent: 0,
             status: "FAILED",
             error_message: isServiceError(cause)
@@ -984,6 +1059,7 @@ export function createAdminPageService(options?: {
           });
         }
       }
+      signal.throwIfAborted();
       return requestApi(
         `/books/admin/catalog/${encodeURIComponent(bookId)}/pages`,
         z
@@ -996,6 +1072,7 @@ export function createAdminPageService(options?: {
             }),
           )
           .refine((items) => items.every((item) => item.book_id === bookId)),
+        signal,
       );
     },
     updateStatus: unavailableOperation,

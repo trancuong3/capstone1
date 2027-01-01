@@ -87,7 +87,7 @@ class OfflinePackPageManifestDTO(BaseModel):
 class OfflineReadingPackManifestResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    manifest_version: int = 2
+    manifest_version: Literal[3] = 3
     context_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     parent_account_id: UUID
     child_profile_id: UUID

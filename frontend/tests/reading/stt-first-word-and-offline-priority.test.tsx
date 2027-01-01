@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +16,7 @@ import {
 import { resetAndroidNativeSpeechBridgeForTests } from "@/lib/reading/native-speech-bridge";
 import {
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import { resetSpeechPreferencesCache } from "@/lib/reading/speech-preferences";
@@ -32,6 +34,7 @@ import { evaluateRecordedShortWord } from "@/lib/reading/word-practice-engine";
 
 function makeFakeWasmWorkerClass(options?: {
   readonly decodeText?: string;
+  readonly noSpeech?: boolean;
   readonly onInit?: () => void;
 }) {
   return class FakeWasmWorker {
@@ -50,6 +53,7 @@ function makeFakeWasmWorkerClass(options?: {
               type: "result",
               id: msg.id,
               text: options?.decodeText ?? "mèo",
+              noSpeech: options?.noSpeech,
               decodeMs: 12,
             },
           } as MessageEvent);
@@ -304,6 +308,7 @@ describe("Strict Offline-First STT fallback order & short first-word VAD", () =>
     window.sessionStorage.clear();
     resetSpeechPreferencesCache();
     resetVoiceLockAndPolicyForTests();
+    setSpeechUploadParent("fixture-parent");
     resetVoiceEngineStatus();
     resetVoicePreloaderForTests();
     resetBrowserWasmSttForTests();
@@ -400,6 +405,7 @@ describe("Strict Offline-First STT fallback order & short first-word VAD", () =>
   });
 
   it("prefers Android Native STT on APK whenever Local Worker STT is not confirmed ready (even when Google STT is configured or health is null)", () => {
+    allowFixtureSpeechUpload();
     vi.stubGlobal("ViReadNativeSpeech", { postMessage: vi.fn() });
 
     // Cold start (health === null) -> prefer Android Native immediately
@@ -432,6 +438,44 @@ describe("Strict Offline-First STT fallback order & short first-word VAD", () =>
       },
     });
     expect(shouldPreferAndroidNativeStt()).toBe(false);
+  });
+
+  it("does not send rejected noise to a fallback that could invent a matching word", async () => {
+    vi.stubGlobal(
+      "Worker",
+      makeFakeWasmWorkerClass({ decodeText: "", noSpeech: true }),
+    );
+    if (!globalThis.crypto?.subtle) {
+      vi.stubGlobal("crypto", { subtle: { digest: vi.fn() } });
+    }
+    setCachedVoiceEngineHealth({
+      default_mode: "local_with_google_fallback",
+      default_voice_id: "local_north_truc_ly",
+      local: { available: false, stt_ready: false, tts_ready: false },
+      google: {
+        stt_configured: true,
+        tts_configured: true,
+        stt_cooldown: false,
+        tts_cooldown: false,
+      },
+    });
+    const transcribe = vi.fn().mockResolvedValue({
+      text: "mèo",
+      language_code: "vi",
+      language_probability: 0.99,
+      words: [],
+    });
+    const res = await evaluateRecordedShortWord({
+      expectedWord: "mèo",
+      audioBlob: encodeFloat32ToWav16kBlob(new Float32Array(3200).fill(0.05)),
+      speechService: { transcribe },
+    });
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(res).toMatchObject({
+      status: "NOT_RECOGNIZED",
+      source: "AUDIO_QUALITY_GATE",
+      transcript: null,
+    });
   });
 
   it("evaluateRecordedShortWord tries On-Device Offline WASM BEFORE Cloud backend STT when local worker is unavailable", async () => {

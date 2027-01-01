@@ -31,6 +31,7 @@ from app.models import (
     ReadingSession,
 )
 from app.models.difficult_word_practice import DifficultWordPracticeAttempt
+from app.repositories.difficult_words_repository import retry_followed_word_example
 from app.schemas.phoneme_garden import (
     BedStage,
     BookStampMotif,
@@ -51,6 +52,7 @@ from app.services.active_weak_words import (
     load_unified_weak_word_attempts,
     normalize_focus_phrase,
 )
+from app.services.reading_assessment import has_word_assessment, initial_snapshot, is_assisted_result
 from app.services.child_progress.metrics import (
     FINISHED_STATES,
     ReportRow,
@@ -222,7 +224,7 @@ def is_word_monotonically_mastered(attempts_for_word: list[Any]) -> bool:
 
 
 def _extract_matched_words_from_alignment(alignment: Any) -> list[tuple[str, str]]:
-    """Extract accurately read (`MATCH`) words from `ReadingComparisonReport.Alignment`."""
+    """Extract unique successful words from a snapshot or legacy alignment."""
     items: list[Any] = []
     if isinstance(alignment, list):
         items = alignment
@@ -247,7 +249,8 @@ def _extract_matched_words_from_alignment(alignment: Any) -> list[tuple[str, str
         if op not in ("MATCH", "CORRECT", "EQUAL"):
             continue
         raw_word = (
-            token.get("expected")
+            token.get("book_word")
+            or token.get("expected")
             or token.get("reference")
             or token.get("target")
             or token.get("word")
@@ -430,7 +433,7 @@ class PhonemeGardenService:
                 ev_rows = (
                     await self._db.execute(
                         select(ReadingEvent)
-                        .where(ReadingEvent.SessionId.in_(session_ids))
+                        .where(ReadingEvent.SessionId.in_(session_ids), ~retry_followed_word_example())
                         .order_by(desc(ReadingEvent.CreatedAt))
                         .limit(1000)
                     )
@@ -468,7 +471,6 @@ class PhonemeGardenService:
                     "OMISSION",
                     "REPETITION",
                     "LONG_PAUSE",
-                    "READ_EXAMPLE",
                     "WORD_RETRY",
                 ):
                     continue
@@ -485,8 +487,10 @@ class PhonemeGardenService:
                 display = clean_focus_display_text(str(raw_word)) or norm
                 created_utc = _ensure_utc(getattr(ev, "CreatedAt", None))
                 ev_status = str(getattr(ev, "Status", "") or "")
+                if ev_status in ("UNCERTAIN", "DISMISSED", "IGNORED_BY_GATE"):
+                    continue
                 if ev_type == "WORD_RETRY":
-                    if ev_status == "CONFIRMED":
+                    if ev_status == "CONFIRMED" and not is_assisted_result(meta):
                         status_label = "CORRECT"
                     elif ev_status == "FAILED":
                         status_label = "INCORRECT"
@@ -562,9 +566,16 @@ class PhonemeGardenService:
                                 )
                             )
 
-                for match_norm, match_display in _extract_matched_words_from_alignment(
-                    first_rep.alignment
-                ):
+                # A raw match may be an echo of a hint or an uncertain microphone
+                # guess. Only a confirmed independent word can advance this bed.
+                source = first_rep.alignment
+                if has_word_assessment(first_rep.summary):
+                    source = [
+                        {"status": "CORRECT", "text": word["text"]}
+                        for word in initial_snapshot(first_rep.summary) or []
+                        if word["status"] == "CORRECT"
+                    ]
+                for match_norm, match_display in _extract_matched_words_from_alignment(source):
                     sess_word_key = (str(first_rep.session_id), match_norm)
                     if sess_word_key in seen_session_matches:
                         continue
@@ -598,6 +609,9 @@ class PhonemeGardenService:
         display_by_word: dict[str, str] = {}
 
         for row in all_attempts:
+            # Ignore pending recordings, device errors and unclear audio.
+            if getattr(row, "AssessmentStatus", None) not in ("CORRECT", "INCORRECT"):
+                continue
             norm = normalize_focus_phrase(getattr(row, "NormalizedWord", None))
             if len(norm) < 2:
                 continue

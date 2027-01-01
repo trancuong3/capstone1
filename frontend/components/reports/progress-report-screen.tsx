@@ -30,10 +30,10 @@ import { ReportAccountBoundary } from "@/components/reports/report-account-bound
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
 import { ReadingHubSubNav } from "@/components/reports/reading-hub-subnav";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import { useLinkedReportChild } from "@/hooks/use-linked-report-child";
 import { useReportServices } from "@/hooks/use-report-services";
 import { invalidateApiReadCacheByPrefix } from "@/lib/api/read-cache";
 import { isServiceError } from "@/lib/api/service-error";
-import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import {
   downloadMilestoneCertificatePng,
   triggerPrintA4Report,
@@ -259,11 +259,7 @@ function ProgressReportContent({
   const { childService, reportService } = useReportServices();
   const [state, setState] = useState<State>({ status: "loading" });
   const loadedChild = state.status === "loaded" ? state.child : null;
-  useEffect(() => {
-    if (loadedChild) {
-      hydrateTeacherVoiceFromChildProfile(loadedChild);
-    }
-  }, [loadedChild]);
+  useLinkedReportChild(loadedChild, requestedChildId, userId);
   const [retry, setRetry] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [difficultWordsPage, setDifficultWordsPage] = useState(1);

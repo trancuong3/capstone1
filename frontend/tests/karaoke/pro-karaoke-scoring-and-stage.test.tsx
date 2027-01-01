@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -750,6 +751,7 @@ describe("Pro Karaoke UI Components & Lifecycle Cleanup", () => {
   });
 
   it("useKaraokeScoring starts companion Vocal DSP stream even when SpeechRecognition.start(track) is unsupported (standard browsers)", async () => {
+    allowFixtureSpeechUpload();
     const song = buildTestSong();
     const recognizers: {
       start: ReturnType<typeof vi.fn>;

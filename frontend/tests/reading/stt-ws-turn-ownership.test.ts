@@ -1,3 +1,5 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
+import { beforeEach } from "vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SpeechService } from "@/lib/api/speech-service";
@@ -99,6 +101,9 @@ async function createFixture(transcribe = vi.fn()) {
 }
 
 describe("LocalSegmentSpeechRecognition WebSocket turn ownership", () => {
+  beforeEach(() => {
+    allowFixtureSpeechUpload();
+  });
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();

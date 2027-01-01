@@ -5,19 +5,12 @@ import {
   type Page,
   type Route,
 } from "@playwright/test";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { DifficultWordDTO } from "../../types/reports";
 import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
 type MutableDifficultWord = {
   -readonly [K in keyof DifficultWordDTO]: DifficultWordDTO[K];
 };
-
-const ARTIFACT_DIR = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../../docs/antigravity-word-practice-upgrade",
-);
 
 function wavBuffer(): Buffer {
   const audio = Buffer.alloc(44 + 6400);
@@ -471,10 +464,22 @@ async function installDifficultWordsE2EFixture(
     ({
       mode,
       recMode,
+      parentId,
     }: {
       mode: "synthetic" | "synthetic-burst" | "denied";
       recMode: "none" | "scripted";
+      parentId: string;
     }) => {
+      // This fixture exercises the mocked server scorer with synthetic audio.
+      localStorage.setItem(
+        "viread.voice-policy.v2",
+        JSON.stringify({
+          providerMode: "local_with_google_fallback",
+          allowGoogleSttFallback: true,
+          speechGrantParent: parentId,
+          speechGrant: "fixture-grant",
+        }),
+      );
       const bursts = new WeakMap<MediaStream, () => void>();
       if (mode === "synthetic-burst") {
         const NativeRecorder = window.MediaRecorder;
@@ -613,7 +618,7 @@ async function installDifficultWordsE2EFixture(
         },
       });
     },
-    { mode: micMode, recMode: speechMode },
+    { mode: micMode, recMode: speechMode, parentId: ids.parent },
   );
 
   return { childBId, fixtureState, wordListA, jsonRespond };
@@ -657,7 +662,13 @@ test("Difficult word hints keep the selected word separate from a seven-word exc
       lookups.push(body);
       if (body.word !== "làm")
         return jsonRespond(route, { detail: "INVALID_GLOSSARY_WORD" }, 422);
-      return jsonRespond(route, explanation);
+      // A legacy response without a safety decision must stay hidden.
+      return jsonRespond(
+        route,
+        lookups.length === 1
+          ? explanation
+          : { ...explanation, safety_checked: true },
+      );
     }
     saves.push(body);
     return jsonRespond(
@@ -702,15 +713,21 @@ test("Difficult word hints keep the selected word separate from a seven-word exc
   await expect(page.getByText(/đánh vần từng bước tiếng “làm”/i)).toBeVisible();
   await card.getByTestId("phonics-tab-meaning").click();
   await expect(card.getByText("Nghĩa của từ “làm”")).toBeVisible();
+  const retry = card.getByTestId("glossary-retry-btn");
+  await expect(retry).toBeVisible();
+  await expect(card.getByTestId("glossary-definition-text")).toHaveCount(0);
+  await expect(card.getByTestId("glossary-example-text")).toHaveCount(0);
+  await expect(card.getByTestId("glossary-save-notebook-btn")).toHaveCount(0);
+  expect(saves).toHaveLength(0);
+  await retry.click();
   await expect(card.getByTestId("glossary-definition-text")).toHaveText(
     explanation.definition_vi,
   );
   await expect(card.getByTestId("glossary-example-text")).toContainText(
     explanation.example_sentence_vi,
   );
-  expect(lookups).toEqual([
-    { word: "làm", context_sentence: context, grade_override: 2 },
-  ]);
+  const lookup = { word: "làm", context_sentence: context, grade_override: 2 };
+  expect(lookups).toEqual([lookup, lookup]);
   expect(
     await card.evaluate((el) => el.scrollWidth - el.clientWidth),
   ).toBeLessThanOrEqual(1);
@@ -772,6 +789,7 @@ test("Difficult words let children look up a private-book word without a spellin
         example_sentence_vi: "Robot giúp bé nhặt bóng.",
         spoken_tts_text: "Robot. Máy có thể tự làm một số việc.",
         source_provider: "FALLBACK",
+        safety_checked: lookups.length > 1,
       });
     },
   );
@@ -784,13 +802,20 @@ test("Difficult words let children look up a private-book word without a spellin
     card.getByRole("button", { name: /Nghe đánh vần/i }),
   ).toHaveCount(0);
   await card.getByTestId("phonics-tab-meaning").press("Enter");
+  const retry = card.getByTestId("glossary-retry-btn");
+  await expect(retry).toBeVisible();
+  await expect(card.getByTestId("glossary-definition-text")).toHaveCount(0);
+  await expect(card.getByTestId("glossary-example-text")).toHaveCount(0);
+  await expect(card.getByTestId("glossary-save-notebook-btn")).toHaveCount(0);
+  await retry.click();
   await expect(card.getByTestId("glossary-definition-text")).toHaveText(
     "Máy có thể tự làm một số việc.",
   );
   await expect(card.getByTestId("glossary-example-text")).toContainText(
     "Robot giúp bé nhặt bóng.",
   );
-  expect(lookups).toEqual([{ word: "robot", grade_override: 2 }]);
+  const lookup = { word: "robot", private_source: true, grade_override: 2 };
+  expect(lookups).toEqual([lookup, lookup]);
   // Thiết bị chỉ phát tại chỗ có thể bỏ qua bước hỏi AI.
   for (const analysis of analyses) {
     expect(analysis).toMatchObject({ text: "robot" });
@@ -861,8 +886,7 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
   });
   await page.screenshot({
     fullPage: true,
-    path: path.join(
-      ARTIFACT_DIR,
+    path: testInfo.outputPath(
       `difficult-words-list-${testInfo.project.name}.png`,
     ),
   });
@@ -925,6 +949,7 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
     "data-mastery-outcome",
     "CORRECT_AFTER_HINT",
   );
+  await expect(page.getByText("Hoàn thành từ này")).toHaveCount(0);
   await page.getByRole("button", { name: "Nghe lại giọng bé" }).click();
   await expect
     .poll(() =>
@@ -939,8 +964,7 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
     .toBe("audio/wav");
   await page.screenshot({
     fullPage: true,
-    path: path.join(
-      ARTIFACT_DIR,
+    path: testInfo.outputPath(
       `difficult-words-practice-${testInfo.project.name}.png`,
     ),
   });
@@ -993,6 +1017,89 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
     page.getByRole("button", { name: "Luyện từ có (Đã đọc đúng)" }),
   ).toBeVisible();
 });
+
+for (const hint of ["the sample", "the word in a glossary example"] as const) {
+  test(`Difficult words: hearing ${hint} before resuming records assisted practice across reload`, async ({
+    page,
+  }) => {
+    const { fixtureState, jsonRespond } =
+      await installDifficultWordsE2EFixture(page);
+    const glossary = hint !== "the sample";
+    if (glossary) {
+      await page.route(`**/vocabulary/children/${ids.child}/explain`, (route) =>
+        jsonRespond(route, {
+          word: "có",
+          normalized_word: "có",
+          grade_band: "GRADE_1_2",
+          definition_vi: "Nói về điều mình đang giữ.",
+          example_sentence_vi: "Bé có một bông hoa.",
+          spoken_tts_text: "Bé có một bông hoa.",
+          source_provider: "FALLBACK",
+          safety_checked: true,
+          fallback_used: true,
+        }),
+      );
+    }
+    await page.goto(`/reports/difficult-words?childId=${ids.child}`);
+    await page.getByRole("button", { name: /Luyện từ có/ }).click();
+    await page.getByRole("button", { name: "Tạm dừng", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Tiếp tục luyện" }),
+    ).toBeVisible();
+    if (glossary) {
+      await page.getByTestId("phonics-tab-meaning").click();
+      await expect(page.getByTestId("glossary-example-text")).toContainText(
+        "Bé có một bông hoa.",
+      );
+      await playPracticeSample(
+        page,
+        page.getByTestId("glossary-listen-tts-btn"),
+      );
+    } else {
+      await playPracticeSample(
+        page,
+        page.getByRole("button", { name: "Nghe phát âm mẫu" }),
+      );
+    }
+    if (glossary) await page.getByTestId("phonics-tab-spelling").click();
+    await expect(
+      page.getByRole("button", { name: "Nghe đánh vần" }),
+    ).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toHaveCount(
+      0,
+    );
+    expect(fixtureState.evaluateRequests).toHaveLength(0);
+    await page
+      .getByRole("button", {
+        name: glossary ? "Bắt đầu luyện" : "Tiếp tục luyện",
+        exact: true,
+      })
+      .click();
+    const stop = page.getByRole("button", { name: "Dừng ghi âm" });
+    await expect(stop).toBeVisible();
+    await page.waitForTimeout(450);
+    await stop.click();
+    await expect(page.getByTestId("word-mastery-outcome")).toHaveAttribute(
+      "data-mastery-outcome",
+      "CORRECT_AFTER_HINT",
+    );
+    expect(fixtureState.evaluateRequests).toHaveLength(1);
+    expect(fixtureState.evaluateRequests[0]).toMatchObject({
+      normalized_word: "có",
+      assisted: true,
+    });
+    await page.getByRole("button", { name: "Quay về danh sách" }).click();
+    await expect(
+      page.getByRole("button", { name: "Luyện từ có (Đang luyện)" }),
+    ).toBeVisible();
+    await page.reload();
+    await expect(
+      page.getByRole("button", { name: "Luyện từ có (Đang luyện)" }),
+    ).toBeVisible();
+    await expect(page.getByText(/Đã luyện đúng 0\/2 từ/)).toBeVisible();
+    expect(fixtureState.evaluateRequests).toHaveLength(1);
+  });
+}
 
 test("Difficult words resilient states: 503 retry, empty state, and microphone permission denied", async ({
   page,
@@ -1233,6 +1340,15 @@ test("AUTO-DW-01: retry, ask for spelling, finish the syllable and preserve assi
   await expect(page.getByText(/Hoàn thành từ này/)).toBeVisible({
     timeout: 10_000,
   });
+  expect(fixtureState.evaluateRequests).toHaveLength(3);
+  expect(fixtureState.evaluateRequests[2]).toMatchObject({
+    normalized_word: "ngập ngừng",
+    assisted: false,
+  });
+  await expect(page.getByTestId("word-mastery-outcome")).toHaveAttribute(
+    "data-mastery-outcome",
+    "FIRST_PASS_CORRECT",
+  );
 
   await page.getByRole("button", { name: "Quay về danh sách" }).click();
   await expect(page.getByText(/1\/2 từ đã đọc đúng \(50%\)/)).toBeVisible();
@@ -1270,6 +1386,13 @@ test("AUTO-DW-02: max attempts advances, voice 'từ tiếp theo'/'dừng luyệ
   await expect(
     page.getByRole("button", { name: "Lưu lại kết quả" }),
   ).toBeVisible({ timeout: 10_000 });
+  const recognitionCount = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { __dwSpeech: { count: () => number } }
+      ).__dwSpeech.count(),
+    );
+  const beforeRetry = await recognitionCount();
   await page.getByRole("button", { name: "Lưu lại kết quả" }).click();
   await expect
     .poll(() => fixtureState.evaluateRequests.length)
@@ -1277,6 +1400,15 @@ test("AUTO-DW-02: max attempts advances, voice 'từ tiếp theo'/'dừng luyệ
   expect(fixtureState.evaluateRequests[1].request_id).toBe(
     fixtureState.evaluateRequests[0].request_id,
   );
+
+  // Retrying a save must leave the microphone off until the child resumes.
+  const resume = page.getByRole("button", { name: "Tiếp tục luyện" });
+  await expect(resume).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toHaveCount(
+    0,
+  );
+  expect(await recognitionCount()).toBe(beforeRetry);
+  await resume.click();
 
   // 2) Voice "dừng luyện" pauses cleanly; resume & say "từ tiếp theo" -> advances to "ngập ngừng"
   await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toBeVisible({

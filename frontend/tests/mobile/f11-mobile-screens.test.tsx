@@ -168,11 +168,11 @@ function makeSubmission(
     tool_check_status: "PASSED",
     tool_check_suitability: "SUITABLE",
     tool_check_scope: {
-      modality: "TEXT_ONLY",
+      modality: "TEXT_AND_FULL_PAGE_IMAGE",
       covers_all_chunks: true,
       chunks_checked: 1,
       total_chunks: 1,
-      image_visual_safety_checked: false,
+      image_visual_safety_checked: true,
       requires_admin_visual_review: false,
       copyright_scanner_status: "UNAVAILABLE",
       local_ai_enforced: false,

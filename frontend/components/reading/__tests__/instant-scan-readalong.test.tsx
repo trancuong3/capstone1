@@ -17,6 +17,8 @@ import type { SpeechPlayer } from "@/hooks/use-speech-player";
 import type { SpeechRecorder } from "@/hooks/use-speech-recorder";
 import type { SpeechService } from "@/lib/api/speech-service";
 import { AudioQualityMonitor } from "@/lib/reading/audio-quality";
+import * as localSegments from "@/lib/reading/local-segment-speech-recognition";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import type {
   SegmentSpeechRecognitionLike,
   SegmentSpeechResultItem,
@@ -160,13 +162,16 @@ afterEach(() => {
 describe("InstantScanReadAlongPanel", () => {
   const mic = () => screen.getByTestId("instant-scan-mic-start-btn");
   const pause = () => screen.getByTestId("instant-scan-mic-stop-btn");
-  function session() {
+  function session(
+    playerOptions: Partial<SpeechPlayer> = {},
+    ocrText = "Mèo con đi học.",
+  ) {
     const { recorder } = makeSpeechRecorderMock();
     const transcribe = vi.fn<SpeechService["transcribe"]>();
-    const player = makeSpeechPlayerMock();
+    const player = makeSpeechPlayerMock(playerOptions);
     const panel = (
       <InstantScanReadAlongPanel
-        ocrText="Mèo con đi học."
+        ocrText={ocrText}
         child={childFixture}
         ownerId="parent-a"
         speechPlayerOverride={player}
@@ -215,7 +220,124 @@ describe("InstantScanReadAlongPanel", () => {
     words: null,
   });
 
+  it("hands only the actual playback reference to the live recognizer, never the printed answer", async () => {
+    const user = userEvent.setup();
+    const resolver = vi
+      .spyOn(localSegments, "resolveLocalFirstSpeechRecognitionConstructor")
+      .mockReturnValue(undefined);
+    const stopForListening = vi.fn();
+    const sample = new Float32Array([0.15, -0.13]);
+    const matchesRecentPlayback = vi.fn((pcm) => pcm === sample);
+    const { player } = session({ stopForListening, matchesRecentPlayback });
+    await user.click(screen.getByTestId("instant-scan-listen-ai-btn"));
+    await user.click(mic());
+    const context = resolver.mock.calls[0]?.[2]?.();
+    expect.soft(stopForListening).toHaveBeenCalledOnce();
+    expect.soft(player.stop).not.toHaveBeenCalled();
+    expect.soft(context?.keyterms).toBeUndefined();
+    expect.soft(context?.matchesRecentPlayback?.(sample)).toBe(true);
+    expect.soft(context?.matchesRecentPlayback?.(sample.slice())).toBe(false);
+    act(() => {
+      document.dispatchEvent(new Event("viread:android-background"));
+    });
+    expect(player.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])(
+    "counts the same words only from a separate reader after a model turn (copy %s)",
+    async (copy) => {
+      const user = userEvent.setup();
+      const local = vi
+        .spyOn(preloader, "tryTranscribeWithWarmWasm")
+        .mockResolvedValue({ handled: true, text: "Mèo con đi học" });
+      const matchesRecentRecording = vi.fn(async () => copy);
+      const { transcribe } = session({
+        matchesRecentRecording,
+        stopForListening: vi.fn(),
+      });
+      await user.click(screen.getByTestId("instant-scan-listen-ai-btn"));
+      await user.click(mic());
+      await user.click(pause());
+      if (copy) {
+        await screen.findByText(/ViRead chưa nghe rõ/);
+        expect(
+          screen.queryByTestId("instant-scan-alignment-summary"),
+        ).toBeNull();
+        expect(local).not.toHaveBeenCalled();
+      } else {
+        expect(
+          await screen.findByTestId("instant-scan-alignment-summary"),
+        ).toHaveTextContent("4/4");
+        expect(local).toHaveBeenCalledOnce();
+      }
+      expect(matchesRecentRecording).toHaveBeenCalledOnce();
+      expect(transcribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it("never decodes, scores or sends a recording after leaving during the copy check", async () => {
+    allowFixtureSpeechUpload();
+    const user = userEvent.setup();
+    const local = vi
+      .spyOn(preloader, "tryTranscribeWithWarmWasm")
+      .mockResolvedValue({ handled: false, text: "" });
+    let finish!: (value: boolean) => void;
+    const matchesRecentRecording = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { transcribe } = session({ matchesRecentRecording });
+    transcribe.mockResolvedValue(spoken("Mèo con đi học"));
+    await user.click(mic());
+    await user.click(pause());
+    await waitFor(() => expect(matchesRecentRecording).toHaveBeenCalledOnce());
+    await act(async () => {
+      document.dispatchEvent(new Event("viread:android-background"));
+      finish(false);
+    });
+    expect(local).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("instant-scan-alignment-summary")).toBeNull();
+  });
+
+  it("keeps private page words out of an explicitly enabled transcription fallback", async () => {
+    allowFixtureSpeechUpload();
+    const user = userEvent.setup();
+    vi.spyOn(preloader, "tryTranscribeWithWarmWasm").mockResolvedValue({
+      handled: false,
+      text: "",
+    });
+    const { transcribe } = session();
+    transcribe.mockResolvedValue(spoken("Mèo con"));
+    await user.click(mic());
+    await user.click(pause());
+    expect(
+      await screen.findByTestId("instant-scan-alignment-summary"),
+    ).toHaveTextContent("2/4");
+    expect(transcribe.mock.calls[0]?.[1]?.keyterms).toBeUndefined();
+  });
+
+  it("retains the passage kind when word-timed playback falls back to a single private clip", async () => {
+    const user = userEvent.setup();
+    const { player } = session({
+      playWithWordTimings: vi.fn(async (_words, _options, fallback) => {
+        await fallback?.();
+      }),
+    });
+    await user.click(screen.getByTestId("instant-scan-listen-ai-btn"));
+    expect(player.play).toHaveBeenCalledWith(
+      "Mèo con đi học.",
+      expect.objectContaining({
+        utteranceKind: "page_sample",
+        isPrivateBook: true,
+      }),
+    );
+  });
+
   it("warms speech on demand and resumes a partial recording at the next word", async () => {
+    allowFixtureSpeechUpload();
     const warm = vi
       .spyOn(preloader, "preloadReadingVoiceEngines")
       .mockResolvedValue();
@@ -269,6 +391,102 @@ describe("InstantScanReadAlongPanel", () => {
       await screen.findByText(/ViRead chưa nghe rõ/);
       expect(transcribe).not.toHaveBeenCalled();
       expect(screen.queryByTestId("instant-scan-alignment-summary")).toBeNull();
+    },
+  );
+
+  it.each(["live", "batch", "continued"] as const)(
+    "similar lines on the approved scan only credit what the child said (%s)",
+    async (mode) => {
+      const user = userEvent.setup();
+      const engine = liveEngine();
+      const { transcribe, player, recorder } = session(
+        {},
+        "Sáng nay trời trong và mát\nBé Lan đi chợ.\nNgoài sân có nắng vàng\nBé Lan đi học.",
+      );
+      await user.click(mic());
+      if (mode === "batch") {
+        allowFixtureSpeechUpload();
+        transcribe.mockResolvedValue(spoken("Bé Lan đi"));
+        await user.click(pause());
+      } else {
+        engine.send("Bé Lan đi", { isFinal: false });
+        expect(screen.queryByTestId("reading-line-choice")).toBeNull();
+        engine.send("Bé Lan đi", { segmentId: "first" });
+      }
+      expect(screen.queryByTestId("instant-scan-alignment-summary")).toBeNull();
+      const panel = await screen.findByTestId(
+        "reading-line-choice",
+        {},
+        { timeout: 1800 },
+      );
+      const choices = panel.querySelectorAll("button");
+      expect(choices).toHaveLength(2);
+      expect(choices[1]).toHaveTextContent("Bé Lan đi học.");
+      if (mode === "continued") engine.send("học", { segmentId: "end" });
+      else await user.click(choices[1]);
+      expect(screen.queryByTestId("reading-line-choice")).toBeNull();
+      expect(
+        screen.getByTestId("instant-scan-alignment-summary"),
+      ).toHaveTextContent(mode === "continued" ? "4/19" : "3/19");
+      expect(screen.getByTestId("instant-scan-word-6")).not.toHaveAttribute(
+        "data-word-status",
+        "matched",
+      );
+      expect(recorder.start).toHaveBeenCalledOnce();
+      expect(player.play).not.toHaveBeenCalled();
+      if (mode !== "batch") expect(transcribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["gap", "whileChoosing"] as const)(
+    "keeps both plausible lines after clipped speech, with no credit on the wrong line (%s)",
+    async (when) => {
+      const user = userEvent.setup();
+      const engine = liveEngine();
+      const { recorder, player, transcribe } = session(
+        {},
+        "Sáng nay trời trong và mát\nBé Lan đi chợ.\nNgoài sân có nắng vàng\nBé Lan đi học.",
+      );
+      await user.click(mic());
+      if (when === "gap")
+        engine.send("Sáng nay trời trong và mát", { segmentId: "opening" });
+      else engine.send("Bé Lan đi", { segmentId: "have-choice" });
+      engine.send("học", {
+        segmentId: "gap",
+        audioQuality: {
+          status: "CLIPPING",
+          peak: 1,
+          rms: 1,
+          speechDurationMs: 370,
+        },
+      });
+      if (when === "gap") engine.send("Bé Lan đi", { segmentId: "new-start" });
+      const panel = await screen.findByTestId(
+        "reading-line-choice",
+        {},
+        { timeout: 1800 },
+      );
+      expect(panel.querySelectorAll("button")).toHaveLength(2);
+      expect(screen.getByTestId("instant-scan-word-6")).not.toHaveAttribute(
+        "data-word-status",
+        "matched",
+      );
+      engine.send("học", { segmentId: "later" });
+      expect(screen.queryByTestId("reading-line-choice")).toBeNull();
+      expect(
+        screen.getByTestId("instant-scan-alignment-summary"),
+      ).toHaveTextContent(when === "gap" ? "10/19" : "4/19");
+      expect(screen.getByTestId("instant-scan-word-6")).not.toHaveAttribute(
+        "data-word-status",
+        "matched",
+      );
+      expect(screen.getByTestId("instant-scan-word-18")).toHaveAttribute(
+        "data-word-status",
+        "matched",
+      );
+      expect(recorder.start).toHaveBeenCalledOnce();
+      expect(player.play).not.toHaveBeenCalled();
+      expect(transcribe).not.toHaveBeenCalled();
     },
   );
 
@@ -348,6 +566,7 @@ describe("InstantScanReadAlongPanel", () => {
   });
 
   it("cancels an in-flight transcription when the reader closes", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const { transcribe, unmount } = session();
     transcribe.mockImplementation(() => new Promise(() => {}));
@@ -523,6 +742,57 @@ describe("InstantScanReadAlongPanel", () => {
     );
   });
 
+  it("releases the spelling control when the selected narrator changes during preparation", async () => {
+    const user = userEvent.setup();
+    let reject!: (error: Error) => void;
+    const play = vi
+      .fn<SpeechPlayer["playPhonicsLesson"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_, fail) => {
+            reject = fail;
+          }),
+      )
+      .mockResolvedValue(undefined);
+    session({ playPhonicsLesson: play, state: "loading" }, "Giấy trắng.");
+    await user.click(screen.getByTestId("instant-scan-word-0"));
+    const spell = () => screen.getByRole("button", { name: /Nghe đánh vần/i });
+    await user.click(spell());
+    expect(screen.getByTestId("phonics-preparing-indicator")).toBeVisible();
+    expect(play).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        cacheScope: "PRIVATE",
+        isPrivateBook: true,
+        manualRequestAt: expect.any(Number),
+      }),
+    );
+    await act(async () => {
+      reject(new DOMException("Voice changed", "AbortError"));
+    });
+    expect(screen.queryByTestId("phonics-preparing-indicator")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Dừng đánh vần/i })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(spell());
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the highlighted scanned word when a passage aborts without a replacement", async () => {
+    const user = userEvent.setup();
+    session({
+      playWithWordTimings: async (_words, options) => {
+        options.onWordChange?.(2);
+        throw new DOMException("Voice changed", "AbortError");
+      },
+    });
+    await user.click(screen.getByTestId("instant-scan-listen-ai-btn"));
+    expect(screen.getByTestId("instant-scan-word-2")).toHaveAttribute(
+      "data-word-status",
+      "idle",
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("drops delayed highlighting, fallback audio and errors after changing words or leaving the page", async () => {
     const user = userEvent.setup();
     let reject!: (reason: Error) => void;
@@ -565,6 +835,7 @@ describe("InstantScanReadAlongPanel", () => {
   });
 
   it("reports what was heard without scoring a child or flagging an uncertain word", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const playerMock = makeSpeechPlayerMock();
     const { recorder } = makeSpeechRecorderMock();

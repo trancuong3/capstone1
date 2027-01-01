@@ -588,6 +588,9 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
             ("CandidateHash", "f" * 64), ("SafetyInputHash", "f" * 64), ("FinalApprovedTextHash", "f" * 64),
             ("SourceImageSha256", "f" * 64), ("CompletedChunks", 0),
             ("SafetyMetadata", {**wf.SafetyMetadata, "page_review_status": "REVIEW_REQUIRED"}),
+            ("SafetyMetadata", {**wf.SafetyMetadata, "page_review_reason": "CHECK_IMAGE"}),
+            ("SafetyMetadata", {**wf.SafetyMetadata, "page_review": {**receipt, "reason": "CHECK_IMAGE"}}),
+            ("SafetyMetadata", {**wf.SafetyMetadata, "findings": None}),
             ("SafetyMetadata", {**wf.SafetyMetadata, "page_review": {**receipt, "spelling": "ERROR"}}),
         ):
             with self.subTest(field=field):

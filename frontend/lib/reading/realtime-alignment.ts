@@ -69,7 +69,27 @@ export interface RealtimeWordMismatch {
   readonly competingAttempt?: boolean;
 }
 
+/** Context is for display only. A tap never supplies words to the recognizer. */
+export interface ReadingLineChoice {
+  readonly candidates: readonly {
+    readonly wordId: string;
+    readonly wordIndex: number;
+    readonly lineNumber: number;
+    readonly before: string;
+    readonly text: string;
+    readonly after: string;
+  }[];
+}
+
+interface PendingLine {
+  starts: number[];
+  firstSpoken: number;
+  heard: number;
+  choice?: ReadingLineChoice;
+}
+
 export interface RealtimeAlignmentSnapshot {
+  readonly lineChoice?: ReadingLineChoice;
   currentWordId: string | null;
   currentWordIndex: number;
   statusByWordId: Map<string, RealtimeWordState>;
@@ -98,6 +118,7 @@ export interface RealtimeSpokenWord {
 }
 
 interface IndexedBookWord {
+  lineNumber: number;
   wordId: string;
   wordIndex: number;
   text: string;
@@ -279,6 +300,8 @@ export class RealtimeAlignmentEngine {
   private rejectedSegments = 0;
   private readonly finalSegmentIds = new Set<string>();
   private currentBookIndex = 0;
+  private pendingLine?: PendingLine;
+  private relocatedLine = false;
   private spokenWords: string[] = [];
   private readonly unscoredIndices = new Set<number>();
 
@@ -312,13 +335,25 @@ export class RealtimeAlignmentEngine {
     private readonly lookahead = 3,
     private readonly hesitationThreshold = 2,
   ) {
-    this.bookWords = words.map((word, index) => ({
-      wordId: word.word_id,
-      wordIndex: word.word_index ?? index,
-      text: word.text,
-      normalizedText: normalizeRealtimeWord(word.text),
-      syllables: tokenizeRealtimeText(word.text),
-    }));
+    let lineNumber = 0;
+    this.bookWords = words.map((word, index) => {
+      const previous = words[index - 1];
+      if (
+        !previous ||
+        (word.line_index !== undefined && previous.line_index !== undefined
+          ? word.line_index !== previous.line_index
+          : SENTENCE_END_RE.test(previous.text.trim()))
+      )
+        lineNumber++;
+      return {
+        lineNumber,
+        wordId: word.word_id,
+        wordIndex: word.word_index ?? index,
+        text: word.text,
+        normalizedText: normalizeRealtimeWord(word.text),
+        syllables: tokenizeRealtimeText(word.text),
+      };
+    });
   }
 
   /**
@@ -329,6 +364,7 @@ export class RealtimeAlignmentEngine {
    */
   markUncertain(): void {
     this.uncertain = true;
+    this.pendingLine = undefined;
     this.pendingToken = null;
     this.spellingBuffer = null;
     this.spellingInProgress = false;
@@ -414,6 +450,16 @@ export class RealtimeAlignmentEngine {
 
     let index = 0;
     while (index < tokens.length) {
+      if (
+        this.collectLineWord(
+          tokens[index],
+          evidence?.unscored ?? false,
+          index === 0,
+        )
+      ) {
+        index++;
+        continue;
+      }
       if (this.currentBookIndex < this.bookWords.length) {
         const target = this.bookWords[this.currentBookIndex];
         const remaining = tokens.slice(index);
@@ -513,6 +559,149 @@ export class RealtimeAlignmentEngine {
     return this.isOffTopic(tokenizeRealtimeText(text));
   }
 
+  /** Competing starts only. Reading from the cursor and a normal reread win. */
+  private competingStarts(cursor: number, token: string): number[] {
+    if (this.finished || !this.bookWords[cursor]) return [];
+    const atCursor = this.bookWords[cursor].normalizedText === token;
+    // The previous sentence proves where it ended, not which line comes
+    // next. Preserve an established position only within the same line.
+    if (
+      atCursor &&
+      !this.uncertain &&
+      this.bookWords[cursor].lineNumber ===
+        this.bookWords[cursor - 1]?.lineNumber
+    )
+      return [];
+    const starts: number[] = [];
+    const last = Math.min(cursor + REANCHOR_WINDOW, this.bookWords.length - 2);
+    for (let i = atCursor ? cursor : cursor + 1; i <= last; i++) {
+      const word = this.bookWords[i];
+      const next = this.bookWords[i + 1];
+      if (
+        word.normalizedText === token &&
+        word.lineNumber !== this.bookWords[i - 1]?.lineNumber &&
+        word.lineNumber === next.lineNumber &&
+        (!atCursor ||
+          next.normalizedText === this.bookWords[cursor + 1]?.normalizedText)
+      )
+        starts.push(i);
+    }
+    return starts.length >= 2 ? starts : [];
+  }
+
+  private lineContext(
+    start: number,
+    heard: number,
+  ): ReadingLineChoice["candidates"][number] {
+    const { wordId, wordIndex, lineNumber } = this.bookWords[start];
+    let end = start + 1;
+    while (this.bookWords[end]?.lineNumber === lineNumber) end++;
+    const text = (from: number, to: number) =>
+      this.bookWords
+        .slice(from, to)
+        .map((w) => w.text)
+        .join(" ");
+    // Show the distinguishing word after a long common prefix, even on a narrow screen.
+    const head = Math.max(start, Math.min(start + heard, end) - 6);
+    return {
+      wordId,
+      wordIndex,
+      lineNumber,
+      before: text(Math.max(0, start - 3), start),
+      text:
+        (head === start ? "" : "… ") +
+        text(head, Math.min(end, head + 10)) +
+        (head + 10 < end ? " …" : ""),
+      after: text(end, end + 3),
+    };
+  }
+
+  private collectLineWord(
+    token: string,
+    unscored: boolean,
+    newFinal = false,
+  ): boolean {
+    if (!this.pendingLine) {
+      if (this.spellingBuffer || this.replayPos !== null) return false;
+      const starts = this.competingStarts(this.currentBookIndex, token);
+      if (!starts.length) return false;
+      this.pendingLine = {
+        starts,
+        firstSpoken: this.spokenWords.length,
+        heard: 0,
+      };
+      this.pendingToken = null;
+      this.trailingMismatch = null;
+      this.spellingInProgress = false;
+    }
+    const line = this.pendingLine;
+    const starts = line.starts.filter(
+      (start) => this.bookWords[start + line.heard]?.normalizedText === token,
+    );
+    // A new take of the same opening is not proof of progress, even when
+    // a longer verse repeats it. Distinct speech on the following line can
+    // still disambiguate two identical lines without a tap.
+    if (
+      line.heard >= 2 &&
+      token === this.spokenWords[line.firstSpoken] &&
+      (newFinal ||
+        !starts.some(
+          (start) =>
+            this.bookWords[start + line.heard].lineNumber ===
+            this.bookWords[start].lineNumber,
+        ))
+    ) {
+      this.pendingLine = undefined;
+      return this.collectLineWord(token, unscored);
+    }
+    if (!starts.length) {
+      // An actual restart returns control to the cursor. An unrelated syllable
+      // cannot choose a line, manufacture a slip or complete the printed phrase.
+      if (
+        line.heard < 2 ||
+        token === this.bookWords[this.currentBookIndex]?.normalizedText ||
+        token === this.spokenWords[line.firstSpoken]
+      ) {
+        this.pendingLine = undefined;
+        return this.collectLineWord(token, unscored);
+      }
+      return true;
+    }
+    if (unscored) this.unscoredIndices.add(this.spokenWords.length);
+    this.spokenWords.push(token);
+    line.starts = starts;
+    line.heard++;
+    if (starts.length === 1) this.confirmLine(line, starts[0]);
+    else if (line.heard >= 2)
+      line.choice = {
+        candidates: starts.map((start) => this.lineContext(start, line.heard)),
+      };
+    return true;
+  }
+
+  private confirmLine(line: PendingLine, start: number) {
+    this.pendingLine = undefined;
+    this.uncertain = false;
+    this.relocatedLine = true;
+    for (let i = 0; i < line.heard; i++)
+      this.processConfirmedMatch(line.firstSpoken + i, start + i);
+  }
+
+  chooseLine(
+    choice: ReadingLineChoice,
+    wordId: string,
+  ): RealtimeAlignmentSnapshot {
+    const line = this.pendingLine;
+    // Object identity also fences a stale click on the same words after reset.
+    if (line?.choice && line.choice === choice && !this.finished) {
+      const start = line.starts.find(
+        (i) => this.bookWords[i].wordId === wordId,
+      );
+      if (start !== undefined) this.confirmLine(line, start);
+    }
+    return this.getSnapshot();
+  }
+
   private isTokenNearCursor(
     token: string,
     cursor = this.currentBookIndex,
@@ -526,6 +715,17 @@ export class RealtimeAlignmentEngine {
   }
 
   private isOffTopic(tokens: readonly string[]): boolean {
+    const line = this.pendingLine;
+    if (
+      line &&
+      line.starts.some((start) =>
+        tokens.every(
+          (token, i) =>
+            this.bookWords[start + line.heard + i]?.normalizedText === token,
+        ),
+      )
+    )
+      return false;
     const contentTokens = tokens.filter(
       (token) => !FILLER_WORDS.has(token) || this.isTokenNearCursor(token),
     );
@@ -766,7 +966,7 @@ export class RealtimeAlignmentEngine {
     const snapshot = this.getSnapshot();
 
     // Interim speech that does not follow the book must not move the cursor.
-    if (this.isOffTopic(tokens)) return snapshot;
+    if (this.pendingLine || this.isOffTopic(tokens)) return snapshot;
 
     const statusByWordId = new Map(snapshot.statusByWordId);
     const repeatedWordIds = new Set(snapshot.repeatedWordIds);
@@ -800,6 +1000,17 @@ export class RealtimeAlignmentEngine {
       }
     };
 
+    const previewGap = (anchor: number) => {
+      if (this.startsOnLaterLine(cursor, anchor)) return;
+      for (let index = cursor; index < anchor; index++) {
+        if (
+          statusByWordId.get(this.bookWords[index].wordId)?.status !==
+          "SUBSTITUTE"
+        )
+          setPreviewStatus(index, "DELETE");
+      }
+    };
+
     for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
       const token = tokens[tokenIndex];
       if (cursor >= this.bookWords.length) {
@@ -817,6 +1028,9 @@ export class RealtimeAlignmentEngine {
       }
 
       const currentWord = this.bookWords[cursor];
+
+      // Interim speech may still change. Never preview a guessed line jump.
+      if (this.competingStarts(cursor, token).length) break;
 
       // 1. Khớp chính xác với từ hiện tại.
       if (currentWord.normalizedText === token) {
@@ -930,14 +1144,7 @@ export class RealtimeAlignmentEngine {
         ) ||
           nextTokenConfirmsSkip)
       ) {
-        // Điền trạng thái nhất quán cho mọi từ bị bỏ qua trong [cursor .. matchedIndex - 1],
-        // giữ nguyên các từ đã có bằng chứng đọc sai (SUBSTITUTE) trước đó.
-        for (let index = cursor; index < matchedIndex; index += 1) {
-          const existing = statusByWordId.get(this.bookWords[index].wordId);
-          if (existing?.status !== "SUBSTITUTE") {
-            setPreviewStatus(index, "DELETE");
-          }
-        }
+        previewGap(matchedIndex);
 
         setPreviewStatus(matchedIndex, "MATCH");
         previewSpelling = false;
@@ -957,12 +1164,7 @@ export class RealtimeAlignmentEngine {
           8,
         );
         if (anchor !== -1) {
-          for (let index = cursor; index < anchor; index += 1) {
-            const existing = statusByWordId.get(this.bookWords[index].wordId);
-            if (existing?.status !== "SUBSTITUTE") {
-              setPreviewStatus(index, "DELETE");
-            }
-          }
+          previewGap(anchor);
           setPreviewStatus(anchor, "MATCH");
           setPreviewStatus(anchor + 1, "MATCH");
           previewSpelling = false;
@@ -1188,18 +1390,8 @@ export class RealtimeAlignmentEngine {
         this.bookWords.length,
       )
     ) {
-      for (
-        let index = this.currentBookIndex;
-        index < matchedIndex;
-        index += 1
-      ) {
-        this.setWordStatus(index, "DELETE");
-      }
-
-      this.setWordStatus(matchedIndex, "MATCH");
-      this.trailingMismatch = null;
-      this.spokenToBookIndex.set(spokenIndex, matchedIndex);
-      this.currentBookIndex = matchedIndex + 1;
+      this.recordGapBefore(matchedIndex);
+      this.processConfirmedMatch(spokenIndex, matchedIndex);
       return;
     }
 
@@ -1243,18 +1435,8 @@ export class RealtimeAlignmentEngine {
         this.bookWords.length,
       )
     ) {
-      for (
-        let index = this.currentBookIndex;
-        index < matchedIndex;
-        index += 1
-      ) {
-        this.setWordStatus(index, "DELETE");
-      }
-
-      this.setWordStatus(matchedIndex, "MATCH");
-      this.trailingMismatch = null;
-      this.spokenToBookIndex.set(spokenIndex, matchedIndex);
-      this.currentBookIndex = matchedIndex + 1;
+      this.recordGapBefore(matchedIndex);
+      this.processConfirmedMatch(spokenIndex, matchedIndex);
       return;
     }
 
@@ -1333,10 +1515,27 @@ export class RealtimeAlignmentEngine {
       bookIndex + 1 < this.currentBookIndex ? bookIndex + 1 : null;
   }
 
-  private jumpTo(anchor: number, firstSpoken: number, secondSpoken: number) {
-    for (let index = this.currentBookIndex; index < anchor; index += 1) {
-      this.setWordStatus(index, "DELETE");
+  private startsOnLaterLine(cursor: number, anchor: number): boolean {
+    return (
+      cursor === 0 &&
+      anchor > 0 &&
+      this.bookWords[anchor].lineNumber !==
+        this.bookWords[anchor - 1].lineNumber
+    );
+  }
+
+  private recordGapBefore(anchor: number): void {
+    // A recording starting on another line says nothing about the opening.
+    if (this.startsOnLaterLine(this.currentBookIndex, anchor)) {
+      this.relocatedLine = true;
+      return;
     }
+    for (let i = this.currentBookIndex; i < anchor; i++)
+      this.setWordStatus(i, "DELETE");
+  }
+
+  private jumpTo(anchor: number, firstSpoken: number, secondSpoken: number) {
+    this.recordGapBefore(anchor);
     this.setWordStatus(anchor, "MATCH");
     this.setWordStatus(anchor + 1, "MATCH");
     this.trailingMismatch = null;
@@ -1363,7 +1562,12 @@ export class RealtimeAlignmentEngine {
    */
   getTrailingMismatch(): RealtimeWordMismatch | null {
     // Chờ bé ghép xong tiếng và xác định lại vị trí trước khi báo từ cuối có khả năng đọc sai.
-    if (this.spellingInProgress || this.uncertain || this.finished) {
+    if (
+      this.pendingLine ||
+      this.spellingInProgress ||
+      this.uncertain ||
+      this.finished
+    ) {
       return null;
     }
     if (this.trailingMismatch) {
@@ -1468,12 +1672,8 @@ export class RealtimeAlignmentEngine {
         this.bookWords.length,
       )
     ) {
-      for (let index = this.currentBookIndex; index < ahead; index += 1) {
-        this.setWordStatus(index, "DELETE");
-      }
-      this.setWordStatus(ahead, "MATCH");
-      this.spokenToBookIndex.set(pending.spokenIndex, ahead);
-      this.currentBookIndex = ahead + 1;
+      this.recordGapBefore(ahead);
+      this.processConfirmedMatch(pending.spokenIndex, ahead);
       return;
     }
 
@@ -1625,6 +1825,7 @@ export class RealtimeAlignmentEngine {
   giveUpWord(wordId: string): RealtimeAlignmentSnapshot {
     const index = this.bookWords.findIndex((word) => word.wordId === wordId);
     if (index === -1) return this.getSnapshot();
+    this.pendingLine = undefined;
     this.pendingToken = null;
     this.replayPos = null;
     this.spellingBuffer = null;
@@ -1653,6 +1854,7 @@ export class RealtimeAlignmentEngine {
       }
     }
     if (maxIdx === -1) return this.getSnapshot();
+    this.pendingLine = undefined;
     this.pendingToken = null;
     this.replayPos = null;
     this.spellingBuffer = null;
@@ -1664,21 +1866,36 @@ export class RealtimeAlignmentEngine {
 
   /**
    * Gọi khi kết thúc đọc một trang.
-   * Những từ còn lại phía sau con trỏ được đánh dấu DELETE.
+   * Không suy ra các tiếng bỏ sót nếu chưa có lời đọc hoặc bé vừa chọn lại dòng.
    */
   finish(): RealtimeAlignmentSnapshot {
     this.finished = true;
+    if (this.pendingLine) this.markUncertain();
     this.replayPos = null;
     this.spellingBuffer = null;
     this.spellingInProgress = false;
     this.trailingMismatch = null;
     if (this.uncertain) return this.getSnapshot();
     this.flushPendingToken();
+    if (
+      this.relocatedLine ||
+      (!this.spokenWords.length && !this.statusByWordId.size)
+    ) {
+      this.currentBookIndex = this.bookWords.length;
+      return this.getSnapshot();
+    }
 
-    while (this.currentBookIndex < this.bookWords.length) {
+    // A recording that ends at a line break says nothing about later lines.
+    // Preserve within-line omissions, never invent an attempt on the next line.
+    const activeLine = this.bookWords[this.currentBookIndex - 1]?.lineNumber;
+    while (
+      this.currentBookIndex < this.bookWords.length &&
+      this.bookWords[this.currentBookIndex].lineNumber === activeLine
+    ) {
       this.setWordStatus(this.currentBookIndex, "DELETE");
       this.currentBookIndex += 1;
     }
+    this.currentBookIndex = this.bookWords.length;
 
     return this.getSnapshot();
   }
@@ -1688,6 +1905,8 @@ export class RealtimeAlignmentEngine {
    */
   reset(): RealtimeAlignmentSnapshot {
     this.currentBookIndex = 0;
+    this.pendingLine = undefined;
+    this.relocatedLine = false;
     this.uncertain = false;
     this.finished = false;
     this.replayPos = null;
@@ -1719,6 +1938,7 @@ export class RealtimeAlignmentEngine {
 
     return {
       currentWordId: currentWord?.wordId ?? null,
+      ...(this.pendingLine?.choice && { lineChoice: this.pendingLine.choice }),
       currentWordIndex: currentWord?.wordIndex ?? -1,
       statusByWordId: new Map(this.statusByWordId),
       repeatedWordIds: new Set(this.repeatedWordIds),

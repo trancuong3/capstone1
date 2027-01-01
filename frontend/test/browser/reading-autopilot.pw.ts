@@ -8,6 +8,7 @@ import {
   PLAYWRIGHT_ORIGIN,
   readyVoiceStatus,
 } from "./real-data-fixture";
+import { allowSyntheticSpeechUpload } from "./synthetic-speech-consent";
 
 const EVIDENCE_DIR = resolve(process.cwd(), "../docs/reading/evidence");
 
@@ -305,6 +306,9 @@ async function installAutopilotSession(
       completeCalls.push(pageId);
       if (failCompleteRemaining > 0) {
         failCompleteRemaining -= 1;
+        // Signal the simulated outage before the 503 so the automatic save
+        // retry cannot win the race with the manual retry or reconnection.
+        await page.evaluate(() => window.dispatchEvent(new Event("offline")));
         return json(route, { detail: "Temporary network outage" }, 503);
       }
       const idx = pages.findIndex((p) => p.page_id === pageId);
@@ -570,6 +574,15 @@ async function installAutopilotSession(
       };
       const instances: RecInstance[] = [];
       const spoken: string[] = [];
+      let recognitionStarts = 0;
+      let microphoneRequests = 0;
+      let mediaPlays = 0;
+      // new Audio() can play outside the DOM, including a cached reminder.
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        mediaPlays += 1;
+        return play.call(this);
+      };
 
       class FakeSpeechRecognition {
         continuous = true;
@@ -587,7 +600,9 @@ async function installAutopilotSession(
         constructor() {
           instances.push(this);
         }
-        start() {}
+        start() {
+          recognitionStarts += 1;
+        }
         abort() {
           this.onend?.();
         }
@@ -671,6 +686,7 @@ async function installAutopilotSession(
             canvas.height = 48;
             return canvas.captureStream(1);
           }
+          microphoneRequests += 1;
           const ctx = new AudioContext();
           await ctx.resume();
           const osc = ctx.createOscillator();
@@ -715,6 +731,13 @@ async function installAutopilotSession(
       Object.assign(window, {
         __autopilotSpeech: {
           count: () => instances.length,
+          activity: () => ({
+            instances: instances.length,
+            recognitionStarts,
+            microphoneRequests,
+            spoken: spoken.length,
+            mediaPlays,
+          }),
           say: (transcript: string, confidence = 0.95) => {
             const active = instances[instances.length - 1];
             if (!active)
@@ -793,6 +816,136 @@ async function assertNoHorizontalOverflow(page: Page) {
 }
 
 test.describe("ViRead automatic reading flow (E2E)", () => {
+  for (const scenario of ["choose", "continued"] as const) {
+    test(`similar line starts wait for the child (${scenario})`, async ({
+      page,
+    }, testInfo) => {
+      const lines = [
+        "Sáng nay trời trong và mát.",
+        "Bé Lan đi chợ.",
+        "Ngoài sân có nắng vàng.",
+        "Bé Lan đi học.",
+      ];
+      const harness = await installAutopilotSession(page, {
+        initialState: "reading",
+        disableMediaRecorder: true,
+        disableAutoMicPulse: true,
+        customFirstPageEntries: lines.flatMap((line, line_index) =>
+          line.split(" ").map((text, i) => ({
+            text,
+            line_index,
+            bbox: [
+              0.03 + i * 0.16,
+              0.1 + line_index * 0.16,
+              0.14,
+              0.06,
+            ] as const,
+          })),
+        ),
+      });
+      await page
+        .getByRole("button", { name: "Bé đọc với nhận diện giọng nói" })
+        .click();
+      const activity = () =>
+        page.evaluate(() =>
+          (
+            window as unknown as {
+              __autopilotSpeech: {
+                activity(): {
+                  recognitionStarts: number;
+                  microphoneRequests: number;
+                  spoken: number;
+                  mediaPlays: number;
+                };
+              };
+            }
+          ).__autopilotSpeech.activity(),
+        );
+      const say = (value: string) =>
+        page.evaluate(
+          (text) =>
+            (
+              window as unknown as {
+                __autopilotSpeech: { say(t: string): void };
+              }
+            ).__autopilotSpeech.say(text),
+          value,
+        );
+      await expect
+        .poll(async () => (await activity()).recognitionStarts)
+        .toBe(1);
+      const before = await activity();
+      const prompt = page.getByTestId("reading-line-choice");
+      const word = (i: number) =>
+        page
+          .locator(
+            `[data-word-id="91000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}"]`,
+          )
+          .first();
+      await say("Bé Lan đi");
+      if (scenario === "continued") {
+        await say("học");
+        await expect.poll(() => harness.currentPageIndex()).toBe(1);
+        await expect(prompt).toHaveCount(0);
+        expect(harness.completeCalls).toHaveLength(1);
+      } else {
+        const options = prompt.getByRole("button");
+        await expect(prompt).toBeVisible();
+        await expect(options).toHaveCount(2);
+        await expect(options.nth(0)).toContainText("Bé Lan đi chợ.");
+        await expect(options.nth(1)).toContainText("Bé Lan đi học.");
+        await expect(options.nth(1)).toContainText("vàng.");
+        await expect(word(6)).not.toHaveAttribute(
+          "data-reading-state",
+          "correct",
+        );
+        await expect(word(15)).not.toHaveAttribute(
+          "data-reading-state",
+          "correct",
+        );
+        await assertNoHorizontalOverflow(page);
+        await page.screenshot({ path: testInfo.outputPath("line-choice.png") });
+        if (testInfo.project.name === "mobile") {
+          // Both choices must be reachable without scrolling the feedback
+          // tray, even when the small phone keeps the microphone controls.
+          await page.setViewportSize({ width: 320, height: 568 });
+          await assertNoHorizontalOverflow(page);
+          await expect(
+            page.getByRole("button", {
+              name: "Dừng nhận diện giọng nói",
+              exact: true,
+            }),
+          ).toBeInViewport({ ratio: 0.95 });
+        }
+        for (const button of await options.all()) {
+          await expect(button).toBeInViewport({ ratio: 0.95 });
+          expect((await button.boundingBox())?.height).toBeGreaterThanOrEqual(
+            44,
+          );
+        }
+        expect(await activity()).toEqual(before);
+        await options.nth(1).click();
+        await expect(prompt).toHaveCount(0);
+        for (const index of [15, 16, 17])
+          await expect(word(index)).toHaveAttribute(
+            "data-reading-state",
+            "correct",
+          );
+        for (const index of [6, 7, 8, 9, 18])
+          await expect(word(index)).not.toHaveAttribute(
+            "data-reading-state",
+            /correct|incorrect|skipped/,
+          );
+        expect(harness.completeCalls).toHaveLength(0);
+        expect(await activity()).toEqual(before);
+        await say("học");
+        await expect.poll(() => harness.currentPageIndex()).toBe(1);
+        expect(harness.completeCalls).toHaveLength(1);
+      }
+      expect(harness.retryEvents).toEqual([]);
+    });
+  }
+
   test("final recognition displays the next page in under 2s", async ({
     page,
   }) => {
@@ -1566,6 +1719,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
   test("AUTO-READ-01: fluent and retried reading both reach the review", async ({
     page,
   }) => {
+    await allowSyntheticSpeechUpload(page);
     // Sub-flow A: fluent 2-page reading with quiz enabled -> transitions straight to ComprehensionQuestion with 0 clicks after Start
     const harnessA = await installAutopilotSession(page, {
       initialState: "ready",
@@ -1802,7 +1956,6 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     expect(harness.completeCalls).toHaveLength(1);
 
     await page.evaluate(() => {
-      window.dispatchEvent(new Event("offline"));
       window.dispatchEvent(new Event("online"));
     });
     await expect(page.getByLabel("Trang sách 2")).toBeVisible({
@@ -1814,6 +1967,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
   test("AUTO-RETRY-04: voice wrap-up Có/Không + no-speech recovery, Có preserves word #1 TTS, 'đánh vần'/'bỏ qua từ này', and STT 503 preserves attempts", async ({
     page,
   }) => {
+    await allowSyntheticSpeechUpload(page);
     // Part A: "Không" skips word practice and proceeds to the review.
     const harnessA = await installAutopilotSession(page, {
       initialState: "reading",
@@ -2167,7 +2321,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     expect(harness.quizSubmissions.at(-1)?.answer).toBe("Đi học");
   });
 
-  test("AUTO-QUIZ-02: 10s+12s silence reminders, tap barge-in cancels TTS, tap-correct auto-praises & advances, mobile 360x640 auto-scrolls", async ({
+  test("AUTO-QUIZ-02: one reminder, silent pause, then tap during replay saves once and advances at 360x640", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 360, height: 640 });
@@ -2209,17 +2363,48 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       )
       .toBeGreaterThanOrEqual(2);
 
-    const ttsAfterR1 = harness.ttsRequests.length;
-    await page.clock.runFor(12_200);
-    await expect
-      .poll(() => harness.ttsRequests.length, { timeout: 10_000 })
-      .toBeGreaterThan(ttsAfterR1);
+    await expect(
+      page.getByText("Đang nghe bé nói", { exact: true }),
+    ).toBeVisible();
+    const afterReminder = harness.ttsRequests.length;
+    const activity = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            __autopilotSpeech: { activity: () => Record<string, number> };
+          }
+        ).__autopilotSpeech.activity(),
+      );
+    const afterPrompt = await activity();
+    expect(afterPrompt.recognitionStarts).toBeGreaterThan(0);
+    expect(afterPrompt.mediaPlays + afterPrompt.spoken).toBeGreaterThan(0);
+    await page.clock.fastForward(12_200);
+    await expect(
+      page.getByText("Đã tạm dừng mic", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible();
+    await page.clock.fastForward(15_000);
+    expect(harness.ttsRequests).toHaveLength(afterReminder);
+    expect(await activity()).toEqual(afterPrompt);
+    expect(harness.quizSubmissions).toHaveLength(0);
 
-    // Tap barge-in while TTS plays & tap-correct auto-praises and advances to Q2!
+    // A child can interrupt a requested replay, even with the mic paused.
+    await page.getByRole("button", { name: "Nghe lại", exact: true }).click();
+    await expect(
+      page.getByText("Đang đọc câu hỏi", { exact: true }),
+    ).toBeVisible();
+    expect(await activity()).toMatchObject({
+      instances: afterPrompt.instances,
+      recognitionStarts: afterPrompt.recognitionStarts,
+      microphoneRequests: afterPrompt.microphoneRequests,
+    });
     await page.getByRole("button", { name: /Con mèo/ }).click();
     await expect(page.getByText("Bé đi đâu buổi sáng?")).toBeVisible({
       timeout: 15_000,
     });
+    expect(harness.quizSubmissions.map((item) => item.answer)).toEqual([
+      "Con mèo",
+    ]);
   });
 
   test("AUTO-QUIZ-03: single attempt + 'bỏ qua câu này' + API 500 recovery without duplicate submits", async ({

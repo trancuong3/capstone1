@@ -35,11 +35,18 @@ import {
   emptyAdminBookUploadSession,
   getAdminBookUploadSession,
   hasRetryableAdminBookUploads,
+  reconcileAdminBookUploadJobs,
   rehydrateAdminBookUploadTasks,
   retryAdminBookUpload,
   runAdminBookUpload,
   subscribeAdminBookUploadSession,
 } from "@/lib/admin/admin-book-upload-session";
+import type { AdminOcrJobDTO } from "@/lib/api/admin-page-service";
+import {
+  getApiActorGeneration,
+  getApiActorSignal,
+  registerCacheResetListener,
+} from "@/lib/api/read-cache";
 import { STUDIO_TASKS_CHANGED_EVENT } from "@/lib/api/global-tasks-service";
 import type { TranslateFn } from "@/lib/i18n/types";
 import type {
@@ -50,6 +57,7 @@ import type {
 
 interface AdminPageUploaderProps {
   bookId: string;
+  ocrJobs?: readonly AdminOcrJobDTO[];
   collapsed?: boolean;
   onUploaded: () => void;
   ocrWorkerStatus?: UseOcrWorkerStatusResult;
@@ -191,12 +199,15 @@ function UploadFileProgressItem({
   const tCommon = useTranslations("common");
   const isQueuedOffline =
     item.status === "QUEUED_OFFLINE" || item.queued_offline === true;
+  const isHandedOff =
+    item.status === "QUEUED" && Boolean(item.ocr_job_ids?.length);
   const isCompleted =
     !isQueuedOffline &&
     item.status === "PROCESSING" &&
     item.progress_percent >= 100;
   const isFailed = item.status === "FAILED";
-  const isActive = !isCompleted && !isFailed && !isQueuedOffline;
+  const isActive =
+    !isCompleted && !isFailed && !isQueuedOffline && !isHandedOff;
 
   const stages = useMemo(
     () => [
@@ -285,7 +296,7 @@ function UploadFileProgressItem({
                     t("books.uploader.statusSavedFallback"))}
         </AdminBadge>
       </div>
-      {!isQueuedOffline && !isFailed ? (
+      {!isQueuedOffline && !isHandedOff && !isFailed ? (
         <AiProgressBar
           active={isActive}
           elapsedSeconds={isActive ? progress.elapsedSeconds : undefined}
@@ -295,7 +306,7 @@ function UploadFileProgressItem({
           tone={barTone}
         />
       ) : null}
-      {isQueuedOffline && item.summary_message ? (
+      {(isQueuedOffline || isHandedOff) && item.summary_message ? (
         <span className="block text-xs text-amber-900">
           {item.summary_message}
         </span>
@@ -309,15 +320,35 @@ function UploadFileProgressItem({
 
 // Điều phối tải ảnh hoặc tài liệu vào cuốn đang quản trị và hiển thị tiến trình xử lý theo từng
 // tệp.
-export function AdminPageUploader({
+export function AdminPageUploader(props: AdminPageUploaderProps) {
+  const actorId = useOptionalAiTaskCenter()?.actorId ?? null;
+  const login = useSyncExternalStore(
+    registerCacheResetListener,
+    getApiActorGeneration,
+    () => 0,
+  );
+  // A file selection belongs to this book and this login. Accepted uploads
+  // survive navigation in the separate, account-scoped session store.
+  return (
+    <AdminBookUploadForm
+      {...props}
+      actorId={actorId}
+      key={`${login}:${actorId}:${props.bookId}`}
+    />
+  );
+}
+
+function AdminBookUploadForm({
+  actorId,
   bookId,
   collapsed = false,
   onUploaded,
+  ocrJobs,
   ocrWorkerStatus,
-}: AdminPageUploaderProps) {
+}: AdminPageUploaderProps & { actorId: string | null }) {
   const { pages } = useAdminServices();
-  const taskCenter = useOptionalAiTaskCenter();
-  const actorId = taskCenter?.actorId ?? null;
+  const [preparing, setPreparing] = useState(false);
+  const validating = useRef(false);
   const t = useTranslations("admin");
   const tCommon = useTranslations("common");
   const [files, setFiles] = useState<File[]>([]);
@@ -329,6 +360,12 @@ export function AdminPageUploader({
   );
   const lastCompletedRunIdRef = useRef(0);
   const hadActiveServerTasksRef = useRef(false);
+
+  useEffect(() => {
+    if (!session.busy && ocrJobs?.length) {
+      reconcileAdminBookUploadJobs(bookId, ocrJobs, actorId);
+    }
+  }, [actorId, bookId, ocrJobs, session.busy, session.completedRunId]);
 
   // Rehydrate durable active upload/OCR jobs from GET /studio/admin/tasks after reload or route switch.
   useEffect(() => {
@@ -369,6 +406,7 @@ export function AdminPageUploader({
 
   const shouldRender =
     !collapsed ||
+    preparing ||
     session.busy ||
     session.progress.length > 0 ||
     session.serverTasks.length > 0;
@@ -395,14 +433,29 @@ export function AdminPageUploader({
   // Chuẩn hóa lựa chọn tệp và thông tin trang trước khi chuyển yêu cầu sang phiên tải lên.
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (validating.current || session.busy) return;
     setFormError(null);
     if (!files.length) {
       setFormError(t("books.uploader.errors.noFilesSelected"));
       return;
     }
+    const form = event.currentTarget;
+    const login = getApiActorSignal();
+    validating.current = true;
+    setPreparing(true);
+    try {
+      await prepareAndSubmit(form, login);
+    } finally {
+      validating.current = false;
+      setPreparing(false);
+    }
+  }
+
+  async function prepareAndSubmit(form: HTMLFormElement, login: AbortSignal) {
     const entries: AdminPageUploadInputUI[] = [];
     const localFailures: AdminPageUploadProgressUI[] = [];
     for (const [index, file] of files.entries()) {
+      if (login.aborted || !form.isConnected) return;
       const clientId = `${index}-${file.name}-${file.size}`;
       const classified = classifyUploadFile(file, t);
       if (classified.kind === "invalid") {
@@ -480,6 +533,7 @@ export function AdminPageUploader({
         });
       }
     }
+    if (login.aborted || !form.isConnected) return;
     const initialProgress: AdminPageUploadProgressUI[] = [
       ...localFailures,
       ...entries.map((entry) => ({
@@ -501,10 +555,7 @@ export function AdminPageUploader({
       setFormError(t("books.uploader.errors.someInvalidFiles"));
     }
     setFiles([]);
-    const input = document.getElementById(
-      "page-images",
-    ) as HTMLInputElement | null;
-    if (input) input.value = "";
+    form.reset();
     void runAdminBookUpload(bookId, pages, entries, initialProgress, actorId);
   }
 
@@ -594,6 +645,7 @@ export function AdminPageUploader({
             accept={ACCEPTED_UPLOAD_ACCEPT}
             className="sr-only"
             id="page-images"
+            disabled={preparing}
             multiple
             onChange={(event) => setFiles(Array.from(event.target.files ?? []))}
             type="file"
@@ -605,8 +657,8 @@ export function AdminPageUploader({
             {t("books.uploader.orderingNote")}
           </p>
           <Button
-            disabled={session.busy}
-            isLoading={session.busy}
+            disabled={session.busy || preparing}
+            isLoading={session.busy || preparing}
             size="admin"
             type="submit"
             variant="primary"
@@ -676,7 +728,7 @@ export function AdminPageUploader({
 
       {hasRetryableAdminBookUploads(bookId, actorId) ? (
         <Button
-          disabled={session.busy}
+          disabled={session.busy || preparing}
           isLoading={session.busy}
           onClick={() => void retryAdminBookUpload(bookId, pages, actorId)}
           size="admin"

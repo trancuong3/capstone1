@@ -39,7 +39,6 @@ import {
   getDefaultLocalVoiceIdForRegionAndGender,
   getDefaultVoiceIdForRegionAndGender,
   getDefaultVoicePolicyPreferences,
-  getEffectiveTeacherPersona,
   getEffectiveVoiceId,
   getVoicePolicyPreferences,
   inferRegionFromVoiceId,
@@ -48,6 +47,7 @@ import {
   STATIC_LOCAL_VOICES,
   subscribeVoiceLock,
   subscribeVoicePolicy,
+  type PendingTeacherVoicePersistPayload,
   type VoiceProviderMode,
   type VoiceRegion,
 } from "@/lib/reading/session-voice-lock";
@@ -61,6 +61,8 @@ import {
   VOLUME_MIN,
   VOLUME_STEP,
   getSpeechPreferences,
+  getSpeechPreferencesMeta,
+  ownsSpeechSelection,
   type setSpeechPreferences,
 } from "@/lib/reading/speech-preferences";
 import { detectBrowserWasmTtsSupport } from "@/lib/reading/browser-wasm-tts";
@@ -247,18 +249,15 @@ export function ReadingVoiceSettings({
     }
     return async (
       targetChildId: string,
-      payload: Parameters<
-        NonNullable<typeof childService.updateVoicePreferences>
-      >[1],
+      payload: PendingTeacherVoicePersistPayload,
     ) => {
       const updatedChild = await childService.updateVoicePreferences!(
         targetChildId,
         payload,
       );
       if (
-        updatedChild &&
-        typeof updatedChild === "object" &&
-        "id" in updatedChild
+        ownsSpeechSelection(targetChildId, payload) &&
+        updatedChild?.id === targetChildId
       ) {
         setValidatedSelectedChild?.(updatedChild);
       }
@@ -372,62 +371,26 @@ export function ReadingVoiceSettings({
         if (!mountedRef.current || controller.signal.aborted) return;
         lastLoadedContextKeyRef.current = contextKey;
         const storedVoice = getSpeechPreferences().voiceId;
+        const meta = getSpeechPreferencesMeta();
+        // The device list describes what can play here, not which profiles or
+        // voices have been deleted. Merely opening it must never issue a PATCH.
+        // Retire only a browser-only legacy ID without an owner or selection.
         if (
           storedVoice &&
+          !selectedChildId &&
+          !meta.childId &&
+          !meta.globalSelectionUpdatedAt &&
+          !getActiveSessionVoiceLock() &&
+          !/^(local_|google_)/.test(storedVoice) &&
+          data.local_worker_ready !== false &&
+          data.voices.length > 0 &&
           !data.voices.some((voice) => voice.voice_id === storedVoice)
         ) {
           setRemovedVoiceNotice(t("settings.savedVoiceResetNotice"));
-          const preservedGender = resolveVoiceGender(
-            storedVoice,
-            getEffectiveTeacherPersona().gender,
-          );
-          const preservedRegion = inferRegionFromVoiceId(
-            storedVoice,
-            getVoicePolicyPreferences().region,
-          );
-          const fallbackVoice =
-            data.voices.find(
-              (v) =>
-                resolveVoiceRegion(v) === preservedRegion &&
-                resolveVoiceGender(v.voice_id, v.gender) === preservedGender,
-            ) ??
-            data.voices.find(
-              (v) =>
-                resolveVoiceGender(v.voice_id, v.gender) === preservedGender,
-            ) ??
-            null;
-          const fallbackVoiceId =
-            fallbackVoice && fallbackVoice.voice_id !== data.default_voice_id
-              ? fallbackVoice.voice_id
-              : null;
-          const syncRemovedSessionLock =
-            typeof voiceStudio.updateSessionVoiceLock === "function"
-              ? (lockInput: {
-                  readonly sessionId: string;
-                  readonly voiceId: string;
-                }) => voiceStudio.updateSessionVoiceLock!(lockInput)
-              : undefined;
-          if (fallbackVoice) {
-            applyGlobalTeacherVoiceSelection({
-              voiceId: fallbackVoice.voice_id,
-              storedVoiceId: fallbackVoiceId,
-              gender: preservedGender,
-              region: resolveVoiceRegion(fallbackVoice) ?? preservedRegion,
-              childId: selectedChildId,
-              persistToBackend: persistChildVoicePreferences,
-              syncActiveServerSessionLock: syncRemovedSessionLock,
-            });
-          } else {
-            applyGlobalTeacherVoiceSelection({
-              voiceId: data.default_voice_id,
-              storedVoiceId: null,
-              gender: "female",
-              region: "north",
-              childId: selectedChildId,
-              persistToBackend: persistChildVoicePreferences,
-              syncActiveServerSessionLock: syncRemovedSessionLock,
-            });
-          }
+          applyGlobalTeacherVoiceSelection({
+            voiceId: data.default_voice_id,
+            storedVoiceId: null,
+          });
         }
         setLoadState({ status: "ready", data });
       })
@@ -435,13 +398,7 @@ export function ReadingVoiceSettings({
         if (mountedRef.current && !controller.signal.aborted)
           setLoadState({ status: "error" });
       });
-  }, [
-    voiceStudio,
-    selectedChildId,
-    persistChildVoicePreferences,
-    t,
-    buildVoiceContextKey,
-  ]);
+  }, [voiceStudio, selectedChildId, t, buildVoiceContextKey]);
 
   function triggerPreviewPlayback(targetGender: VoiceGender) {
     const generation = ++previewGenerationRef.current;
@@ -1040,12 +997,15 @@ export function ReadingVoiceSettings({
             ) : null}
           </div>
 
-          {removedVoiceNotice ? (
+          {removedVoiceNotice ||
+          (loadState.status === "ready" &&
+            preferences.voiceId &&
+            !selectedVoice) ? (
             <p
               role="status"
               className="rounded-control border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950"
             >
-              {removedVoiceNotice}
+              {removedVoiceNotice ?? t("settings.savedVoiceMissingHere")}
             </p>
           ) : null}
 

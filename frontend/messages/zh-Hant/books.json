@@ -493,7 +493,7 @@
     "reasonChecking": "正在辨識文字、檢查拼寫並審核安全。",
     "reviewReasons": {
       "TEXT_CONTENT": "內容是否適合兒童需要進一步核查。請檢查文字並請管理員審核。",
-      "IMAGE_REVIEW": "頁面圖片尚未完整核實。請檢查原圖是否清晰、是否包含四個邊緣，並請管理員審核。",
+      "IMAGE_REVIEW": "頁面圖片尚未完全核實。請先查看已儲存的圖片，僅在圖片模糊或文字被截斷時更換。",
       "TEXT_QUALITY": "請檢查不確定的字詞，必要時修改草稿。",
       "RIGHTS_DECLARATION": "內容使用依據不明確。請檢查來源和使用權限聲明。"
     },
@@ -502,6 +502,9 @@
     "reasonRejected": "此頁未通過審核，請修改內容或重新上傳其他書頁圖片。",
     "reasonCheckFailed": "檢查步驟發生錯誤。請先點擊「重試檢查」再加入頁面。",
     "reasonNeedsRecheck": "內容已變更，需重新檢查後才能加入書本。",
+    "reasonImageIncomplete": "圖片尚未檢查完畢。請選擇「{action}」。",
+    "reasonTextIncomplete": "部分文字尚未檢查。請選擇「{action}」。",
+    "reasonReviewIncomplete": "此版本仍需審核。請選擇「{action}」。",
     "reasonNeedProofreadAccept": "請先檢查並接受拼寫建議，再加入書本。",
     "reasonFallback": "此頁尚未符合加入閱讀書的條件。",
     "workerErrorTimeout": "因網路或服務繁忙導致處理逾時 — 點擊「重試驗證」以重新驗證此頁。",

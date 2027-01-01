@@ -8,6 +8,7 @@ import { SessionDetailScreen } from "@/components/reports/session-detail-screen"
 import { ProgressReportScreen } from "@/components/reports/progress-report-screen";
 import { DifficultWordsScreen } from "@/components/reports/difficult-words-screen";
 import { DifficultWordItem } from "@/components/reports/difficult-word-item";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 const mockSpeechPlayer = {
   isPlaying: false,
@@ -481,6 +482,8 @@ describe("Parent report UI through real adapters and HTTP test doubles", () => {
   });
 
   it("opens book-grouped hands-free practice flow, completes in 1 read, recovers save failures, and syncs progress", async () => {
+    // This scenario exercises the mocked server evaluation and its 503 retry.
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const attemptId1 = "88888888-8888-4888-8888-888888888881";
     const wordCo = {
@@ -684,6 +687,7 @@ describe("Parent report UI through real adapters and HTTP test doubles", () => {
   });
 
   it("audits tap budget and auto-completes 'một' -> 'bông' in hands-free mode with zero extra taps", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const attemptId1 = "93000000-0000-4000-8000-000000000001";
     const attemptId2 = "93000000-0000-4000-8000-000000000002";

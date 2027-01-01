@@ -89,9 +89,11 @@ function OpenVocabularyNotebookDrawer({
     },
   );
   const [playingItemId, setPlayingItemId] = useState<string | null>(null);
+  const playbackId = useRef(0);
   const [removingItemId, setRemovingItemId] = useState<string | null>(null);
 
   const stopExternalAudio = useCallback(() => {
+    playbackId.current += 1;
     if (speechPlayer) {
       speechPlayer.stop();
     } else {
@@ -118,20 +120,24 @@ function OpenVocabularyNotebookDrawer({
     };
   }, []);
 
+  // The player publishes a new snapshot when speech starts. Only closing the
+  // drawer or changing profiles should tear down the current playback.
+  const closeOnEscape = useEffectEvent(() => {
+    stopAudio();
+    onClose();
+  });
+  const stopOnExit = useEffectEvent(() => stopExternalAudio());
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        stopAudio();
-        onClose();
-      }
+      if (event.key === "Escape") closeOnEscape();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      stopExternalAudio();
+      stopOnExit();
     };
-  }, [onClose, open, stopAudio, stopExternalAudio]);
+  }, [open]);
 
   // Chỉ tải sổ khi ngăn xem đang mở và đã biết hồ sơ bé.
   // Khi đóng, đổi bé hoặc thử lại, hủy yêu cầu cũ.
@@ -174,6 +180,7 @@ function OpenVocabularyNotebookDrawer({
       return;
     }
     stopAudio();
+    const playback = playbackId.current;
     setPlayingItemId(item.id);
     const spokenText = adaptTextToTeacherPersona(
       item.spoken_tts_text,
@@ -184,6 +191,8 @@ function OpenVocabularyNotebookDrawer({
         await speechPlayer.play(spokenText, {
           coaching: true,
           bypassSessionLock: true,
+          isPrivateBook: true,
+          cacheScope: "PRIVATE",
         });
       } else {
         if (!lazyPlayerRef.current) {
@@ -196,12 +205,15 @@ function OpenVocabularyNotebookDrawer({
         await lazyPlayerRef.current.play(spokenText, {
           coaching: true,
           bypassSessionLock: true,
+          isPrivateBook: true,
+          cacheScope: "PRIVATE",
         });
       }
     } catch {
       // Calm silent recovery if audio device is unavailable.
     } finally {
-      setPlayingItemId((prev) => (prev === item.id ? null : prev));
+      // A stopped play can finish after the same entry has restarted.
+      if (playback === playbackId.current) setPlayingItemId(null);
     }
   };
 

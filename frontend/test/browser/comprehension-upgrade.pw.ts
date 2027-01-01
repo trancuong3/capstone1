@@ -284,6 +284,63 @@ test.describe("Tier 1 — Comprehension Feature Coverage (Touch, Voice, Highligh
 });
 
 test.describe("Tier 2 — Boundary & Corner Cases (Guards, Double-Tap, Recovery & Responsive Geometry)", () => {
+  test("After one reminder and a 12-second break, replay keeps the microphone off until enabled", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    let submitted = 0;
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname.endsWith("/answer")
+      ) {
+        submitted++;
+      }
+    });
+    const harness = await installComprehensionHarness(page, {
+      holdAnswers: true,
+    });
+    const question = page.getByText(
+      DEFAULT_COMPREHENSION_QUESTIONS[0]!.prompt,
+      { exact: true },
+    );
+    await harness.waitForListening({ waitAfterTtsMs: 0 });
+    const first = await harness.speech.totalStartCount();
+    await page.clock.fastForward(10_050);
+    await harness.waitForListening({
+      minTotalStarts: first + 1,
+      waitAfterTtsMs: 0,
+    });
+    await page.clock.fastForward(12_050);
+    const paused = page.getByText("Đã tạm dừng mic", { exact: true });
+    const enable = page.getByRole("button", { name: RESUME_MIC_REGEX });
+    await expect(paused).toBeVisible();
+    await expect(question).toBeVisible();
+    await expect(enable).toHaveAttribute("aria-pressed", "true");
+    expect(await harness.speech.activeHasListener()).toBe(false);
+    await page.getByRole("button", { name: "Nghe lại", exact: true }).click();
+    await expect(
+      page.getByText("Đang đọc câu hỏi", { exact: true }),
+    ).toBeVisible();
+    await expect(paused).toBeVisible();
+    await page.clock.fastForward(30_000);
+    await expect(question).toBeVisible();
+    expect(await harness.speech.totalStartCount()).toBe(first + 1);
+    expect(await harness.speech.activeHasListener()).toBe(false);
+    expect(submitted).toBe(0);
+    expect(harness.answerRequests).toHaveLength(0);
+    await enable.click();
+    await harness.waitForListening({ minTotalStarts: first + 2 });
+    await harness.speech.say("con chọn B");
+    expect((await harness.waitForPendingAnswer()).answer).toBe(
+      "Ông mặt trời to tròn",
+    );
+    harness.releasePendingAnswer();
+    await expect(page.getByText("Câu 2/3")).toBeVisible();
+    expect(submitted).toBe(1);
+    expect(harness.answerRequests).toHaveLength(1);
+  });
+
   test("T2.1: Immediate post-TTS echo (<500ms), bare fillers ('à', 'ơ', 'ạ'), and negations ('không chọn A') do not submit", async ({
     page,
   }) => {
@@ -514,9 +571,11 @@ test.describe("Tier 2 — Boundary & Corner Cases (Guards, Double-Tap, Recovery 
     });
 
     await test.step("Audio toolbar controls aligned cleanly without overlap or awkward orphan height", async () => {
-      await assertToolbarRowAligned(
-        [voiceSettingsBtn, replayBtn, pauseMicBtn],
-        isDesktop,
+      const clue = page.getByRole("button", { name: "Gợi ý", exact: true });
+      await assertToolbarRowAligned([replayBtn, pauseMicBtn, clue], isDesktop);
+      await assertMinTouchTarget(voiceSettingsBtn, 44, "voice settings");
+      expect((await voiceSettingsBtn.boundingBox())!.y).toBeGreaterThan(
+        (await choiceC.boundingBox())!.y,
       );
     });
 
@@ -683,6 +742,23 @@ test.describe("Tier 3 — Cross-Feature Combinations (Voice Settings, Replay, Mu
       await expect(page.getByText("Câu 3/3")).toBeVisible();
       expect(harness.answerRequests).toHaveLength(2);
       expect(harness.answerRequests[1]!.answer).toBe("Một chú chim nhỏ");
+    });
+
+    await test.step("Q3: two final segments arrive together, only the corrected choice is saved", async () => {
+      await harness.waitForListening({ minInstances: countBeforeQ2 + 2 });
+      await harness.speech.sayFinalBatch(["A", "à không, con chọn C"]);
+      expect((await harness.waitForPendingAnswer()).answer).toBe(
+        "Những bông hoa hồng",
+      );
+      expect(harness.pendingAnswerCount()).toBe(1);
+      harness.releasePendingAnswer();
+      await expect(
+        page.getByRole("heading", {
+          name: /Buổi đọc đã hoàn thành|Đã lưu tiến độ đọc/i,
+        }),
+      ).toBeVisible();
+      expect(harness.answerRequests).toHaveLength(3);
+      expect(harness.answerRequests[2]!.isCorrect).toBe(true);
     });
   });
 });

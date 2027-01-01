@@ -24,6 +24,7 @@ import {
 } from "@/lib/reading/local-segment-speech-recognition";
 import {
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import {
@@ -231,6 +232,7 @@ function makeReadingServices() {
 describe("Wave 1 P0 Regressions — STT Fallback, Recovery isBusy & words[0]", () => {
   beforeEach(() => {
     resetVoiceLockAndPolicyForTests();
+    setSpeechUploadParent("fixture-parent");
     resetVoiceEngineStatus();
     resetLocalSttEmergencyStateForTests();
     speechRecorderMock.isRecording = false;

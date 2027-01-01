@@ -73,6 +73,7 @@ const explanation = {
   example_sentence_vi: "Gió làm chiếc chong chóng quay.",
   spoken_tts_text:
     "Từ làm. Khiến một điều gì đó xảy ra. Ví dụ: Gió làm chiếc chong chóng quay.",
+  safety_checked: true,
   is_saved_in_notebook: false,
 };
 
@@ -124,6 +125,62 @@ describe("Luyện từ khó – đánh vần và tra nghĩa theo từ đang ch�
     play.mockResolvedValue(undefined);
   });
   afterEach(cleanup);
+
+  it.each([false, undefined])(
+    "ẩn lời giải chưa xác nhận (%s), chỉ cho nghe và lưu sau khi thử lại thành công",
+    async (checked) => {
+      explain.mockResolvedValueOnce({
+        ...explanation,
+        safety_checked: checked,
+        definition_vi: "Cùng nhau vượt suối.",
+        spoken_tts_text: "Cùng nhau vượt suối.",
+      });
+      openPractice();
+      fireEvent.click(screen.getByTestId("phonics-tab-meaning"));
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("glossary-loading"),
+        ).not.toBeInTheDocument(),
+      );
+      expect(screen.queryByText(/vượt suối/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("glossary-listen-tts-btn"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("glossary-save-notebook-btn"),
+      ).not.toBeInTheDocument();
+      expect(explain).toHaveBeenCalledTimes(1);
+      expect(play).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId("glossary-retry-btn"));
+      expect(
+        await screen.findByTestId("glossary-definition-text"),
+      ).toHaveTextContent(explanation.definition_vi);
+      expect(screen.getByTestId("glossary-listen-tts-btn")).toBeEnabled();
+      expect(screen.getByTestId("glossary-save-notebook-btn")).toBeEnabled();
+      expect(explain).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("không để lượt nghe cũ tắt nút Dừng khi bé nghe lại cùng lời giải", async () => {
+    const ends: (() => void)[] = [];
+    for (let turn = 0; turn < 2; turn++) {
+      play.mockImplementationOnce(
+        () => new Promise<void>((resolve) => ends.push(resolve)),
+      );
+    }
+    openPractice();
+    fireEvent.click(screen.getByTestId("phonics-tab-meaning"));
+    const listen = await screen.findByTestId("glossary-listen-tts-btn");
+    fireEvent.click(listen);
+    fireEvent.click(listen);
+    fireEvent.click(listen);
+    expect(play).toHaveBeenCalledTimes(2);
+    await act(async () => ends[0]!());
+    expect(listen).toHaveTextContent(/Dừng/);
+    await act(async () => ends[1]!());
+    expect(listen).toHaveTextContent(/Nghe/);
+  });
 
   it("đánh vần đúng tiếng có dấu và chỉ đọc thêm cụm ngắn như lúc bé luyện", async () => {
     openPractice("la\u0300m");
@@ -202,6 +259,7 @@ describe("Luyện từ khó – đánh vần và tra nghĩa theo từ đang ch�
         {
           word: "robot",
           context_sentence: scope === "CATALOG" ? sentence : null,
+          ...(scope === "CATALOG" ? {} : { private_source: true }),
           grade_override: 2,
         },
         expect.any(AbortSignal),
@@ -275,9 +333,22 @@ describe("Luyện từ khó – đánh vần và tra nghĩa theo từ đang ch�
         {
           word: "lung linh",
           context_sentence: null,
+          private_source: true,
           grade_override: 2,
         },
         expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it("không lưu lời giải sách gia đình vào bộ nhớ âm thanh dùng chung", async () => {
+    openPractice("làm", excerpt, "PARENT_PRIVATE");
+    fireEvent.click(screen.getByTestId("phonics-tab-meaning"));
+    fireEvent.click(await screen.findByTestId("glossary-listen-tts-btn"));
+    await waitFor(() =>
+      expect(play).toHaveBeenCalledWith(
+        explanation.spoken_tts_text,
+        expect.objectContaining({ cacheScope: "PRIVATE", isPrivateBook: true }),
       ),
     );
   });
@@ -291,6 +362,7 @@ describe("Luyện từ khó – đánh vần và tra nghĩa theo từ đang ch�
       {
         word: "làm",
         context_sentence: null,
+        private_source: true,
         grade_override: 2,
       },
       expect.any(AbortSignal),

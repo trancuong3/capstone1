@@ -607,7 +607,7 @@ export function makePrivateBookSubmission(
     tool_check_status: "PASSED",
     tool_check_suitability: "SUITABLE",
     tool_check_scope: {
-      modality: "text_and_image",
+      modality: "TEXT_AND_FULL_PAGE_IMAGE",
       covers_all_chunks: true,
       chunks_checked: 1,
       total_chunks: 1,

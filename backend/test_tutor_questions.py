@@ -521,6 +521,26 @@ class ServiceTests(unittest.TestCase):
         ready = run(service.generate_for_session(repo.session.Id, PARENT_ID))
         self.assertGreater(ready.total, 0)
 
+    def test_pending_page_with_only_unclear_audio_has_no_quiz_source(self):
+        from app.services.text_alignment import align_text
+
+        repo = FakeRepository()
+        repo.rows[0].Status = "PENDING"
+        repo.reports.append(SimpleNamespace(
+            PageId=repo.page.page_id,
+            PageRevisionId=repo.page.revision_id,
+            Transcript=repo.page.text,
+            Summary={"assessment_version": 1, "initial_assessment": [
+                {"word_id": str(word_id), "word_index": index, "text": token, "status": "UNCERTAIN"}
+                for index, (word_id, token) in enumerate(zip(repo.word_ids, repo.page.tokens))
+            ]},
+            Alignment=align_text(repo.page.text, repo.page.text)["alignment"],
+        ))
+        result = run(make_service(repo).generate_for_session(repo.session.Id, PARENT_ID))
+        self.assertEqual(result.unavailable_reason, "INSUFFICIENT_SOURCE")
+        self.assertEqual(repo.question_rows, [])
+        self.assertEqual(repo.commits, 0)
+
     def test_review_uses_saved_partial_page_even_after_retry_navigation(self):
         repo = FakeRepository()
         repo.rows[0].Status = "PENDING"

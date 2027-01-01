@@ -14,6 +14,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -400,11 +401,11 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
           tool_check_status: submissionDone ? "PASSED" : "PENDING",
           tool_check_suitability: submissionDone ? "SUITABLE" : null,
           tool_check_scope: {
-            modality: "TEXT_ONLY",
-            covers_all_chunks: true,
-            chunks_checked: 1,
+            modality: submissionDone ? "TEXT_AND_FULL_PAGE_IMAGE" : "TEXT_ONLY",
+            covers_all_chunks: submissionDone,
+            chunks_checked: submissionDone ? 1 : 0,
             total_chunks: 1,
-            image_visual_safety_checked: false,
+            image_visual_safety_checked: submissionDone,
             requires_admin_visual_review: false,
             copyright_scanner_status: "NOT_CONFIGURED",
             local_ai_enforced: true,
@@ -468,6 +469,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     expect(
       screen.getByTestId("private-book-ocr-queue-banner"),
     ).toHaveTextContent(/Đã lưu 1 trang/i);
+    expect(screen.queryByTestId(`submission-progress-${SUB_ID}`)).toBeNull();
 
     const fetchesBeforeWait = detailFetches;
     // Advance 6s while offline -> MUST NOT spam a 3s poll tick!
@@ -680,6 +682,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     expect(screen.getByTestId("admin-queued-new-page-badge")).toHaveTextContent(
       /Trang mới #1/i,
     );
+    expect(within(bookBanner).queryByRole("progressbar")).toBeNull();
     expect(screen.getByTestId("admin-page-queued-ocr-badge")).toHaveTextContent(
       /Đã lưu trong hàng chờ/i,
     );
@@ -777,8 +780,56 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     ).toHaveTextContent(
       /Đã lưu 1 trang trong hàng chờ xử lý — Tự động xử lý ngay khi dịch vụ nhận diện chữ hoạt động trở lại/i,
     );
+    expect(screen.queryByTestId("admin-review-ocr-queued-progress")).toBeNull();
     expect(REV_2_ID).toBeTruthy();
   });
+
+  it.each([
+    ["QUEUED", false, 2, null],
+    ["QUEUED", true, 8, null],
+    ["FAILED_RETRYABLE", true, 12, null],
+    ["RUNNING", true, null, null],
+    ["RUNNING", true, 46, 46],
+  ] as const)(
+    "separates the queue position from page numbers and OCR progress (%s, online=%s, stage=%s)",
+    async (status, online, progress, expected) => {
+      const services = createAdminServiceFixture();
+      const job: AdminOcrJobDTO = {
+        id: ADMIN_JOB_1_ID,
+        book_id: ADMIN_BOOK_ID,
+        job_kind: "ADMIN_PAGE_UPLOAD",
+        status,
+        worker_online: online,
+        progress_pct: progress,
+        queue_position: status === "QUEUED" ? 2 : null,
+        file_name: "hai-trang.pdf",
+      };
+      apiFetchFixture.mockImplementation(async (input) => {
+        if (new URL(String(input)).pathname === "/health")
+          return Response.json({ status: "ok", ocr: { ready: online } });
+        throw new Error("Unexpected OCR request");
+      });
+      render(
+        withAdminFixture(<AdminBookDetailScreen bookId={ADMIN_BOOK_ID} />, {
+          ...services,
+          pages: { ...services.pages, listOcrJobs: async () => [job] },
+        }),
+      );
+      const banner = await screen.findByTestId("admin-book-ocr-queue-banner");
+      const bar = within(banner).queryByRole("progressbar");
+      if (expected === null) {
+        expect(bar).toBeNull();
+        expect(banner).not.toHaveTextContent(/\d+%/);
+      } else {
+        expect(bar).toHaveAttribute("aria-valuenow", String(expected));
+        expect(banner).toHaveTextContent("Ước tính");
+      }
+      if (status === "QUEUED") {
+        expect(banner).toHaveTextContent("Vị trí #2");
+        expect(banner).not.toHaveTextContent("Trang mới #1");
+      }
+    },
+  );
 
   it.each(["status read", "cancel response"])(
     "shows cancellation once when the %s arrives first",
@@ -880,6 +931,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     expect(readJob).not.toHaveBeenCalled();
     await act(async () => initial.resolve(adminR2Fixture));
     expect(screen.getByTestId("admin-review-ocr-queued-banner")).toBeVisible();
+    expect(screen.queryByTestId("admin-review-ocr-queued-progress")).toBeNull();
     await returnToTab();
     expect(readJob).toHaveBeenCalledTimes(1);
   });

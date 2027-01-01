@@ -30,6 +30,7 @@ from app.diagnostic_logging import log_diagnostic
 from app.models import AdminAiWorkflow, Book, BookPage, BookRightsEvidence, PageRevision, PageRevisionWord
 from app.repositories.admin_ai_workflow_repository import AdminAiWorkflowRepository
 from app.repositories.admin_ocr_repository import AdminOcrRepository
+from app.repositories.ocr_inference_job_repository import OcrInferenceJobRepository
 from app.repositories.book_content_quality_repository import BookContentQualityRepository
 from app.schemas.admin_ocr import (
     AdminOcrDraftRequest,
@@ -100,7 +101,7 @@ from app.services.ocr_ai.exceptions import OcrConfigurationError, OcrOrchestrati
 from app.services.ocr_ai.orchestrator import OcrCorrectionOrchestrator
 from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
 from app.services.ocr_ai.page_review import admin_page_review, book_context
-from app.services.ocr_ai.review_mode import final_text_only, image_status
+from app.services.ocr_ai.review_mode import final_text_only, image_status, preserve_draft_text
 from app.schemas.ocr_extraction import DocumentBoundaryResult
 from app.services.ocr_content_extraction import (
     extract_ocr_content,
@@ -411,14 +412,16 @@ class AdminOcrService:
                 elapsed_ms=int((time.perf_counter() - started_at) * 1000) if started_at else None,
             )
 
-    async def _discard_processing_page(self, page_id: UUID) -> bool:
+    async def _discard_processing_page(
+        self, page_id: UUID, *, queued_image_path: str | None = None
+    ) -> bool:
         """Delete only a pending upload placeholder; never delete an activated page."""
         try:
             await self.db.rollback()
             probe = await self.repo.page(page_id)
             if probe is None:
                 await self.db.rollback()
-                return True
+                return queued_image_path is None
             book_id = probe.BookId
             await self.db.rollback()
 
@@ -429,8 +432,18 @@ class AdminOcrService:
             page = await self.repo.page(page_id, lock=True)
             if page is None:
                 await self.db.rollback()
-                return True
+                return queued_image_path is None
             if page.LifecycleStatus != "PROCESSING":
+                await self.db.rollback()
+                return False
+            # A cancelled/lost commit acknowledgement does not prove that the
+            # queue transaction failed. Deleting the page would cascade to its job.
+            if queued_image_path is not None and (
+                page.ImagePath != queued_image_path
+                or page.CurrentVerifiedRevisionId is not None
+                or await OcrInferenceJobRepository(self.db).references_page(page_id)
+                or await self.repo.revisions(page_id)
+            ):
                 await self.db.rollback()
                 return False
 
@@ -438,7 +451,7 @@ class AdminOcrService:
             await self.db.commit()
             return True
         except Exception as exc:
-            await self.db.rollback()
+            await self._rollback_if_possible()
             log_diagnostic(
                 logger,
                 logging.ERROR,
@@ -457,9 +470,12 @@ class AdminOcrService:
         object_may_exist: bool,
         book_id: UUID,
         started_at: float,
+        check_queue: bool = False,
     ) -> None:
         """Remove a pending row before removing its external object."""
-        placeholder_removed = await self._discard_processing_page(page_id)
+        placeholder_removed = await self._discard_processing_page(
+            page_id, queued_image_path=object_path if check_queue else None
+        )
         if placeholder_removed and object_may_exist:
             await self._cleanup_uploaded_object(
                 object_path,
@@ -4228,7 +4244,7 @@ class AdminOcrService:
         on_uncertain_tokens: Callable[[int, tuple[int, ...]], None] | None = None,
     ) -> str:
         try:
-            image_bytes = None if final_text_only() else await run_in_threadpool(
+            image_bytes = None if preserve_draft_text() else await run_in_threadpool(
                 download_object, prepared.image_path
             )
         except Exception as exc:
@@ -4463,6 +4479,71 @@ class AdminOcrService:
             raise HTTPException(status_code=409, detail="Page or revision state changed during OCR")
         return await self.revision_detail(page, revision)
 
+    async def _enqueue_reserved_upload(
+        self,
+        job_service: OcrInferenceJobService,
+        actor_id: UUID,
+        page: BookPage,
+        data: bytes,
+        content_type: str,
+        *,
+        upload_id: UUID | None,
+        file_name: str | None,
+        source_page: int | None = None,
+    ) -> tuple[dict[str, object], UUID | None, str]:
+        """Keep each page independent so cancellation cannot undo earlier PDF pages."""
+        from app.services.global_tasks_service import _await_shielded
+
+        page_id, book_id, path = page.Id, page.BookId, page.ImagePath
+        width, height = page.Width, page.Height
+        digest = page.ProcessingMeta["image_sha256"]
+        started_at = time.perf_counter()
+        storage_started = False
+
+        async def discard_unclaimed() -> None:
+            await self._abort_page_upload(
+                page_id, path, object_may_exist=storage_started, book_id=book_id,
+                started_at=started_at, check_queue=True,
+            )
+
+        try:
+            self.repo.stage_page_reservation(page)
+            await self.repo.flush()
+            await _await_shielded(self.db.commit())
+            # A thread can finish writing after its caller is cancelled. Wait for
+            # the write before cleanup, then propagate cancellation to the caller.
+            storage_started = True
+            await _await_shielded(run_in_threadpool(upload_object, path, data, content_type))
+            job = await job_service.enqueue_job(
+                job_kind=JOB_KIND_ADMIN_UPLOAD,
+                owner_user_id=actor_id,
+                book_id=book_id,
+                page_id=page_id,
+                image_path=path,
+                image_sha256=digest,
+                image_width=width,
+                image_height=height,
+                image_mime_type=content_type,
+                priority=PRIORITY_ADMIN_OCR,
+                idempotency_key=f"admin_upload:{upload_id}" if upload_id else None,
+                processing_meta={
+                    "upload_id": str(upload_id) if upload_id else None,
+                    "expected_page_image_path": path,
+                    **({"source_page": source_page} if source_page is not None else {}),
+                    **({"file_name": file_name} if file_name else {}),
+                },
+            )
+            payload = job_service.serialize_job(job)
+            assigned_page_id, job_id = job.PageId, str(job.Id)
+            await _await_shielded(self.db.commit())
+        except (asyncio.CancelledError, Exception):
+            await _await_shielded(discard_unclaimed())
+            raise
+
+        if assigned_page_id is not None and assigned_page_id != page_id:
+            await _await_shielded(discard_unclaimed())
+        return payload, assigned_page_id, job_id
+
     async def enqueue_upload_page_job(
         self,
         actor_id: UUID,
@@ -4515,49 +4596,10 @@ class AdminOcrService:
                 **({"upload_id": str(upload_id)} if upload_id else {}),
             },
         )
-        self.repo.stage_page_reservation(page)
-        await self.repo.flush()
-        await self.db.commit()
-
-        try:
-            await run_in_threadpool(upload_object, object_path, data, content_type)
-            job = await job_service.enqueue_job(
-                job_kind=JOB_KIND_ADMIN_UPLOAD,
-                owner_user_id=actor_id,
-                book_id=book_id,
-                page_id=page_id,
-                image_path=object_path,
-                image_sha256=image_digest,
-                image_width=width,
-                image_height=height,
-                image_mime_type=content_type,
-                priority=PRIORITY_ADMIN_OCR,
-                idempotency_key=f"admin_upload:{upload_id}" if upload_id else None,
-                processing_meta={
-                    "upload_id": str(upload_id) if upload_id else None,
-                    "expected_page_image_path": object_path,
-                    **({"file_name": upload_file_name} if upload_file_name else {}),
-                },
-            )
-            # Snapshot before commit can expire server-generated ORM attributes.
-            payload = job_service.serialize_job(job)
-            assigned_page_id = job.PageId
-            await self.db.commit()
-        except Exception:
-            await self.db.rollback()
-            await self._abort_page_upload(
-                page_id, object_path, object_may_exist=True, book_id=book_id, started_at=time.perf_counter()
-            )
-            raise
-
-        if assigned_page_id is not None and assigned_page_id != page_id:
-            await self._abort_page_upload(
-                page_id,
-                object_path,
-                object_may_exist=True,
-                book_id=book_id,
-                started_at=time.perf_counter(),
-            )
+        payload, _, _ = await self._enqueue_reserved_upload(
+            job_service, actor_id, page, data, content_type,
+            upload_id=upload_id, file_name=upload_file_name,
+        )
         await job_service.populate_queue_status([payload])
         return payload
 
@@ -4666,60 +4708,15 @@ class AdminOcrService:
                                     **({"upload_id": str(page_upload_id)} if page_upload_id else {}),
                                 },
                             )
-                            self.repo.stage_page_reservation(page)
-                            await self.repo.flush()
-                            await self.db.commit()
-
-                            try:
-                                await run_in_threadpool(
-                                    upload_object, object_path, page_item.image_bytes, page_item.content_type
-                                )
-                                job = await job_service.enqueue_job(
-                                    job_kind=JOB_KIND_ADMIN_UPLOAD,
-                                    owner_user_id=actor_id,
-                                    book_id=book_id,
-                                    page_id=page_id,
-                                    image_path=object_path,
-                                    image_sha256=image_digest,
-                                    image_width=page_item.width,
-                                    image_height=page_item.height,
-                                    image_mime_type=page_item.content_type,
-                                    priority=PRIORITY_ADMIN_OCR,
-                                    idempotency_key=idem_key,
-                                    processing_meta={
-                                        "upload_id": str(page_upload_id) if page_upload_id else None,
-                                        "source_page": page_item.source_page,
-                                        "expected_page_image_path": object_path,
-                                        **({"file_name": doc_file_name} if doc_file_name else {}),
-                                    },
-                                )
-                                payload = job_service.serialize_job(job)
-                                assigned_page_id = job.PageId
-                                assigned_job_id = str(job.Id)
-                                await self.db.commit()
-                            except Exception:
-                                await self.db.rollback()
-                                await self._abort_page_upload(
-                                    page_id,
-                                    object_path,
-                                    object_may_exist=True,
-                                    book_id=book_id,
-                                    started_at=time.perf_counter(),
-                                )
-                                raise
-
+                            payload, assigned_page_id, assigned_job_id = await self._enqueue_reserved_upload(
+                                job_service, actor_id, page, page_item.image_bytes, page_item.content_type,
+                                upload_id=page_upload_id, file_name=doc_file_name,
+                                source_page=page_item.source_page,
+                            )
                             job_ids.append(assigned_job_id)
                             if assigned_page_id is not None:
                                 created_page_ids.append(str(assigned_page_id))
                             serialized_jobs.append(payload)
-                            if assigned_page_id is not None and assigned_page_id != page_id:
-                                await self._abort_page_upload(
-                                    page_id,
-                                    object_path,
-                                    object_may_exist=True,
-                                    book_id=book_id,
-                                    started_at=time.perf_counter(),
-                                )
                         finally:
                             del page_item
         finally:
@@ -4860,9 +4857,10 @@ class AdminOcrService:
         object_path = f"books/{book_id}/pages/{page_id}/{uuid4().hex}.{extension}"
 
         job_service = OcrInferenceJobService(self.db)
-        if upload_id is not None:
+        replacement_key = f"admin_reupload:{page_id}:{upload_id}" if upload_id else None
+        if replacement_key is not None:
             existing_job = await job_service.repo.get_by_idempotency(
-                JOB_KIND_ADMIN_REUPLOAD, actor_id, f"admin_reupload:{page_id}:{upload_id}"
+                JOB_KIND_ADMIN_REUPLOAD, actor_id, replacement_key
             )
             if existing_job is not None:
                 if existing_job.ImageSha256 != image_digest:
@@ -4872,9 +4870,28 @@ class AdminOcrService:
                 return payload
             await self._rollback_if_possible()
 
-        await run_in_threadpool(upload_object, object_path, data, content_type)
+        from app.services.global_tasks_service import _await_shielded
+
+        started_at = time.perf_counter()
         try:
-            await job_service.cancel_for_page(page_id, reason="SUPERSEDED_BY_ADMIN_REUPLOAD")
+            await _await_shielded(run_in_threadpool(upload_object, object_path, data, content_type))
+        except (asyncio.CancelledError, Exception) as exc:
+            if isinstance(exc, asyncio.CancelledError) or getattr(exc, "cleanup_may_be_needed", False):
+                # This unique candidate has not been submitted to the queue yet.
+                await _await_shielded(self._cleanup_uploaded_object(
+                    object_path, object_may_exist=True, book_id=book_id,
+                    page_id=page_id, started_at=started_at,
+                ))
+            raise
+        try:
+            if replacement_key is not None:
+                await job_service.repo.cancel_open_for_page(
+                    page_id,
+                    reason="SUPERSEDED_BY_ADMIN_REUPLOAD",
+                    unless_replay=(JOB_KIND_ADMIN_REUPLOAD, actor_id, replacement_key),
+                )
+            else:
+                await job_service.cancel_for_page(page_id, reason="SUPERSEDED_BY_ADMIN_REUPLOAD")
             job = await job_service.enqueue_job(
                 job_kind=JOB_KIND_ADMIN_REUPLOAD,
                 owner_user_id=actor_id,
@@ -4886,7 +4903,7 @@ class AdminOcrService:
                 image_height=height,
                 image_mime_type=content_type,
                 priority=PRIORITY_ADMIN_OCR,
-                idempotency_key=f"admin_reupload:{page_id}:{upload_id}" if upload_id else None,
+                idempotency_key=replacement_key,
                 expected_verified_revision_id=expected_verified_revision_id,
                 expected_latest_revision_id=expected_latest_revision_id,
                 processing_meta={
@@ -4897,28 +4914,42 @@ class AdminOcrService:
             )
             payload = job_service.serialize_job(job)
             assigned_path = job.ImagePath
-            await self.db.commit()
-        except Exception:
-            await self._rollback_if_possible()
-            await self._cleanup_uploaded_object(
-                object_path,
-                object_may_exist=True,
-                book_id=book_id,
-                page_id=page_id,
-                started_at=time.perf_counter(),
-            )
+            if assigned_path == object_path:
+                await _await_shielded(self.db.commit())
+            else:
+                # A replay can resolve to a completed job after storage I/O.
+                # It owns no new image and must not supersede any newer jobs.
+                await _await_shielded(self.db.rollback())
+        except (asyncio.CancelledError, Exception):
+            await _await_shielded(self._discard_unclaimed_replacement(
+                page_id, book_id, object_path, started_at,
+            ))
             raise
 
         if assigned_path != object_path:
-            await self._cleanup_uploaded_object(
-                object_path,
-                object_may_exist=True,
-                book_id=book_id,
-                page_id=page_id,
-                started_at=time.perf_counter(),
-            )
+            await _await_shielded(self._cleanup_uploaded_object(
+                object_path, object_may_exist=True, book_id=book_id,
+                page_id=page_id, started_at=started_at,
+            ))
         await job_service.populate_queue_status([payload])
         return payload
+
+    async def _discard_unclaimed_replacement(
+        self, page_id: UUID, book_id: UUID, path: str, started_at: float,
+    ) -> None:
+        """A job can own this candidate even if commit raised on the client."""
+        try:
+            await self.db.rollback()
+            in_use = await OcrInferenceJobRepository(self.db).references_page(page_id, image_path=path)
+            await self.db.rollback()
+        except Exception:
+            await self._rollback_if_possible()
+            logger.warning("Deferring replacement cleanup because ownership is unknown: page=%s", page_id)
+            return
+        if not in_use:
+            await self._cleanup_uploaded_object(
+                path, object_may_exist=True, book_id=book_id, page_id=page_id, started_at=started_at,
+            )
 
     async def apply_remote_ocr_job_completion(
         self,

@@ -79,11 +79,18 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const currentUserId = authRuntime.session?.user?.id ?? "";
   const actorGeneration = useApiActorGeneration();
   const bookService = useBookService();
+  const searchParams = useSearchParams();
+  // A scan identifies a page, not the reader. Only a direct book link from the
+  // family picker should ask to change the selected child.
+  const isScannedPage =
+    searchParams.get("qr") === "1" ||
+    searchParams.get("pageId") !== null ||
+    searchParams.get("confidence") !== null;
   const { state: childState, retry: retryChild } = useValidatedSelectedChild(
     BOOK_DETAIL_DEADLINE_MS,
+    isScannedPage ? null : searchParams.get("childId"),
   );
   const router = useRouter();
-  const searchParams = useSearchParams();
   const targetPageId = searchParams.get("pageId");
   const confidenceParam = searchParams.get("confidence");
   const targetConfidenceValue =

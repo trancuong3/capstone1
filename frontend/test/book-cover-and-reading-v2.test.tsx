@@ -780,11 +780,11 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
         source_note: null,
         submission_version: 1,
         optimistic_lock_version: 1,
-        ocr_status: isFailed ? "FAILED" : "PASSED",
+        ocr_status: isFailed ? "FAILED" : "COMPLETED",
         ocr_text: isFailed ? null : `Trang ${pageNum}`,
         ocr_error_code: isFailed ? "LOCAL_OCR_UNAVAILABLE" : null,
         is_image_only: false,
-        proofread_status: isFailed ? "PENDING" : "PASSED",
+        proofread_status: isFailed ? "PENDING" : "COMPLETED",
         proofread_text: isFailed ? null : `Trang ${pageNum}`,
         proofread_suggestions: [],
         uncertain_word_indices: [],
@@ -793,13 +793,13 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
         candidate_text: isFailed ? null : `Trang ${pageNum}`,
         candidate_hash: `hash-${pageNum}`,
         tool_check_status: isFailed ? "PENDING" : "PASSED",
-        tool_check_suitability: isFailed ? null : "SAFE",
+        tool_check_suitability: isFailed ? null : "SUITABLE",
         tool_check_scope: {
-          modality: "TEXT_ONLY",
+          modality: isFailed ? "TEXT_ONLY" : "TEXT_AND_FULL_PAGE_IMAGE",
           covers_all_chunks: !isFailed,
           chunks_checked: isFailed ? 0 : 1,
           total_chunks: isFailed ? 0 : 1,
-          image_visual_safety_checked: false,
+          image_visual_safety_checked: !isFailed,
           requires_admin_visual_review: false,
           copyright_scanner_status: "CLEAR",
           local_ai_enforced: true,
@@ -885,6 +885,9 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
     const filterGroup = screen.getByRole("group", {
       name: "Lọc trạng thái từng trang",
     });
+    expect(
+      within(filterGroup).getByRole("button", { name: "Sẵn sàng thêm (24)" }),
+    ).toBeInTheDocument();
     await user.click(
       within(filterGroup).getByRole("button", { name: "Lỗi kiểm tra (1)" }),
     );

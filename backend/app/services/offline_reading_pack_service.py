@@ -802,7 +802,7 @@ class OfflineReadingPackService:
         )
         effective_grade = max(min_grade, min(max_grade, child_grade))
         return OfflineReadingPackManifestResponse(
-            manifest_version=2,
+            manifest_version=3,
             context_sha256=page_snapshots[0].processing_meta["page_review"]["context_sha256"],
             parent_account_id=actor_id,
             child_profile_id=child_id,

@@ -22,6 +22,7 @@ import { ChildSelector } from "@/components/reports/child-selector";
 import { ReadingHubSubNav } from "@/components/reports/reading-hub-subnav";
 import { SessionHistoryItem } from "@/components/reports/session-history-item";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import { useLinkedReportChild } from "@/hooks/use-linked-report-child";
 import { useReportServices } from "@/hooks/use-report-services";
 import { isServiceError } from "@/lib/api/service-error";
 import { resolveHistoryBook } from "@/lib/api/session-service";
@@ -35,7 +36,6 @@ import {
   writeUserCache,
 } from "@/lib/cache/user-query-cache";
 import { getLocaleMetadata } from "@/lib/i18n/locales";
-import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import {
   groupSessionHistoryByDay,
   historyDayKey,
@@ -54,6 +54,7 @@ type ScreenState =
   | {
       readonly status: "ready";
       readonly refreshFailed?: boolean;
+      readonly fromCache?: boolean;
       readonly children: readonly ChildProfileDTO[];
       readonly child: ChildProfileDTO;
       readonly items: readonly SessionHistoryItemViewModelUI[];
@@ -120,7 +121,7 @@ export function SessionHistoryScreen(props: SessionHistoryScreenProps) {
     <ReportAccountBoundary>
       {(userId) => (
         <SessionHistoryContent
-          key={preferredChildId}
+          key={JSON.stringify([props.requestedChildId, preferredChildId])}
           {...props}
           userId={userId}
           preferredChildId={preferredChildId}
@@ -155,12 +156,9 @@ function SessionHistoryContent({
     Number.isSafeInteger(page) && page >= 1 && page <= 100000 ? page : 1;
   const [requestKey, setRequestKey] = useState(0);
   const [state, setState] = useState<ScreenState>({ status: "loading" });
-  const activeChild = state.status === "ready" ? state.child : null;
-  useEffect(() => {
-    if (activeChild) {
-      hydrateTeacherVoiceFromChildProfile(activeChild);
-    }
-  }, [activeChild]);
+  const activeChild =
+    state.status === "ready" && !state.fromCache ? state.child : null;
+  useLinkedReportChild(activeChild, requestedChildId, userId);
   const [statusFilter, setStatusFilter] = useState<HistoryStatusFilter>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -206,6 +204,7 @@ function SessionHistoryContent({
             cachedChildId = cachedChild.id;
             setState({
               status: "ready",
+              fromCache: true,
               children: cachedChildren,
               child: cachedChild,
               items: cachedHistory.items,
@@ -269,6 +268,7 @@ function SessionHistoryContent({
         if (!active) return;
         if (
           (requestedChildId && child.id !== requestedChildId) ||
+          !children.some((entry) => entry.id === child.id) ||
           (userId && child.parent_id !== userId)
         ) {
           setState({ status: "not-found" });

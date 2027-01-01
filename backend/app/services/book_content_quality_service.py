@@ -29,7 +29,7 @@ from app.repositories.admin_ai_workflow_repository import AdminAiWorkflowReposit
 from app.repositories.admin_ocr_repository import AdminOcrRepository
 from app.services.admin_ai_workflow_service import AdminAiWorkflowService
 from app.services.ocr_ai.page_review import admin_page_review, book_context
-from app.services.ocr_ai.review_mode import final_text_only
+from app.services.ocr_ai.review_mode import preserve_draft_text
 from app.schemas.admin_ai_workflow import AdminAiWorkflowCreate
 from app.schemas.admin_ocr import AdminOcrWordInput
 from app.schemas.book_content_quality import (
@@ -1348,7 +1348,7 @@ class BookContentQualityService:
         return response
 
     async def _cleanup_abandoned_and_retired_book_artifacts(self, book_id: UUID) -> None:
-        """Retire orphaned PROCESSING reservations (>15m, 0 revisions) and stale retired-page findings."""
+        """Retire abandoned reservations, never pages still owned by an OCR worker or queue."""
         db = getattr(self.repository, "db", None)
         if db is None or not hasattr(db, "execute"):
             return
@@ -1372,6 +1372,11 @@ class BookContentQualityService:
               AND p.createdat < now() - interval '15 minutes'
               AND NOT EXISTS (
                   SELECT 1 FROM public.pagerevisions AS r WHERE r.pageid = p.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.ocr_inference_jobs AS j
+                  WHERE j.page_id = p.id
+                    AND j.status IN ('QUEUED', 'CLAIMED', 'RUNNING', 'FAILED_RETRYABLE')
               )
             """,
         ):
@@ -2146,7 +2151,7 @@ class BookContentQualityService:
                 page, revision, workflow = row[:3]
                 if page.LifecycleStatus not in {"ACTIVE", "PROCESSING"} or workflow is None:
                     continue
-                if (final_text_only() and revision is not None
+                if (preserve_draft_text() and revision is not None
                         and workflow.PageRevisionId == revision.Id
                         and AdminAiWorkflowService.can_recheck_legacy_print(workflow)):
                     AdminAiWorkflowService.prepare_safety_rescan(

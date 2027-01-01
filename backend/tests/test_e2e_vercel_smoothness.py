@@ -337,11 +337,19 @@ class _FakeExecuteResult:
     def __init__(self, rows: list[Any]) -> None:
         self._rows = rows
 
+    def __iter__(self):
+        return iter(self._rows)
+
     def all(self) -> list[Any]:
         return list(self._rows)
 
     def first(self) -> Any | None:
         return self._rows[0] if self._rows else None
+
+    def one_or_none(self) -> Any | None:
+        if len(self._rows) > 1:
+            raise AssertionError("Expected at most one current revision")
+        return self.first()
 
     def scalar_one_or_none(self) -> Any | None:
         if not self._rows:
@@ -687,16 +695,18 @@ class _ViReadInMemoryWorld:
             review = checked_artwork(image, role=asset.AssetRole)
             asset.AssetHash = review["AssetHash"]
             asset.MetadataJson = review["MetadataJson"]
-        catalog_book = self.books[CATALOG_BOOK_ID]
-        revision = self.revisions[CATALOG_REV_1_ID]
-        sha = hashlib.sha256(self.page_png_1).hexdigest()
-        revision.ProcessingMeta.update(
-            source_image_sha256=sha,
-            source_image_path=self.pages[CATALOG_PAGE_1_ID].ImagePath,
-            source_image_width=self.pages[CATALOG_PAGE_1_ID].Width,
-            source_image_height=self.pages[CATALOG_PAGE_1_ID].Height,
-            page_review=receipt_for(revision.VerifiedText, sha, book_context(catalog_book.Title, catalog_book.Author)),
-        )
+        for page_id, image in ((CATALOG_PAGE_1_ID, self.page_png_1), (CATALOG_PAGE_2_ID, self.page_png_2)):
+            page = self.pages[page_id]
+            catalog_book = self.books[page.BookId]
+            revision = self.revisions[page.CurrentVerifiedRevisionId]
+            sha = hashlib.sha256(image).hexdigest()
+            revision.ProcessingMeta.update(
+                source_image_sha256=sha,
+                source_image_path=page.ImagePath,
+                source_image_width=page.Width,
+                source_image_height=page.Height,
+                page_review=receipt_for(revision.VerifiedText, sha, book_context(catalog_book.Title, catalog_book.Author)),
+            )
 
         self.sessions: dict[UUID, ReadingSession] = {}
         self.session_pages: dict[UUID, list[ReadingSessionPage]] = {}
@@ -738,7 +748,7 @@ class _InMemoryAsyncSession(AsyncSession):
         return False
 
     def get_bind(self, *args: Any, **kwargs: Any) -> Any:
-        return None
+        return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
 
     @property
     def is_active(self) -> bool:
@@ -837,10 +847,38 @@ class _InMemoryAsyncSession(AsyncSession):
                         pass
         return None
 
-    def _resolve_rows(self, statement: Any) -> list[Any]:
+    def _resolve_rows(self, statement: Any, bound: dict[str, Any] | None = None) -> list[Any]:
         descs, params, sql = self._compile(statement)
+        if bound:
+            params.update(bound)
         entities = [e for e, _ in descs]
         names = [n for _, n in descs]
+
+        # The reviewed camera preview reads a bound parent, revision, digest
+        # and ordered word rows after matching. Do not return a prior snapshot.
+        if "preview_image" in params:
+            parent = self.world.profiles.get(params["preview_actor"])
+            if parent is None or parent.Active != 1 or parent.Role != "parent":
+                return []
+            book = self.world.books.get(params["preview_book"])
+            page = self.world.pages.get(params["preview_page"])
+            revision = self.world.revisions.get(params["preview_revision"])
+            if (
+                book is None or not self.world.is_book_readable_for(book, parent.Id)
+                or page is None or page.BookId != book.Id or page.LifecycleStatus != "ACTIVE"
+                or revision is None or page.CurrentVerifiedRevisionId != revision.Id
+                or revision.PageId != page.Id or revision.VerificationStatus != "VERIFIED"
+                or not revision.ProcessingMeta.get("page_review")
+                or revision.ProcessingMeta.get("source_image_sha256") != params["preview_image"]
+            ):
+                return [(None,) * 16]
+            words = sorted(self.world.words[revision.Id], key=lambda w: w.WordIndex)
+            return [(
+                book.Id, book.Title, book.Name, book.Author, book.MinGrade, book.MaxGrade,
+                book.VisibilityScope, page.Id, page.PageNumber, page.Width, page.Height,
+                revision.Id, revision.VerifiedText, None, None,
+                [(w.Id, w.WordIndex, w.Text, w.BoundingBox, w.LineIndex) for w in words],
+            )]
 
         # 1. Profile.Role scalar lookup
         if descs == [(Profile, "Role")]:
@@ -949,8 +987,8 @@ class _InMemoryAsyncSession(AsyncSession):
                 for sp in rows_sorted
             ]
 
-        # 9. Camera match candidate query: select(BookPage, Book)
-        if descs == [(BookPage, "BookPage"), (Book, "Book")]:
+        # 9. Camera candidates include the approved source image digest.
+        if len(descs) == 3 and entities[:2] == [BookPage, Book]:
             limit_val = getattr(getattr(statement, "_limit_clause", None), "value", None)
             if isinstance(limit_val, int):
                 self.world.last_camera_query_limit = limit_val
@@ -965,7 +1003,13 @@ class _InMemoryAsyncSession(AsyncSession):
                 b = self.world.books.get(p.BookId)
                 if b is None or not self.world.is_book_readable_for(b, actor_id):
                     continue
-                pairs.append((p, b))
+                revision = self.world.revisions.get(p.CurrentVerifiedRevisionId)
+                if (revision is None or revision.PageId != p.Id or revision.VerificationStatus != "VERIFIED"
+                        or not revision.ProcessingMeta.get("page_review")):
+                    continue
+                digest = revision.ProcessingMeta.get("source_image_sha256")
+                if digest and digest in params.values():
+                    pairs.append((p, b, digest))
             pairs.sort(key=lambda pair: (str(pair[0].BookId), pair[0].PageNumber))
             if isinstance(limit_val, int) and limit_val > 0:
                 pairs = pairs[:limit_val]
@@ -1024,14 +1068,14 @@ class _InMemoryAsyncSession(AsyncSession):
             return []
 
         # 13. PageRevisionWord validation & word queries
-        if len(descs) == 3 and entities == [PageRevisionWord, PageRevisionWord, PageRevisionWord]:
+        if names == ["PageRevisionId", "WordIndex", "Text", "BoundingBox"] and entities == [PageRevisionWord] * 4:
             rev_ids = params.get("pagerevisionid_1") or []
             if not isinstance(rev_ids, (list, tuple, set)):
                 rev_ids = [rev_ids]
             out = []
             for rid in rev_ids:
                 for w in self.world.words.get(rid, []):
-                    out.append((w.PageRevisionId, w.Text, w.BoundingBox))
+                    out.append((w.PageRevisionId, w.WordIndex, w.Text, w.BoundingBox))
             return out
 
         if descs == [(PageRevisionWord, "PageRevisionWord")]:
@@ -1090,6 +1134,19 @@ class _InMemoryAsyncSession(AsyncSession):
             matches.sort(key=lambda a: (a.AssetVersion, a.UpdatedAt), reverse=True)
             return matches
 
+        # The completion summary projects five session columns and the
+        # selected child's phonetic profile, not the full session entity.
+        if len(descs) == 6 and entities[:5] == [ReadingSession] * 5 and "phonetic_profile" in params.values():
+            session = self.world.sessions.get(self._uuid_param(params, "id"))
+            actor = self._uuid_param(params, "parentid")
+            child = self.world.children.get(session.ChildId) if session else None
+            book = self.world.books.get(session.BookId) if session else None
+            if (child is None or child.ParentId != actor or book is None
+                    or (book.VisibilityScope != "CATALOG" and not self.world.is_book_readable_for(book, actor))):
+                return []
+            return [(session.Id, session.BookId, session.State, session.StartedAt, session.EndedAt,
+                     (child.Settings or {}).get("phonetic_profile"))]
+
         # 15. ReadingSession / ReadingSessionPage / ReadingEvent / ComparisonReport
         if descs == [(ReadingSession, "ReadingSession")]:
             sid = self._uuid_param(params, "id")
@@ -1143,11 +1200,11 @@ class _InMemoryAsyncSession(AsyncSession):
 
         return []
 
-    async def execute(self, statement: Any) -> _FakeExecuteResult:
-        return _FakeExecuteResult(self._resolve_rows(statement))
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> _FakeExecuteResult:
+        return _FakeExecuteResult(self._resolve_rows(statement, params))
 
-    async def scalar(self, statement: Any) -> Any | None:
-        rows = self._resolve_rows(statement)
+    async def scalar(self, statement: Any, params: dict[str, Any] | None = None) -> Any | None:
+        rows = self._resolve_rows(statement, params)
         if not rows:
             return None
         first = rows[0]
@@ -1571,7 +1628,7 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
     def setUp(self) -> None:
         self.start_backend_harness()
         self.start_relay_server()
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="https://testserver")
 
     def tearDown(self) -> None:
         self.stop_relay_server()
@@ -1856,6 +1913,13 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
                 self.assertEqual(r_hit.content, b"ID3\x04\x00e2e-cached-be")
                 fake_local.synthesize.assert_not_awaited()
 
+    def assert_reviewed_catalog_image(self, url: str) -> None:
+        self.assertEqual(
+            url,
+            f"https://testserver/books/catalog/{CATALOG_BOOK_ID}/pages/{CATALOG_PAGE_1_ID}/image"
+            f"?revision_id={CATALOG_REV_1_ID}",
+        )
+
     def test_t1_f5_f6_f8_books_catalog_media_and_sql_eligibility(self) -> None:
         self.world.active_actor_id = PARENT_A_ID
 
@@ -1866,7 +1930,7 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
             self.assertIn(str(CATALOG_BOOK_ID), ids)
             self.assertNotIn(str(PRIVATE_BOOK_A_ID), ids)
 
-        with self.subTest("authenticated_book_pages_signed"):
+        with self.subTest("authenticated_book_pages_require_the_reviewed_revision"):
             resp = self.client.get(
                 f"/books/{CATALOG_BOOK_ID}/pages",
                 headers={"Authorization": "Bearer token-parent-a"},
@@ -1874,7 +1938,7 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
             self.assertEqual(resp.status_code, 200, resp.text)
             pages = resp.json()
             self.assertEqual(len(pages), 1)
-            self.assertTrue(pages[0]["ImagePath"].startswith("https://"))
+            self.assert_reviewed_catalog_image(pages[0]["ImagePath"])
 
         with self.subTest("catalog_list_with_private"):
             resp = self.client.get("/books/catalog?include_private=true")
@@ -1892,7 +1956,7 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
         with self.subTest("catalog_preview_returns_urls"):
             resp = self.client.get(f"/books/catalog/{CATALOG_BOOK_ID}/preview")
             self.assertEqual(resp.status_code, 200, resp.text)
-            self.assertTrue(resp.json()[0]["preview_url"].startswith("https://"))
+            self.assert_reviewed_catalog_image(resp.json()[0]["preview_url"])
 
         with self.subTest("private_studio_asset_media_proxy_streams_with_no_store"):
             resp = self.client.get(f"/studio/assets/{PRIVATE_COVER_ASSET_ID}/media")
@@ -1906,33 +1970,33 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
             self.assertIn("books", sql.lower())
 
     @unittest.skipIf(HARNESS_ONLY, "Skipped when VIREAD_E2E_HARNESS_ONLY=1 ([M2-target])")
-    def test_t1_m2_target_direct_catalog_signed_urls_and_preview_cache_reuse(self) -> None:
+    def test_t1_m2_target_catalog_media_rechecks_access_without_signing(self) -> None:
         self.world.active_actor_id = PARENT_A_ID
 
-        with self.subTest("M2_catalog_cover_url_direct_https_not_studio_proxy"):
+        with self.subTest("M2_cover_media_requires_access_for_both_scopes"):
             resp = self.client.get("/books/catalog?include_private=true")
             self.assertEqual(resp.status_code, 200)
             by_id = {b["id"]: b for b in resp.json()}
             cat_cover = by_id[str(CATALOG_BOOK_ID)]["cover_url"]
             priv_cover = by_id[str(PRIVATE_BOOK_A_ID)]["cover_url"]
             self.assertIsNotNone(cat_cover)
-            self.assertTrue(cat_cover.startswith("https://"), f"Expected direct signed HTTPS URL, got {cat_cover}")
-            self.assertNotIn("/studio/assets/", cat_cover)
+            self.assertEqual(cat_cover, f"/studio/assets/{CATALOG_COVER_ASSET_ID}/media")
             self.assertEqual(priv_cover, f"/studio/assets/{PRIVATE_COVER_ASSET_ID}/media")
 
-        with self.subTest("M2_catalog_preview_second_call_reuses_signed_url_cache"):
+        with self.subTest("M2_catalog_preview_never_signs_the_underlying_storage_object"):
             clear_signed_url_cache()
             self.world.storage.sign_calls = 0
             r1 = self.client.get(f"/books/catalog/{CATALOG_BOOK_ID}/preview")
             self.assertEqual(r1.status_code, 200)
             calls_after_first = self.world.storage.sign_calls
-            self.assertGreater(calls_after_first, 0)
+            self.assertEqual(calls_after_first, 0)
+            self.assert_reviewed_catalog_image(r1.json()[0]["preview_url"])
             r2 = self.client.get(f"/books/catalog/{CATALOG_BOOK_ID}/preview")
             self.assertEqual(r2.status_code, 200)
             self.assertEqual(self.world.storage.sign_calls, calls_after_first)
             self.assertEqual(r1.json()[0]["preview_url"], r2.json()[0]["preview_url"])
 
-        with self.subTest("M2_reading_session_page_direct_illustration_and_cached_page_image"):
+        with self.subTest("M2_reading_session_references_the_reviewed_page_and_illustration"):
             sess_resp = self.client.post(
                 "/reading/sessions",
                 json={"ChildId": str(CHILD_A_ID), "BookId": str(CATALOG_BOOK_ID)},
@@ -1945,13 +2009,8 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
             p1 = self.client.get(f"/reading/sessions/{sid}/page")
             self.assertEqual(p1.status_code, 200, p1.text)
             body1 = p1.json()
-            self.assertTrue(body1["image_url"].startswith("https://"))
-            self.assertIsNotNone(body1["illustration_url"])
-            self.assertTrue(
-                body1["illustration_url"].startswith("https://"),
-                f"Expected direct signed HTTPS illustration_url, got {body1['illustration_url']}",
-            )
-            self.assertNotIn("/studio/assets/", body1["illustration_url"])
+            self.assert_reviewed_catalog_image(body1["image_url"])
+            self.assertEqual(body1["illustration_url"], f"/studio/assets/{CATALOG_ILLUS_ASSET_ID}/media")
             calls_after_first = self.world.storage.sign_calls
 
             p2 = self.client.get(f"/reading/sessions/{sid}/page")
@@ -2036,6 +2095,14 @@ class Tier1FeatureTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMix
             self.assertTrue(body["matched"])
             self.assertEqual(body["book_id"], str(CATALOG_BOOK_2_ID))
 
+        with self.subTest("a_different_picture_does_not_inherit_approval"):
+            resp = self.client.post(
+                f"/reading/books/{CATALOG_BOOK_2_ID}/match-page",
+                files={"file": ("changed.png", self.world.page_png_1, "image/png")},
+            )
+            self.assertEqual(resp.status_code, 404, resp.text)
+            self.assertNotIn("matched_page", resp.json())
+
     @unittest.skipIf(HARNESS_ONLY, "Skipped when VIREAD_E2E_HARNESS_ONLY=1 ([M2-target])")
     def test_t1_f7_m2_target_ocr_scan_repository_bounds_eligible_pages_query(self) -> None:
         captured_sql: list[str] = []
@@ -2090,7 +2157,7 @@ class Tier2BoundaryTests(unittest.TestCase, _BackendHarnessMixin, _RelayServerMi
     def setUp(self) -> None:
         self.start_backend_harness()
         self.start_relay_server()
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="https://testserver")
 
     def tearDown(self) -> None:
         self.stop_relay_server()
@@ -2523,13 +2590,18 @@ class Tier3IntegrationTests(unittest.IsolatedAsyncioTestCase, _BackendHarnessMix
 
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-            # 1. Cold sign: preview + children
+            # Reviews use an authenticated revision URL. Only avatars need signing.
             p1 = await client.get(f"/books/catalog/{CATALOG_BOOK_ID}/preview")
             c1 = await client.get("/profiles/children")
             self.assertEqual(p1.status_code, 200)
             self.assertEqual(c1.status_code, 200)
             calls_after_warm = self.world.storage.sign_calls
-            self.assertGreaterEqual(calls_after_warm, 2)
+            self.assertEqual(calls_after_warm, 1)
+            self.assertEqual(
+                p1.json()[0]["preview_url"],
+                f"http://testserver/books/catalog/{CATALOG_BOOK_ID}/pages/{CATALOG_PAGE_1_ID}/image"
+                f"?revision_id={CATALOG_REV_1_ID}",
+            )
 
             # 2. Warm reuse: zero new Storage sign calls
             p2 = await client.get(f"/books/catalog/{CATALOG_BOOK_ID}/preview")
@@ -2710,7 +2782,11 @@ class Tier4EndToEndJourneysTests(unittest.IsolatedAsyncioTestCase, _BackendHarne
 
             preview = await client.get(f"/books/catalog/{CATALOG_BOOK_ID}/preview")
             self.assertEqual(preview.status_code, 200)
-            self.assertTrue(preview.json()[0]["preview_url"].startswith("https://"))
+            self.assertEqual(
+                preview.json()[0]["preview_url"],
+                f"http://testserver/books/catalog/{CATALOG_BOOK_ID}/pages/{CATALOG_PAGE_1_ID}/image"
+                f"?revision_id={CATALOG_REV_1_ID}",
+            )
 
             chat = await client.post(
                 "/assistant/chat",
@@ -2787,7 +2863,7 @@ class Tier4EndToEndJourneysTests(unittest.IsolatedAsyncioTestCase, _BackendHarne
                 audio_bytes=b"ID3\x04\x00journey-cached-be",
                 source_content_type="audio/mpeg",
             )
-            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as client:
                 # 1. Camera match + OCR scan
                 match_resp = await client.post(
                     "/reading/match-page",
@@ -2818,7 +2894,11 @@ class Tier4EndToEndJourneysTests(unittest.IsolatedAsyncioTestCase, _BackendHarne
                 page_data = page_resp.json()
                 self.assertEqual(page_data["page_id"], str(CATALOG_PAGE_1_ID))
                 self.assertTrue(page_data["words"])
-                self.assertTrue(page_data["image_url"].startswith("https://"))
+                self.assertEqual(
+                    page_data["image_url"],
+                    f"https://testserver/books/catalog/{CATALOG_BOOK_ID}/pages/{CATALOG_PAGE_1_ID}/image"
+                    f"?revision_id={CATALOG_REV_1_ID}",
+                )
 
                 # 4. TTS MISS (uncached) then HIT (precomputed)
                 tts1 = await client.post(

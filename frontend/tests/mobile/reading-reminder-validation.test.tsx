@@ -90,7 +90,7 @@ describe("Reminder weekday validation", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([TEST_CHILD_ID, TEST_FOREIGN_CHILD_ID])(
-    "loads the confirmed child only once for requested ID %s",
+    "loads the confirmed child once and waits for selection if link %s is stale",
     async (requestedChildId) => {
       let resolveChildren!: (response: Response) => void;
       const pendingChildren = new Promise<Response>((resolve) => {
@@ -119,6 +119,15 @@ describe("Reminder weekday validation", () => {
       await act(async () => {
         resolveChildren(Response.json([childFixture]));
       });
+      if (requestedChildId !== TEST_CHILD_ID) {
+        const picker = await screen.findByLabelText("Hồ sơ bé");
+        expect(picker).toHaveValue("");
+        expect(reads).toHaveLength(0);
+        expect(
+          screen.getByText("Hồ sơ đã thay đổi. Hãy chọn lại."),
+        ).toBeVisible();
+        await userEvent.setup().selectOptions(picker, TEST_CHILD_ID);
+      }
       await screen.findByText("Chưa có lịch nhắc nào.");
       const catalogs = reads.filter((url) => url.pathname === "/books/catalog");
       const management = reads.filter((url) =>

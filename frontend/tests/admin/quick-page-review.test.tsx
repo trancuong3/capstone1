@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
   awaitPageApproval,
+  hasApprovedPageReceipt,
   pageReviewOutcome,
   receiptMatchesWorkflow,
 } from "@/lib/ocr/await-page-approval";
@@ -116,87 +117,111 @@ function setup(result: AdminAiWorkflowDTO = clean, initial = draft) {
 const start = () =>
   screen.findByRole("button", { name: "AI rà soát và duyệt trang" });
 describe("One-click page review", () => {
-  it.each([
-    ["READERS_DISAGREE", false],
-    ["PRINT_DIFFERS", true],
-    ["CHECK_DETAIL_TEXT", false],
-    ["CHECK_FRAMING", true],
-    ["CHECK_SOURCE", false],
-  ] as const)(
-    "waits for a text-capable server instead of repeating a legacy %s dispute",
-    async (reason, repeated) => {
-      const user = userEvent.setup();
-      const services = setup();
-      const held = {
+  it("shows a queued review until the saved page passes all checks", async () => {
+    const services = setup();
+    const pending = Promise.withResolvers<AdminAiWorkflowDTO>();
+    services.ocr.runCombinedWorkflow.mockImplementationOnce(
+      (_page, _revision, _text, _words, notify) => {
+        notify?.({
+          status: "QUEUED",
+          progress: { completed_chunks: 0, total_chunks: 1 },
+        });
+        return pending.promise;
+      },
+    );
+    await userEvent.setup().click(await start());
+    expect(await screen.findByText(/Đã xếp hàng kiểm tra/)).toBeVisible();
+    expect(screen.queryByTestId("ocr-review-ai-workflow-progress")).toBeNull();
+    expect(screen.queryByText("Đã duyệt trang")).toBeNull();
+    pending.resolve(clean);
+    expect(await screen.findByText("Đã duyệt trang")).toBeVisible();
+    expect(screen.queryByText(/Đã xếp hàng kiểm tra/)).toBeNull();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+  });
+
+  it("rejects an old text-only approval and a contradictory image decision", async () => {
+    const { textOnly, saved } = textOnlyApproval();
+    expect(pageReviewOutcome(textOnly)).toBe("attention");
+    expect(hasApprovedPageReceipt(saved)).toBe(false);
+    expect(receiptMatchesWorkflow(saved, textOnly)).toBe(false);
+    const getRevision = vi.fn().mockResolvedValue(saved);
+    expect(
+      await awaitPageApproval(
+        { getRevision },
+        textOnly,
+        new AbortController().signal,
+      ),
+    ).toBeNull();
+    expect(getRevision).not.toHaveBeenCalled();
+    const receipt = {
+      ...approved.ocr_metadata.page_review,
+      reason: "CHECK_IMAGE",
+    };
+    expect(
+      hasApprovedPageReceipt({
+        ...approved,
+        ocr_metadata: { ...approved.ocr_metadata, page_review: receipt },
+      }),
+    ).toBe(false);
+    expect(
+      pageReviewOutcome({
         ...clean,
-        uncertain_word_indices: reason === "CHECK_SOURCE" ? [0] : [],
+        safety_metadata: { ...clean.safety_metadata, page_review: receipt },
+      }),
+    ).not.toBe("clean");
+  });
+  it.each([
+    "READERS_DISAGREE",
+    "PRINT_DIFFERS",
+    "CHECK_DETAIL_TEXT",
+    "CHECK_FRAMING",
+    "CHECK_SOURCE",
+  ])(
+    "retries the full review for a legacy %s hold without reuploading",
+    async (reason) => {
+      const services = setup({ ...clean, image_review_required: true });
+      services.ocr.getLatestWorkflow.mockResolvedValue({
+        ...clean,
         candidate_text: "Be",
         proofread_text: "Be",
+        uncertain_word_indices: reason === "CHECK_SOURCE" ? [0] : [],
         page_review_complete: false,
         safety_metadata: {
           content_hash: textHash,
           page_review_status: "REVIEW_REQUIRED",
           page_review_reason: reason,
-          readers_rechecked: repeated,
+          readers_rechecked: true,
         },
-      };
-      services.ocr.getRevision.mockResolvedValue(draft);
-      services.ocr.getLatestWorkflow.mockResolvedValue(held);
+      });
       const panel = await screen.findByTestId("quick-page-review");
-      expect(await screen.findByText("Chờ máy chủ cập nhật")).toBeVisible();
-      expect(screen.queryByTestId("review-advanced-toggle")).toBeNull();
-      expect(screen.queryByRole("tablist")).toBeNull();
-      expect(screen.getByLabelText("Nội dung trang")).toHaveAttribute(
-        "readonly",
-      );
-      expect(
-        screen.queryByText(/Khi bấm duyệt, ViRead sẽ lưu bản sửa/),
-      ).toBeNull();
+      const retry = await screen.findByRole("button", {
+        name: "Kiểm tra lại và duyệt",
+      });
       expect(panel).toHaveTextContent("Chính tả");
       expect(panel).toHaveTextContent("Nội dung");
-      expect(panel).not.toHaveTextContent(
-        /Hình ảnh|Đối chiếu ảnh|Đọc lại ảnh|Kiểm tra lại và duyệt|Đã duyệt trang/,
-      );
-      expect(
-        screen.queryByRole("button", { name: "Xem hoặc thay ảnh" }),
-      ).toBeNull();
-      services.ocr.getLatestWorkflow.mockResolvedValue({
-        ...held,
-        image_review_required: false,
-        text_recheck_available: true,
-      });
-      await user.click(screen.getByRole("button", { name: "Tải lại kết quả" }));
-      expect(await screen.findByText("Duyệt lại phần chữ")).toBeVisible();
-      expect(screen.getByTestId("review-advanced-toggle")).toBeEnabled();
-      expect(screen.getByLabelText("Nội dung trang")).not.toHaveAttribute(
-        "readonly",
-      );
-      expect(
-        screen.getByRole("button", { name: "Kiểm tra và duyệt chữ" }),
-      ).toBeEnabled();
-      expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Be");
+      expect(panel).toHaveTextContent("Hình ảnh");
+      expect(screen.queryByText("Chờ máy chủ cập nhật")).toBeNull();
       expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
-      expect(services.ocr.updateWorkflowCandidate).not.toHaveBeenCalled();
-      expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+      await userEvent.setup().click(retry);
+      expect(await screen.findByText("Đã duyệt trang")).toBeVisible();
+      expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Bé");
+      expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
       expect(services.revisions.reprocess).not.toHaveBeenCalled();
       expect(services.revisions.verify).not.toHaveBeenCalled();
+      expect(services.ocr.decideWorkflowImageSafety).not.toHaveBeenCalled();
     },
   );
-  it("keeps the same waiting state until the automatic text approval is saved", async () => {
-    const { textOnly, saved } = textOnlyApproval();
+  it("waits for the full automatic approval to be saved before showing success", async () => {
     const services = createAdminServiceFixture();
-    let commit!: (value: typeof saved) => void;
-    const pending = new Promise<typeof saved>((resolve) => {
+    let commit!: (value: typeof approved) => void;
+    const pending = new Promise<typeof approved>((resolve) => {
       commit = resolve;
     });
     services.ocr.getRevision
-      .mockResolvedValueOnce({
-        ...draft,
-        ocr_metadata: { ...draft.ocr_metadata, image_review_required: false },
-      })
+      .mockResolvedValueOnce(draft)
       .mockReturnValueOnce(pending)
-      .mockResolvedValue(saved);
-    services.ocr.getLatestWorkflow.mockResolvedValue(textOnly);
+      .mockResolvedValue(approved);
+    services.ocr.getLatestWorkflow.mockResolvedValue(clean);
     render(
       withAdminFixture(
         <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
@@ -206,133 +231,97 @@ describe("One-click page review", () => {
     await waitFor(() =>
       expect(services.ocr.getRevision).toHaveBeenCalledTimes(2),
     );
-    expect(
-      screen.queryByRole("button", { name: "Tải lại kết quả" }),
-    ).toBeNull();
     expect(screen.getByText("Đang rà soát trang…")).toBeVisible();
     expect(screen.queryByText("Đã duyệt trang")).toBeNull();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Công cụ nâng cao" }));
-    await user.click(screen.getByRole("tab", { name: /Vùng chữ/ }));
-    await user.click(
-      screen.getByRole("button", { name: "Đồng bộ từ khớp với văn bản" }),
-    );
-    commit(saved);
+    commit(approved);
     expect(await screen.findByText("Đã duyệt trang")).toBeVisible();
-    expect(services.ocr.getRevision).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText("Hình ảnh")).toBeNull();
+    expect(screen.getByText("Hình ảnh")).toBeVisible();
     expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
     expect(services.revisions.verify).not.toHaveBeenCalled();
   });
+  it("keeps a saved text-only result on hold when a full retry still lacks image review", async () => {
+    const { textOnly, saved } = textOnlyApproval();
+    const services = createAdminServiceFixture();
+    services.ocr.getRevision.mockResolvedValue(saved);
+    services.ocr.getLatestWorkflow.mockResolvedValue(textOnly);
+    services.ocr.runCombinedWorkflow.mockResolvedValue(textOnly);
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole("button", { name: "Kiểm tra lại và duyệt" }),
+      );
+    expect(await screen.findByText(/Máy chủ chưa kiểm tra ảnh/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Về trang sách" })).toHaveAttribute(
+      "href",
+      "/admin/books/" + ADMIN_BOOK_ID,
+    );
+    expect(screen.queryByText("Đã duyệt trang")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Kiểm tra lại và duyệt" }),
+    ).toBeNull();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  });
+  it("recognizes the current correction only with matching server evidence", () => {
+    const receipt = {
+      ...approved.ocr_metadata.page_review,
+      policy: "viread-catalog-proofreading-2",
+      transcription_matches: false,
+      correction: "ORTHOGRAPHY_ONLY",
+      source_safety: "SAFE",
+    };
+    const workflow = {
+      ...clean,
+      safety_metadata: { ...clean.safety_metadata, page_review: receipt },
+    };
+    const saved = {
+      ...approved,
+      ocr_metadata: { ...approved.ocr_metadata, page_review: receipt },
+    };
+    expect(pageReviewOutcome(workflow)).toBe("clean");
+    expect(hasApprovedPageReceipt(saved)).toBe(true);
+    expect(receiptMatchesWorkflow(saved, workflow)).toBe(true);
+  });
   it.each([
-    "READERS_DISAGREE",
-    "PRINT_DIFFERS",
-    "CHECK_DETAIL_TEXT",
-    "CHECK_FRAMING",
-    "CHECK_SOURCE",
-  ])(
-    "offers only spelling and content checks for a former %s hold",
-    async (holdReason) => {
-      const user = userEvent.setup();
-      const { receipt, textOnly, saved } = textOnlyApproval();
-      const services = setup(textOnly, {
-        ...draft,
-        ocr_metadata: { ...draft.ocr_metadata, image_review_required: false },
-      });
-      services.ocr.getLatestWorkflow.mockResolvedValue({
-        ...clean,
-        image_review_required: false,
-        text_recheck_available: true,
-        uncertain_word_indices: holdReason === "CHECK_SOURCE" ? [0] : [],
-        candidate_text: "Be",
-        proofread_text: "Be",
-        page_review_complete: false,
-        safety_metadata: {
-          content_hash: textHash,
-          page_review_status: "REVIEW_REQUIRED",
-          page_review_reason: holdReason,
-          readers_rechecked: true,
-        },
-      });
-      services.ocr.getRevision.mockResolvedValue(saved);
-      expect(await screen.findByText("Duyệt lại phần chữ")).toBeVisible();
-      expect(screen.queryByText("Đối chiếu ảnh và chữ")).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "Đọc lại ảnh đã lưu" }),
-      ).toBeNull();
-      expect(screen.queryByText("Hình ảnh")).toBeNull();
-      expect(screen.getByText("Chính tả")).toBeVisible();
-      expect(screen.getByText("Nội dung")).toBeVisible();
-      await user.click(
-        screen.getByRole("button", { name: "Công cụ nâng cao" }),
-      );
-      await user.click(screen.getByRole("tab", { name: /An toàn/ }));
-      expect(await screen.findByTestId("admin-ai-workflow")).toBeVisible();
-      expect(document.body).not.toHaveTextContent(
-        /Đối chiếu ảnh và chữ|đối chiếu (?:(?:bản )?chữ )?với ảnh|đọc lại ảnh đã lưu|phóng lớn ảnh đã lưu|hai lần đọc ảnh không khớp/i,
-      );
-      expect(
-        screen.queryByRole("button", { name: "Xác nhận ảnh an toàn" }),
-      ).toBeNull();
-      await user.click(
-        screen.getByRole("button", { name: "Ẩn công cụ nâng cao" }),
-      );
-      await user.click(
-        screen.getByRole("button", { name: "Kiểm tra và duyệt chữ" }),
-      );
-      expect(
-        await screen.findByText("Đã duyệt trang", {}, { timeout: 3000 }),
-      ).toBeVisible();
-      expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Bé");
-      expect(screen.getByTestId("quick-page-review")).toHaveTextContent(
-        "Ảnh chưa được kiểm duyệt",
-      );
-      expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
-      expect(services.revisions.reprocess).not.toHaveBeenCalled();
-      expect(services.revisions.verify).not.toHaveBeenCalled();
-      expect(services.ocr.decideWorkflowImageSafety).not.toHaveBeenCalled();
-      expect(receiptMatchesWorkflow(saved, textOnly)).toBe(true);
-      expect(
-        pageReviewOutcome({ ...textOnly, image_review_required: true }),
-      ).not.toBe("clean");
-      expect(
-        pageReviewOutcome({
-          ...textOnly,
-          image_safety_status: "ADMIN_FLAGGED_UNSAFE",
-        }),
-      ).toBe("warning");
-      for (const invalid of [
-        { spelling: "UNCERTAIN" },
-        { text_safety: "UNSAFE" },
-        { text_model: "" },
-        { image_safety: "SAFE" },
-        { text_chunks: 0 },
-        { image_sha256: "b".repeat(64) },
-      ]) {
-        expect(
-          pageReviewOutcome({
-            ...textOnly,
-            safety_metadata: {
-              ...textOnly.safety_metadata,
-              page_review: { ...receipt, ...invalid },
-            },
-          }),
-        ).not.toBe("clean");
-      }
-      expect(
-        receiptMatchesWorkflow(
-          {
-            ...saved,
-            ocr_metadata: {
-              ...saved.ocr_metadata,
-              image_review_required: true,
-            },
-          },
-          textOnly,
-        ),
-      ).toBe(false);
+    { spelling: "UNCERTAIN" },
+    { text_safety: "UNSAFE" },
+    { image_safety: "NOT_CHECKED" },
+    { policy: "viread-final-text-1" },
+    { policy: "viread-catalog-proofreading-1" },
+    { policy: "viread-catalog-proofreading-2", correction: "UNCERTAIN" },
+    {
+      policy: "viread-catalog-proofreading-2",
+      transcription_matches: false,
+      correction: "ORTHOGRAPHY_ONLY",
+      source_safety: "UNSAFE",
     },
-  );
+    { image_sha256: "b".repeat(64) },
+    { page_review_reason: "CHECK_IMAGE" },
+    { findings: null },
+    { findings: [{ severity: "HIGH" }] },
+    { suitability: null },
+    { suitability: "NOT_RECOMMENDED" },
+  ])("rejects defective review evidence %o", (invalid) => {
+    const receipt = { ...approved.ocr_metadata.page_review, ...invalid };
+    expect(
+      pageReviewOutcome({
+        ...clean,
+        safety_metadata: { ...clean.safety_metadata, page_review: receipt },
+      }),
+    ).not.toBe("clean");
+    expect(
+      hasApprovedPageReceipt({
+        ...approved,
+        ocr_metadata: { ...approved.ocr_metadata, page_review: receipt },
+      }),
+    ).toBe(false);
+  });
   it("opens a guided comparison without tabs, overlays or a manual approval step", async () => {
     const user = userEvent.setup();
     setup();
@@ -379,6 +368,37 @@ describe("One-click page review", () => {
     expect(alert).toHaveTextContent("Trang này chưa được duyệt");
     expect(services.revisions.verify).not.toHaveBeenCalled();
   });
+  it("stops retrying a legacy dispute when the server still omits its review policy", async () => {
+    const legacy = {
+      ...clean,
+      candidate_text: "Be",
+      proofread_text: "Be",
+      page_review_complete: false,
+      safety_metadata: {
+        content_hash: textHash,
+        page_review_status: "REVIEW_REQUIRED",
+        page_review_reason: "READERS_DISAGREE",
+        readers_rechecked: true,
+      },
+    };
+    const services = setup(legacy);
+    services.ocr.getLatestWorkflow.mockResolvedValue(legacy);
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole("button", { name: "Kiểm tra lại và duyệt" }),
+      );
+    expect(await screen.findByText("Chưa xác nhận được bản chữ")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Kiểm tra lại và duyệt" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Đọc lại ảnh đã lưu" }),
+    ).toBeEnabled();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  });
+
   it("stops offering the same check when the server returns the same OCR dispute", async () => {
     const user = userEvent.setup();
     const held = {

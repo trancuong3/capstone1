@@ -62,7 +62,10 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
         self.assertEqual(folded, "buổi sáng của an")
         folded_sha = canonical_tts_sha256(folded)
 
+        book_id, page_id = uuid4(), uuid4()
         fake_entry = SimpleNamespace(
+            BookId=book_id,
+            PageId=page_id,
             Id=uuid4(),
             ByteSize=128,
             StorageBucket="viread-tts-cache",
@@ -95,8 +98,8 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
         target = ResolvedCacheTarget(
             scope="CATALOG",
             owner_parent_id=None,
-            book_id=uuid4(),
-            page_id=uuid4(),
+            book_id=book_id,
+            page_id=page_id,
             page_revision_id=None,
             can_store_on_miss=True,
         )
@@ -203,8 +206,10 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
         self.assertEqual(len(aligned_p3), 5)
 
         # Page #3 folded page-level lookup when cached NormalizedText kept standalone '-'.
-        page_id = uuid4()
+        book_id, page_id = uuid4(), uuid4()
         cached_entry = SimpleNamespace(
+            BookId=book_id,
+            PageId=page_id,
             Id=uuid4(),
             ByteSize=256,
             StorageBucket="viread-tts-cache",
@@ -232,7 +237,7 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
         target = ResolvedCacheTarget(
             scope="CATALOG",
             owner_parent_id=None,
-            book_id=uuid4(),
+            book_id=book_id,
             page_id=page_id,
             page_revision_id=None,
             can_store_on_miss=True,
@@ -326,8 +331,14 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
 
         short_t = np.linspace(0.0, 0.6, int(16000 * 0.6), dtype=np.float32)
         long_t = np.linspace(0.0, 1.5, int(16000 * 1.5), dtype=np.float32)
-        short_clip = (0.15 * np.sin(2 * np.pi * 300 * short_t)).astype(np.float32)
-        long_clip = (0.15 * np.sin(2 * np.pi * 300 * long_t)).astype(np.float32)
+        # Vary the envelope so both examples reach the decoder. A constant
+        # test tone is correctly rejected by the stationary-noise filter.
+        def voiced_clip(t):
+            envelope = 0.12 + 0.06 * np.sin(2 * np.pi * 4 * t)
+            return (envelope * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+
+        short_clip = voiced_clip(short_t)
+        long_clip = voiced_clip(long_t)
 
         with (
             patch.object(vw.runtime, "stt_recognizer", _FakeRecognizer()),
@@ -398,6 +409,8 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
         )
         folded_sha = canonical_tts_sha256("con mèo")
         cached_row_1_0 = SimpleNamespace(
+            BookId=book_id,
+            PageId=page_id,
             Id=uuid4(),
             ByteSize=len(mp3_bytes),
             StorageBucket="viread-tts-cache",

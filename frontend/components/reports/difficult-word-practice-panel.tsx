@@ -6,6 +6,7 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  LoaderCircle,
   Mic,
   Pause,
   Play,
@@ -16,7 +17,6 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { StatusMessage } from "@/components/common/status-message";
@@ -24,10 +24,9 @@ import { RegionalPhoneticProfileCard } from "@/components/profiles/regional-phon
 import { PhonicsLessonCard } from "@/components/reading/phonics-lesson-card";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
-import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
-import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import { type SpeechPlayer, useSpeechPlayer } from "@/hooks/use-speech-player";
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { useRecordingPlayback } from "@/hooks/use-recording-playback";
@@ -38,8 +37,13 @@ import { readLocaleCookie } from "@/lib/i18n/persistence";
 import { getCachedLocaleMessages } from "@/messages/loader";
 import { useRegionalDialectTranslations } from "@/messages/features/regional_dialect";
 import { viMessages } from "@/messages/vi";
-import { prepareShortWordAudio } from "@/lib/reading/short-word-audio";
-import { isServiceError } from "@/lib/api/service-error";
+import { isUnstablePracticeWord } from "@/lib/reading/practice-word-stability";
+import {
+  hasQuietPlaybackMargins,
+  prepareIsolatedWord,
+  prepareShortWordAudio,
+  separatePracticePlayback,
+} from "@/lib/reading/short-word-audio";
 import { withRequestDeadline } from "@/lib/api/request-deadline";
 import { playWithFirstAudioDeadline } from "@/lib/reading/first-audio-deadline";
 import { REPORT_TIMEZONE } from "@/lib/utils/report-state";
@@ -52,6 +56,7 @@ import {
   getBrowserWasmSttClient,
 } from "@/lib/reading/browser-wasm-stt";
 import { EchoGuard } from "@/lib/reading/echo-guard";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
 import {
   LocalSegmentSpeechRecognition,
   isInjectedTestSpeechRecognition,
@@ -85,6 +90,7 @@ import {
   getVoicePolicyPreferences,
   lockSessionVoice,
   releaseSessionVoiceLock,
+  subscribeVoicePolicy,
 } from "@/lib/reading/session-voice-lock";
 import { parseVoiceIntent } from "@/lib/reading/voice-intent";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
@@ -154,7 +160,8 @@ interface WindowWithSpeechRecognition {
 
 interface CapturedAttemptPayload {
   readonly requestId: string;
-  readonly assisted: boolean;
+  readonly assistance: "spelling" | "hint" | null;
+  readonly hadClearRetry: boolean;
   readonly audioBlob?: Blob | null;
   readonly durationMs: number;
   readonly audioQualityStatus: string | undefined;
@@ -206,6 +213,7 @@ function hasTargetTokenSequence(
 }
 
 function isBackendSttHealthyForPractice(): boolean {
+  if (!canSendSpeech()) return false;
   const routingHealth = getVoiceEngineHealthForRouting();
   if (!routingHealth) return false;
   if (routingHealth.local.available && routingHealth.local.stt_ready) {
@@ -246,8 +254,9 @@ const ASSESSMENT_LABEL_KEYS: Record<DifficultWordAssessmentStatus, string> = {
   ENGINE_ERROR: "practice.assessmentEngineError",
 };
 
-const FAILURE_LABEL_KEYS: Record<string, string> = {
-  "Đọc đúng": "practice.assessmentCorrect",
+// A busy device is a UI retry state, never an assessment of the child's speech.
+type PracticeFailureLabel = ShortWordFailureLabel | "Máy đang bận";
+const FAILURE_LABEL_KEYS: Record<PracticeFailureLabel, string> = {
   "Đọc sai": "practice.stageRetry",
   "Nghe chưa rõ": "practice.assessmentUncertain",
   "Chưa nghe thấy": "practice.assessmentNoClearAudio",
@@ -257,7 +266,17 @@ const FAILURE_LABEL_KEYS: Record<string, string> = {
 const EVALUATION_TIMEOUT_MS = 13_000;
 const STT_WARMUP_WAIT_CAP_MS = 1_500;
 const WASM_INIT_TIMEOUT_MS = 4_000;
+// On a device-only route the first model load can outlast the short server
+// fallback budget. Wait for this recording instead of starting a second take.
+const DEVICE_ONLY_INIT_TIMEOUT_MS = 30_000;
 const WASM_DECODE_TIMEOUT_MS = 8_000;
+
+// A saved result belongs to the reading, even when a later hint or praise
+// is stopped, finishes or cannot play. Only a new take should clear success.
+function audioTransition(next: WordPracticeState) {
+  return (current: WordPracticeState): WordPracticeState =>
+    current === "SUCCESS" ? current : next;
+}
 
 function resolvePracticeLocale(): SupportedLocale {
   if (typeof document !== "undefined") {
@@ -345,7 +364,7 @@ export function DifficultWordPracticePanel({
 }: DifficultWordPracticePanelProps) {
   const { formatDateTime } = useI18n();
   const t = useTranslations("difficultWords");
-  const tCommon = useTranslations("common");
+  const tReading = useTranslations("reading");
   const tDialect = useRegionalDialectTranslations();
   const { difficultWordService } = useReportServices();
   const teacherPersona = useTeacherPersona();
@@ -384,8 +403,9 @@ export function DifficultWordPracticePanel({
   const [pendingSavePayload, setPendingSavePayload] =
     useState<CapturedAttemptPayload | null>(null);
   const [retryLoopPaused, setRetryLoopPaused] = useState(false);
-  const [failureLabel, setFailureLabel] =
-    useState<ShortWordFailureLabel | null>(null);
+  const [failureLabel, setFailureLabel] = useState<PracticeFailureLabel | null>(
+    null,
+  );
   const [activePhonicsStep, setActivePhonicsStep] = useState<number | null>(
     null,
   );
@@ -397,27 +417,18 @@ export function DifficultWordPracticePanel({
     useState<ReadingWordMasteryOutcome | null>(null);
   const isEvaluatingPronunciation =
     flowState === "EVALUATING" || flowState === "SAVING";
-  const evalProgress = useAiProgress({
-    active: isEvaluatingPronunciation,
-    stages: [
-      { atPct: 0, label: tCommon("aiProgress.transcribing") },
-      { atPct: 50, label: tCommon("aiProgress.evaluatingAnswer") },
-      { atPct: 86, label: tCommon("aiProgress.finalizing") },
-    ],
-    expectedDurationMs: 5_000,
-  });
-  const phonicsProgress = useAiProgress({
-    active: isPlayingPhonics,
-    stages: [
-      { atPct: 0, label: tCommon("aiProgress.synthesizingVoice") },
-      { atPct: 72, label: tCommon("aiProgress.finalizing") },
-    ],
-    expectedDurationMs: 4_000,
-  });
 
   const mountedRef = useRef(true);
   const flowGenerationRef = useRef(0);
   const manualSampleGenerationRef = useRef<number | null>(null);
+  const [manualSampleActive, setManualSampleActive] = useState(false);
+  const finishManualSample = useCallback((generation?: number) => {
+    const active = manualSampleGenerationRef.current;
+    if (active === null || (generation !== undefined && active !== generation))
+      return;
+    manualSampleGenerationRef.current = null;
+    if (mountedRef.current) setManualSampleActive(false);
+  }, []);
   const playbackSeqRef = useRef(0);
   const usingAndroidNativeSttRef = useRef(false);
   const pollTimeoutRef = useRef<number | null>(null);
@@ -428,6 +439,15 @@ export function DifficultWordPracticePanel({
   const silenceStartedAtRef = useRef<number | null>(null);
   const browserCollectorRef = useRef(new BrowserTranscriptCollector());
   const browserBestConfRef = useRef<number | null>(null);
+  const finalOriginRef = useRef<"wasm" | "other" | null>(null);
+  const maySendTakeRef = useRef(false);
+  useEffect(
+    () =>
+      subscribeVoicePolicy(() => {
+        if (!canSendSpeech()) maySendTakeRef.current = false;
+      }),
+    [],
+  );
   const recognitionRef = useRef<BrowserSpeechRecognitionLike | null>(null);
   const stopCaptureLockRef = useRef(false);
   const stopCaptureTokenRef = useRef(0);
@@ -442,16 +462,21 @@ export function DifficultWordPracticePanel({
   const phraseTurnRef = useRef(false);
   const silenceStreakRef = useRef(0);
   const helpRoundsRef = useRef(0);
-  const usedHintRef = useRef(false);
-  const usedPhonicsRef = useRef(false);
+  const heardHelpRef = useRef<CapturedAttemptPayload["assistance"]>(null);
   const micPreparedRef = useRef(false);
   const evaluationRef = useRef<AbortController | null>(null);
+  // This exists only while the service is handling an actual attempt.
+  // Microphone preparation, local decoding and preflight remain cancellable.
+  const submittedRef = useRef<{ quiet: boolean } | null>(null);
   const wordCardRef = useRef<HTMLDivElement | null>(null);
-  const phonicsCardRef = useRef<HTMLDivElement | null>(null);
+  const practiceActionsRef = useRef<HTMLDivElement | null>(null);
+  const phonicsCardRef = useRef<HTMLFieldSetElement | null>(null);
   const captureTurnRef = useRef<(generation: number) => Promise<void>>(
     async () => undefined,
   );
-  const cleanupRef = useRef<() => void>(() => undefined);
+  const cleanupRef = useRef<(keepSubmission?: boolean) => void>(
+    () => undefined,
+  );
   const didAutoStartRef = useRef(false);
 
   const speechRecorder = useSpeechRecorder((error) => {
@@ -467,10 +492,7 @@ export function DifficultWordPracticePanel({
     !primarySource?.is_private_book &&
     (primarySource?.visibility_scope === "CATALOG" ||
       primarySource?.visibility_scope === "PUBLIC_CATALOG");
-  const isPrivateBookSource =
-    primarySource?.visibility_scope === "PARENT_PRIVATE" ||
-    Boolean(primarySource?.is_private_book) ||
-    Boolean(primarySource?.book_id && !isPublicBookSource);
+  const isPrivateBookSource = !isPublicBookSource;
   const rawContextPhrase =
     explicitContextPhrase ?? primarySource?.context_phrase ?? null;
   const contextPhrase = shortWordContext(word.display_text, rawContextPhrase);
@@ -601,12 +623,27 @@ export function DifficultWordPracticePanel({
       .then((response) => {
         if (!active) return;
         setHistoryStorageReady(response.storage_ready);
-        setHistoryItems(response.items);
+        // This request can finish after the child has already completed a turn.
+        // The panel is keyed by child and word. Keep only its newly saved attempts.
+        const saved = new Set(seenAttemptIdsRef.current);
+        setHistoryItems((prev) => {
+          const local = prev.filter((row) => saved.has(row.attempt_id));
+          const localIds = new Set(local.map((row) => row.attempt_id));
+          return [
+            ...local,
+            ...response.items.filter((row) => !localIds.has(row.attempt_id)),
+          ].slice(0, 10);
+        });
       })
       .catch(() => {
         if (!active) return;
         setHistoryStorageReady(false);
-        setHistoryItems([]);
+        // A failed initial read cannot invalidate saves from this panel.
+        setHistoryItems((current) =>
+          current.filter((item) =>
+            seenAttemptIdsRef.current.has(item.attempt_id),
+          ),
+        );
       })
       .finally(() => {
         if (active) setHistoryLoading(false);
@@ -617,10 +654,14 @@ export function DifficultWordPracticePanel({
   }, [child.id, difficultWordService, word.normalized_word]);
 
   useEffect(() => {
-    cleanupRef.current = () => {
+    cleanupRef.current = (keepSubmission = false) => {
+      finishManualSample();
       micPreparedRef.current = false;
-      evaluationRef.current?.abort();
-      evaluationRef.current = null;
+      if (!keepSubmission) {
+        submittedRef.current = null;
+        evaluationRef.current?.abort();
+        evaluationRef.current = null;
+      }
       clearTimers();
       stopBrowserRecognition();
       speechPlayer.stop();
@@ -692,7 +733,7 @@ export function DifficultWordPracticePanel({
       pageId: primarySource?.page_id ?? null,
       pageRevisionId: primarySource?.page_revision_id ?? null,
       isPrivateBook: isPrivateBookSource,
-      cacheScope: isPrivateBookSource ? "PRIVATE" : "COACHING",
+      cacheScope: isPrivateBookSource ? "PRIVATE" : "CATALOG",
       signal: controller.signal,
     });
     return () => {
@@ -713,17 +754,97 @@ export function DifficultWordPracticePanel({
       speechRecorder.cancel({ retainStream: false });
       speechPlayer.stop();
       setSampleError(message);
-      setFlowState("TECHNICAL_ERROR");
+      setFlowState(audioTransition("TECHNICAL_ERROR"));
     },
     [speechPlayer, speechRecorder],
+  );
+
+  const markHelpHeard = useCallback(
+    (generation: number, assistance: CapturedAttemptPayload["assistance"]) => {
+      if (
+        assistance &&
+        mountedRef.current &&
+        generation === flowGenerationRef.current &&
+        heardHelpRef.current !== "spelling"
+      ) {
+        heardHelpRef.current = assistance;
+      }
+    },
+    [],
+  );
+
+  // The glossary and notebook share the player. Only an audible explanation
+  // containing this target can turn its next attempt into an assisted one.
+  const glossaryRunRef = useRef(0);
+  const glossaryPlayer = useMemo<
+    Pick<SpeechPlayer, "play" | "stop" | "isPlaying">
+  >(
+    () => ({
+      isPlaying: speechPlayer.isPlaying,
+      stop: () => {
+        glossaryRunRef.current += 1;
+        speechPlayer.stop();
+      },
+      play: async (text, options) => {
+        const run = ++glossaryRunRef.current;
+        const generation = flowGenerationRef.current;
+        const mentionsTarget = hasTargetTokenSequence(
+          tokenizeVietnameseText(text),
+          tokenizeVietnameseText(word.display_text),
+        );
+        try {
+          await speechPlayer.play(text, {
+            ...options,
+            onPlay: (duration) => {
+              if (run !== glossaryRunRef.current) return;
+              if (mentionsTarget) markHelpHeard(generation, "hint");
+              options?.onPlay?.(duration);
+            },
+          });
+        } finally {
+          if (run === glossaryRunRef.current) glossaryRunRef.current += 1;
+        }
+      },
+    }),
+    [markHelpHeard, speechPlayer, word.display_text],
+  );
+
+  const playPracticeAudio = useCallback(
+    async (
+      generation: number,
+      assistance: CapturedAttemptPayload["assistance"],
+      play: (onPlay: () => void) => Promise<void>,
+      discardUnheard: () => void,
+    ) => {
+      // A pause can interrupt an audible hint. A cancelled request that never
+      // started, or a late callback from it, must leave the attempt independent.
+      let settled = false;
+      const markHeard = () => {
+        if (!settled) markHelpHeard(generation, assistance);
+      };
+      try {
+        await playWithFirstAudioDeadline(
+          (started) =>
+            play(() => {
+              started();
+              markHeard();
+            }),
+          discardUnheard,
+        );
+        // Some players only report successful completion.
+        markHeard();
+      } finally {
+        settled = true;
+      }
+    },
+    [markHelpHeard],
   );
 
   const playCue = useCallback(
     async (
       text: string,
       generation: number,
-      wordSample = false,
-      options?: { readonly preserveBookText?: boolean },
+      kind: "coach" | "sample" | "phrase" | "spelling" = "coach",
     ) => {
       if (!mountedRef.current || generation !== flowGenerationRef.current)
         return false;
@@ -734,24 +855,23 @@ export function DifficultWordPracticePanel({
       speechRecorder.cancel({
         retainStream: !isAndroidNativeSpeechAvailable(),
       });
-      const adaptedText =
-        wordSample || options?.preserveBookText
-          ? text
-          : adaptTextToTeacherPersona(
-              text,
-              getEffectiveTeacherPersona().gender,
-            );
+      const wordSample = kind === "sample";
+      const fromBook = kind !== "coach";
+      const adaptedText = fromBook
+        ? text
+        : adaptTextToTeacherPersona(text, getEffectiveTeacherPersona().gender);
       setCoachCue(adaptedText);
       const playbackId = `practice-cue-${(playbackSeqRef.current += 1)}`;
       echoGuard.playbackStarted(playbackId, adaptedText, performance.now());
       try {
-        const fromBook = wordSample || options?.preserveBookText;
-        await playWithFirstAudioDeadline(
+        await playPracticeAudio(
+          generation,
+          kind === "spelling" ? "spelling" : fromBook ? "hint" : null,
           (onPlay) =>
             fromBook
               ? speechPlayer.play(adaptedText, {
                   wordSample,
-                  coaching: !wordSample,
+                  coaching: false,
                   bookId: primarySource?.book_id ?? null,
                   pageId: primarySource?.page_id ?? null,
                   pageRevisionId: primarySource?.page_revision_id ?? null,
@@ -781,6 +901,7 @@ export function DifficultWordPracticePanel({
       echoGuard,
       isPrivateBookSource,
       pauseAfterPlaybackFailure,
+      playPracticeAudio,
       primarySource?.book_id,
       primarySource?.page_id,
       primarySource?.page_revision_id,
@@ -805,6 +926,7 @@ export function DifficultWordPracticePanel({
       reopenMicAfter: boolean,
       automatic = false,
       returnPaused = false,
+      manualRequestAt?: number,
     ) => {
       if (!mountedRef.current || generation !== flowGenerationRef.current)
         return;
@@ -818,9 +940,8 @@ export function DifficultWordPracticePanel({
 
       if (!phonicsLesson.supported) {
         if (phonicsLesson.canPlayWholeWord) {
-          setFlowState("INSTRUCTING");
-          if (!(await playCue(word.display_text, generation, true))) return;
-          usedHintRef.current = true;
+          setFlowState(audioTransition("INSTRUCTING"));
+          if (!(await playCue(word.display_text, generation, "sample"))) return;
           if (automatic) helpRoundsRef.current += 1;
           if (
             reopenMicAfter &&
@@ -839,25 +960,27 @@ export function DifficultWordPracticePanel({
             generation === flowGenerationRef.current
           ) {
             setFlowState(
-              returnPaused
-                ? "PAUSED"
-                : retryLoopPaused
-                  ? "NEEDS_RETRY"
-                  : "IDLE",
+              audioTransition(
+                returnPaused
+                  ? "PAUSED"
+                  : retryLoopPaused
+                    ? "NEEDS_RETRY"
+                    : "IDLE",
+              ),
             );
           }
         } else if (
           mountedRef.current &&
           generation === flowGenerationRef.current
         ) {
-          setFlowState("IDLE");
+          setFlowState(audioTransition("IDLE"));
         }
         return;
       }
 
       const plan =
         automatic && corePhonicsLesson ? corePhonicsLesson : phonicsLesson;
-      setFlowState("INSTRUCTING");
+      setFlowState(audioTransition("INSTRUCTING"));
       setIsPlayingPhonics(true);
       setActivePhonicsStep(null);
       setActivePhonicsUnit(null);
@@ -875,9 +998,12 @@ export function DifficultWordPracticePanel({
       );
       try {
         if (typeof speechPlayer.playPhonicsLesson === "function") {
-          await playWithFirstAudioDeadline(
+          await playPracticeAudio(
+            generation,
+            "spelling",
             (onFirstAudio) =>
               speechPlayer.playPhonicsLesson(plan, {
+                ...(manualRequestAt !== undefined ? { manualRequestAt } : {}),
                 bookId: primarySource?.book_id ?? null,
                 pageId: primarySource?.page_id ?? null,
                 pageRevisionId: primarySource?.page_revision_id ?? null,
@@ -909,11 +1035,7 @@ export function DifficultWordPracticePanel({
             if (!mountedRef.current || generation !== flowGenerationRef.current)
               break;
             setActivePhonicsStep(step.index);
-            if (
-              !(await playCue(step.spokenText, generation, false, {
-                preserveBookText: true,
-              }))
-            )
+            if (!(await playCue(step.spokenText, generation, "spelling")))
               return;
           }
         }
@@ -932,7 +1054,6 @@ export function DifficultWordPracticePanel({
       if (!mountedRef.current || generation !== flowGenerationRef.current)
         return;
 
-      usedPhonicsRef.current = true;
       if (automatic) helpRoundsRef.current += 1;
       if (reopenMicAfter && micPreparedRef.current) {
         if (
@@ -943,7 +1064,9 @@ export function DifficultWordPracticePanel({
         await captureTurnRef.current(generation);
       } else {
         setFlowState(
-          returnPaused ? "PAUSED" : retryLoopPaused ? "NEEDS_RETRY" : "IDLE",
+          audioTransition(
+            returnPaused ? "PAUSED" : retryLoopPaused ? "NEEDS_RETRY" : "IDLE",
+          ),
         );
       }
     },
@@ -955,6 +1078,7 @@ export function DifficultWordPracticePanel({
       isPrivateBookSource,
       phonicsLesson,
       playCue,
+      playPracticeAudio,
       primarySource?.book_id,
       primarySource?.page_id,
       primarySource?.page_revision_id,
@@ -1045,21 +1169,14 @@ export function DifficultWordPracticePanel({
         setFailureLabel(null);
         setPhraseTurn(true);
         phraseTurnRef.current = true;
-        if (
-          !(await playCue(contextPhrase, generation, false, {
-            preserveBookText: true,
-          }))
-        )
-          return;
-        usedHintRef.current = true;
+        if (!(await playCue(contextPhrase, generation, "phrase"))) return;
         helpRoundsRef.current++;
         waitForPracticeChoice();
         return;
       }
       if (action === "sample") {
         setFlowState("INSTRUCTING");
-        if (!(await playCue(word.display_text, generation, true))) return;
-        usedHintRef.current = true;
+        if (!(await playCue(word.display_text, generation, "sample"))) return;
       } else if (action === "remind") {
         setFlowState("INSTRUCTING");
         const cue =
@@ -1097,24 +1214,43 @@ export function DifficultWordPracticePanel({
         return;
       }
       const controller = existingController ?? new AbortController();
+      // A retry of the save button carries the same request ID. It does not
+      // grant permission to listen again, play a prompt or advance the queue.
+      const submission = { quiet: !existingController };
       const evaluationStart = startedAtMs ?? performance.now();
       evaluationRef.current = controller;
-      setFlowState("EVALUATING");
-      setSubmitError(null);
-      setPendingSavePayload(null);
+      setFlowState(submission.quiet ? "SAVING" : "EVALUATING");
 
       try {
-        const policy = getVoicePolicyPreferences();
+        const allowUpload =
+          Boolean(payload.audioBlob?.size) &&
+          maySendTakeRef.current &&
+          canSendSpeech(payload.audioBlob);
+        // The legacy route requires a real recording. A local transcript
+        // must never create an orphan attempt followed by a dummy WAV.
+        if (
+          !allowUpload &&
+          (payload.audioBlob?.size ||
+            !difficultWordService.evaluatePracticeWord)
+        ) {
+          setPendingSavePayload(null);
+          setSubmitError(null);
+          setLiveTranscript(null);
+          setFailureLabel("Nghe chưa rõ");
+          waitForPracticeChoice();
+          return;
+        }
         // Giữ cùng mã yêu cầu khi chấm trực tiếp hoặc đi qua hai bước bắt đầu và đánh giá.
         // Mã này giúp máy chủ nhận ra lượt được gửi lại.
         const evaluated = await withRequestDeadline(
           async (signal) => {
             if (difficultWordService.evaluatePracticeWord) {
+              submittedRef.current = submission;
               return difficultWordService.evaluatePracticeWord(
                 child.id,
                 {
                   request_id: payload.requestId,
-                  assisted: payload.assisted,
+                  assisted: payload.assistance !== null,
                   normalized_word: word.normalized_word,
                   display_text: word.display_text,
                   context_phrase: rawContextPhrase ?? undefined,
@@ -1130,14 +1266,19 @@ export function DifficultWordPracticePanel({
                     primarySource?.page_revision_id ?? undefined,
                   word_id: primarySource?.word_id ?? undefined,
                   evidence_word_ids: word.evidence_word_ids,
-                  provider_mode: policy.providerMode,
-                  allow_google_stt: policy.allowGoogleSttFallback,
+                  provider_mode: allowUpload
+                    ? "local_with_google_fallback"
+                    : "local_only",
+                  allow_google_stt: allowUpload,
                   includeNextRecommended: false,
                   timeoutMs: 12_000,
                 },
                 signal,
               );
             } else {
+              const audio = payload.audioBlob;
+              if (!audio?.size || !allowUpload || !canSendSpeech(audio))
+                throw new DOMException("Device-only speech", "NotAllowedError");
               const started = await difficultWordService.startPractice(
                 child.id,
                 {
@@ -1149,14 +1290,19 @@ export function DifficultWordPracticePanel({
                 signal,
               );
               signal.throwIfAborted();
+              if (!maySendTakeRef.current || !canSendSpeech(audio)) {
+                throw new DOMException("Device-only speech", "NotAllowedError");
+              }
+              submittedRef.current = submission;
               return difficultWordService.evaluateAudio(
                 child.id,
                 started.attempt_id,
                 {
                   completion_request_id: payload.requestId,
-                  assisted: payload.assisted,
-                  audio:
-                    payload.audioBlob ?? new Blob([], { type: "audio/wav" }),
+                  provider_mode: "local_with_google_fallback",
+                  allow_google_stt: true,
+                  assisted: payload.assistance !== null,
+                  audio,
                   audio_duration_ms: payload.durationMs,
                   audio_quality_status: payload.audioQualityStatus ?? undefined,
                   browser_transcript: payload.browserTranscript ?? undefined,
@@ -1177,6 +1323,11 @@ export function DifficultWordPracticePanel({
         if (evaluationRef.current === controller) {
           evaluationRef.current = null;
         }
+        if (submittedRef.current === submission) submittedRef.current = null;
+        // Keep the original payload until the save succeeds. An interrupted
+        // preflight can then be retried without re-recording or changing IDs.
+        setPendingSavePayload(null);
+        setSubmitError(null);
         setEvaluationDurationMs(
           Math.round(performance.now() - evaluationStart),
         );
@@ -1191,24 +1342,24 @@ export function DifficultWordPracticePanel({
         seenAttemptIdsRef.current.add(completedId);
         const heard =
           evaluated.spoken_transcript ?? payload.browserTranscript ?? "";
-        if (
-          heard &&
-          parseVoiceIntent(heard, { upcomingText: word.display_text }).type ===
-            "STOP"
-        ) {
+        const spokenIntent = heard
+          ? parseVoiceIntent(heard, { upcomingText: word.display_text })
+          : { type: "NONE" as const };
+        if (spokenIntent.type === "STOP") {
           flowGenerationRef.current++;
           cleanupRef.current();
           setFlowState("PAUSED");
           return;
         }
         if (
-          usedPhonicsRef.current &&
+          payload.assistance === "spelling" &&
           phonicsLesson.supported &&
           heard &&
           evaluatePostPhonicsAttempt(heard, phonicsLesson).kind ===
             "SPELLING_STEP_ONLY"
         ) {
-          await finishPartialSpelling(generation);
+          if (submission.quiet) setFlowState("PAUSED");
+          else await finishPartialSpelling(generation);
           return;
         }
         setLatestResult(evaluated);
@@ -1268,15 +1419,16 @@ export function DifficultWordPracticePanel({
           setRetryLoopPaused(false);
           setFailureLabel(null);
           setMasteryOutcome(
-            usedPhonicsRef.current
+            payload.assistance === "spelling"
               ? "CORRECT_AFTER_SPELLING"
-              : usedHintRef.current
+              : payload.assistance === "hint"
                 ? "CORRECT_AFTER_HINT"
-                : hadClearRetryRef.current
+                : payload.hadClearRetry
                   ? "SELF_CORRECTED"
                   : "FIRST_PASS_CORRECT",
           );
           setFlowState("SUCCESS");
+          if (submission.quiet) return;
           if (!(await playCue(VOICE_PROMPTS.correctPraise(), generation)))
             return;
           const scheduled = scheduleNextWord(
@@ -1284,13 +1436,15 @@ export function DifficultWordPracticePanel({
             evaluated.next_recommended_word,
           );
           if (!scheduled) {
+            // A guided success or a skipped word can end the queue
+            // without completing every word in the saved progress.
             const allQueueFinished =
+              nextPracticeStatus === "COMPLETED" &&
               words.length > 0 &&
               words.every(
                 (item) =>
                   item.normalized_word === word.normalized_word ||
-                  item.practice_status === "COMPLETED" ||
-                  visitedWords?.includes(item.normalized_word),
+                  item.practice_status === "COMPLETED",
               );
             if (allQueueFinished) {
               await playCue(
@@ -1309,28 +1463,45 @@ export function DifficultWordPracticePanel({
             payload.audioQualityStatus,
             evaluated.spoken_transcript,
           );
+          const wantsSpelling =
+            isSpellingHelpRequest(heard, word.display_text) ||
+            spokenIntent.type === "SPELL";
+          const wantsSample =
+            isReplaySampleRequest(heard, word.display_text) ||
+            spokenIntent.type === "REPLAY";
+          const spokenTokens = tokenizeVietnameseText(
+            stripNonSpeechAnnotations(heard),
+          );
+          const clearMismatch =
+            nextFailureLabel === "Đọc sai" &&
+            spokenTokens.length > 0 &&
+            !wantsSpelling &&
+            !wantsSample &&
+            spokenIntent.type !== "SKIP" &&
+            !isWordHelpRequest(heard, word.display_text) &&
+            !isAssistantPromptBleed(
+              spokenTokens,
+              tokenizeVietnameseText(word.display_text),
+            );
+          if (submission.quiet) {
+            // Saving in the background must preserve self-correction history
+            // without acting on a command, playing a cue or opening the mic.
+            if (clearMismatch) hadClearRetryRef.current = true;
+            setFailureLabel(null);
+            setFlowState("PAUSED");
+            return;
+          }
           setFailureLabel(nextFailureLabel);
-          const spoken =
-            evaluated.spoken_transcript ?? payload.browserTranscript ?? "";
-          const spokenIntent = spoken
-            ? parseVoiceIntent(spoken, { upcomingText: word.display_text })
-            : { type: "NONE" as const };
-          if (
-            isSpellingHelpRequest(spoken, word.display_text) ||
-            spokenIntent.type === "SPELL"
-          ) {
+          if (wantsSpelling) {
             setFailureLabel(null);
             await runPhonicsGuidance(generation, true);
             return;
           }
-          if (
-            isReplaySampleRequest(spoken, word.display_text) ||
-            spokenIntent.type === "REPLAY"
-          ) {
+          if (wantsSample) {
             setFailureLabel(null);
             setFlowState("INSTRUCTING");
-            if (!(await playCue(word.display_text, generation, true))) return;
-            usedHintRef.current = true;
+            if (!(await playCue(word.display_text, generation, "sample")))
+              return;
             if (!(await playCue("Đến lượt con. Con đọc lại nhé.", generation)))
               return;
             await captureTurnRef.current(generation);
@@ -1351,23 +1522,14 @@ export function DifficultWordPracticePanel({
           }
           const askedForHelp =
             evaluated.assessment_status === "UNCERTAIN" &&
-            isWordHelpRequest(spoken, word.display_text);
-          const spokenTokens = tokenizeVietnameseText(
-            stripNonSpeechAnnotations(spoken),
-          );
-          const heardSpeech =
-            spokenTokens.length > 0 &&
-            !isAssistantPromptBleed(
-              spokenTokens,
-              tokenizeVietnameseText(word.display_text),
-            );
+            isWordHelpRequest(heard, word.display_text);
           await retryTurn(
             generation,
             askedForHelp
               ? "help"
               : nextFailureLabel === "Chưa nghe thấy"
                 ? "silence"
-                : nextFailureLabel === "Đọc sai" && heardSpeech
+                : clearMismatch
                   ? "incorrect"
                   : "unclear",
           );
@@ -1376,17 +1538,22 @@ export function DifficultWordPracticePanel({
         if (!mountedRef.current || generation !== flowGenerationRef.current) {
           return;
         }
-        speechRecorder.cancel();
+        // Listening to a hint must not start another recording or replace a pending turn.
+        micPreparedRef.current = false;
+        stopBrowserRecognition();
+        speechRecorder.cancel({ retainStream: false });
+        setLiveTranscript(null);
+        setFailureLabel(null);
+        setLatestResult(null);
         setPendingSavePayload(payload);
         setFlowState("TECHNICAL_ERROR");
-        if (isServiceError(error) && error.status === 503) {
-          setSubmitError(error.message);
-        } else if (error instanceof Error && error.name === "TimeoutError") {
+        if (error instanceof Error && error.name === "TimeoutError") {
           setSubmitError(t("practice.evaluationTimeoutError"));
         } else {
           setSubmitError(t("practice.evaluationSaveError"));
         }
       } finally {
+        if (submittedRef.current === submission) submittedRef.current = null;
         if (evaluationRef.current === controller) evaluationRef.current = null;
       }
     },
@@ -1408,8 +1575,8 @@ export function DifficultWordPracticePanel({
       finishPartialSpelling,
       waitForPracticeChoice,
       speechRecorder,
+      stopBrowserRecognition,
       t,
-      visitedWords,
       word.display_text,
       word.evidence_word_ids,
       word.normalized_word,
@@ -1423,6 +1590,10 @@ export function DifficultWordPracticePanel({
       const myStopToken = ++stopCaptureTokenRef.current;
       stopCaptureLockRef.current = true;
       clearTimers();
+      // Capture the help the child had heard when they spoke. A sample
+      // played after a failed save belongs to the next attempt.
+      const assistance = heardHelpRef.current;
+      const hadClearRetry = hadClearRetryRef.current;
 
       const evalController = new AbortController();
       const evaluationStart = performance.now();
@@ -1451,6 +1622,14 @@ export function DifficultWordPracticePanel({
 
       try {
         const recognition = recognitionRef.current;
+        const livePlayback =
+          recognition instanceof LocalSegmentSpeechRecognition
+            ? recognition.takeShortTurnPlaybackMatch(
+                (pcm) => matchesRecentPlayback?.(pcm, "complete") === true,
+              )
+            : 0;
+        const matchedLiveSamples =
+          livePlayback === "excerpt" ? 0 : livePlayback;
         // stop() may deliver its last final after the recorder has already stopped.
         const finalResult = recognition
           ? new Promise<void>((resolve) => {
@@ -1511,10 +1690,94 @@ export function DifficultWordPracticePanel({
           return;
         }
         stopBrowserRecognition();
-        const transcript = browserCollectorRef.current.getTranscript() || "";
+        // Check the entire recording before a transcript can trigger a voice
+        // command. The live graph may start later than MediaRecorder, and
+        // conditioning a word can remove a quiet leading or trailing answer.
+        const quality = speechRecorder.getQuality?.();
+        let playbackOnly = false;
+        let readerVoice: Float32Array | undefined;
+        const preparedRaw =
+          blob?.size &&
+          quality?.status !== "SILENCE" &&
+          quality?.status !== "NO_AUDIO"
+            ? await prepareShortWordAudio(blob, (pcm) => {
+                if (isStale()) return;
+                playbackOnly =
+                  hasQuietPlaybackMargins(pcm, matchedLiveSamples) ||
+                  matchesRecentPlayback?.(pcm) === true;
+                if (!playbackOnly && matchesRecentPlayback) {
+                  const evidence = separatePracticePlayback(
+                    pcm,
+                    matchesRecentPlayback,
+                    matchedLiveSamples,
+                  );
+                  if (evidence?.kind === "playback") playbackOnly = true;
+                  else if (evidence?.kind === "reader")
+                    readerVoice = evidence.samples;
+                }
+              })
+            : null;
+        if (isStale()) return;
+        const prepared =
+          readerVoice && blob
+            ? prepareIsolatedWord(blob, readerVoice)
+            : unpackPreparedShortWordAudio(
+                preparedRaw as PreparedShortWordLike | null,
+              );
+        // Upload permission is independent of whether we heard a reader.
+        // No recognizer should grade an unresolved playback mixture.
+        const pauseUnclearTurn = () => {
+          releaseEvalControllerIfOwned();
+          releaseStopLockIfOwned();
+          setLiveTranscript(null);
+          setRecordedBlob(null);
+          setFailureLabel("Nghe chưa rõ");
+          waitForPracticeChoice();
+        };
+        if (
+          playbackOnly ||
+          (livePlayback && !readerVoice) ||
+          (!readerVoice &&
+            !matchedLiveSamples &&
+            prepared &&
+            matchesRecentPlayback?.(prepared.pcm16k))
+        ) {
+          pauseUnclearTurn();
+          return;
+        }
+        // A late local recognizer may have described only the loudspeaker.
+        // Do not execute that command or reuse it as the reader's answer.
+        const transcript =
+          readerVoice || matchedLiveSamples
+            ? ""
+            : browserCollectorRef.current.getTranscript() || "";
+        if (readerVoice || matchedLiveSamples) setLiveTranscript(null);
         const transcriptIntent = transcript
           ? parseVoiceIntent(transcript, { upcomingText: word.display_text })
           : { type: "NONE" as const };
+        // The live recognizer can finish after the recording was lost.
+        // A stale command may not skip a word, restart the mic or request
+        // help. A separate browser recognizer can supply a valid final on
+        // a platform that records speech but cannot decode its own codec.
+        const missingCapture =
+          !blob?.size ||
+          !prepared ||
+          (!prepared.pcm16k &&
+            (finalOriginRef.current !== "other" ||
+              quality?.status !== "SPEECH_DETECTED"));
+        if (
+          transcript &&
+          !usedAndroidNativeStt &&
+          missingCapture &&
+          transcriptIntent.type !== "STOP" &&
+          (transcriptIntent.type !== "NONE" ||
+            isWordHelpRequest(transcript, word.display_text) ||
+            isReplaySampleRequest(transcript, word.display_text) ||
+            isSpellingHelpRequest(transcript, word.display_text))
+        ) {
+          pauseUnclearTurn();
+          return;
+        }
         if (
           isSpellingHelpRequest(transcript, word.display_text) ||
           transcriptIntent.type === "SPELL"
@@ -1535,8 +1798,7 @@ export function DifficultWordPracticePanel({
           setFailureLabel(null);
           setLiveTranscript(null);
           setFlowState("INSTRUCTING");
-          if (!(await playCue(word.display_text, generation, true))) return;
-          usedHintRef.current = true;
+          if (!(await playCue(word.display_text, generation, "sample"))) return;
           if (!(await playCue("Đến lượt con. Con đọc lại nhé.", generation)))
             return;
           await captureTurnRef.current(generation);
@@ -1577,7 +1839,11 @@ export function DifficultWordPracticePanel({
           await retryTurn(generation, "help");
           return;
         }
-        if (usedPhonicsRef.current && phonicsLesson.supported && transcript) {
+        if (
+          assistance === "spelling" &&
+          phonicsLesson.supported &&
+          transcript
+        ) {
           const preCheck = evaluatePostPhonicsAttempt(
             transcript,
             phonicsLesson,
@@ -1607,7 +1873,8 @@ export function DifficultWordPracticePanel({
           setRecordedBlob(null);
           const captured: CapturedAttemptPayload = {
             requestId: createRequestUuid(),
-            assisted: usedHintRef.current || usedPhonicsRef.current,
+            assistance,
+            hadClearRetry,
             audioBlob: undefined,
             durationMs: elapsed,
             audioQualityStatus: "ANDROID_NATIVE_STT",
@@ -1633,7 +1900,6 @@ export function DifficultWordPracticePanel({
           return;
         }
 
-        const quality = speechRecorder.getQuality?.();
         const qualityStatus = quality?.status as string | undefined;
         if (
           qualityStatus === "CLIPPING" ||
@@ -1645,23 +1911,6 @@ export function DifficultWordPracticePanel({
           setRecordedBlob(null);
           setFailureLabel("Nghe chưa rõ");
           await retryTurn(generation, "unclear");
-          return;
-        }
-        const preparedRaw =
-          quality?.status === "SILENCE" || quality?.status === "NO_AUDIO"
-            ? null
-            : await prepareShortWordAudio(blob);
-        if (isStale()) return;
-        const prepared = unpackPreparedShortWordAudio(
-          preparedRaw as PreparedShortWordLike | null,
-        );
-        if (prepared && matchesRecentPlayback?.(prepared.pcm16k)) {
-          releaseEvalControllerIfOwned();
-          releaseStopLockIfOwned();
-          setLiveTranscript(null);
-          setRecordedBlob(null);
-          setFailureLabel("Nghe chưa rõ");
-          waitForPracticeChoice();
           return;
         }
         if (!prepared) {
@@ -1685,28 +1934,39 @@ export function DifficultWordPracticePanel({
         stopSelfPlayback();
         setRecordedBlob(recording);
 
-        const policy = getVoicePolicyPreferences();
         const allowCloudSttFallback =
-          policy.providerMode === "local_with_google_fallback" &&
-          policy.allowGoogleSttFallback;
-        let effectiveTranscript = transcript
-          ? transcript.normalize("NFC").trim()
-          : null;
+          maySendTakeRef.current && canSendSpeech(recording);
+        const liveWasm =
+          Boolean(transcript) && finalOriginRef.current === "wasm";
+        let effectiveTranscript =
+          transcript && (allowCloudSttFallback || liveWasm)
+            ? transcript.normalize("NFC").trim()
+            : null;
         let effectiveConfidence = browserBestConfRef.current;
         let effectiveQualityStatus: string | undefined = quality?.status;
-        let uploadAudioBlob: Blob | undefined = recording;
+        let uploadAudioBlob: Blob | undefined = allowCloudSttFallback
+          ? recording
+          : undefined;
+        if (liveWasm && !allowCloudSttFallback) {
+          effectiveQualityStatus = "BROWSER_WASM_VERIFIED";
+          effectiveConfidence = null;
+        }
         const routingHealth = getVoiceEngineHealthForRouting();
         const permanentlyUnconfigured =
           isPermanentlyHostedLocalUnconfigured(routingHealth);
-        const localSttDown =
+        // A host can still play the instruction while its recognizer is down.
+        // Do not send it a recording when no other engine is permitted.
+        const hostSttUnavailable =
           permanentlyUnconfigured ||
           (routingHealth !== null &&
-            (!routingHealth.local.available ||
-              !routingHealth.local.stt_ready)) ||
+            (!routingHealth.local.available || !routingHealth.local.stt_ready));
+        const deviceOnly = hostSttUnavailable && !allowCloudSttFallback;
+        const preferDeviceRecognition =
+          hostSttUnavailable ||
           (detectBrowserWasmSttSupport().supported &&
             shouldPreferWarmWasmBatchStt());
         if (
-          localSttDown &&
+          (!allowCloudSttFallback || preferDeviceRecognition) &&
           !effectiveTranscript &&
           detectBrowserWasmSttSupport().supported
         ) {
@@ -1714,12 +1974,19 @@ export function DifficultWordPracticePanel({
           const shouldSkipColdWasm =
             allowCloudSttFallback && !wasmClient.isReady();
           if (!shouldSkipColdWasm) {
+            let unclearTake = false;
             try {
               const wasmOpts = {
-                initTimeoutMs: WASM_INIT_TIMEOUT_MS,
+                initTimeoutMs:
+                  deviceOnly &&
+                  (permanentlyUnconfigured || !wasmClient.isReady())
+                    ? DEVICE_ONLY_INIT_TIMEOUT_MS
+                    : WASM_INIT_TIMEOUT_MS,
                 timeoutMs: WASM_DECODE_TIMEOUT_MS,
                 signal: evalController.signal,
-                voicedDurationMs: quality?.speechDurationMs,
+                voicedDurationMs: readerVoice
+                  ? undefined
+                  : quality?.speechDurationMs,
               };
               const wasmRes =
                 preparedPcm16k && preparedPcm16k.length > 0
@@ -1729,17 +1996,37 @@ export function DifficultWordPracticePanel({
                 return;
               }
               const wasmText = wasmRes.text.normalize("NFC").trim();
-              if (!allowCloudSttFallback) {
-                effectiveQualityStatus = "BROWSER_WASM_VERIFIED";
+              // A completed empty decode is different from a broken decoder.
+              // A rejected recording is never a verified attempt or a cloud retry.
+              unclearTake =
+                Boolean(wasmRes.noSpeech) ||
+                (!wasmText && !allowCloudSttFallback);
+              if (
+                !unclearTake &&
+                !allowCloudSttFallback &&
+                !phraseTurnRef.current &&
+                preparedPcm16k
+              ) {
+                unclearTake = await isUnstablePracticeWord({
+                  client: wasmClient,
+                  samples: preparedPcm16k,
+                  target: word.display_text,
+                  heard: wasmText,
+                  signal: evalController.signal,
+                  voicedDurationMs: quality?.speechDurationMs,
+                });
+                if (isStale()) return;
               }
-              if (wasmText) {
+              if (!unclearTake && wasmText) {
                 effectiveTranscript = wasmText;
                 recordSttEngineUsage({
                   provider: "wasm",
-                  fallbackUsed: !permanentlyUnconfigured,
-                  fallbackReason: permanentlyUnconfigured
-                    ? null
-                    : "LOCAL_STT_UNAVAILABLE",
+                  fallbackUsed:
+                    allowCloudSttFallback && !permanentlyUnconfigured,
+                  fallbackReason:
+                    !allowCloudSttFallback || permanentlyUnconfigured
+                      ? null
+                      : "LOCAL_STT_UNAVAILABLE",
                 });
                 const isExactMatch =
                   normalizeVietnameseWord(wasmText) ===
@@ -1764,14 +2051,48 @@ export function DifficultWordPracticePanel({
               if (isStale()) {
                 return;
               }
-              // Proceed to backend evaluation cleanly if WASM decode fails.
+              // Only fall back when there is an eligible recognition route.
+            }
+            if (unclearTake) {
+              releaseEvalControllerIfOwned();
+              releaseStopLockIfOwned();
+              setLiveTranscript(null);
+              setRecordedBlob(null);
+              setFailureLabel("Nghe chưa rõ");
+              await retryTurn(generation, "unclear");
+              return;
             }
           }
         }
 
+        // A host without STT cannot grade audio. Keep this a technical retry,
+        // without uploading the clip or counting an attempt against the child.
+        if (deviceOnly && !effectiveTranscript) {
+          releaseEvalControllerIfOwned();
+          releaseStopLockIfOwned();
+          setLiveTranscript(null);
+          setFailureLabel("Máy đang bận");
+          waitForPracticeChoice();
+          return;
+        }
+        if (
+          (!maySendTakeRef.current || !canSendSpeech(recording)) &&
+          (uploadAudioBlob ||
+            !effectiveTranscript ||
+            effectiveQualityStatus !== "BROWSER_WASM_VERIFIED")
+        ) {
+          releaseEvalControllerIfOwned();
+          releaseStopLockIfOwned();
+          setLiveTranscript(null);
+          setFailureLabel("Nghe chưa rõ");
+          await retryTurn(generation, "unclear");
+          return;
+        }
+
         const captured: CapturedAttemptPayload = {
           requestId: createRequestUuid(),
-          assisted: usedHintRef.current || usedPhonicsRef.current,
+          assistance,
+          hadClearRetry,
           audioBlob: uploadAudioBlob,
           durationMs: elapsed,
           audioQualityStatus: effectiveQualityStatus,
@@ -1823,6 +2144,7 @@ export function DifficultWordPracticePanel({
       }
 
       const preferAndroidNativeStt = shouldPreferAndroidNativeStt();
+      maySendTakeRef.current = canSendSpeech();
       if (
         !sttWarmupAttemptedRef.current &&
         !preferAndroidNativeStt &&
@@ -1856,10 +2178,10 @@ export function DifficultWordPracticePanel({
         }
       }
 
-      if (!mountedRef.current || generation !== flowGenerationRef.current) {
-        speechRecorder.cancel({ retainStream: false });
+      // The recorder releases a stale start's own tracks. Cancelling the
+      // shared recorder here would stop a newer turn after resume.
+      if (!mountedRef.current || generation !== flowGenerationRef.current)
         return;
-      }
 
       setFlowState("LISTENING");
       setCoachCue(null);
@@ -1869,6 +2191,7 @@ export function DifficultWordPracticePanel({
       stopCaptureLockRef.current = false;
       browserCollectorRef.current.reset();
       browserBestConfRef.current = null;
+      finalOriginRef.current = null;
       captureStartedAtRef.current = performance.now();
       speechObservedRef.current = false;
       browserPulseRef.current = false;
@@ -1899,6 +2222,8 @@ export function DifficultWordPracticePanel({
               speechService,
               () => ({
                 sessionId: practiceSessionLockId,
+                matchesRecentPlayback,
+                checkWholeShortTurn: true,
               }),
               () => speechRecorder.getStream()?.getAudioTracks()[0],
               {
@@ -1964,7 +2289,7 @@ export function DifficultWordPracticePanel({
                   (isSpellingHelpRequest(text, word.display_text) ||
                     isReplaySampleRequest(text, word.display_text) ||
                     isWordHelpRequest(text, word.display_text) ||
-                    (usedPhonicsRef.current &&
+                    (heardHelpRef.current === "spelling" &&
                       phonicsLesson.supported &&
                       evaluatePostPhonicsAttempt(text, phonicsLesson).kind ===
                         "SPELLING_STEP_ONLY"))
@@ -1992,8 +2317,15 @@ export function DifficultWordPracticePanel({
                     );
                     return false;
                   }
-                  if (!usable) return false;
-                  return isAcceptedPracticeSpeech(text, meta?.onsetAt);
+                  if (!usable || !isAcceptedPracticeSpeech(text, meta?.onsetAt))
+                    return false;
+                  // Only accepted finals from this capture can replace the recording.
+                  // A late, rejected or interim result cannot certify another segment.
+                  if (!isLocalRec || !meta?.fromWasm)
+                    finalOriginRef.current = "other";
+                  else if (finalOriginRef.current === null)
+                    finalOriginRef.current = "wasm";
+                  return true;
                 },
               );
               if (rejectedByQuality) {
@@ -2115,6 +2447,7 @@ export function DifficultWordPracticePanel({
     [
       echoGuard,
       finalizeCaptureAndEvaluate,
+      matchesRecentPlayback,
       phonicsLesson,
       practiceSessionLockId,
       speechRecorder,
@@ -2128,13 +2461,13 @@ export function DifficultWordPracticePanel({
   }, [captureWordTurn]);
 
   const startHandsFreePractice = useCallback(async () => {
-    if (!canPlayTarget) return;
+    if (!canPlayTarget || evaluationRef.current) return;
+    finishManualSample();
     const generation = ++flowGenerationRef.current;
-    evaluationRef.current?.abort();
-    evaluationRef.current = null;
     clearTimers();
     stopBrowserRecognition();
-    speechPlayer.stop();
+    if (speechPlayer.stopForListening) speechPlayer.stopForListening();
+    else speechPlayer.stop();
     stopSelfPlayback();
     incorrectCountRef.current = 0;
     // Keep support already given for this word across a choice or a pause.
@@ -2185,7 +2518,6 @@ export function DifficultWordPracticePanel({
       try {
         await speechRecorder.prepare();
         if (!mountedRef.current || generation !== flowGenerationRef.current) {
-          speechRecorder.cancel({ retainStream: false });
           return;
         }
         micPreparedRef.current = true;
@@ -2200,10 +2532,7 @@ export function DifficultWordPracticePanel({
       }
     }
 
-    if (!mountedRef.current || generation !== flowGenerationRef.current) {
-      speechRecorder.cancel();
-      return;
-    }
+    if (!mountedRef.current || generation !== flowGenerationRef.current) return;
 
     setFlowState("INSTRUCTING");
     if (!(await playCue("Con đọc từ trên màn hình nhé.", generation))) return;
@@ -2227,6 +2556,7 @@ export function DifficultWordPracticePanel({
     isPrivateBookSource,
     captureWordTurn,
     clearTimers,
+    finishManualSample,
     playCue,
     speechPlayer,
     speechRecorder,
@@ -2235,15 +2565,62 @@ export function DifficultWordPracticePanel({
     word.display_text,
   ]);
 
+  const stopPracticeMedia = useCallback(() => {
+    const submission = submittedRef.current;
+    if (submission) submission.quiet = true;
+    else flowGenerationRef.current += 1;
+    didAutoStartRef.current = true;
+    cleanupRef.current(Boolean(submission));
+    setIsPlayingPhonics(false);
+    setActivePhonicsStep(null);
+    setActivePhonicsUnit(null);
+    setCoachCue(null);
+    setLiveTranscript(null);
+    return Boolean(submission);
+  }, []);
+
   function handlePauseSession(): void {
-    flowGenerationRef.current += 1;
-    micPreparedRef.current = false;
-    cleanupRef.current();
-    setFlowState("PAUSED");
+    setFlowState(stopPracticeMedia() ? "SAVING" : "PAUSED");
   }
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    const leavePractice = () => {
+      if (stopPracticeMedia()) {
+        setFlowState("SAVING");
+        return;
+      }
+      // Back/forward cache can preserve the mounted panel. Returning must
+      // neither restart the mic nor move on from an already completed word.
+      setFlowState((state) =>
+        state === "PREPARING" ||
+        state === "INSTRUCTING" ||
+        state === "LISTENING" ||
+        state === "EVALUATING" ||
+        state === "SAVING"
+          ? "PAUSED"
+          : state,
+      );
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) leavePractice();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("viread:android-background", leavePractice);
+    window.addEventListener("pagehide", leavePractice);
+    onVisibilityChange();
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("viread:android-background", leavePractice);
+      window.removeEventListener("pagehide", leavePractice);
+    };
+  }, [stopPracticeMedia]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || isPlayingPhonics) return;
+    if (flowState === "NEEDS_RETRY" && retryLoopPaused) {
+      practiceActionsRef.current?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
     const isSmallScreen =
       window.innerWidth < 768 ||
       Boolean(window.matchMedia?.("(max-width: 767px)").matches);
@@ -2258,25 +2635,27 @@ export function DifficultWordPracticePanel({
         behavior: "smooth",
       });
     }
-  }, [flowState, word.normalized_word]);
+  }, [flowState, isPlayingPhonics, retryLoopPaused, word.normalized_word]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (!isPlayingPhonics && activePhonicsStep === null) return;
+    if (typeof window === "undefined" || !isPlayingPhonics) return;
     const isSmallScreen =
       window.innerWidth < 768 ||
       Boolean(window.matchMedia?.("(max-width: 767px)").matches);
     if (!isSmallScreen) return;
+    // Anchor the controls once. Moving to each highlighted sound can move
+    // Stop out from under the child's finger when the lesson first loads.
     phonicsCardRef.current?.scrollIntoView?.({
-      block: "nearest",
-      behavior: "smooth",
+      block: "start",
+      behavior: "instant",
     });
-  }, [activePhonicsStep, isPlayingPhonics]);
+  }, [isPlayingPhonics, word.normalized_word]);
 
   useEffect(() => {
     if (!autoStart || !canPlayTarget || didAutoStartRef.current) return;
     const timer = window.setTimeout(() => {
-      if (!mountedRef.current || didAutoStartRef.current) return;
+      if (!mountedRef.current || didAutoStartRef.current || document.hidden)
+        return;
       didAutoStartRef.current = true;
       void startHandsFreePractice();
     }, 0);
@@ -2284,7 +2663,8 @@ export function DifficultWordPracticePanel({
   }, [autoStart, canPlayTarget, startHandsFreePractice]);
 
   async function handlePlaySample(): Promise<void> {
-    if (!canPlayTarget) return;
+    if (!canPlayTarget || isEvaluatingPronunciation || evaluationRef.current)
+      return;
     if (manualSampleGenerationRef.current === flowGenerationRef.current) return;
     const generation = ++flowGenerationRef.current;
     manualSampleGenerationRef.current = generation;
@@ -2295,10 +2675,28 @@ export function DifficultWordPracticePanel({
     });
     setSampleError(null);
     stopSelfPlayback();
+    if (isPlayingPhonics) {
+      setIsPlayingPhonics(false);
+      setActivePhonicsStep(null);
+      setActivePhonicsUnit(null);
+      setCoachCue(null);
+      setFlowState(audioTransition("IDLE"));
+      if (speechPlayer.stopForSwitch) await speechPlayer.stopForSwitch();
+      else speechPlayer.stop();
+      if (
+        !mountedRef.current ||
+        document.hidden ||
+        generation !== flowGenerationRef.current
+      )
+        return;
+    }
+    setManualSampleActive(true);
     const playbackId = `practice-sample-${(playbackSeqRef.current += 1)}`;
     echoGuard.playbackStarted(playbackId, word.display_text, performance.now());
     try {
-      await playWithFirstAudioDeadline(
+      await playPracticeAudio(
+        generation,
+        "hint",
         (onPlay) =>
           speechPlayer.play(word.display_text, {
             wordSample: true,
@@ -2311,9 +2709,8 @@ export function DifficultWordPracticePanel({
           }),
         () => echoGuard.discardPlayback(playbackId),
       );
+      finishManualSample(generation);
       echoGuard.playbackEnded(playbackId, performance.now());
-      if (mountedRef.current && generation === flowGenerationRef.current)
-        usedHintRef.current = true;
       if (
         micPreparedRef.current &&
         mountedRef.current &&
@@ -2326,28 +2723,49 @@ export function DifficultWordPracticePanel({
         pauseAfterPlaybackFailure(t("practice.sampleErrorDevice"));
       }
     } finally {
-      if (manualSampleGenerationRef.current === generation)
-        manualSampleGenerationRef.current = null;
+      finishManualSample(generation);
       echoGuard.playbackEnded(playbackId, performance.now());
     }
   }
 
-  function handlePlayPhonics(): void {
-    if (!canPlayTarget || isPlayingPhonics) return;
+  async function handlePlayPhonics(): Promise<void> {
+    if (
+      !canPlayTarget ||
+      isPlayingPhonics ||
+      isEvaluatingPronunciation ||
+      evaluationRef.current
+    )
+      return;
+    const manualRequestAt = performance.now();
+    const switching =
+      manualSampleGenerationRef.current === flowGenerationRef.current;
     const generation = ++flowGenerationRef.current;
     clearTimers();
+    if (switching) {
+      finishManualSample();
+      setIsPlayingPhonics(true);
+      if (speechPlayer.stopForSwitch) await speechPlayer.stopForSwitch();
+      else speechPlayer.stop();
+      if (
+        !mountedRef.current ||
+        document.hidden ||
+        generation !== flowGenerationRef.current
+      )
+        return;
+    }
     void runPhonicsGuidance(
       generation,
       micPreparedRef.current,
       false,
       flowState === "PAUSED",
+      manualRequestAt,
     );
   }
 
   function handleStopPhonicsOrSample(): void {
     // Mở phần giải nghĩa khi đang nghe phải ngắt mic trước khi đọc ví dụ.
     // Nếu kết quả đã gửi đi, vẫn để lượt chấm và lưu hoàn tất cho đúng bé.
-    if (flowState === "EVALUATING" || flowState === "SAVING") {
+    if (isEvaluatingPronunciation || evaluationRef.current) {
       speechPlayer.stop();
       return;
     }
@@ -2357,11 +2775,12 @@ export function DifficultWordPracticePanel({
     setIsPlayingPhonics(false);
     setActivePhonicsStep(null);
     setActivePhonicsUnit(null);
-    setFlowState("IDLE");
+    setFlowState(audioTransition("IDLE"));
   }
 
   async function handlePlaySelfRecording(): Promise<void> {
-    if (!recordedBlob) return;
+    if (!recordedBlob || isPlayingPhonics) return;
+    finishManualSample();
     flowGenerationRef.current += 1;
     clearTimers();
     speechPlayer.stop();
@@ -2381,9 +2800,7 @@ export function DifficultWordPracticePanel({
             : "border-border bg-cream";
 
   const failureDisplay = failureLabel
-    ? FAILURE_LABEL_KEYS[failureLabel]
-      ? t(FAILURE_LABEL_KEYS[failureLabel])
-      : failureLabel
+    ? t(FAILURE_LABEL_KEYS[failureLabel])
     : null;
 
   const formatPracticeTimestamp = (isoValue: string | null | undefined) => {
@@ -2400,13 +2817,26 @@ export function DifficultWordPracticePanel({
     });
   };
 
-  const stageLabel =
-    flowState === "SUCCESS"
+  const loadingInstruction =
+    flowState === "INSTRUCTING" &&
+    !isPlayingPhonics &&
+    speechPlayer.state === "loading";
+  const waitingToSave =
+    pendingSavePayload !== null &&
+    (flowState === "TECHNICAL_ERROR" ||
+      flowState === "IDLE" ||
+      flowState === "INSTRUCTING" ||
+      flowState === "PAUSED");
+  const stageLabel = waitingToSave
+    ? t("practice.stageSavePending")
+    : flowState === "SUCCESS"
       ? t("practice.stageCorrect")
       : flowState === "PREPARING"
         ? t("practice.stagePreparing")
         : flowState === "INSTRUCTING"
-          ? t("practice.stageInstructing")
+          ? loadingInstruction
+            ? t("practice.stageLoadingVoice")
+            : t("practice.stageInstructing")
           : speechPlayer.isPlaying
             ? t("practice.stageSample")
             : flowState === "LISTENING"
@@ -2418,12 +2848,13 @@ export function DifficultWordPracticePanel({
                   : t("practice.stageIdle", { alias: child.alias });
 
   const statusBadgeClass = PRACTICE_STATUS_CLASSES[effectiveStatus];
+  const practicePending =
+    flowState === "PREPARING" || isEvaluatingPronunciation;
   const isBusyActive =
-    flowState === "PREPARING" ||
+    practicePending ||
     flowState === "INSTRUCTING" ||
     flowState === "LISTENING" ||
-    flowState === "EVALUATING" ||
-    flowState === "SAVING";
+    isPlayingPhonics;
 
   return (
     <section
@@ -2449,20 +2880,16 @@ export function DifficultWordPracticePanel({
           <VoiceEngineBadge compact />
           <ReadingVoiceSettings
             childId={child.id}
-            disabled={flowState === "LISTENING"}
+            triggerFullWidth={false}
+            triggerClassName="rounded-xl"
+            disabled={practicePending || flowState === "LISTENING"}
             fallbackNotice={speechPlayer.fallbackNotice}
             isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
             onOpen={() => {
               flowGenerationRef.current += 1;
               cleanupRef.current();
               setIsPlayingPhonics(false);
-              setFlowState((prev) =>
-                prev === "LISTENING" ||
-                prev === "INSTRUCTING" ||
-                prev === "EVALUATING"
-                  ? "IDLE"
-                  : prev,
-              );
+              setFlowState((prev) => (prev === "INSTRUCTING" ? "IDLE" : prev));
             }}
             onPreview={(sample) => {
               flowGenerationRef.current += 1;
@@ -2532,11 +2959,36 @@ export function DifficultWordPracticePanel({
         data-evaluation-ms={evaluationDurationMs ?? undefined}
         className={`flex flex-col items-center gap-4 rounded-card border px-5 py-6 text-center transition-colors sm:py-8 ${stageThemeClass}`}
       >
-        <p className="text-sm font-extrabold text-primary" aria-live="polite">
+        <p
+          className="inline-flex items-center gap-2 text-sm font-extrabold text-primary"
+          aria-live="polite"
+        >
+          {isEvaluatingPronunciation ||
+          isPlayingPhonics ||
+          loadingInstruction ? (
+            <span
+              aria-label={stageLabel}
+              data-testid={
+                isEvaluatingPronunciation
+                  ? "practice-evaluating-progress"
+                  : loadingInstruction
+                    ? "practice-voice-progress"
+                    : "practice-phonics-progress"
+              }
+              role="progressbar"
+            >
+              <LoaderCircle
+                aria-hidden="true"
+                className="size-4 motion-safe:animate-spin"
+              />
+            </span>
+          ) : null}
           {stageLabel}
         </p>
 
-        {failureDisplay && flowState !== "SUCCESS" ? (
+        {failureDisplay &&
+        failureDisplay !== stageLabel &&
+        flowState !== "SUCCESS" ? (
           <span className="rounded-full border border-warning/30 bg-white/90 px-3 py-0.5 text-xs font-extrabold text-ink">
             {failureDisplay}
           </span>
@@ -2562,80 +3014,58 @@ export function DifficultWordPracticePanel({
         </h2>
 
         <p aria-live="polite" className="max-w-md text-base font-bold text-ink">
-          {!canPlayTarget
-            ? t("practice.sampleErrorGeneric")
-            : flowState === "PREPARING"
-              ? t("practice.promptPreparing")
-              : flowState === "INSTRUCTING"
-                ? adaptTextToTeacherPersona(
-                    coachCue ?? t("practice.promptInstructingFallback"),
-                    teacherPersona.gender,
-                  )
-                : flowState === "LISTENING"
-                  ? phraseTurn
-                    ? t("practice.promptListeningPhrase")
-                    : t("practice.promptListeningWord")
-                  : flowState === "EVALUATING" || flowState === "SAVING"
-                    ? t("practice.promptEvaluating")
-                    : flowState === "SUCCESS"
-                      ? latestResult?.feedback_message
-                        ? adaptTextToTeacherPersona(
-                            latestResult.feedback_message,
-                            teacherPersona.gender,
-                          )
-                        : VOICE_PROMPTS.correctPraise()
-                      : flowState === "NEEDS_RETRY"
-                        ? retryLoopPaused
-                          ? t("practice.promptLoopPaused", {
-                              prefix: failureDisplay
-                                ? `${failureDisplay}. `
-                                : "",
-                            })
-                          : latestResult?.feedback_message
-                            ? adaptTextToTeacherPersona(
-                                latestResult.feedback_message,
-                                teacherPersona.gender,
-                              )
-                            : VOICE_PROMPTS.retryGentle(word.display_text)
-                        : flowState === "TECHNICAL_ERROR"
-                          ? latestResult?.feedback_message
-                            ? adaptTextToTeacherPersona(
-                                latestResult.feedback_message,
-                                teacherPersona.gender,
-                              )
-                            : VOICE_PROMPTS.technicalFallback()
-                          : flowState === "PAUSED"
-                            ? t("practice.promptPaused")
-                            : t("practice.promptIdle")}
+          {waitingToSave
+            ? submitError
+            : !canPlayTarget
+              ? t("practice.sampleErrorGeneric")
+              : flowState === "PREPARING"
+                ? t("practice.promptPreparing")
+                : flowState === "INSTRUCTING"
+                  ? loadingInstruction
+                    ? t("practice.promptLoadingVoice", {
+                        listening: t("practice.stageListening"),
+                      })
+                    : adaptTextToTeacherPersona(
+                        coachCue ?? t("practice.promptInstructingFallback"),
+                        teacherPersona.gender,
+                      )
+                  : flowState === "LISTENING"
+                    ? phraseTurn
+                      ? t("practice.promptListeningPhrase")
+                      : t("practice.promptListeningWord")
+                    : flowState === "EVALUATING" || flowState === "SAVING"
+                      ? t("practice.promptEvaluating")
+                      : flowState === "SUCCESS"
+                        ? latestResult?.feedback_message
+                          ? adaptTextToTeacherPersona(
+                              latestResult.feedback_message,
+                              teacherPersona.gender,
+                            )
+                          : VOICE_PROMPTS.correctPraise()
+                        : flowState === "NEEDS_RETRY"
+                          ? retryLoopPaused
+                            ? failureLabel === "Máy đang bận"
+                              ? t("practice.promptDeviceBusy", {
+                                  action: t("practice.continueTry"),
+                                })
+                              : t("practice.promptLoopPaused", { prefix: "" })
+                            : latestResult?.feedback_message
+                              ? adaptTextToTeacherPersona(
+                                  latestResult.feedback_message,
+                                  teacherPersona.gender,
+                                )
+                              : VOICE_PROMPTS.retryGentle(word.display_text)
+                          : flowState === "TECHNICAL_ERROR"
+                            ? latestResult?.feedback_message
+                              ? adaptTextToTeacherPersona(
+                                  latestResult.feedback_message,
+                                  teacherPersona.gender,
+                                )
+                              : VOICE_PROMPTS.technicalFallback()
+                            : flowState === "PAUSED"
+                              ? t("practice.promptPaused")
+                              : t("practice.promptIdle")}
         </p>
-
-        {isEvaluatingPronunciation ? (
-          <div className="w-full max-w-md">
-            <AiProgressBar
-              active
-              label={
-                evalProgress.stageLabel ??
-                tCommon("aiProgress.evaluatingAnswer")
-              }
-              percent={evalProgress.percent}
-              size="compact"
-              testId="practice-evaluating-progress"
-            />
-          </div>
-        ) : isPlayingPhonics ? (
-          <div className="w-full max-w-md">
-            <AiProgressBar
-              active
-              label={
-                phonicsProgress.stageLabel ??
-                tCommon("aiProgress.synthesizingVoice")
-              }
-              percent={phonicsProgress.percent}
-              size="compact"
-              testId="practice-phonics-progress"
-            />
-          </div>
-        ) : null}
 
         {latestResult?.spoken_transcript ? (
           <p className="rounded-full bg-white/85 px-4 py-1 text-sm font-semibold text-muted">
@@ -2644,7 +3074,7 @@ export function DifficultWordPracticePanel({
               “{latestResult.spoken_transcript}”
             </span>
           </p>
-        ) : liveTranscript ? (
+        ) : flowState === "LISTENING" && liveTranscript ? (
           <p className="rounded-full bg-white/85 px-4 py-1 text-sm font-semibold text-muted">
             {t("practice.heardLivePrefix")}
             <span className="viread-learning-content" dir="ltr" lang="vi">
@@ -2653,7 +3083,7 @@ export function DifficultWordPracticePanel({
           </p>
         ) : null}
 
-        {flowState === "SUCCESS" ? (
+        {flowState === "SUCCESS" && effectiveStatus === "COMPLETED" ? (
           <div className="inline-flex items-center gap-2 rounded-full bg-emerald-600 px-4 py-1.5 text-sm font-extrabold text-white">
             <CheckCircle2 aria-hidden="true" className="size-4" />
             {t("practice.wordCompletedBadge")}
@@ -2671,30 +3101,6 @@ export function DifficultWordPracticePanel({
         ) : null}
       </div>
 
-      <div ref={phonicsCardRef}>
-        <PhonicsLessonCard
-          activeStepIndex={activePhonicsStep}
-          activeUnitIndex={activePhonicsUnit}
-          bookId={primarySource?.book_id}
-          childAlias={child.alias}
-          childGrade={child.grade}
-          childId={child.id}
-          contextSentence={glossaryContext}
-          glossarySpeechPlayer={speechPlayer}
-          glossaryWord={word.display_text}
-          isListeningRetry={flowState === "LISTENING"}
-          isPlayingPhonics={isPlayingPhonics}
-          isPlayingWord={speechPlayer.isPlaying && !isPlayingPhonics}
-          isPreparing={isPlayingPhonics && speechPlayer.state === "loading"}
-          lesson={phonicsLesson}
-          onPlayPhonics={handlePlayPhonics}
-          onPlayWord={() => void handlePlaySample()}
-          onStartRetry={() => void startHandsFreePractice()}
-          onStopAudio={handleStopPhonicsOrSample}
-          pageId={primarySource?.page_id}
-        />
-      </div>
-
       {sampleError ? (
         <StatusMessage tone="warning">{sampleError}</StatusMessage>
       ) : null}
@@ -2704,28 +3110,11 @@ export function DifficultWordPracticePanel({
       {playbackError ? (
         <StatusMessage tone="warning">{playbackError}</StatusMessage>
       ) : null}
-      {submitError ? (
-        <StatusMessage tone="warning">
-          <div className="flex flex-col gap-3">
-            <span>{submitError}</span>
-            {pendingSavePayload ? (
-              <Button
-                className="sm:w-auto sm:self-start"
-                onClick={() => {
-                  const gen = flowGenerationRef.current;
-                  void submitEvaluation(pendingSavePayload, gen);
-                }}
-                variant="secondary"
-              >
-                <RotateCcw aria-hidden="true" className="size-4" />
-                {t("practice.saveResultAction")}
-              </Button>
-            ) : null}
-          </div>
-        </StatusMessage>
-      ) : null}
 
-      <div className="flex flex-col items-stretch justify-center gap-3 sm:flex-row sm:flex-wrap">
+      <div
+        ref={practiceActionsRef}
+        className="flex scroll-mb-28 flex-col items-stretch justify-center gap-3 sm:scroll-mb-6 sm:flex-row sm:flex-wrap"
+      >
         {!canPlayTarget ? (
           nextWordTarget &&
           nextWordTarget.normalized_word !== word.normalized_word ? (
@@ -2761,10 +3150,9 @@ export function DifficultWordPracticePanel({
               {t("practice.pause")}
             </Button>
           </>
-        ) : flowState === "PREPARING" ||
-          flowState === "INSTRUCTING" ||
-          flowState === "EVALUATING" ||
-          flowState === "SAVING" ? (
+        ) : flowState === "SAVING" ? null : flowState === "PREPARING" ||
+          (flowState === "INSTRUCTING" && !waitingToSave) ||
+          flowState === "EVALUATING" ? (
           <Button
             className="min-h-14 rounded-2xl sm:w-auto"
             onClick={handlePauseSession}
@@ -2813,6 +3201,37 @@ export function DifficultWordPracticePanel({
               variant="secondary"
             >
               <RotateCcw aria-hidden="true" className="size-4" />
+              {t("practice.rereadWord")}
+            </Button>
+          </>
+        ) : waitingToSave && pendingSavePayload ? (
+          <>
+            {flowState === "INSTRUCTING" ? (
+              <Button onClick={handlePauseSession} variant="secondary">
+                <Pause aria-hidden="true" className="size-4" />
+                {t("practice.pause")}
+              </Button>
+            ) : null}
+            <Button
+              className="min-h-14 flex-1 rounded-2xl text-base font-extrabold"
+              onClick={() => {
+                if (evaluationRef.current) return;
+                stopPracticeMedia();
+                void submitEvaluation(
+                  pendingSavePayload,
+                  flowGenerationRef.current,
+                );
+              }}
+            >
+              <RotateCcw aria-hidden="true" className="size-5" />
+              {t("practice.saveResultAction")}
+            </Button>
+            <Button
+              className="min-h-14 rounded-2xl sm:w-auto"
+              onClick={() => void startHandsFreePractice()}
+              variant="secondary"
+            >
+              <Mic aria-hidden="true" className="size-5" />
               {t("practice.rereadWord")}
             </Button>
           </>
@@ -2865,19 +3284,30 @@ export function DifficultWordPracticePanel({
         {canPlayTarget ? (
           <Button
             className="min-h-14 rounded-2xl sm:w-auto"
-            disabled={isBusyActive}
-            onClick={() => void handlePlaySample()}
+            disabled={isBusyActive && !isPlayingPhonics}
+            onClick={
+              manualSampleActive ? handleStopPhonicsOrSample : handlePlaySample
+            }
             variant="secondary"
           >
-            <Volume2 aria-hidden="true" className="size-5" />
-            {t("practice.listenSample")}
+            {manualSampleActive ? (
+              <>
+                <Square aria-hidden="true" className="size-5" />
+                {tReading("controls.stopSample")}
+              </>
+            ) : (
+              <>
+                <Volume2 aria-hidden="true" className="size-5" />
+                {t("practice.listenSample")}
+              </>
+            )}
           </Button>
         ) : null}
 
         {recordedBlob ? (
           <Button
             className="min-h-14 rounded-2xl sm:w-auto"
-            disabled={isBusyActive}
+            disabled={isBusyActive || isPlayingPhonics}
             onClick={() => void handlePlaySelfRecording()}
             variant="quiet"
           >
@@ -2888,6 +3318,38 @@ export function DifficultWordPracticePanel({
           </Button>
         ) : null}
       </div>
+
+      <fieldset
+        ref={phonicsCardRef}
+        className="min-w-0"
+        disabled={isEvaluatingPronunciation}
+      >
+        <PhonicsLessonCard
+          activeStepIndex={activePhonicsStep}
+          activeUnitIndex={activePhonicsUnit}
+          bookId={primarySource?.book_id}
+          childAlias={child.alias}
+          childGrade={child.grade}
+          childId={child.id}
+          contextSentence={glossaryContext}
+          glossarySpeechPlayer={glossaryPlayer}
+          glossaryWord={word.display_text}
+          isListeningRetry={flowState === "LISTENING"}
+          practicePending={practicePending}
+          privateSource={!isPublicBookSource}
+          isPlayingPhonics={isPlayingPhonics}
+          isPlayingWord={
+            manualSampleActive || (speechPlayer.isPlaying && !isPlayingPhonics)
+          }
+          isPreparing={isPlayingPhonics && speechPlayer.state === "loading"}
+          lesson={phonicsLesson}
+          onPlayPhonics={() => void handlePlayPhonics()}
+          onPlayWord={() => void handlePlaySample()}
+          onStartRetry={() => void startHandsFreePractice()}
+          onStopAudio={handleStopPhonicsOrSample}
+          pageId={primarySource?.page_id}
+        />
+      </fieldset>
 
       <details className="group rounded-2xl border border-border bg-canvas/70 px-4 py-2 text-sm">
         <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-bold text-ink">

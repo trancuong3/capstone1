@@ -775,6 +775,8 @@ function invalidateReadCacheForMutationPath(path: string): void {
 
 /** Only public DTOs validated by the supplied schema can reach a component. */
 export interface RequestApiOptions {
+  /** Recheck user permission after asynchronous auth and before every attempt. */
+  readonly beforeSend?: () => void;
   readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   readonly body?: unknown;
   readonly bypassCache?: boolean;
@@ -907,6 +909,7 @@ export async function requestApi<T>(
         headers["Content-Type"] = "application/json";
       }
 
+      requestOptions.beforeSend?.();
       const attemptHandle: LinkedAttemptHandle = createLinkedAttemptController(
         attemptTimeoutMs,
         fetchSignal,

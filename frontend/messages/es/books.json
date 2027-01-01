@@ -493,7 +493,7 @@
     "reasonChecking": "Reconociendo texto, revisando ortografía y comprobando seguridad.",
     "reviewReasons": {
       "TEXT_CONTENT": "El contenido necesita una revisión adicional de su adecuación para niños. Comprueba el texto y solicita una revisión al administrador.",
-      "IMAGE_REVIEW": "La imagen de la página aún no se ha verificado por completo. Comprueba que el original sea claro, incluya los cuatro bordes y solicita una revisión.",
+      "IMAGE_REVIEW": "No se ha verificado por completo la imagen de la página. Revisa la imagen guardada. Cámbiala solo si está borrosa o si falta texto.",
       "TEXT_QUALITY": "Revisa las palabras dudosas y corrige el borrador si hace falta.",
       "RIGHTS_DECLARATION": "No está clara la base para utilizar el contenido. Comprueba la declaración de origen y permisos."
     },
@@ -502,6 +502,9 @@
     "reasonRejected": "Esta página no fue aprobada. Edita el texto o sube otra imagen.",
     "reasonCheckFailed": "El paso de verificación encontró un error. Por favor, haga clic en Reintentar verificación antes de añadir la página.",
     "reasonNeedsRecheck": "El contenido ha cambiado y requiere una nueva verificación antes de añadirlo al libro.",
+    "reasonImageIncomplete": "Falta completar la revisión de la imagen. Selecciona «{action}».",
+    "reasonTextIncomplete": "Falta revisar parte del texto. Selecciona «{action}».",
+    "reasonReviewIncomplete": "Esta versión aún necesita revisión. Selecciona «{action}».",
     "reasonNeedProofreadAccept": "Por favor, revise y acepte las sugerencias ortográficas antes de añadirlo al libro.",
     "reasonFallback": "La página aún no cumple los requisitos para ser añadida al libro de lectura.",
     "workerErrorTimeout": "El procesamiento excedió el tiempo de espera debido a la red o al servicio ocupado; haga clic en Reintentar verificación para esta página.",

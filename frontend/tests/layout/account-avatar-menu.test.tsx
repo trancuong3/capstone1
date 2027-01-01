@@ -211,11 +211,16 @@ describe("AccountAvatarMenu", () => {
       within(reopenedDialog).getByRole("option", { name: /English/ }),
     );
 
-    await waitFor(() => {
-      expect(document.documentElement.lang).toBe("en");
-      expect(screen.getByRole("menu")).toBeInTheDocument();
-      expect(screen.getByRole("status")).toHaveTextContent("English");
-    });
+    // This click loads the real English bundle on demand. Use the same
+    // cold-import budget as the standalone language selector test.
+    await waitFor(
+      () => {
+        expect(document.documentElement.lang).toBe("en");
+        expect(screen.getByRole("menu")).toBeInTheDocument();
+        expect(screen.getByRole("status")).toHaveTextContent("English");
+      },
+      { timeout: 5000 },
+    );
 
     // Outside click while inside language sub-view resets to Main View on reopen
     await user.click(

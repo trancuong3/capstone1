@@ -11,12 +11,19 @@ export const scanInstantEn = {
   held: "This page is not ready to read",
   unavailable:
     "ViRead could not complete all checks. You can read another book while you wait.",
+  editTooLong:
+    "The edit is too long. Check for duplicate text or text pasted from another page. Keep all the words on this page.",
+  editUnavailable:
+    "ViRead couldn’t finish checking the page. Your edit is still in this tab. Retry the check to send it again with the same photo.",
+  editConflict:
+    "This scan is being checked or has changed. Open the scan result to see its latest status.",
+  viewResult: "View scan result",
   holdHelp:
     "This page needs further review. Choose a book that has passed all checks.",
   retakeMargin:
     "Some letters may be cut off. Take a new photo of the whole page with a little space around the text.",
   retakeClear:
-    "Some letters or accents are unclear. Place the page in good light, hold the camera level and tap the text to focus.",
+    "ViRead couldn’t confirm some letters or accents. Hold the camera level and tap the text to focus in good light. If the photo is already clear and the issue persists, choose an approved book for now.",
   retakePage: "Retake the whole page",
   checkPrint:
     "Parents can correct spelling errors and submit the text for review again.",

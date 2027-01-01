@@ -12,6 +12,7 @@
  */
 
 import { invalidateBrowserTokenCache } from "@/lib/api/browser-auth";
+import { StatefulResampler16k } from "@/lib/reading/audio-resampler";
 import { isSttFallbackEligibleError } from "@/lib/api/speech-error";
 import type { SpeechService, WordTimestamp } from "@/lib/api/speech-service";
 import { getWarmAudioContext } from "@/lib/reading/android-audio-unlock";
@@ -24,7 +25,12 @@ import {
   detectBrowserWasmSttSupport,
   getBrowserWasmSttClient,
 } from "@/lib/reading/browser-wasm-stt";
-import { getVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
+import {
+  getSpeechUploadGrant,
+  getVoicePolicyPreferences,
+  subscribeVoicePolicy,
+} from "@/lib/reading/session-voice-lock";
 import {
   detectSpeechActivity,
   INITIAL_NOISE_FLOOR,
@@ -32,6 +38,10 @@ import {
 } from "@/lib/reading/speech-band-meter";
 import { SPEECH_CAPTURE_WORKLET } from "@/lib/reading/speech-capture-worklet";
 import { SpeechPreRoll } from "@/lib/reading/speech-pre-roll";
+import {
+  isBoundedNoiseBurst16k,
+  isStationaryNonSpeech16k,
+} from "@/lib/reading/stationary-non-speech";
 import { tokenizeVietnameseText } from "@/lib/reading/vietnamese-text";
 import {
   fetchVoiceEngineHealth,
@@ -67,6 +77,7 @@ export interface SegmentSpeechWordTiming {
 
 export interface SegmentSpeechResultItem {
   readonly isFinal: boolean;
+  readonly fromWasm?: boolean;
   readonly length: number;
   readonly [index: number]: SegmentSpeechResultAlternative;
   /** Monotonic capture epoch incremented on start/stop/abort. */
@@ -110,7 +121,13 @@ export interface SegmentSpeechRecognitionLike {
   onresult: ((event: SegmentSpeechEvent) => void) | null;
   onerror: ((event: SegmentSpeechErrorEvent) => void) | null;
   onend: (() => void) | null;
+  oncapturechange?: ((ready: boolean) => void) | null;
+  onready?: (() => void) | null;
+  ononset?: ((onsetAt: number) => void) | null;
+  onaudiostart?: (() => void) | null;
+  onstart?: (() => void) | null;
   onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
   onsoundstart?: (() => void) | null;
   start: (audioTrack?: MediaStreamTrack) => void;
   stop: () => void;
@@ -118,6 +135,10 @@ export interface SegmentSpeechRecognitionLike {
 }
 
 export interface LocalSegmentContextSnapshot {
+  /** Local PCM comparison only. Never infer speaker identity from the words. */
+  readonly matchesRecentPlayback?: (pcm: Float32Array) => boolean;
+  /** Opt in only for a bounded word exercise, never continuous reading. */
+  readonly checkWholeShortTurn?: boolean;
   readonly reduceSteadyHum?: boolean;
   readonly sessionId?: string | null;
   readonly pageId?: string | null;
@@ -179,146 +200,10 @@ export function resetLocalSttEmergencyStateForTests(): void {
   lastLocalSttOutageAt = 0;
 }
 
-/** Giữ trạng thái giữa các khung khi đổi tần số lấy mẫu về 16 kHz để không đứt tín hiệu ở ranh giới. */
-export class StatefulResampler16k {
-  private readonly ratio: number;
-  private readonly needsFilter: boolean;
-  private readonly b0: number;
-  private readonly b1: number;
-  private readonly b2: number;
-  private readonly a1: number;
-  private readonly a2: number;
-  private filterInitialized = false;
-  private x1 = 0;
-  private x2 = 0;
-  private y1 = 0;
-  private y2 = 0;
-  private hasPrevFiltered = false;
-  private prevFiltered = 0;
-  private phase = 0;
-
-  constructor(private readonly inputRate: number) {
-    this.ratio =
-      inputRate > 0 && inputRate !== TARGET_SAMPLE_RATE
-        ? inputRate / TARGET_SAMPLE_RATE
-        : 1;
-    this.needsFilter = inputRate > TARGET_SAMPLE_RATE;
-    if (this.needsFilter) {
-      // 2nd-order Butterworth anti-aliasing low-pass filter (fc = 7.2 kHz)
-      // before decimation from 44.1/48 kHz -> 16 kHz to preserve Vietnamese sibilants (s/x, ch/tr).
-      const fc = Math.min(7_200, TARGET_SAMPLE_RATE * 0.45);
-      const omega = (2 * Math.PI * fc) / inputRate;
-      const sinW = Math.sin(omega);
-      const cosW = Math.cos(omega);
-      const alpha = sinW / (2 * Math.SQRT1_2);
-      const a0 = 1 + alpha;
-      this.b0 = (1 - cosW) / 2 / a0;
-      this.b1 = (1 - cosW) / a0;
-      this.b2 = this.b0;
-      this.a1 = (-2 * cosW) / a0;
-      this.a2 = (1 - alpha) / a0;
-    } else {
-      this.b0 = 1;
-      this.b1 = 0;
-      this.b2 = 0;
-      this.a1 = 0;
-      this.a2 = 0;
-    }
-  }
-
-  reset(): void {
-    this.filterInitialized = false;
-    this.x1 = 0;
-    this.x2 = 0;
-    this.y1 = 0;
-    this.y2 = 0;
-    this.hasPrevFiltered = false;
-    this.prevFiltered = 0;
-    this.phase = 0;
-  }
-
-  process(input: Float32Array): Float32Array {
-    const n = input.length;
-    if (n === 0) return new Float32Array(0);
-    if (this.inputRate === TARGET_SAMPLE_RATE || this.inputRate <= 0) {
-      return new Float32Array(input);
-    }
-
-    let source: Float32Array;
-    if (this.needsFilter) {
-      source = new Float32Array(n);
-      if (!this.filterInitialized) {
-        const init = input[0];
-        this.x1 = init;
-        this.x2 = init;
-        this.y1 = init;
-        this.y2 = init;
-        this.filterInitialized = true;
-      }
-      let { x1, x2, y1, y2 } = this;
-      const { b0, b1, b2, a1, a2 } = this;
-      for (let i = 0; i < n; i += 1) {
-        const x0 = input[i];
-        const y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-        source[i] = y0;
-        x2 = x1;
-        x1 = x0;
-        y2 = y1;
-        y1 = y0;
-      }
-      this.x1 = x1;
-      this.x2 = x2;
-      this.y1 = y1;
-      this.y2 = y2;
-    } else {
-      source = input;
-    }
-
-    if (!this.hasPrevFiltered) {
-      this.prevFiltered = source[0];
-      this.hasPrevFiltered = true;
-    }
-
-    const ratio = this.ratio;
-    let pos = this.phase;
-    const maxPos = n - 1;
-    const estimatedOut =
-      pos <= maxPos ? Math.floor((maxPos - pos) / ratio) + 2 : 0;
-    const out = new Float32Array(Math.max(0, estimatedOut));
-    let outIdx = 0;
-
-    while (pos <= maxPos) {
-      if (pos < 0) {
-        const frac = pos + 1;
-        out[outIdx] =
-          this.prevFiltered + (source[0] - this.prevFiltered) * frac;
-      } else {
-        const idx = Math.floor(pos);
-        const frac = pos - idx;
-        if (frac === 0 || idx >= maxPos) {
-          out[outIdx] = source[idx];
-        } else {
-          const s0 = source[idx];
-          const s1 = source[idx + 1];
-          out[outIdx] = s0 + (s1 - s0) * frac;
-        }
-      }
-      outIdx += 1;
-      pos += ratio;
-    }
-
-    this.prevFiltered = source[n - 1];
-    this.phase = pos - n;
-    return outIdx === out.length ? out : out.subarray(0, outIdx);
-  }
-}
-
-export function downsampleTo16k(
-  input: Float32Array,
-  inputRate: number,
-): Float32Array {
-  return new StatefulResampler16k(inputRate).process(input);
-}
+export {
+  StatefulResampler16k,
+  downsampleTo16k,
+} from "@/lib/reading/audio-resampler";
 
 export function encodeFloat32ToWav16kBlob(samples: Float32Array): Blob {
   const numSamples = samples.length;
@@ -581,17 +466,14 @@ function isImmediateLocalOutageError(error: unknown): boolean {
  * avoid Android audio HAL microphone contention).
  */
 export function shouldPreferAndroidNativeStt(): boolean {
-  if (!isAndroidNativeSpeechAvailable()) return false;
+  if (!canSendSpeech() || !isAndroidNativeSpeechAvailable()) return false;
   const caps = getCachedAndroidSpeechCapabilities();
   if (caps && !caps.sttAvailable) return false;
   const freshHealth = getVoiceEngineHealthForRouting();
   if (freshHealth?.local.available && freshHealth.local.stt_ready) {
     return false;
   }
-  // Strict Offline-First on Android APK: whenever Local Worker STT is not
-  // confirmed ready (including cold start or when only Cloud Google STT is
-  // configured), prefer Android Native STT immediately without opening a
-  // competing WebView getUserMedia stream.
+  // With external recognition permitted, avoid a competing WebView stream.
   return true;
 }
 
@@ -676,6 +558,7 @@ async function resolveDefaultSttStreamEndpoint(
 
 interface ResolvedSegmentResult {
   readonly text: string;
+  readonly fromWasm?: boolean;
   readonly words?: readonly WordTimestamp[] | null;
   readonly audioQuality?: SegmentAudioQuality;
 }
@@ -768,8 +651,23 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   lang = "vi-VN";
   maxAlternatives = 1;
   onresult: ((event: SegmentSpeechEvent) => void) | null = null;
+  onBackgroundNoise: (() => void) | null = null;
   onerror: ((event: SegmentSpeechErrorEvent) => void) | null = null;
   onend: (() => void) | null = null;
+  oncapturechange: ((ready: boolean) => void) | null = null;
+
+  private captureReady = false;
+
+  // Permission and an attached audio graph do not prove samples are arriving.
+  private reportCapture(ready: boolean): void {
+    if (
+      this.captureReady === ready ||
+      (ready && (!this.active || this.stopping))
+    )
+      return;
+    this.captureReady = ready;
+    this.oncapturechange?.(ready);
+  }
 
   private active = false;
   private stopping = false;
@@ -785,6 +683,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private resultsHistory: SegmentSpeechResultItem[] = [];
   private captureOriginAt: number | null = null;
   private capturedSamples = 0;
+  private shortTurnFrames: Float32Array[] | null = null;
   private captureCutoffFrame: number | null = null;
   private readonly preRoll = new SpeechPreRoll(PRE_ROLL_SAMPLES);
   private speechChunks: Float32Array[] = [];
@@ -812,16 +711,22 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private segmentInterims: string[] = [];
   private carriedOverlapTail: CarriedOverlapWord[] = [];
   private overlapEndSample: number | null = null;
+  private overlapWasNoise = false;
   private browserStopWatchdog: ReturnType<typeof setTimeout> | null = null;
   private pendingUploads: Set<Promise<void>> = new Set();
   private uploadChain: Promise<void> = Promise.resolve();
   private browserFallbackRec: SegmentSpeechRecognitionLike | null = null;
   private usingBrowserFallback = false;
   private usingWasmStt = false;
+  private deviceOnly = false;
+  private captureGrant = getSpeechUploadGrant();
   private wasmFallbackReason: string | null = null;
   private browserBaseOffset = 0;
   private browserCycleSlotToHistoryIdx = new Map<number, number>();
   private browserSpeechOnsetAt: number | null = null;
+  // A sound onset is useful to reject echoes but is not proof of speech.
+  // Web Speech can lose the end event, so a stale onset must expire.
+  private browserSpeechPendingUntil = 0;
   private browserNetworkErrorCount = 0;
   private browserFatalError = false;
   private browserRestartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -862,6 +767,36 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
   getEpoch(): number {
     return this.epoch;
+  }
+
+  /** Consume the whole live turn once, before recording compression.
+   * An excerpt can invalidate a transcript but cannot establish which
+   * part of the longer recording was spoken independently.
+   */
+  takeShortTurnPlaybackMatch(
+    coversPlayback?: (pcm: Float32Array) => boolean,
+  ): number | "excerpt" {
+    const frames = this.shortTurnFrames;
+    this.shortTurnFrames = null;
+    if (
+      !frames?.length ||
+      !this.active ||
+      this.stopping ||
+      this.usingBrowserFallback
+    )
+      return 0;
+    const context = this.getContext?.();
+    if (!context?.checkWholeShortTurn || !context.matchesRecentPlayback)
+      return 0;
+    const pcm = new Float32Array(this.capturedSamples);
+    let offset = 0;
+    for (const frame of frames) {
+      pcm.set(frame, offset);
+      offset += frame.length;
+    }
+    if (offset !== this.capturedSamples || !context.matchesRecentPlayback(pcm))
+      return 0;
+    return coversPlayback && !coversPlayback(pcm) ? "excerpt" : offset;
   }
 
   /**
@@ -910,7 +845,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     if (this.active || this.stopping) {
       return this.whenAudioGraphReady(800);
     }
-    if (isAndroidNativeSpeechAvailable()) {
+    if (shouldPreferAndroidNativeStt()) {
       return Promise.resolve(false);
     }
     if (this.standbyMode && this.audioGraphReadyPromise) {
@@ -925,7 +860,10 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       localUnconfigured ||
       (freshHealth !== null &&
         (!freshHealth.local.available || !freshHealth.local.stt_ready));
-    if (localDown && detectBrowserWasmSttSupport().supported) {
+    if (
+      (!canSendSpeech() || localDown) &&
+      detectBrowserWasmSttSupport().supported
+    ) {
       this.usingWasmStt = true;
       this.wsDisabledForRun = true;
       void getBrowserWasmSttClient()
@@ -955,12 +893,23 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     return this.inSpeech || this.pendingUploads.size > 0;
   }
 
+  hasPendingSpeech(): boolean {
+    return (
+      this.usingBrowserFallback &&
+      this.active &&
+      !this.stopping &&
+      performance.now() < this.browserSpeechPendingUntil
+    );
+  }
+
   start(audioTrack?: MediaStreamTrack): void {
     if (this.active) return;
+    this.reportCapture(false);
     const wasStandby = this.standbyMode;
     this.standbyMode = false;
     this.captureOriginAt = null;
     this.capturedSamples = 0;
+    this.shortTurnFrames = null;
     this.captureCutoffFrame =
       wasStandby && this.audioCtx && Number.isFinite(this.audioCtx.currentTime)
         ? Math.round(this.audioCtx.currentTime * this.audioCtx.sampleRate)
@@ -976,10 +925,12 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.browserBaseOffset = 0;
     this.browserCycleSlotToHistoryIdx.clear();
     this.browserSpeechOnsetAt = null;
+    this.browserSpeechPendingUntil = 0;
     this.browserNetworkErrorCount = 0;
     this.browserFatalError = false;
     this.carriedOverlapTail = [];
     this.overlapEndSample = null;
+    this.overlapWasNoise = false;
     this.clearBrowserRestartTimer();
     this.clearBrowserStopWatchdog();
     if (
@@ -1006,6 +957,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       this.resampler?.reset();
     }
     this.resetSegmentState();
+    this.captureGrant = getSpeechUploadGrant();
+    this.deviceOnly = !this.captureGrant;
     this.attachLifecycleListeners();
 
     const policy = getVoicePolicyPreferences();
@@ -1016,7 +969,27 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       freshHealth.local.available &&
       freshHealth.local.stt_ready;
 
-    if (localHealthy) {
+    if (this.deviceOnly) {
+      // A server configured as "local" is not the child's device. Neither
+      // HTTP segment recognition nor streaming may carry this take.
+      this.wsDisabledForRun = true;
+      if (!detectBrowserWasmSttSupport().supported) {
+        const startEpoch = this.epoch;
+        queueMicrotask(() => {
+          if (this.epoch === startEpoch) this.tripServiceCircuitBreaker();
+        });
+        return;
+      }
+      this.usingWasmStt = true;
+      recordSttEngineUsage({
+        provider: "wasm",
+        fallbackUsed: false,
+        fallbackReason: null,
+      });
+      void getBrowserWasmSttClient()
+        .init(this.abortController.signal)
+        .catch(() => undefined);
+    } else if (localHealthy) {
       // Local worker recovered -> immediately clear any emergency cooldown and stay 100% Offline!
       lastLocalSttOutageAt = 0;
       if (getVoiceEngineStatus().stt.fallbackUsed) {
@@ -1166,6 +1139,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   stop(): void {
     this.standbyMode = false;
     if (!this.active || this.stopping) return;
+    this.reportCapture(false);
     // Dừng bình thường còn cho phép hoàn tất đoạn cuối. Giữ mã lượt để bỏ kết quả nếu một lần
     // nghe mới đã bắt đầu.
     const stopEpoch = this.epoch;
@@ -1244,6 +1218,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
   abort(): void {
     this.standbyMode = false;
+    this.reportCapture(false);
     if (!this.active) {
       this.teardownAudioGraph();
       return;
@@ -1257,6 +1232,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.clearBrowserStopWatchdog();
     this.carriedOverlapTail = [];
     this.overlapEndSample = null;
+    this.overlapWasNoise = false;
     this.interimAbortController?.abort();
     this.interimAbortController = null;
     this.abortController?.abort();
@@ -1311,7 +1287,11 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     };
     document.addEventListener("visibilitychange", onVisibility);
     document.addEventListener("viread:android-background", onAndroidBg);
+    const unsubscribe = subscribeVoicePolicy(() => {
+      if (this.active && !this.deviceOnly) this.maySendCapture();
+    });
     this.lifecycleCleanup = () => {
+      unsubscribe();
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("viread:android-background", onAndroidBg);
     };
@@ -1324,7 +1304,19 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     }
   }
 
+  // A WebSocket is already authenticated and can outlive the parent's
+  // permission. A later grant belongs to a new capture, even before storage
+  // events arrive. Abort also clears buffered frames and pending fallbacks.
+  private maySendCapture(): boolean {
+    if (this.deviceOnly) return false;
+    if (this.captureGrant && this.captureGrant === getSpeechUploadGrant())
+      return true;
+    if (this.active) this.abort();
+    return false;
+  }
+
   private canActivateBrowserFallback(): boolean {
+    if (!this.maySendCapture()) return false;
     const policy = getVoicePolicyPreferences();
     const caps = getCachedAndroidSpeechCapabilities();
     const androidAvailable =
@@ -1362,6 +1354,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     }
     this.resetSegmentState();
     this.teardownAudioGraph();
+    this.detachLifecycleListeners();
     this.onerror?.({ error: "stt-unavailable" });
   }
 
@@ -1428,21 +1421,17 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   }
 
   private tryActivateBrowserFallback(): boolean {
-    if (!this.active || this.stopping || this.usingBrowserFallback) {
+    if (
+      !this.maySendCapture() ||
+      !this.active ||
+      this.stopping ||
+      this.usingBrowserFallback
+    ) {
       return false;
     }
     const caps = getCachedAndroidSpeechCapabilities();
     const useAndroidNative =
       isAndroidNativeSpeechAvailable() && (caps ? caps.sttAvailable : true);
-    if (!useAndroidNative) {
-      const policy = getVoicePolicyPreferences();
-      if (
-        policy.providerMode !== "local_with_google_fallback" ||
-        !policy.allowGoogleSttFallback
-      ) {
-        return false;
-      }
-    }
     const BrowserCtor = useAndroidNative
       ? undefined
       : getBrowserSpeechRecognitionCtor();
@@ -1485,21 +1474,53 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.browserBaseOffset = this.resultsHistory.length;
     this.browserCycleSlotToHistoryIdx.clear();
     this.browserSpeechOnsetAt = null;
+    this.browserSpeechPendingUntil = 0;
     this.browserNetworkErrorCount = 0;
     this.browserFatalError = false;
 
-    const recordSpeechOnset = () => {
+    const captureStarted = () => {
+      if (this.browserFallbackRec === nativeRec) this.reportCapture(true);
+    };
+    if (useAndroidNative) nativeRec.onready = captureStarted;
+    else if ("onaudiostart" in nativeRec)
+      nativeRec.onaudiostart = captureStarted;
+    else nativeRec.onstart = captureStarted;
+
+    const recordSoundOnset = () => {
       if (!this.active || this.browserFallbackRec !== nativeRec) return;
+      captureStarted();
       if (this.browserSpeechOnsetAt === null) {
         this.browserSpeechOnsetAt =
           typeof performance !== "undefined" ? performance.now() : Date.now();
       }
     };
+    const recordSpeechOnset = () => {
+      if (
+        !this.active ||
+        this.stopping ||
+        this.browserFallbackRec !== nativeRec
+      )
+        return;
+      recordSoundOnset();
+      this.browserSpeechPendingUntil = performance.now() + 12_000;
+    };
     nativeRec.onspeechstart = recordSpeechOnset;
-    nativeRec.onsoundstart = recordSpeechOnset;
+    if (useAndroidNative) nativeRec.ononset = recordSpeechOnset;
+    nativeRec.onsoundstart = recordSoundOnset;
+    nativeRec.onspeechend = () => {
+      if (
+        !this.active ||
+        this.stopping ||
+        this.browserFallbackRec !== nativeRec ||
+        !this.hasPendingSpeech()
+      )
+        return;
+      this.browserSpeechPendingUntil = performance.now() + 2_000;
+    };
 
     nativeRec.onresult = (ev: SegmentSpeechEvent) => {
       if (!this.active || this.browserFallbackRec !== nativeRec) return;
+      captureStarted();
       this.browserNetworkErrorCount = 0;
       const ctx = this.getContext?.() ?? {};
       const now =
@@ -1508,7 +1529,6 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
       const pendingInterims: SegmentSpeechResultItem[] = [];
       let firstNewHistoryIdx: number | null = null;
-      let sawFinal = false;
 
       for (let i = 0; i < ev.results.length; i += 1) {
         const rawItem = ev.results[i];
@@ -1585,7 +1605,6 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         const item = itemObj as unknown as SegmentSpeechResultItem;
 
         if (isFinal) {
-          sawFinal = true;
           if (!this.browserCycleSlotToHistoryIdx.has(i)) {
             const histIdx = this.resultsHistory.length;
             this.resultsHistory.push(item);
@@ -1599,8 +1618,14 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         }
       }
 
-      if (sawFinal) {
+      // The Web Speech result list repeats previous finals. Only a new
+      // final can close the speech turn that is currently in progress.
+      if (firstNewHistoryIdx !== null) {
         this.browserSpeechOnsetAt = null;
+        this.browserSpeechPendingUntil = 0;
+      }
+      if (pendingInterims.some((item) => item[0]?.transcript?.trim())) {
+        this.browserSpeechPendingUntil = now + 12_000;
       }
 
       // Build a 100% dense results array-like (zero sparse holes across restarts or out-of-order finals).
@@ -1634,6 +1659,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         return;
       }
       const errCode = ev?.error ?? "";
+      this.browserSpeechPendingUntil = 0;
+      if (errCode !== "no-speech") this.reportCapture(false);
       if (
         errCode === "not-allowed" ||
         errCode === "service-not-allowed" ||
@@ -1652,8 +1679,10 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
     nativeRec.onend = () => {
       if (this.browserFallbackRec !== nativeRec) return;
+      this.reportCapture(false);
       this.clearBrowserStopWatchdog();
       this.browserSpeechOnsetAt = null;
+      this.browserSpeechPendingUntil = 0;
       if (
         this.active &&
         !this.stopping &&
@@ -1677,6 +1706,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           ) {
             return;
           }
+          if (!this.maySendCapture()) return;
           try {
             nativeRec.start();
           } catch {
@@ -1797,7 +1827,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     const signal = this.abortController?.signal;
     let rawText = "";
     let rawWords: readonly WordTimestamp[] | null | undefined;
-    if (this.usingWasmStt) {
+    const fromWasm = this.usingWasmStt;
+    if (fromWasm) {
       const wasmRes = await getBrowserWasmSttClient().transcribeSamples(
         pending.audioToEncode,
         {
@@ -1810,6 +1841,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       );
       rawText = (wasmRes.text ?? "").normalize("NFC").trim();
     } else {
+      if (!this.maySendCapture()) return null;
       const wavBlob = encodeFloat32ToWav16kBlob(pending.audioToEncode);
       const res = await this.speechService.transcribe(wavBlob, {
         filename: "segment.wav",
@@ -1834,12 +1866,13 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       pending.capturedInterims,
       pending.keyterms,
     );
-    return reconciled ? { text: reconciled, words: rawWords } : null;
+    return reconciled ? { text: reconciled, words: rawWords, fromWasm } : null;
   }
 
   private async openSttWebSocket(forceRefresh = false): Promise<void> {
     if (
       typeof WebSocket !== "function" ||
+      !this.maySendCapture() ||
       this.wsDisabledForRun ||
       !this.active ||
       this.stopping ||
@@ -1852,6 +1885,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     if (
       capturedEpoch !== this.epoch ||
       !endpoint ||
+      !this.maySendCapture() ||
       !this.active ||
       this.stopping ||
       this.usingBrowserFallback ||
@@ -1873,7 +1907,12 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.wsReady = false;
 
     socket.onopen = () => {
-      if (this.ws !== socket || !this.active || capturedEpoch !== this.epoch) {
+      if (
+        this.ws !== socket ||
+        !this.active ||
+        capturedEpoch !== this.epoch ||
+        !this.maySendCapture()
+      ) {
         try {
           socket.close();
         } catch {
@@ -2014,6 +2053,16 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         !this.wsDisabledForRun &&
         Boolean(msg.turn_id) &&
         msg.turn_id === this.wsCurrentTurnId;
+
+      // A socket can report an interim or unsolicited final before our local
+      // flush. Pending (already flushed) turns have their own PCM decision.
+      if (
+        isCurrentStreamingTurn &&
+        rawText &&
+        this.speechSamples > 0 &&
+        ctx.matchesRecentPlayback?.(this.currentSegmentSamples())
+      )
+        return;
 
       if (msg.type === "interim") {
         if (
@@ -2208,7 +2257,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       !this.ws ||
       this.ws.readyState !== WebSocket.OPEN ||
       !this.wsReady ||
-      this.wsDisabledForRun
+      this.wsDisabledForRun ||
+      !this.maySendCapture()
     ) {
       return false;
     }
@@ -2257,7 +2307,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       !this.ws ||
       this.ws.readyState !== WebSocket.OPEN ||
       !this.wsReady ||
-      this.wsDisabledForRun
+      this.wsDisabledForRun ||
+      !this.maySendCapture()
     ) {
       return;
     }
@@ -2303,7 +2354,9 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   }
 
   private teardownAudioGraph(): void {
+    this.shortTurnFrames = null;
     this.audioGraphGeneration += 1;
+    this.reportCapture(false);
     this.audioGraphReady = false;
     this.audioGraphReadyPromise = null;
     if (this.boundTrack && this.boundTrackEndedHandler) {
@@ -2445,35 +2498,22 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         this.audioCtxOwned = true;
       }
       this.audioCtx = ctx;
+      const discardStaleGraph = () => {
+        if (!isStale()) return false;
+        // A generation change already ran teardown for this capture. The
+        // new mic or the narrator may now be using the same warm context.
+        if (this.audioGraphGeneration === graphGen && this.audioCtx === ctx)
+          this.teardownAudioGraph();
+        return true;
+      };
       if (ctx.state === "suspended") {
         await ctx.resume().catch(() => undefined);
-        if (isStale()) {
-          if (this.audioCtx === ctx) {
-            this.teardownAudioGraph();
-          } else {
-            void ctx.close().catch(() => undefined);
-          }
-          return false;
-        }
+        if (discardStaleGraph()) return false;
         if (ctx.state === "suspended") {
           await new Promise((resolve) => setTimeout(resolve, 60));
-          if (isStale()) {
-            if (this.audioCtx === ctx) {
-              this.teardownAudioGraph();
-            } else {
-              void ctx.close().catch(() => undefined);
-            }
-            return false;
-          }
+          if (discardStaleGraph()) return false;
           await ctx.resume().catch(() => undefined);
-          if (isStale()) {
-            if (this.audioCtx === ctx) {
-              this.teardownAudioGraph();
-            } else {
-              void ctx.close().catch(() => undefined);
-            }
-            return false;
-          }
+          if (discardStaleGraph()) return false;
         }
       }
 
@@ -2488,6 +2528,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       // Keep filter state across frames but never across microphone captures.
       // Worklet and legacy WebViews use exactly the same activity signal.
       const consumeCapture = (mono16: Float32Array) => {
+        if (!this.captureReady && mono16.length > 0) this.reportCapture(true);
         meter.measure(mono16);
         this.consumeSamples16k(mono16, meter);
       };
@@ -2507,15 +2548,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           const workletUrl = URL.createObjectURL(blob);
           this.workletUrl = workletUrl;
           await ctx.audioWorklet.addModule(workletUrl);
-          if (isStale()) {
-            if (this.audioCtx === ctx) {
-              this.teardownAudioGraph();
-            } else {
-              URL.revokeObjectURL(workletUrl);
-              void ctx.close().catch(() => undefined);
-            }
-            return false;
-          }
+          if (discardStaleGraph()) return false;
           const worklet = new AudioWorkletNode(ctx, "viread-capture-processor");
           worklet.port.onmessage = (ev: MessageEvent<CapturedWorkletChunk>) => {
             if (isStale()) return;
@@ -2543,14 +2576,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         }
       }
 
-      if (isStale()) {
-        if (this.audioCtx === ctx) {
-          this.teardownAudioGraph();
-        } else {
-          void ctx.close().catch(() => undefined);
-        }
-        return false;
-      }
+      if (discardStaleGraph()) return false;
 
       if (!workletAttached) {
         const processor = ctx.createScriptProcessor(512, 1, 1);
@@ -2636,7 +2662,21 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         typeof performance !== "undefined" ? performance.now() : Date.now();
       this.captureOriginAt = now - (chunk.length * 1000) / TARGET_SAMPLE_RATE;
     }
+    if (
+      this.capturedSamples === 0 &&
+      this.active &&
+      this.getContext?.().checkWholeShortTurn
+    ) {
+      this.shortTurnFrames = [];
+    }
     this.capturedSamples += chunk.length;
+    // Borrow the existing 16 kHz chunks only for the lifetime of a short
+    // reference. Never compare a suffix if the capture outlives the limit.
+    if (this.shortTurnFrames) {
+      if (this.capturedSamples > 8 * TARGET_SAMPLE_RATE)
+        this.shortTurnFrames = null;
+      else this.shortTurnFrames.push(chunk);
+    }
 
     if (!this.inSpeech) {
       if (isOnsetFrame) {
@@ -2820,6 +2860,16 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
    * child is still speaking. Emits `isFinal: false` preview-only transcripts so
    * word highlighting tracks the child's voice smoothly without mutating final scores.
    */
+  private currentSegmentSamples(): Float32Array {
+    const combined = new Float32Array(this.speechSamples);
+    let offset = 0;
+    for (const part of this.speechChunks) {
+      combined.set(part, offset);
+      offset += part.length;
+    }
+    return combined;
+  }
+
   private dispatchRollingInterim(): void {
     if (
       !this.active ||
@@ -2833,6 +2883,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       return;
     }
     const usedWasm = this.usingWasmStt;
+    if (!usedWasm && !this.maySendCapture()) return;
     if (usedWasm && !getBrowserWasmSttClient().isReady()) {
       // Avoid timing out a 4s rolling interim while the 34MB WASM model is still cold-initializing.
       return;
@@ -2848,12 +2899,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     parentSignal?.addEventListener("abort", forwardAbort, { once: true });
 
     const total = this.speechSamples;
-    const combined = new Float32Array(total);
-    let offset = 0;
-    for (const part of this.speechChunks) {
-      combined.set(part, offset);
-      offset += part.length;
-    }
+    const combined = this.currentSegmentSamples();
     const voicedDurationMs = Math.max(
       0,
       Math.round((this.voicedSamples / TARGET_SAMPLE_RATE) * 1000),
@@ -2885,10 +2931,16 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       0,
       total - this.segmentPreRollSamples,
     );
+    const ctx = this.getContext?.() ?? {};
+    if (ctx.matchesRecentPlayback?.(combined)) {
+      parentSignal?.removeEventListener("abort", forwardAbort);
+      if (this.interimAbortController === interimCtrl)
+        this.interimAbortController = null;
+      return;
+    }
     this.interimInFlight = true;
     const gen = this.interimGeneration;
     const activeSegmentInterims = this.segmentInterims;
-    const ctx = this.getContext?.() ?? {};
     const interimTurnId = nextTurnId(ctx.pageId ?? "live", ++this.turnSeq);
 
     const interimPromise: Promise<{ text: string }> = usedWasm
@@ -3056,12 +3108,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
               1000,
           );
     const qualitySnapshot = this.computeAudioQuality(activeSpeechMs);
-    const combined = new Float32Array(total);
-    let offset = 0;
-    for (const part of this.speechChunks) {
-      combined.set(part, offset);
-      offset += part.length;
-    }
+    const combined = this.currentSegmentSamples();
     // Always preserve a rolling pre-roll across flushes!
     // - On silence flush: carry the quiet tail (<= 350ms, strictly within silenceTailSamples)
     //   so the onset of the very next sentence's first word is NEVER chopped, with zero duplication.
@@ -3086,8 +3133,20 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         ? sharedSamples / TARGET_SAMPLE_RATE
         : 0;
     const emitsWithOverlapCarry = Boolean(carryOverlap && preservedPreRoll);
+    const continuesNoise =
+      this.overlapWasNoise && sharedSamples >= OVERLAP_CARRY_SAMPLES;
+    const noiseOnly =
+      isStationaryNonSpeech16k(
+        combined.subarray(
+          continuesNoise ? 0 : this.segmentPreRollSamples,
+          total - silenceTailSamples,
+        ),
+        continuesNoise,
+      ) ||
+      (!carryOverlap && !continuesNoise && isBoundedNoiseBurst16k(combined));
     this.resetSegmentState();
     this.overlapEndSample = emitsWithOverlapCarry ? this.capturedSamples : null;
+    this.overlapWasNoise = emitsWithOverlapCarry && noiseOnly;
     this.quietFrameStreak = 0;
     if (preservedPreRoll) {
       this.preRoll.append(preservedPreRoll);
@@ -3111,6 +3170,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     }
 
     const ctx = this.getContext?.() ?? {};
+    const playbackCopy = ctx.matchesRecentPlayback?.(audioToEncode) === true;
+    if (!this.usingWasmStt && !this.maySendCapture()) return;
     const canFlushViaWs =
       wasStreamingViaWs &&
       this.ws !== null &&
@@ -3137,6 +3198,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       // even if this turn is empty or consists entirely of overlap.
       const prevTail = this.carriedOverlapTail;
       this.carriedOverlapTail = [];
+      if (playbackCopy) return;
       const rawDeliveredText = result?.text;
       if (!rawDeliveredText) return;
       let normalizedText = rawDeliveredText.normalize("NFC").trim();
@@ -3165,26 +3227,42 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           prevTail.length,
           rawNormalizedTokens.length,
         );
-        // Hai đoạn có thể dùng chung phần âm thanh ở ranh giới. So đuôi cũ với đầu mới và kiểm
-        // tra mốc nếu có để tránh đếm lặp do cách cắt đoạn.
-        for (let k = maxOverlap; k >= 1; k -= 1) {
-          const tailSlice = prevTail.slice(prevTail.length - k);
-          const sameAudio = tailSlice.every((previous, index) => {
-            if (previous.token !== rawNormalizedTokens[index]) return false;
-            const timing = hasMatchingTimings ? words?.[index] : undefined;
-            if (!timing || wordTimingOriginAt === undefined) return true;
-            if (timing.start >= leadingOverlapSec) return false;
+        const matchesTail = (count: number, offset = 0) =>
+          prevTail.slice(-count).every((previous, index) => {
+            const position = index + offset;
+            if (previous.token !== rawNormalizedTokens[position]) return false;
+            const timing = hasMatchingTimings ? words?.[position] : undefined;
+            if (!timing || wordTimingOriginAt === undefined)
+              return offset === 0;
+            if (timing.start < 0 || timing.start >= leadingOverlapSec)
+              return false;
+            if (previous.startAt === undefined) return offset === 0;
             return (
-              previous.startAt === undefined ||
               Math.abs(
                 previous.startAt - (wordTimingOriginAt + timing.start * 1000),
               ) <= OVERLAP_WORD_TIMING_TOLERANCE_MS
             );
           });
-          if (sameAudio) {
+        for (let k = maxOverlap; k >= 1; k -= 1) {
+          if (matchesTail(k)) {
             stripCount = k;
             break;
           }
+        }
+        // A split can leave a 40 ms decoder fragment at time zero on top
+        // of the first repeated word. Only discard it when two subsequent
+        // words match the previous audio in both text and absolute timing.
+        if (
+          stripCount === 0 &&
+          maxOverlap === 2 &&
+          hasMatchingTimings &&
+          words?.[0]?.start === 0 &&
+          words[0].end > 0 &&
+          words[0].end <= 0.04 &&
+          words[1]?.start < words[0].end &&
+          matchesTail(2, 1)
+        ) {
+          stripCount = 3;
         }
         if (stripCount > 0) {
           const remainingWords = rawSurfaceWords.slice(stripCount);
@@ -3213,6 +3291,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       const effectiveQuality = result?.audioQuality ?? qualitySnapshot;
       const item: SegmentSpeechResultItem = {
         isFinal: true,
+        fromWasm: result?.fromWasm === true,
         length: 1,
         0: {
           transcript: text.normalize("NFC"),
@@ -3249,11 +3328,42 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     if (canFlushViaWs) {
       this.wsCurrentTurnId = nextTurn;
     }
+    const sendFlush = () => {
+      this.ws!.send(
+        JSON.stringify({
+          type: "flush",
+          turn_id: turnId,
+          next_turn_id: nextTurn,
+          voiced_duration_ms: voicedDurationMs,
+        }),
+      );
+    };
+    if (noiseOnly) {
+      // The socket has already received PCM. Advance its turn, but never
+      // register a pending final or let a late "OK" trigger an HTTP retry.
+      if (canFlushViaWs) {
+        try {
+          sendFlush();
+        } catch {
+          this.wsDisabledForRun = true;
+          this.closeSttWebSocket();
+        }
+      }
+      this.uploadChain = this.uploadChain.then(() => {
+        if (capturedEpoch === this.epoch) this.carriedOverlapTail = [];
+      });
+      this.onBackgroundNoise?.();
+      return;
+    }
     let attemptedWasm = false;
 
     const responsePromise: Promise<ResolvedSegmentResult | null> = canFlushViaWs
       ? new Promise<ResolvedSegmentResult | null>((resolve) => {
           this.streamWsPcmChunk(new Float32Array(0), true);
+          if (capturedEpoch !== this.epoch || !this.ws) {
+            resolve(null);
+            return;
+          }
           const pending: PendingWsSegment = {
             turnId,
             capturedEpoch,
@@ -3287,14 +3397,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           };
           this.wsPendingByTurnId.set(turnId, pending);
           try {
-            this.ws!.send(
-              JSON.stringify({
-                type: "flush",
-                turn_id: turnId,
-                next_turn_id: nextTurn,
-                voiced_duration_ms: voicedDurationMs,
-              }),
-            );
+            sendFlush();
           } catch {
             this.wsPendingByTurnId.delete(turnId);
             clearTimeout(pending.fallbackTimer);
@@ -3311,133 +3414,143 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
             );
           }
         })
-      : (() => {
-          const transcribeWithWasm = async () => {
-            attemptedWasm = true;
-            const wasmRes = await getBrowserWasmSttClient().transcribeSamples(
-              audioToEncode,
-              {
-                signal,
-                initTimeoutMs: 8_000,
-                timeoutMs: 12_000,
-                voicedDurationMs,
-                ...(ctx.reduceSteadyHum ? { reduceSteadyHum: true } : {}),
-              },
-            );
-            const freshHealth = getVoiceEngineHealthForRouting();
-            const localUnconfigured =
-              isHostedLocalVoiceUnconfigured(freshHealth);
-            recordSttEngineUsage({
-              provider: "wasm",
-              fallbackUsed: !localUnconfigured,
-              fallbackReason: localUnconfigured
-                ? null
-                : (this.wasmFallbackReason ?? "LOCAL_STT_UNAVAILABLE"),
-            });
-            return {
-              text: wasmRes.text,
-              words: null as readonly WordTimestamp[] | null,
-              fromWasm: true as const,
+      : playbackCopy
+        ? Promise.resolve(null)
+        : (() => {
+            const transcribeWithWasm = async () => {
+              attemptedWasm = true;
+              const wasmRes = await getBrowserWasmSttClient().transcribeSamples(
+                audioToEncode,
+                {
+                  signal,
+                  initTimeoutMs: 8_000,
+                  timeoutMs: 12_000,
+                  voicedDurationMs,
+                  ...(ctx.reduceSteadyHum ? { reduceSteadyHum: true } : {}),
+                },
+              );
+              const freshHealth = getVoiceEngineHealthForRouting();
+              const localUnconfigured =
+                isHostedLocalVoiceUnconfigured(freshHealth);
+              recordSttEngineUsage({
+                provider: "wasm",
+                fallbackUsed: !this.deviceOnly && !localUnconfigured,
+                fallbackReason:
+                  this.deviceOnly || localUnconfigured
+                    ? null
+                    : (this.wasmFallbackReason ?? "LOCAL_STT_UNAVAILABLE"),
+              });
+              return {
+                text: wasmRes.text,
+                words: null as readonly WordTimestamp[] | null,
+                fromWasm: true as const,
+              };
             };
-          };
 
-          const transcribeOnce = async () => {
-            if (this.usingWasmStt) {
-              return transcribeWithWasm();
-            }
-            const wavBlob = encodeFloat32ToWav16kBlob(audioToEncode);
-            const res = await this.speechService.transcribe(wavBlob, {
-              filename: "segment.wav",
-              languageCode: "vi",
-              keyterms: ctx.keyterms,
-              sessionId: ctx.sessionId ?? null,
-              pageId: ctx.pageId ?? null,
-              turnId,
-              voicedDurationMs,
-              source: "local_live_segment",
-              signal,
-              timeoutMs: 6_000,
-            });
-            return {
-              text: res.text,
-              words: normalizeWordTimings(res.words) ?? null,
-              fromWasm: false as const,
-            };
-          };
-
-          const transcribeWithRetry = async () => {
-            try {
-              return await transcribeOnce();
-            } catch (err) {
-              if (
-                signal?.aborted ||
-                capturedEpoch !== this.epoch ||
-                this.usingBrowserFallback ||
-                (!this.active && !this.stopping)
-              ) {
-                throw err;
-              }
+            const transcribeOnce = async () => {
               if (this.usingWasmStt) {
-                // Tier 1 WASM failed -> switch to Tier 3 (Android Native / Web Speech) ONLY if allowed & available.
-                if (this.tryActivateBrowserFallback()) {
-                  this.usingWasmStt = false;
-                  return {
-                    text: "",
-                    words: null as readonly WordTimestamp[] | null,
-                    fromWasm: true as const,
-                  };
-                }
-                throw err;
+                return transcribeWithWasm();
               }
-              if (
-                isTechnicalSttUnavailabilityError(err) &&
-                this.recordTechnicalFailureAndMaybeFallback(err)
-              ) {
-                if (this.usingWasmStt) {
-                  try {
-                    return await transcribeWithWasm();
-                  } catch (wasmErr) {
-                    if (this.tryActivateBrowserFallback()) {
-                      this.usingWasmStt = false;
-                      return {
-                        text: "",
-                        words: null as readonly WordTimestamp[] | null,
-                        fromWasm: true as const,
-                      };
-                    }
-                    throw wasmErr;
-                  }
-                }
-                throw err;
-              }
-              await new Promise((resolve) => setTimeout(resolve, 250));
-              if (
-                signal?.aborted ||
-                capturedEpoch !== this.epoch ||
-                this.usingBrowserFallback ||
-                (!this.active && !this.stopping)
-              ) {
-                throw err;
-              }
-              return await transcribeOnce();
-            }
-          };
+              if (!this.maySendCapture())
+                throw new DOMException(
+                  "Speech permission changed",
+                  "AbortError",
+                );
+              const wavBlob = encodeFloat32ToWav16kBlob(audioToEncode);
+              const res = await this.speechService.transcribe(wavBlob, {
+                filename: "segment.wav",
+                languageCode: "vi",
+                keyterms: ctx.keyterms,
+                sessionId: ctx.sessionId ?? null,
+                pageId: ctx.pageId ?? null,
+                turnId,
+                voicedDurationMs,
+                source: "local_live_segment",
+                signal,
+                timeoutMs: 6_000,
+              });
+              return {
+                text: res.text,
+                words: normalizeWordTimings(res.words) ?? null,
+                fromWasm: false as const,
+              };
+            };
 
-          return transcribeWithRetry().then((res) => {
-            if (!res.fromWasm) {
-              this.consecutiveTechnicalFailures = 0;
-              lastLocalSttOutageAt = 0;
-            }
-            const rawText = (res.text ?? "").normalize("NFC").trim();
-            if (!rawText) return null;
-            const reconciled = reconcileSegmentTranscriptWithInterims(
-              rawText,
-              capturedInterims,
-              ctx.keyterms,
-            );
-            return reconciled ? { text: reconciled, words: res.words } : null;
-          });
-        })();
+            const transcribeWithRetry = async () => {
+              try {
+                return await transcribeOnce();
+              } catch (err) {
+                if (
+                  signal?.aborted ||
+                  capturedEpoch !== this.epoch ||
+                  this.usingBrowserFallback ||
+                  (!this.active && !this.stopping)
+                ) {
+                  throw err;
+                }
+                if (this.usingWasmStt) {
+                  // Tier 1 WASM failed -> switch to Tier 3 (Android Native / Web Speech) ONLY if allowed & available.
+                  if (this.tryActivateBrowserFallback()) {
+                    this.usingWasmStt = false;
+                    return {
+                      text: "",
+                      words: null as readonly WordTimestamp[] | null,
+                      fromWasm: true as const,
+                    };
+                  }
+                  throw err;
+                }
+                if (
+                  isTechnicalSttUnavailabilityError(err) &&
+                  this.recordTechnicalFailureAndMaybeFallback(err)
+                ) {
+                  if (this.usingWasmStt) {
+                    try {
+                      return await transcribeWithWasm();
+                    } catch (wasmErr) {
+                      if (this.tryActivateBrowserFallback()) {
+                        this.usingWasmStt = false;
+                        return {
+                          text: "",
+                          words: null as readonly WordTimestamp[] | null,
+                          fromWasm: true as const,
+                        };
+                      }
+                      throw wasmErr;
+                    }
+                  }
+                  throw err;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 250));
+                if (
+                  signal?.aborted ||
+                  capturedEpoch !== this.epoch ||
+                  this.usingBrowserFallback ||
+                  (!this.active && !this.stopping)
+                ) {
+                  throw err;
+                }
+                return await transcribeOnce();
+              }
+            };
+
+            return transcribeWithRetry().then((res) => {
+              if (!res.fromWasm) {
+                this.consecutiveTechnicalFailures = 0;
+                lastLocalSttOutageAt = 0;
+              }
+              const rawText = (res.text ?? "").normalize("NFC").trim();
+              if (!rawText) return null;
+              const reconciled = reconcileSegmentTranscriptWithInterims(
+                rawText,
+                capturedInterims,
+                ctx.keyterms,
+              );
+              return reconciled
+                ? { text: reconciled, words: res.words, fromWasm: res.fromWasm }
+                : null;
+            });
+          })();
 
     // Deliver results strictly in FIFO order via uploadChain so segment N+1
     // NEVER overtakes segment N and causes false RED alignment skips!
@@ -3475,6 +3588,14 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 export function isInjectedTestSpeechRecognition(
   ctor: unknown,
 ): ctor is new () => SegmentSpeechRecognitionLike {
+  // A JavaScript wrapper around Web Speech can still send audio off device.
+  // Test doubles are permitted only in the dedicated browser fixture or Vitest.
+  if (
+    process.env.NODE_ENV !== "test" &&
+    (process.env.NODE_ENV !== "development" ||
+      process.env.NEXT_PUBLIC_VIREAD_SPEECH_FIXTURES !== "1")
+  )
+    return false;
   if (typeof ctor !== "function") return false;
   try {
     const src = Function.prototype.toString.call(ctor);
@@ -3504,6 +3625,8 @@ export function resolveLocalFirstSpeechRecognitionConstructor(
   if (isInjectedTestSpeechRecognition(candidate)) {
     return candidate;
   }
+  if (!canSendSpeech() && !detectBrowserWasmSttSupport().supported)
+    return undefined;
   const explicitlyDisabled =
     Object.prototype.hasOwnProperty.call(win, "SpeechRecognition") &&
     win.SpeechRecognition === undefined &&

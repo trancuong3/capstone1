@@ -1,6 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { fulfillPhonicsFixture } from "./phonics-fixture";
 import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
+import { allowSyntheticSpeechUpload } from "./synthetic-speech-consent";
 
 const PAGE_1_ID = ids.page;
 const PAGE_1_REV = ids.revision;
@@ -163,6 +164,7 @@ async function installLongReadingSession(
   await page.goto("about:blank");
   await page.unrouteAll({ behavior: "ignoreErrors" });
   await installApiFixture(page);
+  if (options.practiceState) await allowSyntheticSpeechUpload(page);
 
   const built =
     options.mode === "poetry"

@@ -34,6 +34,7 @@ import {
   getSessionVoiceLock,
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import { setSpeechPreferences } from "@/lib/reading/speech-preferences";
@@ -63,6 +64,7 @@ describe("Hosted Voice FE Hardening (STT-01..STT-10 & TTS-03..TTS-09)", () => {
     localStorage.clear();
     sessionStorage.clear();
     resetVoiceLockAndPolicyForTests();
+    setSpeechUploadParent("fixture-parent");
     resetVoiceEngineStatus();
     resetBrowserWasmSttForTests();
     resetLocalSttEmergencyStateForTests();
@@ -293,11 +295,16 @@ describe("Hosted Voice FE Hardening (STT-01..STT-10 & TTS-03..TTS-09)", () => {
         workerGlobal.OfflineRecognizer,
       );
 
-      // 0.50s pre-roll silence + 0.40s voiced tone (16kHz) => 14,400 samples total
+      // Use voiced harmonics for both padding checks. A single pure sine
+      // between long silent edges is a separate noise-only control below.
       const sr = 16000;
+      const voiced = (i: number) => {
+        const phase = (2 * Math.PI * 240 * i) / sr;
+        return 0.12 * Math.sin(phase) + 0.03 * Math.sin(2 * phase);
+      };
       const samples = new Float32Array(Math.round(0.9 * sr));
       for (let i = Math.round(0.5 * sr); i < samples.length; i += 1) {
-        samples[i] = 0.15 * Math.sin((2 * Math.PI * 240 * i) / sr);
+        samples[i] = voiced(i);
       }
       const onmessage = workerGlobal.onmessage as (ev: {
         data: unknown;
@@ -321,7 +328,7 @@ describe("Hosted Voice FE Hardening (STT-01..STT-10 & TTS-03..TTS-09)", () => {
       // 0.18s lead + 0.40s speech + 0.50s excess trailing silence => tail trimmed to <= 0.20s (~0.78s total)
       const tailSamples = new Float32Array(Math.round(1.08 * sr));
       for (let i = Math.round(0.18 * sr); i < Math.round(0.58 * sr); i += 1) {
-        tailSamples[i] = 0.15 * Math.sin((2 * Math.PI * 240 * i) / sr);
+        tailSamples[i] = voiced(i);
       }
       await onmessage({
         data: {
@@ -334,6 +341,27 @@ describe("Hosted Voice FE Hardening (STT-01..STT-10 & TTS-03..TTS-09)", () => {
       expect(acceptedLengths).toHaveLength(3);
       expect(acceptedLengths[2]).toBeLessThan(Math.round(0.85 * sr));
       expect(acceptedLengths[2]).toBeGreaterThan(Math.round(0.65 * sr));
+
+      const isolatedTone = new Float32Array(tailSamples.length);
+      for (let i = Math.round(0.18 * sr); i < Math.round(0.58 * sr); i += 1) {
+        isolatedTone[i] = 0.15 * Math.sin((2 * Math.PI * 240 * i) / sr);
+      }
+      await onmessage({
+        data: {
+          type: "transcribe",
+          id: "isolated-tone",
+          samples: isolatedTone,
+          sampleRate: sr,
+        },
+      });
+      expect(acceptedLengths).toHaveLength(3);
+      expect(workerGlobal.postMessage).toHaveBeenLastCalledWith({
+        type: "result",
+        id: "isolated-tone",
+        text: "",
+        decodeMs: 0,
+        noSpeech: true,
+      });
 
       // 20Hz sub-rumble hum stripped by 60Hz HPF must return "" with zero Sherpa decode
       // even when unfiltered client VAD passes voicedDurationMs > 0.
@@ -356,6 +384,7 @@ describe("Hosted Voice FE Hardening (STT-01..STT-10 & TTS-03..TTS-09)", () => {
         id: "hpf-hum-silence",
         text: "",
         decodeMs: 0,
+        noSpeech: true,
       });
 
       // Zod v4 jitless config prevents Function("") CSP eval violations in production
@@ -484,6 +513,10 @@ describe("Hosted Voice FE Hardening (STT-01..STT-10 & TTS-03..TTS-09)", () => {
 
   describe("STT-03 & STT-06: WebSocket first-frame auth, vad_mode: client, words timestamps & voiced-only RMS / sustained clipping", () => {
     it("authenticates via first JSON frame (no bearer in Sec-WebSocket-Protocol), sends vad_mode: client, forwards words, and retries once on 4401", async () => {
+      setVoicePolicyPreferences({
+        providerMode: "local_with_google_fallback",
+        allowGoogleSttFallback: true,
+      });
       const sentFrames: Array<Record<string, unknown>> = [];
       const seenProtocols: Array<string | string[] | undefined> = [];
       const sockets: MockWs[] = [];

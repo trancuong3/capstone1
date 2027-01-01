@@ -438,6 +438,8 @@ describe("Admin book batch safety review", () => {
     await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
     expect(screen.getByText(/Đã duyệt 1\/2 trang/i)).toBeVisible();
     expect(screen.getByText(/Cảnh báo nội dung hoặc hình ảnh/i)).toBeVisible();
+    expect(screen.getByText(/Mở “Kiểm tra riêng”/i)).toBeVisible();
+    expect(screen.queryByText(/Xem lý do/i)).toBeNull();
     expect(
       screen.getByRole("link", { name: /Kiểm tra riêng/i }),
     ).toHaveAttribute(
@@ -609,6 +611,31 @@ describe("Admin book batch safety review", () => {
       "/admin/books/" + ADMIN_BOOK_ID + "/pages/" + page(3).processing.page_id,
     );
     expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledTimes(3);
+  });
+
+  it("shows a queued review without a false percent or an unsafe label", async () => {
+    const { services, start, onCompleted } = setup();
+    const pending = Promise.withResolvers<AdminAiWorkflowDTO>();
+    services.ocr.runCombinedWorkflow.mockImplementationOnce(
+      (_page, _revision, _text, _words, notify) => {
+        notify?.({
+          status: "QUEUED",
+          progress: { completed_chunks: 0, total_chunks: 1 },
+        });
+        return pending.promise;
+      },
+    );
+    fireEvent.click(start);
+    expect(await screen.findByText(/Đã xếp hàng kiểm tra/)).toBeVisible();
+    expect(screen.queryByTestId("ai-batch-review-progress")).toBeNull();
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(
+      /0%|Cảnh báo nội dung/,
+    );
+    expect(onCompleted).not.toHaveBeenCalled();
+    expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
+    await act(async () => pending.reject(new Error("offline")));
+    expect(await screen.findByText(/1 trang chưa có đủ kết quả/)).toBeVisible();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
   });
 
   it("ignores a late workflow after stopping, even if the provider returns a result", async () => {

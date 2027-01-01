@@ -472,6 +472,20 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
     });
     expect(decodeSamples).toHaveBeenCalledWith(pcm16k, expect.anything());
     expect(sttClient.transcribeBlob).toHaveBeenCalledOnce();
+    decodeSamples.mockResolvedValueOnce({
+      text: "",
+      decodeMs: 0,
+      noSpeech: true,
+    });
+    expect(
+      await tryTranscribeWithWarmWasm(new Blob(["noise"]), {
+        pcm16k,
+        allowEmptyBypass: false,
+      }),
+    ).toEqual({
+      handled: true,
+      text: "",
+    });
   });
 
   it("queues failed backend teacher voice persists and flushes them durably", async () => {
@@ -555,7 +569,7 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
       cachedImagesByPageId: {},
       cachedAudioByPageId: { p1: "data:audio/wav;base64,UklGRg==" },
       pack: {
-        pack_version: 2,
+        pack_version: 3,
         generated_at: "2026-11-29T00:00:00Z",
         book: {
           book_id: "b1",

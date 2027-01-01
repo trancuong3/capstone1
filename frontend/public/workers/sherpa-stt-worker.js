@@ -664,6 +664,97 @@ function analyzeSpeechWindowSeconds(samples, sampleRate) {
   };
 }
 
+// Blob recordings (word retries and games) bypass the live microphone VAD.
+// Inspect their original PCM before filtering or gain can smear a lone click.
+// This worker also runs offline, without the application's module loader.
+function isNonSpeechRecording(input, sr, peak, sumSq) {
+  if (peak > 0 && peak * peak >= 0.9999 * sumSq) return true;
+  const frame = 640; // 40 ms at 16 kHz
+  if (sr !== SAMPLE_RATE || input.length < 5 * frame) return false;
+  let start = 0;
+  let end = input.length;
+  while (start < end && Math.abs(input[start]) <= 0.0008) start++;
+  while (end > start && Math.abs(input[end - 1]) <= 0.0008) end--;
+
+  // A short steady burst must be fully recorded between two quiet frames.
+  // Open-ended clips may still be the start or end of a spoken word.
+  const bounded = start >= frame && input.length - end >= frame;
+  if (end - start < (bounded ? 3 : 16) * frame) return false;
+  const shortBurst = end - start < 16 * frame;
+  const count = Math.ceil((end - start) / frame);
+  let min = Infinity,
+    max = 0,
+    first = 0,
+    lag1 = 0,
+    lag2 = 0;
+  let hiss = true,
+    tone = true;
+  for (let f = 0; f < count; f++) {
+    // Cover the last partial frame as well. A short word can start there.
+    const offset = Math.min(start + f * frame, end - frame);
+    let power = 0,
+      cross = 0,
+      sides = 0,
+      apart = 0;
+    for (let i = offset + 1; i < offset + frame - 1; i++) {
+      const neighbors = input[i - 1] + input[i + 1];
+      power += input[i] * input[i];
+      cross += input[i] * neighbors;
+      sides += neighbors * neighbors;
+      apart += input[i - 1] * input[i + 1];
+    }
+    if (!Number.isFinite(power) || power <= 0) return false;
+    if (shortBurst && power < (frame - 2) * 0.008 ** 2) return false;
+    min = Math.min(min, power);
+    max = Math.max(max, power);
+    if (max > 1.6 * min) return false;
+    const coefficient = cross / power;
+    if (f === 0) first = coefficient;
+    // A steady sinusoid has the same two-neighbor prediction in every frame.
+    // A harmonic, changed pitch or a syllable mixed into it must pass through.
+    if (
+      Math.abs(coefficient) >= 1.9999 ||
+      Math.abs(coefficient - first) > 0.0002 ||
+      sides - cross * coefficient > 0.0001 * power
+    )
+      tone = false;
+    if (tone) {
+      // A low voiced harmonic may fit one sample away but not four.
+      // Match the capture and native worker's double-angle check.
+      const twice = coefficient * coefficient - 2;
+      const fourth = twice * twice - 2;
+      let error = 0;
+      for (let i = offset + 4; i < offset + frame - 4; i++) {
+        const residual = input[i - 4] + input[i + 4] - fourth * input[i];
+        error += residual * residual;
+      }
+      if (error > 0.0001 * power) tone = false;
+    }
+    const r1 = coefficient / 2,
+      r2 = apart / power;
+    if (Math.abs(r1) > 0.18 || Math.abs(r2) > 0.18) hiss = false;
+    lag1 += r1;
+    lag2 += r2;
+    if (!hiss && !tone) return false;
+  }
+  if (shortBurst && hiss && !tone) {
+    // Use each sample once per lag instead of overweighting the final frame.
+    let energy = 0;
+    for (let i = start; i < end; i++) energy += input[i] * input[i];
+    const limit = energy * Math.max(0.035, 3 / Math.sqrt(end - start));
+    for (let lag = 1; lag <= 8; lag++) {
+      let cross = 0;
+      for (let i = start + lag; i < end; i++)
+        cross += input[i] * input[i - lag];
+      if (Math.abs(cross) >= limit) return false;
+    }
+    return true;
+  }
+  return (
+    tone || (hiss && Math.max(Math.abs(lag1), Math.abs(lag2)) < 0.035 * count)
+  );
+}
+
 self.onmessage = async (event) => {
   const msg = event.data;
   if (!msg || typeof msg !== "object") return;
@@ -730,7 +821,13 @@ self.onmessage = async (event) => {
           ? msg.samples
           : new Float32Array(msg.samples || 0);
       if (!rawInput.length) {
-        self.postMessage({ type: "result", id, text: "", decodeMs: 0 });
+        self.postMessage({
+          type: "result",
+          id,
+          text: "",
+          decodeMs: 0,
+          noSpeech: true,
+        });
         return;
       }
 
@@ -760,9 +857,16 @@ self.onmessage = async (event) => {
       const rawRms = Math.sqrt(rawSumSq / input.length);
       if (
         rawPeak <= 0.0008 ||
-        (msg.voicedDurationMs === 0 && rawRms < 0.0015)
+        (msg.voicedDurationMs === 0 && rawRms < 0.0015) ||
+        isNonSpeechRecording(input, sr, rawPeak, rawSumSq)
       ) {
-        self.postMessage({ type: "result", id, text: "", decodeMs: 0 });
+        self.postMessage({
+          type: "result",
+          id,
+          text: "",
+          decodeMs: 0,
+          noSpeech: true,
+        });
         return;
       }
 
@@ -778,7 +882,13 @@ self.onmessage = async (event) => {
       // Never decode filtered silence (e.g. 20-50Hz desk rumble removed by 60Hz HPF)
       // even if unfiltered client VAD reported a non-zero voicedDurationMs.
       if (estimatedVoicedSeconds <= 0) {
-        self.postMessage({ type: "result", id, text: "", decodeMs: 0 });
+        self.postMessage({
+          type: "result",
+          id,
+          text: "",
+          decodeMs: 0,
+          noSpeech: true,
+        });
         return;
       }
       const rawVoicedSeconds =

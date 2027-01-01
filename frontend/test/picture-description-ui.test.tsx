@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -276,10 +277,10 @@ function setupDefaultResponses() {
   };
 }
 
-function renderScreen() {
+function renderScreen(parentId?: string) {
   return render(
     <AppServicesProvider>
-      <WithSelectedChild childId={TEST_CHILD_ID}>
+      <WithSelectedChild childId={TEST_CHILD_ID} parentId={parentId}>
         <PictureDescriptionScreen />
       </WithSelectedChild>
     </AppServicesProvider>,
@@ -658,6 +659,7 @@ describe("PictureDescriptionScreen", () => {
   });
 
   it("displays realtime spoken words while recording and prefers ElevenLabs STT & TTS", async () => {
+    allowFixtureSpeechUpload();
     const { ttsTexts, getSttCallCount } = setupDefaultResponses();
     const recognitionState = {
       createdCount: 0,
@@ -733,7 +735,7 @@ describe("PictureDescriptionScreen", () => {
     vi.stubGlobal("SpeechRecognition", MockSpeechRecognition);
 
     const user = userEvent.setup({ delay: null });
-    renderScreen();
+    renderScreen("fixture-parent");
 
     await screen.findByText("Khu vườn đầy nắng");
     await user.click(

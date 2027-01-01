@@ -15,8 +15,10 @@ const PAGE_2_ID = "83000000-0000-4000-8000-000000000012";
 const PAGE_4_ID = "83000000-0000-4000-8000-000000000014";
 const REV_ID = "84000000-0000-4000-8000-000000000011";
 const WORKFLOW_ID = "85000000-0000-4000-8000-000000000011";
-const ADMIN_ID = "90000000-0000-4000-8000-000000000001";
-const PARENT_A_ID = "91000000-0000-4000-8000-000000000001";
+// Match the isolated identities used by getAppIdentity. A mismatched SDK
+// session is supposed to return to sign-in before any review can run.
+const ADMIN_ID = "88000000-0000-4000-8000-000000000001";
+const PARENT_A_ID = "11111111-1111-4111-8111-111111111111";
 const PARENT_B_ID = "91000000-0000-4000-8000-000000000002";
 const CHILD_ID = "92000000-0000-4000-8000-000000000001";
 const IMAGE_SHA = "a".repeat(64);
@@ -908,7 +910,7 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
     });
   }
 
-  test("Final text review resolves an old print dispute in one action", async ({
+  test("An old text-only result cannot approve an unchecked image", async ({
     page,
     context,
   }, testInfo) => {
@@ -936,27 +938,22 @@ test.describe("Admin AI Quality, Rights, Safety & Parent Reports E2E", () => {
     });
     await page.goto(`/admin/books/${BOOK_ID}/pages/${PAGE_ID}`);
     const card = page.getByTestId("quick-page-review");
-    await expect(
-      card.getByRole("heading", { name: "Duyệt lại phần chữ" }),
-    ).toBeVisible();
     await expect(card.getByText("Chính tả", { exact: true })).toBeVisible();
     await expect(card.getByText("Nội dung", { exact: true })).toBeVisible();
-    await expect(card.getByText("Hình ảnh", { exact: true })).toHaveCount(0);
-    await expect(card).not.toContainText(
-      /Đối chiếu ảnh và chữ|Đọc lại ảnh đã lưu/,
-    );
-    await assertNoHorizontalOverflow(page, "Final text review");
-    await captureScreenshot(page, testInfo.project.name, "ocr-text-review");
-    await card.getByRole("button", { name: "Kiểm tra và duyệt chữ" }).click();
+    await expect(card.getByText("Hình ảnh", { exact: true })).toBeVisible();
+    await assertNoHorizontalOverflow(page, "Full page review");
+    await card.getByRole("button", { name: "Kiểm tra lại và duyệt" }).click();
+    await expect(card).toContainText("Máy chủ chưa kiểm tra ảnh");
     await expect(
-      page.getByRole("heading", { name: "Đã duyệt trang" }),
+      card.getByRole("link", { name: "Về trang sách" }),
     ).toBeVisible();
-    await expect(page.getByLabel("Nội dung trang")).toHaveValue(
-      "Con mèo nhỏ đi học",
-    );
-    await expect(card).not.toContainText("AI đã kiểm tra ảnh");
+    await expect(card).not.toContainText("Đã duyệt trang");
     expect(writes).toEqual([`/books/admin/pages/${PAGE_ID}/ai-workflows`]);
-    await captureScreenshot(page, testInfo.project.name, "ocr-text-approved");
+    await captureScreenshot(
+      page,
+      testInfo.project.name,
+      "ocr-image-not-checked",
+    );
     monitor.assertClean("Final text review");
   });
 

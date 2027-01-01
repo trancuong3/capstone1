@@ -19,7 +19,7 @@ export const SCREENSHOT_DIR =
   process.env.COMPREHENSION_SCREENSHOT_DIR?.trim() ||
   "test-results/comprehension-evidence";
 
-export type ChoiceLetter = "A" | "B" | "C";
+export type ChoiceLetter = "A" | "B" | "C" | "D";
 
 export interface QuizChoiceFixture {
   readonly id: ChoiceLetter;
@@ -207,6 +207,7 @@ interface QuizSpeechBridge {
   activeStartCount: () => number;
   totalStartCount: () => number;
   say: (transcript: string, confidence?: number, opts?: SayOptions) => void;
+  sayFinalBatch: (transcripts: readonly string[]) => void;
   sayAlternatives: (
     alts: readonly SpeechAlternativeInput[],
     opts?: SayOptions,
@@ -290,6 +291,7 @@ export interface ComprehensionHarness {
       opts?: SayOptions,
     ) => Promise<void>;
     sayInterim: (transcript: string, opts?: SayOptions) => Promise<void>;
+    sayFinalBatch: (transcripts: readonly string[]) => Promise<void>;
     emitError: (error: string) => Promise<void>;
     triggerEnd: () => Promise<void>;
     emitErrorAndEnd: (error: string) => Promise<void>;
@@ -926,6 +928,18 @@ export async function installComprehensionHarness(
       ) => {
         getActive().say(transcript, confidence, opts);
       },
+      sayFinalBatch: (transcripts: readonly string[]) => {
+        const rec = getActive();
+        const resultIndex = rec.results.length;
+        for (const transcript of transcripts) {
+          rec.results.push({
+            isFinal: true,
+            length: 1,
+            0: { transcript, confidence: 0.95 },
+          });
+        }
+        rec.onresult?.({ resultIndex, results: [...rec.results] });
+      },
       sayAlternatives: (
         alts: ReadonlyArray<{ transcript: string; confidence?: number }>,
         opts?: {
@@ -997,6 +1011,12 @@ export async function installComprehensionHarness(
         },
         [transcript, confidence, opts] as const,
       ),
+    sayFinalBatch: (transcripts) =>
+      page.evaluate((texts) => {
+        const b = (window as unknown as { __quizSpeech: QuizSpeechBridge })
+          .__quizSpeech;
+        b.sayFinalBatch(texts);
+      }, transcripts),
     sayAlternatives: (alts, opts) =>
       page.evaluate(
         ([items, sayOpts]) => {
@@ -1140,8 +1160,9 @@ export function choiceButtonByLetter(
   page: Page,
   letter: ChoiceLetter,
 ): Locator {
-  const index = letter === "A" ? 0 : letter === "B" ? 1 : 2;
-  return page.locator("button[data-choice-state]").nth(index);
+  return page.locator("button[data-choice-state]").filter({
+    has: page.getByText(letter, { exact: true }),
+  });
 }
 
 export interface RgbColor {

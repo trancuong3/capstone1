@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -549,6 +550,7 @@ describe("Wave 2+3 reading core, WASM STT, cache, and hooks regressions", () => 
   });
 
   it("fences async openAudioGraph and stop callbacks by epoch across rapid abort/restart", async () => {
+    allowFixtureSpeechUpload();
     let resolveGsm!: (stream: MediaStream) => void;
     const stopTrackSpy = vi.fn();
     const fakeStream = {

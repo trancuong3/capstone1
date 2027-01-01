@@ -12,6 +12,7 @@ import {
   stripNonSpeechAnnotations,
 } from "@/lib/reading/retry-word-recognition";
 import { getVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
 import { prepareShortWordAudio } from "@/lib/reading/short-word-audio";
 import {
   normalizeVietnameseWord,
@@ -145,7 +146,8 @@ export async function assessMagicSpeech(
     // An unsupported codec can return the original blob without verified PCM.
     if (!recording?.size || (silentMeter && !recording.pcm16k?.length))
       return unclear("empty_capture");
-    const deviceOnly = isServerSttConfirmedUnavailable();
+    const deviceOnly =
+      !canSendSpeech(recording) || isServerSttConfirmedUnavailable();
     const wasm = await tryTranscribeWithWarmWasm(recording, {
       signal,
       deviceOnly,

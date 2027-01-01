@@ -18,7 +18,7 @@ from app.services.child_progress.phonology_profiler import (
     PracticeAttemptEvidenceRow,
     compute_phonological_patterns,
 )
-from app.services.reading_assessment import aggregate_assessment, initial_snapshot
+from app.services.reading_assessment import aggregate_assessment, has_word_assessment, initial_snapshot
 
 VIETNAM_TZ = timezone(timedelta(hours=7))
 FINISHED_STATES = ("COMPLETED", "FINISHED")
@@ -214,7 +214,14 @@ def analyze_alignment(alignment: Any) -> dict[str, Any] | None:
     }
 
 
-def _summary_counts(summary: Any) -> tuple[int, int]:
+def first_pass_fluency_counts(summary: Any) -> tuple[int, int]:
+    """Count only markers attached to scored words when a final assessment exists."""
+    if has_word_assessment(summary):
+        scored = [word for word in initial_snapshot(summary) or [] if word["status"] != "UNCERTAIN"]
+        return (
+            sum(word.get("hesitated") is True for word in scored),
+            sum(word.get("repeated") is True for word in scored),
+        )
     if not isinstance(summary, dict):
         return 0, 0
     hesitations = summary.get("hesitations")
@@ -228,7 +235,7 @@ def _summary_counts(summary: Any) -> tuple[int, int]:
 # Ưu tiên kết quả từng từ đã chốt. Với báo cáo cũ chưa lưu lần đọc đầu, dùng phép đối chiếu
 # văn bản còn lưu được.
 def analyze_first_pass(report: ReportRow) -> dict[str, Any] | None:
-    if not isinstance(report.summary, dict) or report.summary.get("assessment_version") != 1:
+    if not has_word_assessment(report.summary):
         return analyze_alignment(report.alignment)
     words = initial_snapshot(report.summary)
     if words is None:
@@ -409,7 +416,7 @@ def compute_window(
         metrics.skipped_words += analysis["skipped"]
         metrics.inserted_words += analysis["inserted"]
         metrics.book_words_total += analysis["book_total"]
-        hesitations, repeated = _summary_counts(report.summary)
+        hesitations, repeated = first_pass_fluency_counts(report.summary)
         metrics.hesitations += hesitations
         metrics.repeated_words += repeated
         metrics.word_errors.update(analysis["errors"])

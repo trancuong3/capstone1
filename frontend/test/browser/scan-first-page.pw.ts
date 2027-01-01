@@ -194,7 +194,7 @@ test("one camera tap releases the stream and opens only the newly verified page"
         return route.fulfill({
           headers,
           json: {
-            pack_version: 2,
+            pack_version: 3,
             generated_at: "2026-12-20",
             book: {
               book_id: ids.book,

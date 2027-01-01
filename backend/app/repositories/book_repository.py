@@ -24,13 +24,14 @@ from app.models import (
 )
 from app.policies.book_access import (
     has_current_page_review,
+    no_review_objection_sql,
     is_catalog_book,
     is_private_book_readable_by,
     is_private_page_readable,
     unsafe_image_flag,
 )
 from app.database.role_cache import get_cached_profile_role
-from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY, IMAGE_CHECKED, IMAGE_NOT_CHECKED, final_text_only
+from app.services.ocr_ai.review_mode import IMAGE_CHECKED, preserve_draft_text
 
 
 # Vietnamese vowels (all tone/shape combinations) and đ. Keep both cases
@@ -65,12 +66,18 @@ def review_history_warning(review, *, original_only: bool = False):
     condition = (
         '@.metadata.page_review_reason == "CHECK_CONTENT"'
         ' || @.metadata.page_review_reason == "CHECK_IMAGE"'
+        ' || @.metadata.reason == "CHECK_CONTENT" || @.metadata.reason == "CHECK_IMAGE"'
         ' || @.suitability == "NOT_RECOMMENDED" || @.suitability == "SUITABLE_WITH_GUIDANCE"'
         ' || @.suitability == "REVIEW_REQUIRED"'
         ' || (@.findings.type() == "array" && @.findings.size() > 0)'
     )
     if original_only:
-        condition = f'@.reason == "PROOFREADING_CHANGED_CONTENT_HASH" && ({condition})'
+        condition = (
+            '@.metadata.page_review_reason == "CHECK_IMAGE"'
+            ' || @.metadata.page_review_reason == "CHECK_CONTENT"'
+            ' || @.metadata.reason == "CHECK_CONTENT" || @.metadata.reason == "CHECK_IMAGE"'
+            f' || (@.reason == "PROOFREADING_CHANGED_CONTENT_HASH" && ({condition}))'
+        )
     return func.jsonb_path_exists(review.SafetyHistory, cast(
         f'$[*] ? ({condition})', JSONPATH().with_variant(String(), "sqlite"),
     ))
@@ -91,10 +98,8 @@ def _page_review_warning():
         review.Suitability.in_(("NOT_RECOMMENDED", "SUITABLE_WITH_GUIDANCE", "REVIEW_REQUIRED")),
         review.ErrorCode == "PROVIDER_SAFETY_HOLD",
         review.Findings != [],
-        and_(
-            review.SafetyMetadata["page_review_status"].as_string() == "REVIEW_REQUIRED",
-            review.SafetyMetadata["page_review_reason"].as_string().in_(("CHECK_IMAGE", "CHECK_CONTENT")),
-        ),
+        review.SafetyMetadata["page_review_reason"].as_string().in_(("CHECK_IMAGE", "CHECK_CONTENT")),
+        review.SafetyMetadata["reason"].as_string().in_(("CHECK_IMAGE", "CHECK_CONTENT")),
     )
     published = and_(
         revision.Id == BookPage.CurrentVerifiedRevisionId,
@@ -229,10 +234,8 @@ class CatalogRepository:
             # hold or a partial live report. Match the same fields as
             # admin_page_review() in the query that grants access to any page.
             safety["page_review"] == review,
-            safety["image_safety_status"].as_string() == case(
-                (review["policy"].as_string() == FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED),
-                else_=IMAGE_CHECKED,
-            ),
+            safety["image_safety_status"].as_string() == IMAGE_CHECKED,
+            no_review_objection_sql(safety),
             func.jsonb_contains(safety, func.jsonb_build_object(
                 "page_review_status", "APPROVED",
                 "content_hash", AdminAiWorkflow.CandidateHash, "all_chunks_completed", True,
@@ -595,8 +598,13 @@ class AdminCatalogRepository(CatalogRepository):
         review = aliased(AdminAiWorkflow)
         meta = review.SafetyMetadata
         conflicts = ["CONTENT_CONFLICT", "CHECK_SPELLING", "CHECK_TEXT"]
-        if not final_text_only():
-            conflicts.extend(["READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT", "CHECK_FRAMING"])
+        print_holds = ["READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT", "CHECK_FRAMING"]
+        # This changes the admin action only. Publication always requires a
+        # current check of the complete page, regardless of draft preferences.
+        current_attempt = or_(
+            not preserve_draft_text(),
+            meta.has_key("full_page_review_attempted"),
+        )
         conflict = (
             select(and_(
                 review.Status == "READY_FOR_ADMIN_REVIEW", review.ErrorCode.is_(None),
@@ -610,10 +618,13 @@ class AdminCatalogRepository(CatalogRepository):
                 or_(
                     # Legacy rewriter positions require a fresh final-text
                     # check. They are not evidence of a print conflict.
-                    and_(not final_text_only(), review.UncertainWordIndices != []),
+                    and_(current_attempt, review.UncertainWordIndices != []),
                     and_(
                         meta["page_review_status"].as_string() == "REVIEW_REQUIRED",
-                        meta["page_review_reason"].as_string().in_(conflicts),
+                        or_(
+                            meta["page_review_reason"].as_string().in_(conflicts),
+                            and_(current_attempt, meta["page_review_reason"].as_string().in_(print_holds)),
+                        ),
                     ),
                 ),
             ))

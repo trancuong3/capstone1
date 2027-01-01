@@ -6,21 +6,38 @@ import {
 import { withRequestDeadline } from "@/lib/api/request-deadline";
 import type { AdminPageRevisionDetailDTO } from "@/types/admin";
 
-function finalTextProof(receipt: Record<string, unknown> | undefined) {
+function completedReason(reason: unknown) {
+  return reason == null || reason === "COMPLETE";
+}
+
+// Only the server publishes. An older spelling-only review can look complete
+// even when it predates the check for a changed character's name.
+function hasCurrentReviewEvidence(proof: Record<string, unknown>) {
+  if (proof.policy === "viread-final-text-1") return false;
+  if (
+    proof.transcription_matches === false ||
+    proof.correction !== undefined ||
+    proof.source_safety !== undefined ||
+    (typeof proof.policy === "string" &&
+      proof.policy.startsWith("viread-catalog-proofreading-"))
+  ) {
+    return (
+      proof.policy === "viread-catalog-proofreading-2" &&
+      proof.transcription_matches === false &&
+      proof.correction === "ORTHOGRAPHY_ONLY" &&
+      proof.source_safety === "SAFE"
+    );
+  }
+  return true;
+}
+
+function noReviewObjection(report: Record<string, unknown>) {
   return (
-    receipt?.policy === "viread-final-text-1" &&
-    receipt.status === "APPROVED" &&
-    receipt.image_safety === "NOT_CHECKED" &&
-    receipt.spelling === "CORRECT" &&
-    receipt.text_safety === "SUITABLE" &&
-    typeof receipt.text_model === "string" &&
-    receipt.text_model.trim().length > 0 &&
-    typeof receipt.context_sha256 === "string" &&
-    /^[a-f0-9]{64}$/.test(receipt.context_sha256) &&
-    typeof receipt.text_chunks === "number" &&
-    Number.isInteger(receipt.text_chunks) &&
-    receipt.text_chunks > 0 &&
-    receipt.text_chunks < 10000
+    completedReason(report.reason) &&
+    completedReason(report.page_review_reason) &&
+    (report.suitability === undefined || report.suitability === "SUITABLE") &&
+    (report.findings === undefined ||
+      (Array.isArray(report.findings) && report.findings.length === 0))
   );
 }
 
@@ -31,13 +48,6 @@ type ReviewOutcome = "warning" | "attention" | "failed" | "pending" | "clean";
 export function pageReviewOutcome(w: AdminAiWorkflowDTO): ReviewOutcome {
   const meta = w.safety_metadata;
   const proof = record(meta.page_review);
-  const textOnly =
-    w.image_review_required === false &&
-    meta.image_safety_status === "NOT_CHECKED" &&
-    finalTextProof(proof) &&
-    proof?.text_sha256 === w.candidate_hash &&
-    proof?.image_sha256 === w.source_image_sha256 &&
-    proof?.text_chunks === meta.chunks_total;
   if (
     w.image_safety_status === "ADMIN_FLAGGED_UNSAFE" ||
     w.error_code === "PROVIDER_SAFETY_HOLD"
@@ -82,10 +92,19 @@ export function pageReviewOutcome(w: AdminAiWorkflowDTO): ReviewOutcome {
     w.progress.total_chunks < 1 ||
     w.progress.completed_chunks !== w.progress.total_chunks ||
     meta.page_review_status !== "APPROVED" ||
-    (!textOnly &&
-      (meta.image_safety_status !== "AI_CONFIRMED_SAFE" ||
-        proof?.policy === "viread-final-text-1" ||
-        (proof?.image_safety != null && proof.image_safety !== "SAFE"))) ||
+    w.image_review_required === false ||
+    meta.image_safety_status !== "AI_CONFIRMED_SAFE" ||
+    !noReviewObjection(meta) ||
+    (meta.page_review !== undefined &&
+      (!proof ||
+        !hasCurrentReviewEvidence(proof) ||
+        proof.status !== "APPROVED" ||
+        proof.image_safety !== "SAFE" ||
+        proof.spelling !== "CORRECT" ||
+        proof.text_safety !== "SUITABLE" ||
+        proof.text_sha256 !== w.candidate_hash ||
+        proof.image_sha256 !== w.source_image_sha256 ||
+        !noReviewObjection(proof))) ||
     meta.content_hash !== w.candidate_hash ||
     meta.all_chunks_completed !== true ||
     typeof meta.chunks_total !== "number" ||
@@ -133,19 +152,17 @@ function record(value: unknown): Record<string, unknown> | undefined {
 export function hasApprovedPageReceipt(detail: AdminPageRevisionDetailDTO) {
   const receipt = record(detail.ocr_metadata.page_review);
   const audit = record(detail.ocr_metadata.admin_ai_workflow);
-  const textOnly =
-    detail.ocr_metadata.image_review_required === false &&
-    audit?.image_safety_status === "NOT_CHECKED" &&
-    finalTextProof(receipt);
   return (
     detail.verification_status === "VERIFIED" &&
     detail.lifecycle_status === "ACTIVE" &&
     receipt?.status === "APPROVED" &&
     receipt.spelling === "CORRECT" &&
-    (textOnly ||
-      (receipt.image_safety === "SAFE" &&
-        receipt.policy !== "viread-final-text-1" &&
-        audit?.image_safety_status === "AI_CONFIRMED_SAFE")) &&
+    detail.ocr_metadata.image_review_required !== false &&
+    receipt.image_safety === "SAFE" &&
+    hasCurrentReviewEvidence(receipt) &&
+    audit?.image_safety_status === "AI_CONFIRMED_SAFE" &&
+    noReviewObjection(receipt) &&
+    noReviewObjection(audit) &&
     receipt.text_safety === "SUITABLE" &&
     typeof receipt.text_sha256 === "string" &&
     /^[a-f0-9]{64}$/.test(receipt.text_sha256) &&
@@ -190,12 +207,7 @@ function storedReceiptState(
   // A rescan can keep the same ID and hashes while the book context or
   // moderation policy changes. Match all fields of the worker's flat JSON
   // receipt, independently of the order in which PostgreSQL returns them.
-  if (
-    stored.policy === "viread-final-text-1" &&
-    (workflow.image_review_required !== false ||
-      !finalTextProof(record(workflow.safety_metadata.page_review)))
-  )
-    return "conflict";
+  if (workflow.image_review_required === false) return "conflict";
   if (workflow.safety_metadata.page_review === undefined) return "approved";
   const expected = record(workflow.safety_metadata.page_review);
   if (

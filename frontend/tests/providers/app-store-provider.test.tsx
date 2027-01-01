@@ -23,6 +23,11 @@ import {
   DEFAULT_USER_CACHE_TTL_MS,
   writeUserCache,
 } from "@/lib/cache/user-query-cache";
+import {
+  getSpeechUploadGrant,
+  resetVoiceLockAndPolicyForTests,
+  setVoicePolicyPreferences,
+} from "@/lib/reading/session-voice-lock";
 import type { ChildProfileDTO } from "@/types/child";
 
 const { replaceMock } = vi.hoisted(() => ({ replaceMock: vi.fn() }));
@@ -66,13 +71,16 @@ function makeChild(id: string, parentId: string): ChildProfileDTO {
   };
 }
 
-function ValidatedProbe() {
+function ValidatedProbe({ requested }: { requested?: string | null } = {}) {
   const { selectedChildId } = useAppStore();
-  const { state } = useValidatedSelectedChild();
+  const { state } = useValidatedSelectedChild(undefined, requested);
   return (
     <div>
       <output aria-label="Probe selected">{selectedChildId ?? "none"}</output>
       <output aria-label="Probe status">{state.status}</output>
+      <output aria-label="Visible reader">
+        {state.status === "ready" ? state.child.id : "none"}
+      </output>
     </div>
   );
 }
@@ -87,6 +95,9 @@ function StoreControls() {
       </button>
       <button onClick={() => selectChild("child-two")} type="button">
         Select two
+      </button>
+      <button onClick={() => selectChild("child-three")} type="button">
+        Select three
       </button>
       <button onClick={clearSelectedChild} type="button">
         Clear
@@ -120,6 +131,40 @@ describe("AppStoreProvider", () => {
     window.sessionStorage.clear();
     window.localStorage.clear();
     clearUserCache();
+  });
+
+  it("only restores an upload choice for its verified parent on a fresh mount", () => {
+    const mount = (id: string | null) =>
+      render(
+        <AuthRuntimeContext.Provider
+          value={makeAuthRuntime(
+            id,
+            id ? {} : { lastEvent: null, status: "initializing" },
+          )}
+        >
+          <AppStoreProvider>
+            <StoreControls />
+          </AppStoreProvider>
+        </AuthRuntimeContext.Provider>,
+      );
+    const first = mount("parent-a");
+    setVoicePolicyPreferences({
+      providerMode: "local_with_google_fallback",
+      allowGoogleSttFallback: true,
+    });
+    const granted = getSpeechUploadGrant();
+    expect(granted).toBeTruthy();
+    first.unmount();
+    resetVoiceLockAndPolicyForTests();
+    const loading = mount(null);
+    expect(getSpeechUploadGrant()).toBeNull();
+    loading.unmount();
+    const restored = mount("parent-a");
+    expect(getSpeechUploadGrant()).toBe(granted);
+    restored.unmount();
+    resetVoiceLockAndPolicyForTests();
+    mount("parent-b");
+    expect(getSpeechUploadGrant()).toBeNull();
   });
 
   it("does not abort an in-flight API read on initial provider mount", async () => {
@@ -274,6 +319,182 @@ describe("AppStoreProvider", () => {
     );
     expect(getChild).toHaveBeenCalledWith("child-one");
     expect(replaceMock).not.toHaveBeenCalled();
+  });
+
+  it("verifies a book link for B before switching from A and never renders A while waiting", async () => {
+    window.sessionStorage.setItem(
+      "viread:selected-child:parent-1",
+      "child-one",
+    );
+    let resolve!: (child: ChildProfileDTO) => void;
+    const get = vi.fn(
+      () =>
+        new Promise<ChildProfileDTO>((done) => {
+          resolve = done;
+        }),
+    );
+    const services = { childService: { get } } as unknown as AppServices;
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-1")}>
+        <AppServicesContext.Provider value={services}>
+          <AppStoreProvider>
+            <ValidatedProbe requested="child-two" />
+          </AppStoreProvider>
+        </AppServicesContext.Provider>
+      </AuthRuntimeContext.Provider>,
+    );
+    expect(get).toHaveBeenCalledWith("child-two");
+    expect(screen.getByLabelText("Probe selected")).toHaveTextContent(
+      "child-one",
+    );
+    expect(screen.getByLabelText("Visible reader")).toHaveTextContent("none");
+    resolve(makeChild("child-two", "parent-1"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Visible reader")).toHaveTextContent(
+        "child-two",
+      ),
+    );
+    expect(screen.getByLabelText("Probe selected")).toHaveTextContent(
+      "child-two",
+    );
+    expect(
+      window.sessionStorage.getItem("viread:selected-child:parent-1"),
+    ).toBe("child-two");
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("honours a later profile selection after opening a linked book", async () => {
+    window.sessionStorage.setItem(
+      "viread:selected-child:parent-1",
+      "child-one",
+    );
+    const get = vi.fn(async (id: string) => makeChild(id, "parent-1"));
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-1")}>
+        <AppServicesContext.Provider
+          value={{ childService: { get } } as unknown as AppServices}
+        >
+          <AppStoreProvider>
+            <StoreControls />
+            <ValidatedProbe requested="child-two" />
+          </AppStoreProvider>
+        </AppServicesContext.Provider>
+      </AuthRuntimeContext.Provider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Visible reader")).toHaveTextContent(
+        "child-two",
+      ),
+    );
+    await userEvent.setup().click(screen.getByText("Select one"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Visible reader")).toHaveTextContent(
+        "child-one",
+      ),
+    );
+    expect(get.mock.calls.map(([id]) => id)).toEqual([
+      "child-two",
+      "child-one",
+    ]);
+  });
+
+  it("ignores a pending book link after a different reader is selected", async () => {
+    window.sessionStorage.setItem(
+      "viread:selected-child:parent-1",
+      "child-one",
+    );
+    let confirmB!: (reader: ChildProfileDTO) => void;
+    const get = vi.fn((id: string) =>
+      id === "child-two"
+        ? new Promise<ChildProfileDTO>((resolve) => {
+            confirmB = resolve;
+          })
+        : Promise.resolve(makeChild(id, "parent-1")),
+    );
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-1")}>
+        <AppServicesContext.Provider
+          value={{ childService: { get } } as unknown as AppServices}
+        >
+          <AppStoreProvider>
+            <StoreControls />
+            <ValidatedProbe requested="child-two" />
+          </AppStoreProvider>
+        </AppServicesContext.Provider>
+      </AuthRuntimeContext.Provider>,
+    );
+    expect(get).toHaveBeenCalledWith("child-two");
+    await userEvent.setup().click(screen.getByText("Select three"));
+    confirmB(makeChild("child-two", "parent-1"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Visible reader")).toHaveTextContent(
+        "child-three",
+      ),
+    );
+    expect(
+      window.sessionStorage.getItem("viread:selected-child:parent-1"),
+    ).toBe("child-three");
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks the parent to select a reader instead of taking one from a scanned QR", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/books/example?qr=1&childId=child-two",
+    );
+    const get = vi.fn();
+    try {
+      render(
+        <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-1")}>
+          <AppServicesContext.Provider
+            value={{ childService: { get } } as unknown as AppServices}
+          >
+            <AppStoreProvider>
+              <ValidatedProbe requested={null} />
+            </AppStoreProvider>
+          </AppServicesContext.Provider>
+        </AuthRuntimeContext.Provider>,
+      );
+      await waitFor(() =>
+        expect(replaceMock).toHaveBeenCalledWith(
+          "/dashboard?focus=child-selection&reason=missing",
+        ),
+      );
+      expect(get).not.toHaveBeenCalled();
+      expect(screen.getByLabelText("Probe selected")).toHaveTextContent("none");
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
+  });
+
+  it("never adopts a book link whose profile belongs to another parent", async () => {
+    window.sessionStorage.setItem(
+      "viread:selected-child:parent-1",
+      "child-one",
+    );
+    const get = vi.fn().mockResolvedValue(makeChild("child-two", "parent-2"));
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-1")}>
+        <AppServicesContext.Provider
+          value={{ childService: { get } } as unknown as AppServices}
+        >
+          <AppStoreProvider>
+            <ValidatedProbe requested="child-two" />
+          </AppStoreProvider>
+        </AppServicesContext.Provider>
+      </AuthRuntimeContext.Provider>,
+    );
+    await waitFor(() =>
+      expect(replaceMock).toHaveBeenCalledWith(
+        "/dashboard?focus=child-selection&reason=invalid",
+      ),
+    );
+    expect(screen.getByLabelText("Visible reader")).toHaveTextContent("none");
+    expect(get).toHaveBeenCalledWith("child-two");
+    expect(
+      window.sessionStorage.getItem("viread:selected-child:parent-1"),
+    ).not.toBe("child-two");
   });
 
   it("rejects stale or invalid persisted selectedChildId and purges sessionStorage", async () => {

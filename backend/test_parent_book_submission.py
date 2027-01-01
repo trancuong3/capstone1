@@ -197,7 +197,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
         async with self.fixture.sessions() as db:
             sub = await process_submission_stages(db, UUID(sid), hooks=PipelineHooks(
                 ocr_fn=_diacritic_ocr, proofread_orchestrator_factory=lambda: rewriter,
-                safety_orchestrator_factory=_CleanSafety, vision=SpellingWarning(""),
+                safety_orchestrator_factory=_CleanSafety, vision=SpellingWarning("Meo con di hoc buoi sang."),
             ))
             self.assertEqual(rewriter.calls, 0)
             self.assertEqual(checked, ["Meo con di hoc buoi sang."])
@@ -541,13 +541,13 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                 ready = await process_submission_stages(db, sid, hooks=PipelineHooks(
                     ocr_fn=lambda _: self.fail("should reuse the saved OCR result"),
                     proofread_orchestrator_factory=lambda: self.fail("must not rewrite the draft"),
-                    safety_orchestrator_factory=_CleanSafety, vision=TrackSpelling(""),
+                    safety_orchestrator_factory=_CleanSafety, vision=TrackSpelling(saved),
                 ))
                 self.assertEqual(checked, [saved])
                 self.assertEqual(ready.CandidateText, saved)
                 self.assertEqual(ready.UncertainWordIndicesJson, [])
                 self.assertEqual(ready.WorkflowStatus, "PASSED_READY_TO_ADD")
-                self.assertEqual(ready.ToolCheckScopeJson["page_review"]["image_safety"], "NOT_CHECKED")
+                self.assertEqual(ready.ToolCheckScopeJson["page_review"]["image_safety"], "SAFE")
 
     @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_provider_errors_last_chunk_failure_stage_retry_and_temp_ttl_cleanup(self) -> None:
@@ -763,7 +763,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                             "correct": lambda self, t, *a, **kw: _async_return(t)
                         })(),
                         safety_orchestrator_factory=safety_factory,
-                        vision=FixtureVision("Meo con"),
+                        vision=FixtureVision("Sáng sớm, chú mèo con rửa mặt sạch sẽ rồi chào mẹ đi học cùng các bạn."),
                     ),
                 )
                 assert processed is not None
@@ -777,15 +777,14 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(events[-1]["availability"])
                 self.assertTrue(processed.ToolCheckScopeJson.get("local_ai_enforced"))
                 self.assertEqual(processed.ToolCheckScopeJson.get("copyright_scanner_status"), "NOT_CONFIGURED")
-                # The final text, not the shorter print fixture, is being
-                # reviewed. Passing must never create a visual safety verdict.
+                # Both the final spelling and the full source image have matching evidence.
                 self.assertEqual(processed.ToolCheckSuitability, "SUITABLE")
                 self.assertEqual(processed.WorkflowStatus, "PASSED_READY_TO_ADD")
                 self.assertEqual(processed.ToolCheckFindingsJson, [])
-                self.assertEqual(processed.ToolCheckScopeJson["modality"], "TEXT_ONLY")
-                self.assertIs(processed.ToolCheckScopeJson["image_visual_safety_checked"], False)
+                self.assertEqual(processed.ToolCheckScopeJson["modality"], "TEXT_AND_FULL_PAGE_IMAGE")
+                self.assertIs(processed.ToolCheckScopeJson["image_visual_safety_checked"], True)
                 self.assertIs(processed.ToolCheckScopeJson["requires_admin_visual_review"], False)
-                self.assertEqual(processed.ToolCheckScopeJson["page_review"]["image_safety"], "NOT_CHECKED")
+                self.assertEqual(processed.ToolCheckScopeJson["page_review"]["image_safety"], "SAFE")
                 print(
                     f"[{'REAL_OLLAMA_PROOF' if live_ollama_available else 'OLLAMA_MOCK_CONTRACT'}] "
                     f"workflow_id={processed.ToolCheckWorkflowId} "

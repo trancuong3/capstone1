@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { ProgressReportScreen } from "@/components/reports/progress-report-screen";
@@ -79,6 +80,72 @@ function renderReport(
 }
 
 describe("Saved reading progress UI", () => {
+  it.each(["verified", "switched", "unowned"] as const)(
+    "syncs a linked report to the header only after confirming the active family (%s)",
+    async (scenario) => {
+      const pending = Promise.withResolvers<Response>();
+      const store = {
+        selectedChildId: second.id,
+        validatedSelectedChild: second,
+        selectChild: vi.fn(),
+        clearSelectedChild: vi.fn(),
+        setValidatedSelectedChild: vi.fn(),
+      };
+      fetchMock.mockImplementation(async (input: string) =>
+        input.endsWith("/profiles/children") ? pending.promise : respond(input),
+      );
+      const reportView = (selectedChildId: string | null) => (
+        <AuthRuntimeContext.Provider
+          value={{
+            hasProvider: true,
+            initialUserId: child.parent_id,
+            initializationFailure: null,
+            isPasswordRecovery: false,
+            lastEvent: null,
+            mode: "supabase",
+            session: null,
+            status: "ready",
+          }}
+        >
+          <AppStoreContext.Provider value={{ ...store, selectedChildId }}>
+            <AppServicesProvider>
+              <ProgressReportScreen requestedChildId={child.id} />
+            </AppServicesProvider>
+          </AppStoreContext.Provider>
+        </AuthRuntimeContext.Provider>
+      );
+      const view = render(reportView(second.id));
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(([url]) =>
+            url.endsWith("/profiles/children"),
+          ),
+        ).toBe(true),
+      );
+      expect(store.selectChild).not.toHaveBeenCalled();
+      if (scenario === "switched") view.rerender(reportView(null));
+      await act(async () => {
+        pending.resolve(
+          Response.json(scenario === "unowned" ? [second] : [second, child]),
+        );
+      });
+      if (scenario !== "unowned") {
+        await screen.findByRole("heading", {
+          name: `Tiến bộ của ${child.alias}`,
+        });
+      } else {
+        expect(screen.queryByText("4 buổi")).not.toBeInTheDocument();
+      }
+      if (scenario === "verified") {
+        expect(store.selectChild).toHaveBeenCalledExactlyOnceWith(child.id);
+        expect(store.setValidatedSelectedChild).toHaveBeenCalledWith(child);
+      } else {
+        expect(store.selectChild).not.toHaveBeenCalled();
+        expect(store.setValidatedSelectedChild).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("opens an older saved latest report, labels its actual period and never promises live aggregation", async () => {
     renderReport();
     expect(

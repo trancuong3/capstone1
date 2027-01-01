@@ -575,6 +575,11 @@ class ParentEmailNotificationService:
         """Evaluate weekly digest, inactivity alert, and milestones for active parents."""
         now = now or datetime.now(timezone.utc)
         dispatch_started = time.monotonic()
+        deadline = (
+            dispatch_started + max(0.0, float(max_seconds))
+            if max_seconds is not None
+            else None
+        )
 
         async def await_stage(stage, awaitable):
             stage_started = time.monotonic()
@@ -658,11 +663,6 @@ class ParentEmailNotificationService:
             else global_remaining
         )
 
-        deadline = (
-            time.monotonic() + max(0.5, float(max_seconds))
-            if max_seconds is not None
-            else None
-        )
         memoized_resolver = self._make_memoized_recipient_resolver(recipient_resolver)
         raw_summaries_fn = getattr(self.repo, "get_parent_delivery_summaries_batch", None)
         raw_retries_fn = getattr(self.repo, "list_retry_deliveries_batch", None)
@@ -999,6 +999,7 @@ class ParentEmailNotificationService:
                 week_end = digest_end_date.strftime("%d/%m")
                 week_label = f"{week_start}–{week_end}"
                 sent = await self._claim_and_send(
+                    deadline=deadline,
                     parent_id=bundle.parent_id,
                     child_id=None,
                     category="WEEKLY_DIGEST",
@@ -1039,6 +1040,7 @@ class ParentEmailNotificationService:
             if candidate is not None:
                 child_id, milestone_key, item = candidate
                 sent = await self._claim_and_send(
+                    deadline=deadline,
                     parent_id=bundle.parent_id,
                     child_id=child_id,
                     category="MILESTONE",
@@ -1095,6 +1097,7 @@ class ParentEmailNotificationService:
                         else "Nhắc nhẹ: Các bé đã vài ngày chưa đọc sách trên ViRead"
                     )
                     sent = await self._claim_and_send(
+                        deadline=deadline,
                         parent_id=bundle.parent_id,
                         child_id=None,
                         category="INACTIVITY_ALERT",
@@ -1334,8 +1337,14 @@ class ParentEmailNotificationService:
         recipient_resolver,
         message_sender,
         message_builder,
+        deadline: float | None = None,
     ) -> bool:
+        def expired() -> bool:
+            return deadline is not None and time.monotonic() >= deadline
+
         await self._release_db()
+        if expired():
+            return False
         try:
             recipient = await recipient_resolver(parent_id)
         except ParentEmailUnavailable:
@@ -1351,6 +1360,8 @@ class ParentEmailNotificationService:
             )
             return False
 
+        if expired():
+            return False
         claim_fn = getattr(self.repo, "claim_or_retry_delivery", None)
         if claim_fn is not None:
             delivery = await claim_fn(
@@ -1380,9 +1391,25 @@ class ParentEmailNotificationService:
         attempts = int(getattr(delivery, "Attempts", 1) or 1)
         await self._release_db()
 
+        async def defer_unstarted() -> None:
+            await self.repo.defer_unstarted_delivery(
+                delivery_id, claimed_at=now, attempts=attempts,
+            )
+
+        if expired():
+            await defer_unstarted()
+            return False
         message = message_builder(recipient, delivery_id)
+
+        def transmit_if_current() -> bool:
+            # The executor may itself have been busy past the scan deadline.
+            if expired():
+                return False
+            message_sender(message)
+            return True
+
         try:
-            await asyncio.to_thread(message_sender, message)
+            started = not expired() and await asyncio.to_thread(transmit_if_current)
         except EmailDeliveryNotConfigured:
             await self.repo.finish_delivery(
                 delivery_id, status="FAILED", now=now, error_code="EMAIL_NOT_CONFIGURED"
@@ -1431,5 +1458,8 @@ class ParentEmailNotificationService:
             )
             return False
 
+        if not started:
+            await defer_unstarted()
+            return False
         await self.repo.finish_delivery(delivery_id, status="SENT", now=now)
         return True

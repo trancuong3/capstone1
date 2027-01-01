@@ -118,7 +118,7 @@ function makeManifest(overrides: {
   const wordId = "66666666-6666-4666-8666-666666666666";
 
   return {
-    manifest_version: 2,
+    manifest_version: 3,
     context_sha256: createHash("sha256")
       .update((overrides.title ?? "Chú Mèo Con Đi Học") + "\nNguyễn Nhật Ánh")
       .digest("hex"),
@@ -878,6 +878,46 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
         page.page_revision_id,
       ),
     ).toBeNull();
+  });
+
+  it("rejects a legacy version 2 download without dropping pending reading progress", async () => {
+    const storage = durableStorageDouble();
+    vi.stubGlobal("indexedDB", {
+      open: (name: string) =>
+        name === "viread-offline-session-outbox-v1"
+          ? storage.open()
+          : unavailableIdbOpen(),
+    });
+    const manifest = makeManifest({ visibilityScope: "PARENT_PRIVATE" });
+    const first = manifest.pages[0];
+    const owner = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    const pending = await enqueueOfflineSessionStart({
+      ...owner,
+      clientSessionId: "88888888-8888-4888-8888-888888888888",
+      bookId: manifest.book_id,
+      pageId: first.page_id,
+      pageRevisionId: first.page_revision_id,
+    });
+    const legacy = { ...manifest, manifest_version: 2 };
+    const fetchBinary = vi.fn();
+    await expect(
+      saveOfflineBookPack({ ...owner, manifest: legacy }),
+    ).rejects.toThrow();
+    await expect(
+      downloadAndSaveOfflineBookPack({
+        ...owner,
+        bookId: manifest.book_id,
+        fetchManifest: async () => legacy,
+        fetchBinary,
+      }),
+    ).rejects.toThrow();
+    expect(fetchBinary).not.toHaveBeenCalled();
+    resetOfflineOutboxForTests();
+    expect(
+      (await listPendingOutboxEvents(PARENT_A, CHILD_A1)).map(
+        (item) => item.payload,
+      ),
+    ).toEqual([pending.payload]);
   });
 
   it("refuses pre-review packs and never plays media from a previous revision", async () => {

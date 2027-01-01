@@ -2,6 +2,59 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
+import {
+  setSpeechUploadParent,
+  setVoicePolicyPreferences,
+} from "@/lib/reading/session-voice-lock";
+import { prepareShortWordAudio } from "@/lib/reading/short-word-audio";
+
+it.each([
+  "before",
+  "during",
+  "before-stop",
+  "after-stop",
+  "after-copy",
+  "never",
+] as const)(
+  "carries the most restrictive speech permission through a take (%s)",
+  async (when) => {
+    setSpeechUploadParent("fixture-parent");
+    const online = {
+      providerMode: "local_with_google_fallback" as const,
+      allowGoogleSttFallback: true,
+    };
+    const local = { providerMode: "local_only" as const };
+    setVoicePolicyPreferences(when === "before" ? local : online);
+    const { result } = renderHook(() => useSpeechRecorder());
+    try {
+      await act(async () => result.current.start());
+      if (when === "during") setVoicePolicyPreferences(local);
+      setVoicePolicyPreferences(online);
+      const cycleInAnotherTab = async () => {
+        vi.resetModules();
+        const tab = await import("@/lib/reading/session-voice-lock");
+        tab.setSpeechUploadParent("fixture-parent");
+        tab.setVoicePolicyPreferences(local);
+        tab.setVoicePolicyPreferences(online);
+      };
+      if (when === "before-stop") await cycleInAnotherTab();
+      let take!: Blob;
+      await act(async () => {
+        take = (await result.current.stop())!;
+      });
+      expect(take.size).toBeGreaterThan(0);
+      if (when === "after-stop") await cycleInAnotherTab();
+      const prepared = await prepareShortWordAudio(take);
+      expect(prepared?.size).toBeGreaterThan(0);
+      if (when === "after-copy") await cycleInAnotherTab();
+      expect(canSendSpeech(take)).toBe(when === "never");
+      expect(canSendSpeech(prepared)).toBe(when === "never");
+    } finally {
+      setVoicePolicyPreferences(local);
+    }
+  },
+);
 
 class FakeMediaRecorder {
   static instances: FakeMediaRecorder[] = [];

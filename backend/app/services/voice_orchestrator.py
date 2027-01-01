@@ -14,7 +14,9 @@ Enforces:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
+import json
 import logging
 import math
 import time
@@ -981,8 +983,40 @@ class VoiceOrchestrator:
             )
 
     @staticmethod
-    def _audio_negotiation_kwargs(ctx: VoicePolicyContext) -> dict[str, str]:
+    def _speech_cache_partition(
+        ctx: VoicePolicyContext, target: ResolvedCacheTarget | None
+    ) -> str | None:
+        """Keep worker caches and in-flight synthesis inside the same grant."""
+        if target and target.scope == "COACHING" and target.can_store_on_miss:
+            # Only approved common prompts may use the worker's prewarmed clips.
+            return None
+        if target is not None and target.book_id:
+            key = (
+                "grant", target.scope, target.owner_parent_id, target.book_id,
+                target.page_id, target.page_revision_id,
+            )
+        else:
+            # A caller-supplied scope by itself never grants shared caching.
+            key = (
+                ctx.cache_scope, ctx.actor_id, ctx.book_id,
+                ctx.page_id, ctx.page_revision_id,
+            )
+            if not any(key):
+                return None
+            key = ("request", *key)
+        # This is a cache namespace, never a credential. The worker needs no
+        # profile or book identifiers. It already keys the text and voice.
+        encoded = json.dumps(key, default=str, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    def _local_audio_kwargs(
+        self, ctx: VoicePolicyContext, fn: Callable[..., Any], partition: str | None
+    ) -> dict[str, str]:
         extra: dict[str, str] = {}
+        if partition:
+            if not self._fn_accepts_kwarg(fn, "cache_partition"):
+                raise VoiceProviderError(status_code=503, code="LOCAL_TTS_UNAVAILABLE")
+            extra["cache_partition"] = partition
         if ctx.accept:
             extra["accept"] = ctx.accept
         if ctx.audio_format:
@@ -1103,7 +1137,9 @@ class VoiceOrchestrator:
             allow_cache_write=False,
             defer_allowlist_check=True,
         )
-        return (svc, target) if cache_enabled else (None, None)
+        # The worker also caches synthesized audio. Even with database
+        # caching off, retain the revision resolved for page-only requests.
+        return (svc if cache_enabled else None), target
 
     def _resolve_elevenlabs_tts_voice(
         self, policy: VoicePolicyContext, requested_voice_id: str
@@ -1283,16 +1319,11 @@ class VoiceOrchestrator:
             db, ctx, normalized_text=normalized_text
         )
         if phonics_step:
-            # Individual sounds are never shared or cached. The page grant
-            # above is still required, even when audio caching is disabled.
-            cache_svc, cache_target = None, None
+            # Skip shared storage for a single sound. Keep the checked page
+            # revision for local synthesis and in-flight deduplication.
+            cache_svc = None
 
-        scope_key = (
-            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"),
-             str(cache_target.page_revision_id or "-"))
-            if cache_target is not None
-            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"))
-        )
+        scope_key = self._speech_cache_partition(ctx, cache_target)
         sf_key = (
             "tts",
             id(self.local),
@@ -1387,7 +1418,7 @@ class VoiceOrchestrator:
                     "voice_id": voice_id,
                     "speed": speed,
                     "word_sample": word_sample,
-                    **self._audio_negotiation_kwargs(ctx),
+                    **self._local_audio_kwargs(ctx, self.local.synthesize, scope_key),
                 }
                 if phonics_step and self._fn_accepts_kwarg(
                     self.local.synthesize, "phonics_step"
@@ -1635,12 +1666,7 @@ class VoiceOrchestrator:
             db, ctx, normalized_text=normalized_text
         )
 
-        scope_key = (
-            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"),
-             str(cache_target.page_revision_id or "-"))
-            if cache_target is not None
-            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"))
-        )
+        scope_key = self._speech_cache_partition(ctx, cache_target)
         sf_key = (
             "tts_timed",
             id(self.local),
@@ -1758,7 +1784,7 @@ class VoiceOrchestrator:
                         words=words,
                         voice_id=voice_id,
                         speed=speed,
-                        **self._audio_negotiation_kwargs(ctx),
+                        **self._local_audio_kwargs(ctx, self.local.synthesize_timed, scope_key),
                     )
                 )
                 if (
@@ -1895,7 +1921,9 @@ class VoiceOrchestrator:
         ):
             return None
 
-        unit_target = ResolvedCacheTarget(
+        # Every clip in a book lesson must belong to the authorized version,
+        # including the last word. Only standalone coaching uses the shared bank.
+        unit_target = cache_target or ResolvedCacheTarget(
             scope="COACHING",
             owner_parent_id=None,
             book_id=None,
@@ -1998,12 +2026,7 @@ class VoiceOrchestrator:
             db, ctx, normalized_text=phonics_key
         )
 
-        scope_key = (
-            (cache_target.scope, str(cache_target.owner_parent_id or "-"), str(cache_target.page_id or "-"),
-             str(cache_target.page_revision_id or "-"))
-            if cache_target is not None
-            else ("none", str(ctx.actor_id or "-"), str(ctx.page_id or "-"), str(ctx.page_revision_id or "-"))
-        )
+        scope_key = self._speech_cache_partition(ctx, cache_target)
         sf_key = (
             "tts_phonics",
             id(self.local),
@@ -2165,7 +2188,7 @@ class VoiceOrchestrator:
                         steps=steps,
                         voice_id=voice_id,
                         speed=speed,
-                        **self._audio_negotiation_kwargs(ctx),
+                        **self._local_audio_kwargs(ctx, self.local.synthesize_phonics, scope_key),
                     )
                 )
                 if (

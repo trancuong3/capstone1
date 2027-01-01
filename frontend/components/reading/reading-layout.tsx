@@ -516,12 +516,14 @@ export function ReadingLayout({
           <div
             data-reading-feedback="true"
             className={cn(
-              "mx-auto mb-1 w-full max-w-[1104px] space-y-1 overflow-y-auto overscroll-contain sm:mb-1.5 sm:space-y-1.5",
-              retryMode
-                ? "max-h-[24dvh] sm:max-h-[30dvh]"
-                : phonicsPanel || sentenceReinforcementPanel
-                  ? "max-h-[26dvh] sm:max-h-[27dvh]"
-                  : "max-h-[14dvh] sm:max-h-[18dvh]",
+              "mx-auto mb-1 w-full max-w-[1104px] space-y-1 overflow-y-auto overscroll-contain has-[[data-reading-line-picker]]:max-h-[calc(42dvh+4rem)] sm:mb-1.5 sm:space-y-1.5",
+              phonicsPanel && !retryMode
+                ? "max-h-[min(42dvh,max(12rem,26dvh))] sm:max-h-[27dvh]"
+                : retryMode
+                  ? "max-h-[24dvh] sm:max-h-[30dvh]"
+                  : sentenceReinforcementPanel
+                    ? "max-h-[26dvh] sm:max-h-[27dvh]"
+                    : "max-h-[14dvh] sm:max-h-[18dvh]",
             )}
           >
             {retryMode ? (

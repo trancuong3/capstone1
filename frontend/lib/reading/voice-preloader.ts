@@ -12,6 +12,7 @@ import {
   registerCacheResetListener,
 } from "@/lib/api/read-cache";
 import { createSpeechService } from "@/lib/api/speech-service";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
 import * as androidAudioUnlock from "@/lib/reading/android-audio-unlock";
 import {
   detectBrowserWasmSttSupport,
@@ -183,6 +184,14 @@ function updateState(patch: Partial<VoicePreloadState>): void {
 }
 
 function recordWasmSttBadgeIfOffline(): void {
+  if (!canSendSpeech()) {
+    recordSttEngineUsage({
+      provider: "wasm",
+      fallbackUsed: false,
+      fallbackReason: null,
+    });
+    return;
+  }
   if (isAndroidNativeSpeechAvailable()) return;
   const health = getFreshVoiceEngineHealth();
   if (health?.local.available && health.local.stt_ready) return;
@@ -747,7 +756,7 @@ export function preloadReadingVoiceEngines(
   if (existingFreshHealth && state.sttStatus === "ready") {
     if (
       options.warmWasmStt !== false &&
-      !isAndroidNativeSpeechAvailable() &&
+      (!canSendSpeech() || !isAndroidNativeSpeechAvailable()) &&
       !isLocalMockedSpeechHarness() &&
       detectBrowserWasmSttSupport().supported &&
       !getBrowserWasmSttClient().isReady()
@@ -763,7 +772,7 @@ export function preloadReadingVoiceEngines(
         existingFreshHealth.google.stt_configured &&
         !existingFreshHealth.google.stt_cooldown,
       );
-      if (!localSttOk && !googleSttOk) {
+      if (!canSendSpeech() || (!localSttOk && !googleSttOk)) {
         void startWasmSttWarmup();
       }
     }
@@ -772,10 +781,11 @@ export function preloadReadingVoiceEngines(
 
   const run = async (): Promise<void> => {
     const isAndroid = isAndroidNativeSpeechAvailable();
+    const deviceOnly = !canSendSpeech();
     const useDeviceTeacher = requiresDeviceTeacherVoice();
     const isMockedLocalHarness = isLocalMockedSpeechHarness();
     const wasmSupported =
-      !isAndroid &&
+      (deviceOnly || !isAndroid) &&
       !isMockedLocalHarness &&
       options.warmWasmStt !== false &&
       detectBrowserWasmSttSupport().supported;
@@ -806,9 +816,11 @@ export function preloadReadingVoiceEngines(
     // if the new health probe disagrees, without loading 34 MB speculatively.
     if (
       wasmSupported &&
-      !(initialHealth?.local.available && initialHealth.local.stt_ready)
+      (deviceOnly ||
+        !(initialHealth?.local.available && initialHealth.local.stt_ready))
     ) {
       if (
+        deviceOnly ||
         initialUnconfigured ||
         (initialHealth && !initialHealth.local.stt_ready) ||
         isHostedOrigin
@@ -907,9 +919,19 @@ export function preloadReadingVoiceEngines(
       void warmCurrentTeacher(cueOptions, health);
     }
 
-    // STT Readiness (Strict Offline-First: Local Worker -> Android Native /
-    // Browser WASM -> Cloud Google / Browser Web Speech ONLY as last resort)
-    if (localSttReady) {
+    if ((deviceOnly || !canSendSpeech()) && !isMockedLocalHarness) {
+      if (wasmSupported) {
+        // The warmup may already have finished while the status request ran.
+        if (!earlyWasmStarted) await startWasmSttWarmup();
+        else await wasmInitPromise;
+      } else if (options.warmWasmStt !== false) {
+        updateState({
+          sttStatus: "degraded",
+          sttEngineLabel: null,
+          sttProgressStage: "error",
+        });
+      }
+    } else if (localSttReady) {
       updateState({
         sttStatus: "ready",
         sttEngineLabel: "Offline",
@@ -971,7 +993,8 @@ export async function awaitSttReadyBeforeListening(
   if (typeof window === "undefined") return true;
   // Trên Android có cầu nối giọng nói, hỏi khả năng của thiết bị rồi kết thúc bước chờ, không
   // chặn mic để nạp thêm mô hình trình duyệt.
-  if (isAndroidNativeSpeechAvailable()) {
+  const deviceOnly = !canSendSpeech();
+  if (!deviceOnly && isAndroidNativeSpeechAvailable()) {
     const caps = await probeAndroidWithin(maxWaitMs);
     return caps?.sttAvailable ?? false;
   }
@@ -979,6 +1002,7 @@ export async function awaitSttReadyBeforeListening(
   let health = getVoiceEngineHealthForRouting();
   const permanentlyUnconfigured = isPermanentlyHostedLocalUnconfigured(health);
   if (
+    !deviceOnly &&
     !permanentlyUnconfigured &&
     health?.local.available &&
     health.local.stt_ready
@@ -988,7 +1012,7 @@ export async function awaitSttReadyBeforeListening(
   const wasmClient = detectBrowserWasmSttSupport().supported
     ? getBrowserWasmSttClient()
     : null;
-  if (!health && !permanentlyUnconfigured && maxWaitMs > 0) {
+  if (!deviceOnly && !health && !permanentlyUnconfigured && maxWaitMs > 0) {
     const probe = fetchVoiceEngineHealth();
     if (wasmClient?.isReady()) {
       void probe.catch(() => null);
@@ -1018,6 +1042,8 @@ export async function awaitSttReadyBeforeListening(
     });
   }
   if (
+    !deviceOnly &&
+    canSendSpeech() &&
     !permanentlyUnconfigured &&
     health?.local.available &&
     health.local.stt_ready
@@ -1025,7 +1051,7 @@ export async function awaitSttReadyBeforeListening(
     return true;
   }
   if (!wasmClient) {
-    return true;
+    return !deviceOnly && canSendSpeech();
   }
   if (wasmClient.isReady()) {
     return true;
@@ -1064,9 +1090,12 @@ export async function awaitVoiceEnginesReadyBeforeListening(
     return { sttReady: true, ttsReady: true };
   }
   if (isAndroidNativeSpeechAvailable()) {
-    const caps = await probeAndroidWithin(maxWaitMs);
+    const [caps, sttReady] = await Promise.all([
+      probeAndroidWithin(maxWaitMs),
+      awaitSttReadyBeforeListening(maxWaitMs),
+    ]);
     return {
-      sttReady: caps?.sttAvailable ?? false,
+      sttReady,
       ttsReady: caps?.ttsAvailable ?? false,
     };
   }
@@ -1110,6 +1139,11 @@ export async function awaitVoiceEnginesReadyBeforeListening(
 }
 
 export function shouldPreferWarmWasmBatchStt(): boolean {
+  if (!canSendSpeech())
+    return (
+      detectBrowserWasmSttSupport().supported &&
+      getBrowserWasmSttClient().isReady()
+    );
   if (
     isAndroidNativeSpeechAvailable() ||
     !detectBrowserWasmSttSupport().supported
@@ -1166,10 +1200,10 @@ export async function tryTranscribeWithWarmWasm(
   options.signal?.throwIfAborted();
   // Phân biệt thiết bị không nhận xử lý với trường hợp đã xử lý nhưng không nghe rõ. Bên gọi
   // dựa vào handled để quyết định đường nhận dạng tiếp theo.
+  const deviceOnly = Boolean(options.deviceOnly) || !canSendSpeech(audioBlob);
   if (
-    options.deviceOnly
-      ? !detectBrowserWasmSttSupport().supported ||
-        isAndroidNativeSpeechAvailable()
+    deviceOnly
+      ? !detectBrowserWasmSttSupport().supported
       : !shouldPreferWarmWasmBatchStt()
   ) {
     return { handled: false, text: "" };
@@ -1187,7 +1221,7 @@ export async function tryTranscribeWithWarmWasm(
   );
   try {
     const client = getBrowserWasmSttClient();
-    const coldFallback = options.deviceOnly && !client.isReady();
+    const coldFallback = deviceOnly && !client.isReady();
     if (coldFallback) options.onDeviceLoading?.();
     const decodeOptions = {
       signal: options.signal,
@@ -1201,14 +1235,19 @@ export async function tryTranscribeWithWarmWasm(
       ? await client.transcribeSamples(options.pcm16k, decodeOptions)
       : await client.transcribeBlob(audioBlob, decodeOptions);
     options.signal?.throwIfAborted();
+    if (res.noSpeech) return { handled: true, text: "" };
     const text = res.text.normalize("NFC").trim();
     if (text) {
       recordSttEngineUsage({
         provider: "wasm",
         fallbackUsed:
-          !permanentlyUnconfigured && health?.local.configured !== false,
+          !deviceOnly &&
+          !permanentlyUnconfigured &&
+          health?.local.configured !== false,
         fallbackReason:
-          permanentlyUnconfigured || health?.local.configured === false
+          deviceOnly ||
+          permanentlyUnconfigured ||
+          health?.local.configured === false
             ? null
             : "LOCAL_STT_UNAVAILABLE",
       });
@@ -1216,7 +1255,7 @@ export async function tryTranscribeWithWarmWasm(
     }
     if (
       options.allowEmptyBypass !== false &&
-      (options.deviceOnly ||
+      (deviceOnly ||
         permanentlyUnconfigured ||
         (isHostedBrowserOrigin() && !hasLiveCloud))
     ) {

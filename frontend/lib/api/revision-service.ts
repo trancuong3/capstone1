@@ -11,10 +11,12 @@ import {
   adminProcessingSchema,
   notifyTasksChanged,
   pollAdminOcrJob,
+  submitOcrJob,
 } from "@/lib/api/admin-page-service";
 import { requestApi } from "@/lib/api/api-client";
 import { adminRevisionDetailSchema } from "@/lib/api/ocr-review-service";
-import { isServiceError, ServiceError } from "@/lib/api/service-error";
+import { getApiActorSignal } from "@/lib/api/read-cache";
+import { ServiceError } from "@/lib/api/service-error";
 import { translateRuntime } from "@/lib/i18n/runtime";
 
 export interface BatchReviewPage {
@@ -133,17 +135,22 @@ export function createRevisionService(options?: {
       ),
     reprocess: async (pageId, onStatus) => {
       let detail: AdminPageRevisionDetailDTO;
-      try {
-        const job = await requestApi(
+      const signal = getApiActorSignal();
+      const job = await submitOcrJob(
+        requestApi(
           `/books/admin/pages/${encodeURIComponent(pageId)}/reprocess/jobs`,
           adminOcrJobSchema,
-          undefined,
+          signal,
           { method: "POST" },
-        );
+        ),
+      );
+      signal.throwIfAborted();
+      if (job) {
         notifyTasksChanged();
         const finalJob = await pollAdminOcrJob(job, {
           pollIntervalMs,
           maxAttempts: maxPollAttempts,
+          signal,
         });
         notifyTasksChanged();
         if (
@@ -170,28 +177,25 @@ export function createRevisionService(options?: {
           detail = await requestApi(
             `/books/admin/pages/${encodeURIComponent(pageId)}/revisions/${encodeURIComponent(finalJob.revision_id)}`,
             adminRevisionDetailSchema.refine((item) => item.page_id === pageId),
+            signal,
           );
         } else {
           const processing = await requestApi(
             `/books/admin/pages/${encodeURIComponent(pageId)}/processing`,
             adminProcessingSchema.refine((item) => item.page_id === pageId),
+            signal,
           );
           detail = await requestApi(
             `/books/admin/pages/${encodeURIComponent(pageId)}/revisions/${encodeURIComponent(processing.page_revision_id)}`,
             adminRevisionDetailSchema.refine((item) => item.page_id === pageId),
+            signal,
           );
         }
-      } catch (error) {
-        const shouldFallbackSync =
-          isServiceError(error) &&
-          (error.status === 404 ||
-            error.status === 405 ||
-            error.status === 501);
-        if (!shouldFallbackSync) throw error;
+      } else {
         detail = await requestApi(
           `/books/admin/pages/${encodeURIComponent(pageId)}/reprocess`,
           adminRevisionDetailSchema.refine((item) => item.page_id === pageId),
-          undefined,
+          signal,
           { method: "POST" },
         );
         notifyTasksChanged();
@@ -201,12 +205,14 @@ export function createRevisionService(options?: {
           const status = await requestApi(
             `/books/admin/pages/${encodeURIComponent(pageId)}/processing`,
             adminProcessingSchema,
+            signal,
           );
-          onStatus(status);
+          if (!signal.aborted) onStatus(status);
         } catch {
           // The revision response is authoritative; status refresh can be retried by the UI.
         }
       }
+      signal.throwIfAborted();
       return detail;
     },
   };

@@ -23,7 +23,6 @@ from app.services.ocr_ai.page_review import (
 )
 from app.services.ocr_ai.peer_safety import SQL_PATTERN as PEER_HARM_INSTRUCTIONS
 from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS
-from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED, final_text_only
 
 from app.database.config import APP_ENVIRONMENT, SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.diagnostic_logging import log_diagnostic
@@ -122,6 +121,21 @@ def unsafe_image_flag(revision_id, image_sha256):
     )
 
 
+def no_review_objection_sql(report):
+    """Mirror no_review_objection() in queries that authorize child access."""
+    return and_(
+        func.jsonb_typeof(report).is_not_distinct_from("object"),
+        or_(report["reason"].as_string().is_(None), report["reason"].as_string() == "COMPLETE"),
+        or_(report["page_review_reason"].as_string().is_(None),
+            report["page_review_reason"].as_string() == "COMPLETE"),
+        # PostgreSQL ->> converts both missing keys and explicit JSON null to
+        # SQL NULL. Only missing optional fields may use the legacy defaults.
+        or_(func.jsonb_exists(report, "suitability").is_(False),
+            report["suitability"].as_string().is_not_distinct_from("SUITABLE")),
+        or_(func.jsonb_exists(report, "findings").is_(False), report["findings"] == []),
+    )
+
+
 def has_current_page_review():
     """Positive child-read gate, shared by catalog and private books.
 
@@ -156,20 +170,13 @@ def has_current_page_review():
         review["views"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
         func.length(func.btrim(review["vision_model"].as_string())) > 0,
     )
-    final_text = and_(
-        func.jsonb_contains(review, func.jsonb_build_object(
-            "policy", FINAL_TEXT_POLICY, "image_safety", IMAGE_NOT_CHECKED,
-        )),
-        func.jsonb_typeof(review["text_model"]) == "string",
-        func.length(func.btrim(review["text_model"].as_string())) > 0,
-    ) if final_text_only() else False
-
     return and_(
         PageRevision.VerifiedText.is_not(None),
         func.length(func.btrim(PageRevision.VerifiedText)) > 0,
         PageRevision.ProcessingMeta["source_image_path"].as_string() == BookPage.ImagePath,
         sha.regexp_match("^[0-9a-f]{64}$"),
         ~unsafe_image_flag(PageRevision.Id, sha),
+        no_review_objection_sql(review),
         func.jsonb_contains(review, func.jsonb_build_object(
             "status", "APPROVED", "spelling", "CORRECT", "text_safety", "SUITABLE",
         )),
@@ -185,7 +192,6 @@ def has_current_page_review():
                 review["context_sha256"].as_string() == digest(context),
                 ~urges_harm(context),
                 or_(
-                    final_text,
                     and_(
                         full_evidence,
                         func.jsonb_contains(review, func.jsonb_build_object(

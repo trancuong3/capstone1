@@ -31,6 +31,7 @@ import {
   reviewEditedScan,
   type LocalOcrPageScanDTO,
 } from "@/lib/api/page-match-service";
+import { isServiceError } from "@/lib/api/service-error";
 import { scanVerdict } from "@/lib/reading/scan-verdict";
 import { watchMatchedPage } from "@/lib/reading/recheck-open-book";
 import { disputeScan, watchReviewedScan } from "@/lib/reading/recheck-scan";
@@ -142,6 +143,7 @@ type Mode =
   | "summary"
   | "edit"
   | "checking"
+  | "conflict"
   | "stopped"
   | "error"
   | "reading"
@@ -177,8 +179,12 @@ export function ReviewedScanResult({
   // An edit disputes the original decision. Leaving the wait must never
   // restore a previously accepted page, even if the server replies late.
   const decision = scanVerdict(result);
-  const verdict =
-    mode === "stopped" || mode === "withdrawn" || !actorId ? "hold" : decision;
+  const closed =
+    mode === "stopped" ||
+    mode === "withdrawn" ||
+    mode === "conflict" ||
+    !actorId;
+  const verdict = closed ? "hold" : decision;
   const submitted = mode === "checking" || mode === "error";
   const editing = mode === "edit" || submitted;
   useEffect(() => {
@@ -245,16 +251,32 @@ export function ReviewedScanResult({
           result.matched === false
         ? result.parent_draft
         : null;
-  const canEdit =
-    mode !== "stopped" && !locked && file && proposal?.text.trim();
+  const canEdit = !closed && !locked && file && proposal?.text.trim();
+  function heldDescription() {
+    if (mode === "stopped") return t("scanInstant.stopped");
+    if (mode === "conflict" && !locked) return t("scanInstant.editConflict");
+    if (closed) return t("scanInstant.holdHelp");
+    if (retakeHint === "RETAKE_WITH_MARGIN")
+      return t("scanInstant.retakeMargin");
+    if (retakeHint === "RETAKE_CLEAR_PRINT")
+      return t("scanInstant.retakeClear");
+    if (result.review_status !== "REVIEW_REQUIRED")
+      return t("scanInstant.unavailable");
+    return t(canEdit ? "scanInstant.checkPrint" : "scanInstant.holdHelp");
+  }
+  // The review endpoint limits normalized UTF-8 bytes. A textarea's
+  // maxLength counts UTF-16 units and can silently truncate pasted text.
+  const typed = draft.trim().replace(/\r\n?/g, "\n").normalize("NFC");
+  const tooLong =
+    typed.length > 5000 || new TextEncoder().encode(typed).byteLength > 5000;
   const check = async () => {
-    if (!actorId || !file || locked || pending.current || !draft.trim()) return;
+    if (!actorId || !file || locked || pending.current || !typed || tooLong)
+      return;
     const controller = new AbortController();
     pending.current = controller;
     setMode("checking");
     try {
       disputeScan(actorId, initial.scan_job_id);
-      const typed = draft.trim().replace(/\r\n?/g, "\n").normalize("NFC");
       const next = await reviewEditedScan(
         initial.scan_job_id,
         file,
@@ -264,6 +286,9 @@ export function ReviewedScanResult({
       if (controller.signal.aborted) return;
       if (
         next.scan_job_id !== initial.scan_job_id ||
+        // Keep the parent's draft in this tab on a temporary failure.
+        // The generic scan retry would re-upload the uncorrected photo.
+        next.review_status === "UNAVAILABLE" ||
         scanVerdict(next) === "library" ||
         (scanVerdict(next) === "read" && next.ocr_text !== typed)
       ) {
@@ -273,8 +298,18 @@ export function ReviewedScanResult({
       setResult(next);
       setDraft("");
       setMode("summary");
-    } catch {
-      if (!controller.signal.aborted) setMode("error");
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (
+        isServiceError(error) &&
+        [401, 403, 404, 409].includes(error.status)
+      ) {
+        // A changed job or lost access cannot be fixed by replaying the edit.
+        setDraft("");
+        setMode(error.status === 409 ? "conflict" : "withdrawn");
+        return;
+      }
+      setMode("error");
     } finally {
       if (pending.current === controller) pending.current = null;
     }
@@ -350,7 +385,13 @@ export function ReviewedScanResult({
             </div>
           ) : mode === "error" || locked || !file || !proposal ? (
             <div className="flex flex-col items-start gap-3">
-              <p role="alert">{t("scanInstant.unavailable")}</p>
+              <p role="alert">
+                {t(
+                  !locked && file && proposal && mode === "error"
+                    ? "scanInstant.editUnavailable"
+                    : "scanInstant.unavailable",
+                )}
+              </p>
               {!locked && file && proposal ? (
                 <Button onClick={() => void check()}>
                   {t("scanInstant.recheck")}
@@ -363,13 +404,15 @@ export function ReviewedScanResult({
               <label className="font-bold" htmlFor="scanner-inline-ocr-editor">
                 {t("scanInstant.parentDraft")}
               </label>
-              <ScanAccentReview
-                key={result.scan_job_id}
-                file={file}
-                words={proposal.words}
-                text={draft}
-                onChange={setDraft}
-              />
+              {!tooLong && (
+                <ScanAccentReview
+                  key={result.scan_job_id}
+                  file={file}
+                  words={proposal.words}
+                  text={draft}
+                  onChange={setDraft}
+                />
+              )}
               <textarea
                 id="scanner-inline-ocr-editor"
                 data-testid="scanner-inline-ocr-textarea"
@@ -377,13 +420,23 @@ export function ReviewedScanResult({
                 dir="ltr"
                 lang="vi"
                 value={draft}
-                maxLength={5000}
+                aria-invalid={tooLong || undefined}
+                aria-describedby={tooLong ? "scanner-edit-length" : undefined}
                 onChange={(event) => setDraft(event.target.value)}
               />
+              {tooLong && (
+                <p
+                  id="scanner-edit-length"
+                  role="alert"
+                  className="text-sm font-semibold text-ink"
+                >
+                  {t("scanInstant.editTooLong")}
+                </p>
+              )}
               <div className="flex flex-wrap gap-3">
                 <Button
                   data-testid="scanner-recheck"
-                  disabled={!draft.trim()}
+                  disabled={!typed || tooLong}
                   onClick={() => void check()}
                 >
                   {t("scanInstant.recheck")}
@@ -413,25 +466,24 @@ export function ReviewedScanResult({
               {t("scanInstant.held")}
             </h2>
             <p className="text-sm leading-relaxed text-muted">
-              {t(
-                mode === "stopped"
-                  ? "scanInstant.stopped"
-                  : retakeHint === "RETAKE_WITH_MARGIN"
-                    ? "scanInstant.retakeMargin"
-                    : retakeHint === "RETAKE_CLEAR_PRINT"
-                      ? "scanInstant.retakeClear"
-                      : result.review_status !== "REVIEW_REQUIRED"
-                        ? "scanInstant.unavailable"
-                        : canEdit
-                          ? "scanInstant.checkPrint"
-                          : "scanInstant.holdHelp",
-              )}
+              {heldDescription()}
             </p>
           </div>
           <div className="flex flex-wrap gap-3">
+            {mode === "conflict" && !locked ? (
+              <ButtonLink
+                href={`/studio/tasks?scanId=${encodeURIComponent(result.scan_job_id)}`}
+                variant="secondary"
+              >
+                {t("scanInstant.viewResult")}
+              </ButtonLink>
+            ) : null}
             <ContinueReviewedReading childId={child.id} onRead={onRead} />
             {editButton}
-            {!locked && result.review_status === "UNAVAILABLE" && file ? (
+            {!closed &&
+            !locked &&
+            result.review_status === "UNAVAILABLE" &&
+            file ? (
               <Button variant="secondary" onClick={retry}>
                 <RefreshCw className="size-5" aria-hidden="true" />
                 {t("scanInstant.retry")}

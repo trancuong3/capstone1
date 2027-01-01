@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
+import { setVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
 import type { SpeechService } from "@/lib/api/speech-service";
 import { ServiceError } from "@/lib/api/service-error";
 import {
@@ -68,6 +70,7 @@ function take(serverReady = true) {
 
 describe("Vietnamese story dictation", () => {
   beforeEach(() => {
+    allowFixtureSpeechUpload();
     vi.stubGlobal("Worker", class {});
     resetVoiceEngineStatus();
   });
@@ -76,6 +79,19 @@ describe("Vietnamese story dictation", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     resetVoiceEngineStatus();
+  });
+
+  it("keeps device-only dictation private with a healthy speech server", async () => {
+    setVoicePolicyPreferences({ providerMode: "local_only" });
+    const { options, audio, transcribe, local } = take(true);
+    await expect(
+      transcribeActivitySpeech(audio, options),
+    ).resolves.toMatchObject({
+      text: "Bé thấy chiếc diều đỏ.",
+      needsReview: false,
+    });
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(local).toHaveBeenCalledOnce();
   });
 
   it("replaces interim syllables, filters weak results and never repeats a finalized prefix", () => {

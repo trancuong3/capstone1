@@ -49,7 +49,7 @@ class _Repository:
 class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
     @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
     async def test_clean_final_text_and_unsafe_text_are_never_regenerated(self):
-        from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY
+        from app.services.ocr_ai.page_review import POLICY
         from tests.test_page_review import fixture, inspector
         from hashlib import sha256
 
@@ -71,7 +71,7 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 _Repository.row = row
                 snapshot = {
                     "id": workflow_id, "page_id": uuid4(), "revision_id": uuid4(), "book_id": uuid4(),
-                    "input_text": text, "input_words": [{"bbox": [0.1, 0.1, 0.2, 0.1]}] * 6,
+                    "admin_edited": True, "input_text": text, "input_words": [{"bbox": [0.1, 0.1, 0.2, 0.1]}] * 6,
                     "image_path": row.ImagePath, "image_sha256": image_hash, "book_context": "Đêm trăng",
                     "stage": "PROOFREADING", "total_chunks": 1, "review_events": [],
                 }
@@ -85,6 +85,8 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 safety = AsyncMock()
                 safety.analyze.return_value = report
                 vision = inspector()
+                vision.inspect.return_value["printed_text"] = text
+                vision.read_print.return_value = text
                 with (
                     patch.object(worker, "AsyncSessionLocal", _Session),
                     patch.object(worker, "AdminAiWorkflowRepository", _Repository),
@@ -98,19 +100,22 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
                     await worker._run_proofreading(snapshot, "worker")
                 rewrite.assert_not_awaited()
                 safety.analyze.assert_awaited_once_with(text)
-                vision.inspect.assert_not_awaited()
-                vision.read_print.assert_not_awaited()
                 self.assertEqual(row.CandidateText, text)
                 self.assertEqual(row.UncertainWordIndices, [])
                 self.assertGreater(row.CompletedChunks, 0)
                 self.assertEqual(row.CompletedChunks, row.TotalChunks)
                 if unsafe:
+                    vision.inspect.assert_not_awaited()
+                    vision.read_print.assert_not_awaited()
                     self.assertEqual(row.SafetyMetadata["page_review_reason"], "CHECK_CONTENT")
                     self.assertNotIn("page_review", row.SafetyMetadata)
                     publish.assert_not_awaited()
                 else:
                     vision.proofread.assert_awaited_once_with(text, "Đêm trăng")
-                    self.assertEqual(row.SafetyMetadata["page_review"]["policy"], FINAL_TEXT_POLICY)
+                    vision.inspect.assert_awaited()
+                    vision.read_print.assert_awaited()
+                    self.assertEqual(row.SafetyMetadata["page_review"]["policy"], POLICY)
+                    self.assertEqual(row.SafetyMetadata["page_review"]["image_safety"], "SAFE")
                     self.assertEqual(row.ProofreadOutputHash, worker.content_hash(text))
                     publish.assert_awaited_once_with(snapshot)
 

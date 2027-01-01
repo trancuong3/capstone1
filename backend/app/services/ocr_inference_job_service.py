@@ -34,7 +34,7 @@ from app.services.ocr_text_utils import (  # noqa: F401
     normalize_text_tokens,
     normalize_word,
 )
-from app.services.ocr_ai.review_mode import final_text_only
+from app.services.ocr_ai.review_mode import final_text_only, preserve_draft_text
 from app.services.parent_private_book_post_ocr import (
     align_edited_text_to_words as _shared_align_edited_text_to_words,
     build_empty_text_findings,
@@ -990,7 +990,7 @@ async def run_parent_submission_post_ocr(
 
                 # The mandatory review below checks the final text as-is.
                 proofread_text = (
-                    proofread_input_text if final_text_only()
+                    proofread_input_text if preserve_draft_text()
                     else await _run_with_transient_retry(_invoke_proofread, max_attempts=3)
                 )
                 proofread_text = normalize_private_book_text(proofread_text)
@@ -1086,7 +1086,7 @@ async def run_parent_submission_post_ocr(
                 locked.CandidateHash = new_candidate_hash
                 locked.RetryAfter = None
                 locked.SpellingAcceptedAt = (
-                    now if not final_text_only() and should_auto_accept_spelling(suggestions, uncertain_set) else None
+                    now if not preserve_draft_text() and should_auto_accept_spelling(suggestions, uncertain_set) else None
                 )
                 locked.OptimisticLockVersion = int(locked.OptimisticLockVersion or 1) + 1
                 locked.UpdatedAt = now
@@ -1351,7 +1351,7 @@ async def run_parent_submission_post_ocr(
                     await db.rollback()
                     return {"status": "STALE_DISCARDED", "submission_id": str(submission_id)}
                 locked.ToolCheckStatus = tool_check_status
-                if is_clean and final_text_only() and not locked.ProofreadSuggestionsJson:
+                if is_clean and preserve_draft_text() and not locked.ProofreadSuggestionsJson:
                     locked.SpellingAcceptedAt = now
                 locked.ToolCheckInputHash = snapshot_candidate_hash
                 locked.ToolCheckSuitability = suitability

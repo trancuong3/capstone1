@@ -139,6 +139,23 @@ describe("BookLibraryScreen with real API adapters", () => {
           screen.getByRole("heading", { level: 2, name: other.title }),
         ).toBeInTheDocument();
         expect(requested).toHaveBeenCalledOnce();
+        // Even a successful, but stale, catalog response cannot reverse
+        // an explicit denial from the currently open reader.
+        fireEvent(window, new Event("online"));
+        await waitFor(() => expect(requested).toHaveBeenCalledTimes(2));
+        await screen.findByRole("heading", { level: 2, name: other.title });
+        expect(
+          screen.queryByRole("heading", { level: 2, name: bookFixture.title }),
+        ).toBeNull();
+        fireEvent(
+          window,
+          new PageTransitionEvent("pageshow", { persisted: true }),
+        );
+        await waitFor(() => expect(requested).toHaveBeenCalledTimes(3));
+        await screen.findByRole("heading", { level: 2, name: other.title });
+        expect(
+          screen.queryByRole("heading", { level: 2, name: bookFixture.title }),
+        ).toBeNull();
       } finally {
         view.unmount();
         auth.mockRestore();
@@ -310,6 +327,9 @@ describe("BookLibraryScreen with real API adapters", () => {
         name: "Không tìm thấy cuốn sách phù hợp",
       }),
     ).not.toBeInTheDocument();
+    expect(
+      document.querySelector('img[src="/images/reading-owl.webp"]'),
+    ).toHaveAttribute("loading", "eager");
     expect(screen.getByTestId("empty-library-play")).toHaveAttribute(
       "href",
       "/entertainment",
@@ -323,6 +343,142 @@ describe("BookLibraryScreen with real API adapters", () => {
       "href",
       "/my-books",
     );
+  });
+
+  it("picks up a newly approved book once on return to an empty shelf", async () => {
+    let empty = true;
+    let reads = 0;
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      apiFetchFixture.mockImplementation(async (input) => {
+        if (new URL(String(input)).pathname === "/books/catalog") reads++;
+        return catalogResponse(input, empty);
+      });
+      renderLibrary();
+      await screen.findByRole("heading", {
+        name: "Thư viện đang được cập nhật",
+      });
+      visibility.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      empty = false;
+      fireEvent(window, new Event("online"));
+      expect(reads).toBe(1);
+      visibility.mockReturnValue("visible");
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(
+          new PageTransitionEvent("pageshow", { persisted: true }),
+        );
+        window.dispatchEvent(new Event("online"));
+      });
+      await screen.findByRole("heading", { level: 2, name: bookFixture.title });
+      expect(reads).toBe(2);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it("retires the previous shelf until a restored tab has fresh access", async () => {
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      if (new URL(String(input)).pathname !== "/books/catalog")
+        return catalogResponse(input);
+      if (++reads === 1) return catalogResponse(input);
+      await gate;
+      return catalogResponse(input, true);
+    });
+    renderLibrary();
+    await screen.findByRole("heading", { name: bookFixture.title, level: 2 });
+    fireEvent(
+      window,
+      new PageTransitionEvent("pageshow", { persisted: false }),
+    );
+    expect(reads).toBe(1);
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    try {
+      await waitFor(() => expect(reads).toBe(2));
+      expect(
+        screen.queryByRole("heading", { name: bookFixture.title }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("link", { name: "Đọc sách " + bookFixture.title }),
+      ).toBeNull();
+    } finally {
+      release();
+    }
+    await screen.findByRole("heading", { name: "Thư viện đang được cập nhật" });
+  });
+
+  it("replaces a stalled request on reconnect and ignores the old catalog arriving late", async () => {
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      if (new URL(String(input)).pathname !== "/books/catalog")
+        return catalogResponse(input);
+      if (++reads === 1) {
+        await gate;
+        return catalogResponse(input);
+      }
+      return catalogResponse(input, true);
+    });
+    renderLibrary();
+    await waitFor(() => expect(reads).toBe(1));
+    try {
+      fireEvent(window, new Event("offline"));
+      fireEvent(window, new Event("online"));
+      fireEvent(window, new Event("online"));
+      await screen.findByRole("heading", {
+        name: "Thư viện đang được cập nhật",
+      });
+      expect(reads).toBe(2);
+    } finally {
+      await act(async () => {
+        release();
+        await gate;
+      });
+    }
+    expect(
+      screen.queryByRole("heading", { name: bookFixture.title }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Thư viện đang được cập nhật" }),
+    ).toBeVisible();
+  });
+
+  it("recovers an interrupted catalog on reconnect without resetting the selected page", async () => {
+    let reads = 0;
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      ...bookFixture,
+      id: "10000000-0000-4000-8000-" + String(i + 1).padStart(12, "0"),
+      title: "Góc đọc " + (i + 1),
+    }));
+    apiFetchFixture.mockImplementation(async (input) => {
+      if (new URL(String(input)).pathname !== "/books/catalog")
+        return catalogResponse(input);
+      reads++;
+      return catalogResponse(input, false, many);
+    });
+    renderLibrary();
+    await screen.findByRole("heading", { name: "Góc đọc 1" });
+    const nav = screen.getByRole("navigation", {
+      name: "Phân trang thư viện sách",
+    });
+    await userEvent
+      .setup()
+      .click(within(nav).getByRole("button", { name: /Tiếp/i }));
+    await screen.findByRole("heading", { name: "Góc đọc 10" });
+    many[9] = { ...many[9], title: "Trang mới đã duyệt" };
+    fireEvent(window, new Event("online"));
+    await screen.findByRole("heading", { name: "Trang mới đã duyệt" });
+    expect(reads).toBe(2);
+    expect(screen.queryByRole("heading", { name: "Góc đọc 1" })).toBeNull();
   });
 
   it("lets parents refresh an empty catalog without leaving the library", async () => {

@@ -56,6 +56,7 @@
     "stopPreview": "Detener vista previa",
     "previewFailed": "No se pudo reproducir la voz. Inténtalo de nuevo o selecciona otra voz.",
     "savedVoiceResetNotice": "La voz guardada previamente ya no está disponible. ViRead ha revertido a la voz predeterminada para revisión de los padres.",
+    "savedVoiceMissingHere": "Esta voz no está disponible en este dispositivo por ahora. ViRead conserva tu elección.",
     "regions": {
       "all": "Todas las regiones",
       "north": "Norte",

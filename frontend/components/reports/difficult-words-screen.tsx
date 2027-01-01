@@ -16,6 +16,7 @@ import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
+import { ReadingProfileBoundary } from "@/components/reading/reading-profile-boundary";
 import { SelectField } from "@/components/common/select-field";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { Skeleton } from "@/components/common/skeleton";
@@ -76,13 +77,27 @@ interface CachedDifficultWordsPayload {
   readonly words: readonly DifficultWordDTO[];
 }
 
-export function DifficultWordsScreen({
-  requestedChildId,
-  requestedPracticeWord,
-}: {
+interface DifficultWordsScreenProps {
   readonly requestedChildId?: string;
   readonly requestedPracticeWord?: string;
-}) {
+}
+
+export function DifficultWordsScreen(props: DifficultWordsScreenProps) {
+  return (
+    <ReadingProfileBoundary
+      key={props.requestedChildId ?? ""}
+      requestedChildId={props.requestedChildId}
+      followSelection={!props.requestedChildId && !props.requestedPracticeWord}
+    >
+      <DifficultWordsContent {...props} />
+    </ReadingProfileBoundary>
+  );
+}
+
+function DifficultWordsContent({
+  requestedChildId,
+  requestedPracticeWord,
+}: DifficultWordsScreenProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("difficultWords");
   const isMobile = useIsMobileViewport();
@@ -118,32 +133,31 @@ export function DifficultWordsScreen({
     readonly difficultWordService: typeof difficultWordService;
   } | null>(null);
   const routeSelectionKey = `${preferredChildId ?? ""}|${requestedPracticeWord ?? ""}`;
+  const freshSelection = {
+    routeKey: routeSelectionKey,
+    word: requestedPracticeWord ?? null,
+    bookKey: null,
+    autoStart: false,
+    visitedWords: [],
+  };
   const [practiceSelection, setPracticeSelection] = useState<{
     readonly routeKey: string;
     readonly word: string | null;
     readonly bookKey: string | null;
     readonly autoStart: boolean;
     readonly visitedWords: readonly string[];
-  }>({
-    routeKey: routeSelectionKey,
-    word: requestedPracticeWord ?? null,
-    bookKey: null,
-    autoStart: false,
-    visitedWords: [],
-  });
-
-  const activePracticeWord =
-    practiceSelection.routeKey === routeSelectionKey
-      ? practiceSelection.word
-      : (requestedPracticeWord ?? null);
-  const activeBookKey =
-    practiceSelection.routeKey === routeSelectionKey
-      ? practiceSelection.bookKey
-      : null;
-  const activeAutoStart =
-    practiceSelection.routeKey === routeSelectionKey
-      ? practiceSelection.autoStart
-      : false;
+  }>(freshSelection);
+  // A → B → A must not revive an old word or open its microphone. Keep a
+  // validated replacement list that was already fetched during the switch.
+  if (practiceSelection.routeKey !== routeSelectionKey)
+    setPracticeSelection(freshSelection);
+  const {
+    word: activePracticeWord,
+    bookKey: activeBookKey,
+    autoStart: activeAutoStart,
+  } = practiceSelection;
+  const stopPreviewOnChange = useEffectEvent(() => speechPlayer.stop?.());
+  useEffect(() => () => stopPreviewOnChange(), [preferredChildId]);
 
   // Khi tự chuyển thẻ trong cùng cuốn, ghi lại các từ đã đi qua để tránh lặp vòng. Đổi cuốn
   // hoặc mở lượt mới sẽ đặt lại danh sách này.
@@ -249,6 +263,9 @@ export function DifficultWordsScreen({
       return;
     }
 
+    // A previous list stops representing the visible state as soon as a
+    // different request starts, even if that request is later cancelled.
+    lastLoadedContextRef.current = null;
     let active = true;
     const requestId = ++loadRequestIdRef.current;
     const canUseSwrCache = Boolean(userId) && process.env.NODE_ENV !== "test";
@@ -804,7 +821,7 @@ export function DifficultWordsScreen({
         <ReportPageHeader
           action={
             <div className="flex flex-wrap items-center gap-2">
-              <VoiceEngineBadge compact />
+              {!selectedPracticeWord ? <VoiceEngineBadge compact /> : null}
               {!selectedPracticeWord ? (
                 <ReadingVoiceSettings
                   childId={state.child.id}

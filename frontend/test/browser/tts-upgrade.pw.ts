@@ -622,22 +622,13 @@ test("Dashboard AI teacher selection auto-plays precomputed greeting, persists p
       "x-voice-provider,x-resolved-voice-id,x-voice-region,x-voice-model-version,x-voice-fallback,x-voice-gender",
   };
 
-  for (const optionalPattern of [
-    "http://127.0.0.1:8000/phoneme-garden/**",
-    "http://127.0.0.1:8000/dialect/**",
-  ]) {
-    await page.route(optionalPattern, async (route) => {
-      if (route.request().method() === "OPTIONS") {
-        return route.fulfill({ status: 204, headers: corsHeaders });
-      }
-      return route.fulfill({
-        status: 200,
-        headers: corsHeaders,
-        contentType: "application/json",
-        body: JSON.stringify({}),
-      });
-    });
-  }
+  // Use the shared profile and alignment responses from installApiFixture.
+  // A successful empty object silently exercises the schema-error fallback.
+  let invalidResponses = 0;
+  page.on("console", (message) => {
+    if (message.text().includes("[API schema validation failed]"))
+      invalidResponses++;
+  });
 
   await page.route("http://127.0.0.1:8000/reading/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -1054,6 +1045,7 @@ test("Dashboard AI teacher selection auto-plays precomputed greeting, persists p
     dialog.getByRole("button", { name: "Nghe thử", exact: true }),
   ).toBeVisible({ timeout: 6_000 });
 
+  expect(invalidResponses).toBe(0);
   expect(
     api.unexpected.filter((item) => item !== "external:huggingface.co"),
   ).toEqual([]);

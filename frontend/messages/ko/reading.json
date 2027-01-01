@@ -1,4 +1,8 @@
 {
+  "lineChoice": {
+    "question": "어느 줄을 읽고 있나요?",
+    "line": "{number}번째 줄"
+  },
   "session": {
     "finishing": "읽기 활동을 마무리하고 있어요…",
     "pageProgress": "{current} / {total} 페이지",
@@ -341,6 +345,7 @@
     "closeSr": "닫기",
     "titleAria": "단계별 파닉스: {syllable}",
     "title": "단계별 파닉스",
+    "preparing": "준비 중…",
     "stopPhonics": "파닉스 중지",
     "listenPhonics": "파닉스 듣기",
     "listeningRetry": "아이의 음성을 듣는 중…",
@@ -407,7 +412,7 @@
     "pauseVoice": "듣기 일시 중지",
     "correctPraise": "맞았어요. 기억력이 아주 좋아요.",
     "readingOptionsStatus": "선생님이 질문과 보기들을 읽어주고 있어요…",
-    "voicePromptStatus": "보기 A, B, C 중 하나를 말하거나 좋아하는 보기를 터치하세요.",
+    "voicePromptStatus": "답을 소리 내어 읽어도 돼요.",
     "noRushHint": "서두르지 않아도 돼요. 잠시 생각해 봐요.",
     "finish": "완료",
     "autoNext": "자동으로 다음으로 이동",
@@ -420,7 +425,8 @@
     "choiceStateCorrect": "정답",
     "choiceStateWrong": "아직 아니에요",
     "heardTranscript": "방금 말한 내용: “{transcript}”",
-    "voiceHintChip": "답을 누르거나 A, B, C 또는 보기 내용을 말해 보세요",
+    "voiceHintChip": "답을 누르거나 {letters} 중에서 말해 보세요",
+    "touchHintChip": "고른 답을 눌러 보세요.",
     "askClue": "힌트",
     "findClue": "이야기에서 질문에 나온 낱말을 찾고 답을 골라 보세요.",
     "skipQuestion": "이 문제 건너뛰기",

@@ -101,6 +101,8 @@ export interface WasmModelCacheStatus {
 export interface BrowserWasmDecodeResult {
   readonly text: string;
   readonly decodeMs: number;
+  /** The audio gate rejected this take before decoding. Do not resubmit it. */
+  readonly noSpeech?: true;
   /** Opt-in onsets in the original audio. Spaces start new words. */
   readonly timedTokens?: ReadonlyArray<{
     text: string;
@@ -644,13 +646,14 @@ export class BrowserWasmSttClient {
         caps.reason ?? tSpeechWasm("speech.wasm.deviceUnsupported"),
       );
     }
-    const worker = new Worker("/workers/sherpa-stt-worker.js");
+    const worker = new Worker("/workers/sherpa-stt-worker.js?v=4");
     worker.onmessage = (event: MessageEvent) => {
       const msg = event.data as {
         type?: string;
         id?: string;
         text?: string;
         decodeMs?: number;
+        noSpeech?: boolean;
         timedTokens?: BrowserWasmDecodeResult["timedTokens"];
         message?: string;
         stage?: string;
@@ -687,6 +690,7 @@ export class BrowserWasmSttClient {
         job.resolve({
           text: msg.text ?? "",
           decodeMs: msg.decodeMs ?? 0,
+          ...(msg.noSpeech === true ? { noSpeech: true as const } : {}),
           ...(msg.timedTokens ? { timedTokens: msg.timedTokens } : {}),
         } satisfies BrowserWasmDecodeResult);
       } else {

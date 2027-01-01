@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import Row, and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models import (
     Book,
@@ -46,6 +47,35 @@ def clear_practice_storage_ready_cache() -> None:
 def _should_refresh_after_commit(db: AsyncSession) -> bool:
     sync_session = getattr(db, "sync_session", None)
     return bool(getattr(sync_session, "expire_on_commit", True))
+
+
+def retry_followed_word_example():
+    """Recognize separate READ_EXAMPLE events even outside the caller's recent row limit.
+
+    Standalone practice can reference the original reading session for provenance,
+    but a past example from that reading is not help in the new activity.
+    """
+    example = aliased(ReadingEvent)
+    heard = (
+        select(example.Id)
+        .where(
+            example.SessionId == ReadingEvent.SessionId,
+            example.PageId == ReadingEvent.PageId,
+            example.PageRevisionId == ReadingEvent.PageRevisionId,
+            example.WordId == ReadingEvent.WordId,
+            example.Type == "READ_EXAMPLE",
+            example.CreatedAt <= ReadingEvent.CreatedAt,
+        )
+        .correlate(ReadingEvent)
+        .exists()
+    )
+    return and_(
+        ReadingEvent.Type == "WORD_RETRY",
+        ReadingEvent.Status == "CONFIRMED",
+        ReadingEvent.WordId.is_not(None),
+        func.coalesce(ReadingEvent.Metadata["practice_origin"].as_string(), "") != "DIFFICULT_WORDS_REPORT",
+        heard,
+    )
 
 
 class DifficultWordsRepository:
@@ -338,9 +368,15 @@ class DifficultWordsRepository:
         *,
         normalized_word: str | None = None,
         limit: int = 2000,
-    ) -> list[ReadingEvent]:
+    ) -> list[Row[Any]]:
+        # A read-only projection keeps the derived flag out of the stored metadata.
         query = (
-            select(ReadingEvent)
+            select(
+                ReadingEvent.Id, ReadingEvent.SessionId, ReadingEvent.PageId,
+                ReadingEvent.PageRevisionId, ReadingEvent.WordId, ReadingEvent.Status,
+                ReadingEvent.Metadata, ReadingEvent.CreatedAt, ReadingEvent.EndMs,
+                ReadingEvent.Confidence, retry_followed_word_example().label("HeardExample"),
+            )
             .join(ReadingSession, ReadingSession.Id == ReadingEvent.SessionId)
             .join(ChildProfile, ChildProfile.Id == ReadingSession.ChildId)
             .where(
@@ -362,7 +398,7 @@ class DifficultWordsRepository:
             query.order_by(ReadingEvent.CreatedAt.desc(), ReadingEvent.Id.desc())
             .limit(limit)
         )
-        return list(result.scalars().all())
+        return list(result.all())
 
     async def find_retry_event_by_request(
         self,

@@ -104,8 +104,10 @@ class ChildProfileRepository:
         self,
         child_id: UUID,
         parent_id: UUID,
+        *,
+        for_voice_update: bool = False,
     ):
-        result = await self.db.execute(
+        statement = (
             select(ChildProfile)
             .join(Profile, Profile.Id == ChildProfile.ParentId)
             .where(
@@ -115,6 +117,13 @@ class ChildProfileRepository:
                 Profile.Role == "parent",
             )
         )
+        if for_voice_update:
+            # A second PATCH can arrive before the first commits. Re-read the locked
+            # row, including other settings, even if it was loaded earlier in this session.
+            statement = statement.with_for_update(of=ChildProfile).execution_options(
+                populate_existing=True
+            )
+        result = await self.db.execute(statement)
 
         return result.scalar_one_or_none()
 
@@ -162,7 +171,7 @@ class ChildProfileRepository:
         parent_id: UUID,
         voice_preferences: dict,
     ):
-        child = await self.get_by_id_and_parent(child_id, parent_id)
+        child = await self.get_by_id_and_parent(child_id, parent_id, for_voice_update=True)
         if child is None:
             return None
 
@@ -175,11 +184,18 @@ class ChildProfileRepository:
         if (
             isinstance(incoming_updated_at, (int, float))
             and not isinstance(incoming_updated_at, bool)
-            and incoming_updated_at > 0
             and isinstance(existing_updated_at, (int, float))
             and not isinstance(existing_updated_at, bool)
-            and int(existing_updated_at) > int(incoming_updated_at)
+            and existing_updated_at > 0
+            and int(existing_updated_at) >= int(incoming_updated_at)
         ):
+            # Only a strictly newer choice can replace a versioned preference.
+            # Release the lock even on retries, before signing the avatar URL.
+            try:
+                await self.db.commit()
+            except Exception:
+                await self.db.rollback()
+                raise
             return child
 
         next_settings["voice_preferences"] = dict(voice_preferences)

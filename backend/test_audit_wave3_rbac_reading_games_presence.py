@@ -247,9 +247,14 @@ class AuditWave3RbacReadingGamesPresenceTests(unittest.IsolatedAsyncioTestCase):
 
         # 2. FOR UPDATE OF readingsessions (not locking shared books row)
         rc_src = inspect.getsource(ReadingContentRepository.session_for_update)
-        cmp_src = inspect.getsource(ReadingComparisonRepository.lock_session)
         self.assertIn("of=ReadingSession", rc_src)
-        self.assertIn("of=ReadingSession", cmp_src)
+        for actor_id in (None, uuid4()):
+            db = SimpleNamespace(scalar=AsyncMock(return_value=None))
+            await ReadingComparisonRepository(db).lock_session(uuid4(), actor_id=actor_id)
+            db.scalar.assert_awaited_once()
+            stmt = db.scalar.await_args.args[0]
+            sql = str(stmt.compile(dialect=postgresql.dialect()))
+            self.assertTrue(sql.rstrip().endswith("FOR UPDATE OF readingsessions"), sql)
 
         # 3. PresenceAlertCancel accepts CAMERA_UNAVAILABLE
         cancel_payload = PresenceAlertCancel(reason="CAMERA_UNAVAILABLE")

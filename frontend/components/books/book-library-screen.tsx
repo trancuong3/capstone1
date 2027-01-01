@@ -41,6 +41,7 @@ import { useBookService } from "@/hooks/use-book-service";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { useReadingManagementService } from "@/hooks/use-reading-management-service";
+import { watchCatalogResume } from "@/lib/books/watch-catalog-resume";
 import { watchCatalogAccess } from "@/lib/offline/reviewed-edition";
 import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
@@ -135,7 +136,9 @@ function QuietBookShelf({
 
 // Điều phối thư viện theo hồ sơ bé và phạm vi sách của tài khoản. Tìm kiếm gọi API, còn lọc lớp áp
 // dụng trên kết quả đã tải.
-export function BookLibraryScreen() {
+export function BookLibraryScreen({
+  requestedChildId,
+}: { requestedChildId?: string } = {}) {
   const t = useTranslations("books");
   const tHome = useTranslations("parent");
   const tc = useTranslations("child");
@@ -149,7 +152,7 @@ export function BookLibraryScreen() {
     state: childState,
     selectedChildId: appSelectedChildId,
     retry: retryChild,
-  } = useValidatedSelectedChild(CATALOG_LOAD_DEADLINE_MS);
+  } = useValidatedSelectedChild(CATALOG_LOAD_DEADLINE_MS, requestedChildId);
   const readingManagementService = useReadingManagementService();
   const [catalogState, setCatalogState] = useState<CatalogState>({
     status: "loading",
@@ -318,14 +321,8 @@ export function BookLibraryScreen() {
       return;
     }
 
-    let isActive = true;
-    const controller = new AbortController();
-    // One deadline covers authentication, all list reads and their retries.
-    // Never keep stale granted books visible while a new read is timed out.
-    const deadline = globalThis.setTimeout(() => {
-      controller.abort();
-      if (isActive) setCatalogState({ status: "error" });
-    }, CATALOG_LOAD_DEADLINE_MS);
+    let pending: AbortController | undefined;
+    let resetPage = true;
     const withdrawn = new Set<string>();
     const unsubscribe = watchCatalogAccess(currentUserId, null, (id) => {
       withdrawn.add(id);
@@ -342,13 +339,32 @@ export function BookLibraryScreen() {
       });
     });
 
-    // Tải lại thư viện khi từ khóa hoặc tài khoản đổi và bỏ phản hồi đến sau khi ngữ cảnh đã thay
-    // đổi.
-    async function loadCatalog() {
+    function clearShelf() {
       setCatalogState((current) =>
         current.status === "loading" ? current : { status: "loading" },
       );
+    }
 
+    async function loadCatalog() {
+      // Several resume events can fire together. Keep just one fresh read,
+      // with a single deadline covering authentication and both list queries.
+      if (pending || document.visibilityState === "hidden") return;
+      const controller = new AbortController();
+      pending = controller;
+      // A passive reload may still return a stale catalog after a reader
+      // denial. Only an explicit new query starts a fresh withdrawal set.
+      clearShelf();
+      const deadline = globalThis.setTimeout(() => {
+        if (pending !== controller) return;
+        pending = undefined;
+        controller.abort();
+        setCatalogState({ status: "error" });
+      }, CATALOG_LOAD_DEADLINE_MS);
+      controller.signal.addEventListener(
+        "abort",
+        () => globalThis.clearTimeout(deadline),
+        { once: true },
+      );
       try {
         const hasFilters = effectiveSearch.trim().length > 0;
         const accentlessSearch =
@@ -366,7 +382,7 @@ export function BookLibraryScreen() {
           },
           controller.signal,
         );
-        if (!isActive || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
         const matching = accentlessSearch
           ? result.filter((book) =>
               matchesAccentlessCatalogSearch(book, effectiveSearch),
@@ -383,12 +399,13 @@ export function BookLibraryScreen() {
                 controller.signal,
               )
             : result;
-        if (isActive && !controller.signal.aborted) {
+        if (!controller.signal.aborted) {
           const books = matching.filter((book) => !withdrawn.has(book.id));
           const hasCatalog = hasFilters
             ? unfiltered.some((book) => !withdrawn.has(book.id))
             : books.length > 0;
-          setPage(1);
+          if (resetPage) setPage(1);
+          resetPage = false;
           setCatalogState({
             status: "ready",
             books,
@@ -396,19 +413,38 @@ export function BookLibraryScreen() {
           });
         }
       } catch {
-        if (isActive) {
-          setCatalogState({ status: "error" });
-        }
+        if (!controller.signal.aborted) setCatalogState({ status: "error" });
       } finally {
         globalThis.clearTimeout(deadline);
+        if (pending === controller) pending = undefined;
       }
     }
 
-    void loadCatalog();
+    // Some browsers leave an interrupted fetch pending until its deadline.
+    // Retire just that read so reconnect can immediately start a fresh one.
+    function interruptLoad() {
+      if (!pending) return;
+      pending.abort();
+      pending = undefined;
+      setCatalogState({ status: "error" });
+    }
+    window.addEventListener("offline", interruptLoad);
+
+    // Retire links before a restored tab can show a withdrawn edition.
+    const stopWatching = watchCatalogResume(() => void loadCatalog(), {
+      reconnect: true,
+      onSuspend() {
+        pending?.abort();
+        pending = undefined;
+        clearShelf();
+      },
+    });
+    if (document.visibilityState === "hidden") clearShelf();
+    else void loadCatalog();
     return () => {
-      isActive = false;
-      globalThis.clearTimeout(deadline);
-      controller.abort();
+      stopWatching();
+      window.removeEventListener("offline", interruptLoad);
+      pending?.abort();
       unsubscribe();
     };
   }, [
@@ -704,6 +740,7 @@ export function BookLibraryScreen() {
               alt=""
               width={184}
               height={184}
+              loading="eager"
               unoptimized
             />
             <div>

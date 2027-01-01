@@ -6,6 +6,7 @@ import {
   installApiFixture,
   PLAYWRIGHT_ORIGIN,
 } from "./real-data-fixture";
+import { allowSyntheticSpeechUpload } from "./synthetic-speech-consent";
 
 const words = ["thức", "mây", "hoa"];
 const sentences = [
@@ -160,6 +161,7 @@ for (const variant of [
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await installApiFixture(page);
+    await allowSyntheticSpeechUpload(page);
     await installMicrophone(page, quest && !weak ? 1 : 0.03);
     if (missedMeter) {
       // The animation thread can miss a syllable while MediaRecorder keeps it.

@@ -637,6 +637,19 @@ def _uncalibrated_word_verdict(
     """A recognizer without word scores cannot settle a near miss or identify a speaker."""
     expected = _short_word_tokens(target)
     actual = _short_word_tokens(heard)
+    # A missing tone in one aligned syllable is just as ambiguous inside a
+    # phrase as in isolation. Keep vowel quality, "đ" and every other word.
+    if verdict == "INCORRECT" and 2 <= len(expected) <= 4 and len(actual) == len(expected):
+        differences = [(a, b) for a, b in zip(expected, actual) if a != b]
+        if len(differences) == 1:
+            wanted, spoken = differences[0]
+            left = decompose_vietnamese_syllable(wanted)
+            right = decompose_vietnamese_syllable(spoken)
+            if (
+                left and right and left.tone != right.tone
+                and left.untoned_syllable == right.untoned_syllable
+            ):
+                return "UNCERTAIN"
     if len(expected) != 1 or not actual or verdict not in {"CORRECT", "INCORRECT"}:
         return verdict
     word = expected[0]
@@ -1111,6 +1124,7 @@ class DifficultWordsService:
         word_text_by_id: dict[UUID, str] | None = None,
         book_by_session: dict[UUID, UUID] | None = None,
         storage_ready: bool | None = None,
+        requested_event: ReadingEvent | None = None,
     ) -> tuple[bool, bool, list[Any]]:
         """Load practice attempts merged with ReadingEvent(WORD_RETRY) records without double-counting."""
         resolved_storage_ready = (
@@ -1126,7 +1140,7 @@ class DifficultWordsService:
             else []
         )
         list_retry = getattr(self.repository, "list_retry_events_for_child", None)
-        retry_events: list[ReadingEvent] = []
+        retry_events: list[Any] = []
         if callable(list_retry):
             if normalized_word is not None:
                 try:
@@ -1137,6 +1151,11 @@ class DifficultWordsService:
                     retry_events = await list_retry(child_id, actor_id)
             else:
                 retry_events = await list_retry(child_id, actor_id)
+
+        # The independent request lookup is scoped to this child, parent and word.
+        # Its result may no longer fit inside the bounded history query.
+        if requested_event is not None and not any(e.Id == requested_event.Id for e in retry_events):
+            retry_events = [*retry_events, requested_event]
 
         # Một lượt có thể có cả bản ghi luyện và sự kiện đọc lại. Khử trùng theo mã yêu cầu,
         # sau đó đối chiếu thời điểm và kết quả cho dữ liệu cũ.
@@ -1197,6 +1216,7 @@ class DifficultWordsService:
             created_utc = _ensure_utc(event.CreatedAt) or datetime.now(timezone.utc)
             if (
                 meta.get("practice_origin") == "DIFFICULT_WORDS_REPORT"
+                and (requested_event is None or event.Id != requested_event.Id)
                 and (norm, resolved_status, int(created_utc.timestamp() // 5)) in seen_approx_keys
             ):
                 continue
@@ -1235,7 +1255,9 @@ class DifficultWordsService:
                     AudioDurationMs=audio_dur,
                     AssessmentVersion=(
                         ASSISTED_PRACTICE_VERSION
-                        if resolved_status == "CORRECT" and is_assisted_result(meta) else 1
+                        if resolved_status == "CORRECT" and (
+                            is_assisted_result(meta) or getattr(event, "HeardExample", False) is True
+                        ) else 1
                     ),
                     EvidenceWordIds=[event.WordId] if event.WordId else [],
                     StartedAt=created_utc,
@@ -1875,7 +1897,8 @@ class DifficultWordsService:
             if browser_usable
             else None
         )
-        trusted_client_stt_status = (audio_quality_status or "").strip().upper() in {
+        quality_status = (audio_quality_status or "").strip().upper()
+        trusted_client_stt_status = quality_status in {
             "BROWSER_WASM",
             "BROWSER_WASM_VERIFIED",
             "WASM_VERIFIED",
@@ -1915,6 +1938,18 @@ class DifficultWordsService:
                 )
             return ("NO_CLEAR_AUDIO", "AUDIO_QUALITY_GATE", None, None)
 
+        exact_browser_tokens_match = (
+            browser_usable
+            and browser_status == "CORRECT"
+            and _short_word_tokens(clean_browser_text) == _short_word_tokens(display_text)
+        )
+        # An explicit failed capture takes precedence over a stale browser result.
+        # Preserve the existing short-clip exception only when a clip actually arrived.
+        if quality_status in UNUSABLE_AUDIO_QUALITY_STATUSES and not (
+            audio_bytes and exact_browser_tokens_match and quality_status == "AUDIO_TOO_SHORT"
+        ):
+            return ("NO_CLEAR_AUDIO", "AUDIO_QUALITY_GATE", None, None)
+
         if audio_bytes is None or len(audio_bytes) == 0:
             assert browser_status is not None
             if is_word_help_request(clean_browser_text, display_text):
@@ -1937,19 +1972,10 @@ class DifficultWordsService:
             else "audio/webm"
         )
 
-        exact_browser_tokens_match = (
-            browser_usable
-            and browser_status == "CORRECT"
-            and _short_word_tokens(clean_browser_text) == _short_word_tokens(display_text)
-        )
         exact_browser_read = exact_browser_tokens_match and (
             (valid_browser_conf is not None and valid_browser_conf >= 0.9)
             or trusted_client_stt_status
         )
-        if audio_quality_status in UNUSABLE_AUDIO_QUALITY_STATUSES and not (
-            exact_browser_tokens_match and audio_quality_status == "AUDIO_TOO_SHORT"
-        ):
-            return ("NO_CLEAR_AUDIO", "AUDIO_QUALITY_GATE", None, None)
 
         if browser_usable and is_word_help_request(clean_browser_text, display_text):
             return ("UNCERTAIN", "BROWSER_SPEECH", clean_browser_text, valid_browser_conf)
@@ -2660,6 +2686,58 @@ class DifficultWordsService:
         )
         return self._to_attempt_read(saved, word_attempts, next_word)
 
+    async def _replay_direct_attempt(
+        self,
+        child_id: UUID,
+        actor_id: UUID,
+        norm: str,
+        request_id: UUID,
+        *,
+        storage_ready: bool,
+        include_next_recommended: bool,
+    ) -> DifficultWordPracticeAttemptRead | None:
+        """Look up the original result both before decoding and under the write lock."""
+        attempt = None
+        if storage_ready:
+            attempt = await self.repository.find_practice_attempt_by_request(
+                child_id, actor_id, norm, request_id
+            )
+            if attempt is not None and attempt.State != "COMPLETED":
+                return None
+
+        # A retry from an older client may only exist in reading history,
+        # even when the practice table is available now.
+        find_retry = getattr(self.repository, "find_retry_event_by_request", None)
+        event = await find_retry(child_id, actor_id, norm, request_id) if callable(find_retry) else None
+        if attempt is None and event is None:
+            return None
+
+        _, _, word_attempts = await self._load_merged_attempts(
+            child_id, actor_id, normalized_word=norm, storage_ready=storage_ready,
+            requested_event=event if attempt is None else None,
+        )
+        if attempt is not None:
+            source = "PRACTICE_TABLE_AND_EVENT" if event is not None else "PRACTICE_TABLE"
+        else:
+            # Never return an unrelated attempt just because it is the last visible row.
+            attempt = next((row for row in word_attempts if row.Id == event.Id), None)
+            if attempt is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="DIFFICULT_WORD_ATTEMPT_ALREADY_COMPLETED",
+                )
+            source = "READING_EVENT"
+        next_word = (
+            await self._next_recommended_word(child_id, actor_id, norm)
+            if include_next_recommended
+            else None
+        )
+        return self._to_attempt_read(
+            attempt, word_attempts, next_word,
+            persistence_backend=source,
+            resolved_in_session=event is not None and attempt.AssessmentStatus == "CORRECT",
+        )
+
     async def evaluate_word_direct(
         self,
         child_id: UUID,
@@ -2711,45 +2789,12 @@ class DifficultWordsService:
         # Tìm lượt đã xử lý trước khi gọi nhận dạng giọng nói. Hệ thống chưa có bảng luyện
         # riêng còn có thể tra sự kiện của phiên đọc.
         storage_ready = await self.repository.is_practice_storage_ready()
-        if storage_ready:
-            existing = await self.repository.find_practice_attempt_by_request(
-                child_id, actor_id, norm, request_id
-            )
-            if existing is not None and existing.State == "COMPLETED":
-                _, _, word_attempts = await self._load_merged_attempts(
-                    child_id, actor_id, normalized_word=norm, storage_ready=storage_ready
-                )
-                next_word = (
-                    await self._next_recommended_word(child_id, actor_id, norm)
-                    if include_next_recommended
-                    else None
-                )
-                return self._to_attempt_read(existing, word_attempts, next_word)
-
-        find_retry = getattr(self.repository, "find_retry_event_by_request", None)
-        if not storage_ready and callable(find_retry):
-            existing_event = await find_retry(child_id, actor_id, norm, request_id)
-            if existing_event is not None:
-                _, _, word_attempts = await self._load_merged_attempts(
-                    child_id, actor_id, normalized_word=norm, storage_ready=storage_ready
-                )
-                matching = next(
-                    (a for a in word_attempts if a.Id == existing_event.Id),
-                    word_attempts[-1] if word_attempts else None,
-                )
-                if matching is not None:
-                    next_word = (
-                        await self._next_recommended_word(child_id, actor_id, norm)
-                        if include_next_recommended
-                        else None
-                    )
-                    return self._to_attempt_read(
-                        matching,
-                        word_attempts,
-                        next_word,
-                        persistence_backend="READING_EVENT",
-                        resolved_in_session=matching.AssessmentStatus == "CORRECT",
-                    )
+        replay = await self._replay_direct_attempt(
+            child_id, actor_id, norm, request_id,
+            storage_ready=storage_ready, include_next_recommended=include_next_recommended,
+        )
+        if replay is not None:
+            return replay
 
         resolve_fn = getattr(self.repository, "resolve_retry_target", None)
         resolved_word_hint = word_id or (evidence_word_ids[0] if evidence_word_ids else None)
@@ -2837,43 +2882,12 @@ class DifficultWordsService:
         # Sau khi lấy khóa, kiểm tra lại mã yêu cầu vì một lần gửi khác có thể đã lưu kết
         # quả trong lúc nhận dạng.
         await self.repository.lock_practice_request(child_id, request_id)
-        if storage_ready:
-            existing = await self.repository.find_practice_attempt_by_request(
-                child_id, actor_id, norm, request_id
-            )
-            if existing is not None and existing.State == "COMPLETED":
-                _, _, word_attempts = await self._load_merged_attempts(
-                    child_id, actor_id, normalized_word=norm, storage_ready=storage_ready
-                )
-                next_word = (
-                    await self._next_recommended_word(child_id, actor_id, norm)
-                    if include_next_recommended
-                    else None
-                )
-                return self._to_attempt_read(existing, word_attempts, next_word)
-        elif callable(find_retry):
-            existing_event = await find_retry(child_id, actor_id, norm, request_id)
-            if existing_event is not None:
-                _, _, word_attempts = await self._load_merged_attempts(
-                    child_id, actor_id, normalized_word=norm, storage_ready=storage_ready
-                )
-                matching = next(
-                    (a for a in word_attempts if a.Id == existing_event.Id),
-                    word_attempts[-1] if word_attempts else None,
-                )
-                if matching is not None:
-                    next_word = (
-                        await self._next_recommended_word(child_id, actor_id, norm)
-                        if include_next_recommended
-                        else None
-                    )
-                    return self._to_attempt_read(
-                        matching,
-                        word_attempts,
-                        next_word,
-                        persistence_backend="READING_EVENT",
-                        resolved_in_session=matching.AssessmentStatus == "CORRECT",
-                    )
+        replay = await self._replay_direct_attempt(
+            child_id, actor_id, norm, request_id,
+            storage_ready=storage_ready, include_next_recommended=include_next_recommended,
+        )
+        if replay is not None:
+            return replay
 
         # Games can return the just-heard phrase to the child without copying a
         # generated story or lyric into either practice history store.

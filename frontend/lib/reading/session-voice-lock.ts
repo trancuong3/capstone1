@@ -18,9 +18,13 @@ import {
   DEFAULT_SPEED,
   getSpeechPreferences,
   getSpeechPreferencesMeta,
+  getSharedVoiceRollback,
+  ownsSpeechSelection,
+  SPEECH_PREFERENCES_META_STORAGE_KEY,
   resetSpeechPreferencesForActorSwitch,
   setSpeechPreferences,
   setSpeechPreferencesMeta,
+  voiceSelectionRevision,
 } from "@/lib/reading/speech-preferences";
 import {
   getTeacherPersonaForVoice,
@@ -238,6 +242,8 @@ export interface VoicePolicyPreferences {
 
 export interface SessionVoiceLock {
   readonly sessionId: string;
+  /** Revision numbers are comparable only for the same reader. */
+  readonly childId?: string | null;
   readonly provider: VoiceProviderKind;
   readonly voiceId: string;
   readonly gender?: VoiceGender;
@@ -287,6 +293,7 @@ const lockListeners = new Set<Listener>();
 const voiceCacheInvalidators = new Set<Listener>();
 const voiceSwitchedSessions = new Set<string>();
 let cachedPolicy: VoicePolicyPreferences | null = null;
+let speechUploadParent: string | null = null;
 let policyStorageSyncInstalled = false;
 let activeSessionId: string | null = null;
 const previousSessionIds: string[] = [];
@@ -405,16 +412,31 @@ function ensurePolicyStorageSync(): void {
   if (policyStorageSyncInstalled || typeof window === "undefined") return;
   policyStorageSyncInstalled = true;
   window.addEventListener("storage", (event) => {
-    if (event.key !== POLICY_STORAGE_KEY) return;
-    cachedPolicy = event.newValue
-      ? (() => {
-          try {
-            return sanitizePolicy(JSON.parse(event.newValue));
-          } catch {
-            return DEFAULT_POLICY;
-          }
-        })()
-      : DEFAULT_POLICY;
+    // localStorage.clear() emits a null key. Never restore upload permission
+    // from sessionStorage, a stale notification or unreadable settings.
+    const removedOwner =
+      event.key === SPEECH_PREFERENCES_META_STORAGE_KEY &&
+      event.newValue === null;
+    if (event.key !== POLICY_STORAGE_KEY && event.key !== null && !removedOwner)
+      return;
+    try {
+      if (event.storageArea && event.storageArea !== window.localStorage)
+        return;
+      if (
+        removedOwner &&
+        window.localStorage.getItem(SPEECH_PREFERENCES_META_STORAGE_KEY) !==
+          null
+      )
+        return;
+      const stored = window.localStorage.getItem(POLICY_STORAGE_KEY);
+      cachedPolicy =
+        event.key && stored && stored === event.newValue
+          ? readStoredVoicePolicy(stored).policy
+          : DEFAULT_POLICY;
+    } catch {
+      cachedPolicy = DEFAULT_POLICY;
+    }
+    if (event.key === null || removedOwner) clearTabTeacherVoice();
     invalidateRegisteredVoiceCaches();
     notifyPolicyListeners();
   });
@@ -474,9 +496,9 @@ function sanitizePolicy(raw: unknown): VoicePolicyPreferences {
       ? "local_with_google_fallback"
       : "local_only";
   const allowGoogleSttFallback =
-    providerMode === "local_only" ? false : Boolean(rec.allowGoogleSttFallback);
+    providerMode !== "local_only" && rec.allowGoogleSttFallback === true;
   const allowGoogleTtsFallback =
-    providerMode === "local_only" ? false : Boolean(rec.allowGoogleTtsFallback);
+    providerMode !== "local_only" && rec.allowGoogleTtsFallback === true;
   const modelVersion =
     typeof rec.modelVersion === "string" &&
     /^[A-Za-z0-9._-]{1,80}$/.test(rec.modelVersion)
@@ -503,15 +525,79 @@ export function getDefaultVoicePolicyPreferences(): VoicePolicyPreferences {
   return DEFAULT_POLICY;
 }
 
+/** Only the authenticated parent may restore a microphone upload choice. */
+export function setSpeechUploadParent(parentId: string | null): void {
+  const next = parentId?.trim() || null;
+  if (next === speechUploadParent) return;
+  speechUploadParent = next;
+  cachedPolicy = null;
+  notifyPolicyListeners();
+}
+
+function readStoredVoicePolicy(value?: string) {
+  try {
+    const raw = value ?? window.localStorage.getItem(POLICY_STORAGE_KEY);
+    const record: unknown = raw ? JSON.parse(raw) : null;
+    const policy = sanitizePolicy(record);
+    // Legacy choices have no verifiable owner. They need a fresh opt-in.
+    const id =
+      speechUploadParent &&
+      record &&
+      typeof record === "object" &&
+      "speechGrantParent" in record &&
+      record.speechGrantParent === speechUploadParent &&
+      "speechGrant" in record
+        ? record.speechGrant
+        : null;
+    const grant =
+      policy.allowGoogleSttFallback &&
+      typeof id === "string" &&
+      /^[A-Za-z0-9-]{1,80}$/.test(id)
+        ? id
+        : null;
+    if (policy.allowGoogleSttFallback && !grant) {
+      return {
+        policy: { ...policy, allowGoogleSttFallback: false },
+        grant: null,
+        unowned: true,
+      };
+    }
+    return { policy, grant };
+  } catch {
+    return { policy: DEFAULT_POLICY, grant: null };
+  }
+}
+
+/** A local consent change is independent of voice identity, speed and locale. */
+export function getSpeechUploadGrant(): string | null {
+  if (!getVoicePolicyPreferences().allowGoogleSttFallback) return null;
+  return readStoredVoicePolicy().grant;
+}
+
 export function getVoicePolicyPreferences(): VoicePolicyPreferences {
   if (typeof window === "undefined") return DEFAULT_POLICY;
   ensurePolicyStorageSync();
-  if (cachedPolicy !== null) return cachedPolicy;
-  try {
-    const raw = window.localStorage.getItem(POLICY_STORAGE_KEY);
-    cachedPolicy = raw ? sanitizePolicy(JSON.parse(raw)) : DEFAULT_POLICY;
-  } catch {
-    cachedPolicy = DEFAULT_POLICY;
+  if (cachedPolicy === null) cachedPolicy = readStoredVoicePolicy().policy;
+  else if (cachedPolicy.providerMode !== "local_only") {
+    // A different tab can revoke access before its storage event arrives.
+    // An ordinary read or a speed edit can reduce consent, never expand it.
+    const { policy: stored } = readStoredVoicePolicy();
+    const stt =
+      cachedPolicy.allowGoogleSttFallback && stored.allowGoogleSttFallback;
+    const tts =
+      cachedPolicy.allowGoogleTtsFallback && stored.allowGoogleTtsFallback;
+    if (
+      stored.providerMode !== cachedPolicy.providerMode ||
+      stt !== cachedPolicy.allowGoogleSttFallback ||
+      tts !== cachedPolicy.allowGoogleTtsFallback
+    ) {
+      cachedPolicy = {
+        ...cachedPolicy,
+        providerMode: stored.providerMode,
+        allowGoogleSttFallback: stt,
+        allowGoogleTtsFallback: tts,
+      };
+    }
   }
   return cachedPolicy;
 }
@@ -520,7 +606,11 @@ export function setVoicePolicyPreferences(
   update: Partial<VoicePolicyPreferences>,
 ): VoicePolicyPreferences {
   const current = getVoicePolicyPreferences();
-  const next = sanitizePolicy({ ...current, ...update });
+  const next = sanitizePolicy({
+    ...current,
+    ...update,
+    ...(!speechUploadParent && { allowGoogleSttFallback: false }),
+  });
   const changed =
     current.region !== next.region ||
     current.providerMode !== next.providerMode ||
@@ -530,7 +620,32 @@ export function setVoicePolicyPreferences(
   cachedPolicy = next;
   if (typeof window !== "undefined") {
     try {
-      window.localStorage.setItem(POLICY_STORAGE_KEY, JSON.stringify(next));
+      const { policy: stored, grant, unowned } = readStoredVoicePolicy();
+      const editsConsent =
+        update.providerMode !== undefined ||
+        update.allowGoogleSttFallback !== undefined ||
+        update.allowGoogleTtsFallback !== undefined;
+      // Do not override a new explicit choice with an unrelated update from
+      // a tab that has not received the consent change yet.
+      if (
+        editsConsent ||
+        (!unowned &&
+          current.providerMode === stored.providerMode &&
+          current.allowGoogleSttFallback === stored.allowGoogleSttFallback &&
+          current.allowGoogleTtsFallback === stored.allowGoogleTtsFallback)
+      ) {
+        const speechGrant = next.allowGoogleSttFallback
+          ? grant || window.crypto.getRandomValues(new Uint32Array(4)).join("-")
+          : undefined;
+        window.localStorage.setItem(
+          POLICY_STORAGE_KEY,
+          JSON.stringify({
+            ...next,
+            speechGrant,
+            speechGrantParent: speechGrant ? speechUploadParent : undefined,
+          }),
+        );
+      }
     } catch {
       // In-memory state still applies for this page view.
     }
@@ -587,9 +702,10 @@ function sanitizeSessionLock(raw: unknown): SessionVoiceLock | null {
       : inferModelVersionForVoiceId(rec.voiceId);
   const speed = typeof rec.speed === "number" ? clampSpeed(rec.speed) : 0.9;
   const lockedAt =
-    typeof rec.lockedAt === "string" && rec.lockedAt
+    typeof rec.lockedAt === "string" &&
+    Number.isFinite(Date.parse(rec.lockedAt))
       ? rec.lockedAt
-      : new Date().toISOString();
+      : new Date(0).toISOString();
   const gender: VoiceGender =
     rec.gender === "male" || rec.gender === "female"
       ? rec.gender
@@ -597,6 +713,10 @@ function sanitizeSessionLock(raw: unknown): SessionVoiceLock | null {
 
   return {
     sessionId: rec.sessionId.trim(),
+    childId:
+      typeof rec.childId === "string" && rec.childId.trim().length <= 100
+        ? rec.childId.trim() || null
+        : null,
     provider,
     voiceId: rec.voiceId,
     gender,
@@ -643,6 +763,39 @@ export function getSessionVoiceLock(
   return null;
 }
 
+function selectionReplacesLock(lock: SessionVoiceLock): boolean {
+  const meta = getSpeechPreferencesMeta();
+  if ((lock.childId ?? null) !== meta.childId) return true;
+  const revision = Date.parse(lock.lockedAt);
+  if (meta.globalSelectionUpdatedAt > revision) return true;
+  // A suspended tab may have seen only an intermediate rejected edit.
+  // A rollback retires all superseded locks up to the rejected revision,
+  // but must never undo an edit made after the rollback.
+  if ((meta.revertedSelectionAt ?? -1) < revision) return false;
+  if (meta.globalSelectionUpdatedAt !== revision) return true;
+  // The server can resolve a tie without advancing the revision. Reconcile
+  // the losing lock once, without repeatedly stopping the winning speaker.
+  const prefs = getSpeechPreferences();
+  return (
+    (prefs.voiceId !== null && prefs.voiceId !== lock.voiceId) ||
+    prefs.speed !== lock.speed ||
+    meta.gender !== (lock.gender ?? resolveVoiceGender(lock.voiceId))
+  );
+}
+
+function storeSessionVoiceLock(lock: SessionVoiceLock): void {
+  memoryLocks.set(lock.sessionId, lock);
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      `${LOCK_STORAGE_PREFIX}${lock.sessionId}`,
+      JSON.stringify(lock),
+    );
+  } catch {
+    // The current tab still has the in-memory lock.
+  }
+}
+
 export function lockSessionVoice(
   sessionId: string,
   overrides?: {
@@ -658,7 +811,7 @@ export function lockSessionVoice(
   const speechPrefs = getSpeechPreferences();
   const speechMeta = getSpeechPreferencesMeta();
   const policyPrefs = getVoicePolicyPreferences();
-  const existingLockedAtMs = existing ? Date.parse(existing.lockedAt) : 0;
+  const refreshRevision = existing && selectionReplacesLock(existing);
   const expectedGlobalVoiceId =
     speechPrefs.voiceId && !isLegacyExternalVoiceId(speechPrefs.voiceId)
       ? speechPrefs.voiceId
@@ -669,19 +822,16 @@ export function lockSessionVoice(
   // So thời điểm chọn giọng toàn ứng dụng với thời điểm chốt giọng trong phiên. Nếu người dùng
   // vừa đổi giọng hoặc tốc độ, cần áp dụng lựa chọn mới.
   const hasNewerGlobalPreference =
-    Boolean(existing) &&
-    speechMeta.globalSelectionUpdatedAt > 0 &&
-    Number.isFinite(existingLockedAtMs) &&
-    speechMeta.globalSelectionUpdatedAt > existingLockedAtMs &&
-    (expectedGlobalVoiceId !== existing!.voiceId ||
-      clampSpeed(speechPrefs.speed) !== clampSpeed(existing!.speed) ||
+    refreshRevision &&
+    (expectedGlobalVoiceId !== existing.voiceId ||
+      clampSpeed(speechPrefs.speed) !== clampSpeed(existing.speed) ||
       speechMeta.gender !==
-        (existing!.gender ?? resolveVoiceGender(existing!.voiceId)));
+        (existing.gender ?? resolveVoiceGender(existing.voiceId)));
 
   if (
     existing &&
     !overrides?.forceUpdate &&
-    !hasNewerGlobalPreference &&
+    !refreshRevision &&
     !isLegacyExternalVoiceId(existing.voiceId)
   ) {
     const changedActive = activeSessionId !== cleanSessionId;
@@ -742,32 +892,28 @@ export function lockSessionVoice(
 
   const lock: SessionVoiceLock = {
     sessionId: cleanSessionId,
+    childId: speechMeta.childId,
     provider,
     voiceId: resolvedVoiceId,
     gender: resolveVoiceGender(resolvedVoiceId),
     region: inferRegionFromVoiceId(resolvedVoiceId, region),
     modelVersion,
     speed,
-    lockedAt: new Date().toISOString(),
+    // Opening or restoring a lesson is not a new voice choice. A delayed
+    // profile update can already have been saved before this tab opened.
+    lockedAt: new Date(
+      speechMeta.globalSelectionUpdatedAt ||
+        (speechMeta.childId ? 0 : Date.now()),
+    ).toISOString(),
     ...(didSwitchVoice ? { voiceSwitched: true } : {}),
   };
 
-  memoryLocks.set(cleanSessionId, lock);
+  storeSessionVoiceLock(lock);
   if (activeSessionId !== cleanSessionId) {
     pushPreviousSessionId(activeSessionId, cleanSessionId);
     removeFromPreviousSessionIds(cleanSessionId);
   }
   activeSessionId = cleanSessionId;
-  if (typeof window !== "undefined") {
-    try {
-      window.sessionStorage.setItem(
-        `${LOCK_STORAGE_PREFIX}${cleanSessionId}`,
-        JSON.stringify(lock),
-      );
-    } catch {
-      // Keep in-memory lock active
-    }
-  }
   if (didSwitchVoice) {
     voiceSwitchedSessions.add(cleanSessionId);
   }
@@ -788,11 +934,10 @@ export function setActiveVoiceSession(sessionId: string | null): void {
 export function getActiveSessionVoiceLock(): SessionVoiceLock | null {
   if (!activeSessionId) return null;
   const existing = getSessionVoiceLock(activeSessionId);
-  const selectedAt = getSpeechPreferencesMeta().globalSelectionUpdatedAt;
   // storage events update the shared preference, but sessionStorage and memory
   // locks belong to this tab. Reconcile before *any* feature reads the lock so
   // short speech, phonics and timed page audio all request the same new voice.
-  if (existing && selectedAt > Date.parse(existing.lockedAt))
+  if (existing && selectionReplacesLock(existing))
     return lockSessionVoice(activeSessionId);
   return existing;
 }
@@ -928,16 +1073,11 @@ export interface GlobalTeacherVoiceSelectionInput {
   readonly speed?: number;
   readonly modelVersion?: string;
   readonly updatedAt?: number;
+  readonly revertedSelectionAt?: number;
   readonly childId?: string | null;
   readonly persistToBackend?: (
     childId: string,
-    payload: {
-      readonly voice_id: string;
-      readonly gender: VoiceGender;
-      readonly region: VoiceRegion;
-      readonly speed: number;
-      readonly updated_at: number;
-    },
+    payload: PendingTeacherVoicePersistPayload,
   ) => Promise<unknown>;
   readonly syncActiveServerSessionLock?: (input: {
     readonly sessionId: string;
@@ -985,12 +1125,16 @@ export function syncAllSessionVoiceLocks(input: {
     }
   }
 
-  const lockedAt = new Date(input.updatedAt ?? Date.now()).toISOString();
+  const lockedAt = new Date(
+    voiceSelectionRevision(input.updatedAt ?? Date.now()),
+  ).toISOString();
   const provider = inferProviderFromVoiceId(input.voiceId);
+  const childId = getSpeechPreferencesMeta().childId;
   for (const sid of sessionIds) {
     const isRealSession = !isSyntheticClientVoiceSessionId(sid);
     const updatedLock: SessionVoiceLock = {
       sessionId: sid,
+      childId,
       provider,
       voiceId: input.voiceId,
       gender: input.gender,
@@ -1027,6 +1171,7 @@ export function syncAllSessionVoiceLocks(input: {
 export function applyGlobalTeacherVoiceSelection(
   input: GlobalTeacherVoiceSelectionInput,
 ): GlobalTeacherVoiceSelectionResult {
+  if (input.persistToBackend) rememberConfirmedVoice();
   const currentPrefs = getSpeechPreferences();
   const currentPolicy = getVoicePolicyPreferences();
   const currentEffectiveVoiceId = getEffectiveVoiceId();
@@ -1099,9 +1244,10 @@ export function applyGlobalTeacherVoiceSelection(
     getSpeechPreferencesMeta().globalSelectionUpdatedAt,
     Number.isFinite(prevActiveLockedAtMs) ? prevActiveLockedAtMs : 0,
   );
-  const finalUpdatedAt =
+  const finalUpdatedAt = voiceSelectionRevision(
     input.updatedAt ??
-    Math.max(Date.now(), minMonotonicStamp > 0 ? minMonotonicStamp + 1 : 0);
+      Math.max(Date.now(), minMonotonicStamp > 0 ? minMonotonicStamp + 1 : 0),
+  );
 
   // 1. Update local preferences (notifies useSpeechPreferences, useTeacherPersona, TtsPlayback)
   const storedVoiceId =
@@ -1116,6 +1262,7 @@ export function applyGlobalTeacherVoiceSelection(
     speed: finalSpeed,
     updatedAt: finalUpdatedAt,
     globalSelectionUpdatedAt: finalUpdatedAt,
+    revertedSelectionAt: input.revertedSelectionAt,
     childId: resolvedChildId,
   });
   // Keep child hydration cache consistent so switching Child A -> Child B (change voice) -> Child A
@@ -1150,15 +1297,16 @@ export function applyGlobalTeacherVoiceSelection(
     prevActiveLock.voiceId !== targetVoiceId &&
     typeof input.syncActiveServerSessionLock === "function"
   ) {
-    void Promise.resolve(
-      input.syncActiveServerSessionLock({
+    const change = captureSessionVoiceSwitch(
+      prevActiveLock.sessionId,
+      targetVoiceId,
+    );
+    void input
+      .syncActiveServerSessionLock({
         sessionId: prevActiveLock.sessionId,
         voiceId: targetVoiceId,
-      }),
-    )
-      .then(() => {
-        clearPendingSessionVoiceSwitch(prevActiveLock.sessionId);
       })
+      .then(change.acknowledge)
       .catch(() => undefined);
   }
 
@@ -1172,17 +1320,11 @@ export function applyGlobalTeacherVoiceSelection(
       speed: finalSpeed,
       updated_at: finalUpdatedAt,
     };
-    void Promise.resolve(input.persistToBackend(targetChildId, persistPayload))
-      .then(() => {
-        removePendingTeacherVoicePersist(targetChildId);
-      })
-      .catch((error: unknown) => {
-        if (isPermanentVoicePersistError(error)) {
-          removePendingTeacherVoicePersist(targetChildId);
-          return;
-        }
-        enqueuePendingTeacherVoicePersist(targetChildId, persistPayload);
-      });
+    void persistTeacherVoiceChoice(
+      targetChildId,
+      persistPayload,
+      input.persistToBackend,
+    );
   }
 
   return {
@@ -1212,6 +1354,8 @@ export function hydrateTeacherVoiceFromChildProfile(
     | undefined,
   options?: {
     readonly force?: boolean;
+    /** Set only after matching the loaded child to this reading session. */
+    readonly readingSessionId?: string;
     readonly syncActiveServerSessionLock?: (input: {
       readonly sessionId: string;
       readonly voiceId: string;
@@ -1226,10 +1370,7 @@ export function hydrateTeacherVoiceFromChildProfile(
     child.settings && typeof child.settings === "object"
       ? (child.settings as Record<string, unknown>).voice_preferences
       : undefined;
-  const rec =
-    raw && typeof raw === "object"
-      ? (raw as Record<string, unknown>)
-      : undefined;
+  const rec = voiceForHydration(child.id, raw);
   const rawVoiceId =
     rec &&
     typeof rec.voice_id === "string" &&
@@ -1280,16 +1421,36 @@ export function hydrateTeacherVoiceFromChildProfile(
         gender: "female",
         region: "north",
         speed: DEFAULT_SPEED,
+        updatedAt: 0,
         childId: child.id,
         syncActiveServerSessionLock: options?.syncActiveServerSessionLock,
       });
     }
     if (currentMeta.globalSelectionUpdatedAt > 0 && !currentMeta.childId) {
-      pendingUnboundVoicePersistForChildId = child.id;
-      setSpeechPreferencesMeta({
-        ...currentMeta,
-        childId: child.id,
-      });
+      bindUnassignedVoice(child.id);
+    } else if (!currentMeta.childId) {
+      // The very first lesson already belongs to this reader. Opening it
+      // must not create a choice newer than the first real profile save.
+      const opening =
+        activeSessionId && options?.readingSessionId === activeSessionId
+          ? getSessionVoiceLock(activeSessionId)
+          : null;
+      setSpeechPreferencesMeta({ childId: child.id });
+      if (
+        opening &&
+        !opening.childId &&
+        opening.sessionId === activeSessionId &&
+        !isLegacyExternalVoiceId(opening.voiceId)
+      ) {
+        // Attach only this lesson's existing voice. There is no new global
+        // selection, server switch, or permission to reassign a sibling lock.
+        storeSessionVoiceLock({
+          ...opening,
+          childId: child.id,
+          lockedAt: new Date(0).toISOString(),
+        });
+        notifyLockListeners();
+      }
     }
     return null;
   }
@@ -1310,15 +1471,14 @@ export function hydrateTeacherVoiceFromChildProfile(
       : isSiblingSwitch
         ? DEFAULT_SPEED
         : getSpeechPreferences().speed;
-  const rawUpdatedAt =
-    typeof rec?.updated_at === "number" &&
-    Number.isFinite(rec.updated_at) &&
-    rec.updated_at > 0
-      ? Math.floor(rec.updated_at)
-      : 0;
+  const rawUpdatedAt = voiceSelectionRevision(rec?.updated_at);
 
   const key = `${child.id}:${rawVoiceId}:${rawGender}:${rawRegion}:${rawSpeed}:${rawUpdatedAt}`;
-  if (!options?.force && lastHydratedChildVoiceKey === key) {
+  if (
+    !options?.force &&
+    !isSiblingSwitch &&
+    lastHydratedChildVoiceKey === key
+  ) {
     return null;
   }
 
@@ -1329,19 +1489,15 @@ export function hydrateTeacherVoiceFromChildProfile(
     currentMeta.globalSelectionUpdatedAt > 0 &&
     (rawUpdatedAt === 0 || currentMeta.globalSelectionUpdatedAt > rawUpdatedAt)
   ) {
-    pendingUnboundVoicePersistForChildId = child.id;
-    setSpeechPreferencesMeta({
-      ...currentMeta,
-      childId: child.id,
-    });
+    bindUnassignedVoice(child.id);
     return null;
   }
 
   // Never overwrite a newer local selection for the SAME child (even when force=true on child card re-click).
   const sameChildPrefix = `${child.id}:`;
-  const isSameChild =
-    lastHydratedChildVoiceKey?.startsWith(sameChildPrefix) ||
-    currentMeta.childId === child.id;
+  const isSameChild = currentMeta.childId
+    ? currentMeta.childId === child.id
+    : lastHydratedChildVoiceKey?.startsWith(sameChildPrefix);
   if (
     isSameChild &&
     currentMeta.updatedAt > 0 &&
@@ -1362,7 +1518,9 @@ export function hydrateTeacherVoiceFromChildProfile(
     effectiveTargetVoiceId,
     currentPolicy.modelVersion,
   );
-  const effectiveUpdatedAt = rawUpdatedAt > 0 ? rawUpdatedAt : Date.now();
+  // A missing server timestamp is not a new user choice. Never borrow a
+  // sibling's clock, even if they happen to use the same voice and speed.
+  const effectiveUpdatedAt = rawUpdatedAt;
   const activeLock = getActiveSessionVoiceLock();
   const lockMatches =
     !activeLock ||
@@ -1380,14 +1538,15 @@ export function hydrateTeacherVoiceFromChildProfile(
   // Avoid firing preference/policy change listeners (which call `TtsPlayback.stop()`)
   // when background hydration resolves for the exact voice/gender/region/speed already playing.
   if (activeVoiceMatches) {
-    const nextStamp = Math.max(currentMeta.updatedAt, effectiveUpdatedAt);
+    const nextStamp = isSiblingSwitch
+      ? effectiveUpdatedAt
+      : Math.max(currentMeta.updatedAt, effectiveUpdatedAt);
     setSpeechPreferencesMeta({
       gender: rawGender,
       updatedAt: nextStamp,
-      globalSelectionUpdatedAt: Math.max(
-        currentMeta.globalSelectionUpdatedAt,
-        nextStamp,
-      ),
+      globalSelectionUpdatedAt: isSiblingSwitch
+        ? nextStamp
+        : Math.max(currentMeta.globalSelectionUpdatedAt, nextStamp),
       childId: child.id,
     });
     lastHydratedChildVoiceKey = key;
@@ -1407,6 +1566,10 @@ export function hydrateTeacherVoiceFromChildProfile(
     region: rawRegion,
     speed: rawSpeed,
     updatedAt: effectiveUpdatedAt,
+    revertedSelectionAt:
+      isSameChild && currentMeta.globalSelectionUpdatedAt === effectiveUpdatedAt
+        ? effectiveUpdatedAt
+        : undefined,
     childId: child.id,
     syncActiveServerSessionLock: options?.syncActiveServerSessionLock,
   });
@@ -1419,16 +1582,32 @@ export function hydrateTeacherVoiceFromChildProfile(
  * or parent account switch so one family's voice selection never leaks to another account.
  */
 export function resetTeacherVoiceForActorSwitch(): void {
-  // Đổi tài khoản phải gỡ khóa giọng theo phiên, lịch sử phát trong bộ nhớ và thay đổi còn chờ
-  // lưu cho gia đình trước.
+  clearTabTeacherVoice();
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(PENDING_VOICE_PERSIST_STORAGE_KEY);
+    } catch {
+      // Session locks have already been cleared even if storage is restricted.
+    }
+  }
+  resetSpeechPreferencesForActorSwitch();
+  setVoicePolicyPreferences(DEFAULT_POLICY);
+  invalidateRegisteredVoiceCaches();
+}
+
+// A sign-out in another tab must drop our session locks without writing to
+// shared storage, which might already belong to the next signed-in family.
+function clearTabTeacherVoice() {
+  forgetPendingVoiceWork();
   lastHydratedChildVoiceKey = null;
+  previousSessionIds.length = 0;
   activeSessionId = null;
   memoryLocks.clear();
   voiceSwitchedSessions.clear();
   utteranceAudits.clear();
+  clearSessionLocalVoiceUnconfiguredMisses();
   if (typeof window !== "undefined") {
     try {
-      window.localStorage.removeItem(PENDING_VOICE_PERSIST_STORAGE_KEY);
       const keysToRemove: string[] = [];
       for (let i = 0; i < window.sessionStorage.length; i += 1) {
         const k = window.sessionStorage.key(i);
@@ -1443,13 +1622,44 @@ export function resetTeacherVoiceForActorSwitch(): void {
       // Ignore restricted sessionStorage
     }
   }
-  resetSpeechPreferencesForActorSwitch();
-  clearSessionLocalVoiceUnconfiguredMisses();
-  setVoicePolicyPreferences({
-    region: DEFAULT_POLICY.region,
-    modelVersion: DEFAULT_POLICY.modelVersion,
-  });
-  invalidateRegisteredVoiceCaches();
+  notifyLockListeners();
+}
+
+// A response can acknowledge only the selection present when synthesis began.
+// Hold the actual lock object, as two rapid choices may have the same voice ID.
+const explicitlyApprovedLocks = new WeakSet<SessionVoiceLock>();
+export function captureSessionVoiceSwitch(
+  sessionId: string | null,
+  voiceId: string,
+) {
+  const id = sessionId?.trim();
+  const generation = voiceActorGeneration;
+  const selection = getSpeechPreferencesMeta();
+  let lock = id ? getSessionVoiceLock(id) : null;
+  const current = () =>
+    Boolean(
+      id &&
+      generation === voiceActorGeneration &&
+      getSpeechPreferencesMeta().childId === selection.childId &&
+      getSpeechPreferencesMeta().globalSelectionUpdatedAt ===
+        selection.globalSelectionUpdatedAt &&
+      getSessionVoiceLock(id) === lock,
+    );
+  return {
+    pending: () =>
+      current() &&
+      hasPendingSessionVoiceSwitch(id) &&
+      (!lock || lock.voiceId === voiceId || explicitlyApprovedLocks.has(lock)),
+    approveRetry: () => {
+      if (!id || !current() || (lock && lock.voiceId !== voiceId)) return false;
+      approveSessionVoiceSwitch(id);
+      lock = getSessionVoiceLock(id);
+      return true;
+    },
+    acknowledge: () => {
+      if (current()) clearPendingSessionVoiceSwitch(id);
+    },
+  };
 }
 
 export function approveSessionVoiceSwitch(
@@ -1461,6 +1671,7 @@ export function approveSessionVoiceSwitch(
   const existing = getSessionVoiceLock(clean);
   if (existing && !existing.voiceSwitched) {
     const next: SessionVoiceLock = { ...existing, voiceSwitched: true };
+    explicitlyApprovedLocks.add(next);
     memoryLocks.set(clean, next);
     if (typeof window !== "undefined") {
       try {
@@ -1485,6 +1696,7 @@ export function clearPendingSessionVoiceSwitch(
   if (existing?.voiceSwitched) {
     const next: SessionVoiceLock = {
       sessionId: existing.sessionId,
+      childId: existing.childId ?? null,
       provider: existing.provider,
       voiceId: existing.voiceId,
       gender: existing.gender,
@@ -1539,10 +1751,42 @@ function isPermanentVoicePersistError(error: unknown): boolean {
   );
 }
 
-function readPendingTeacherVoicePersists(): Record<
-  string,
-  PendingTeacherVoicePersistPayload
-> {
+function parseVoiceChoice(
+  raw: unknown,
+): PendingTeacherVoicePersistPayload | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  if (
+    typeof rec.voice_id !== "string" ||
+    !/^[A-Za-z0-9_-]{1,100}$/.test(rec.voice_id) ||
+    (rec.gender !== "female" && rec.gender !== "male") ||
+    (rec.region !== "north" &&
+      rec.region !== "central" &&
+      rec.region !== "south") ||
+    typeof rec.speed !== "number" ||
+    !Number.isFinite(rec.speed) ||
+    typeof rec.updated_at !== "number" ||
+    !Number.isSafeInteger(rec.updated_at) ||
+    voiceSelectionRevision(rec.updated_at) !== rec.updated_at
+  )
+    return null;
+  return {
+    voice_id: rec.voice_id,
+    gender: rec.gender,
+    region: rec.region,
+    speed: clampSpeed(rec.speed),
+    updated_at: rec.updated_at,
+  };
+}
+
+// A newer tab may already be editing this child when the older save returns.
+// Keep its rollback target only for the lifetime of the pending edit. Never
+// include it in an API request or use it to select a different profile.
+type QueuedVoiceChoice = PendingTeacherVoicePersistPayload & {
+  readonly previous?: PendingTeacherVoicePersistPayload;
+};
+
+function readPendingTeacherVoicePersists(): Record<string, QueuedVoiceChoice> {
   if (typeof window === "undefined") return {};
   try {
     const raw = window.localStorage.getItem(PENDING_VOICE_PERSIST_STORAGE_KEY);
@@ -1551,27 +1795,17 @@ function readPendingTeacherVoicePersists(): Record<
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return {};
     }
-    const clean: Record<string, PendingTeacherVoicePersistPayload> = {};
+    const clean: Record<string, QueuedVoiceChoice> = {};
     for (const [cId, val] of Object.entries(parsed)) {
-      if (!cId || !val || typeof val !== "object") continue;
-      const rec = val as Record<string, unknown>;
-      if (
-        typeof rec.voice_id === "string" &&
-        (rec.gender === "female" || rec.gender === "male") &&
-        (rec.region === "north" ||
-          rec.region === "central" ||
-          rec.region === "south") &&
-        typeof rec.speed === "number" &&
-        typeof rec.updated_at === "number"
-      ) {
-        clean[cId] = {
-          voice_id: rec.voice_id,
-          gender: rec.gender,
-          region: rec.region,
-          speed: clampSpeed(rec.speed),
-          updated_at: rec.updated_at,
-        };
-      }
+      const choice = parseVoiceChoice(val);
+      if (!cId || !choice) continue;
+      const previous = parseVoiceChoice(
+        (val as Record<string, unknown>).previous,
+      );
+      clean[cId] =
+        previous && previous.updated_at < choice.updated_at
+          ? { ...choice, previous }
+          : choice;
     }
     return clean;
   } catch {
@@ -1580,7 +1814,7 @@ function readPendingTeacherVoicePersists(): Record<
 }
 
 function writePendingTeacherVoicePersists(
-  entries: Record<string, PendingTeacherVoicePersistPayload>,
+  entries: Record<string, QueuedVoiceChoice>,
 ): void {
   if (typeof window === "undefined") return;
   try {
@@ -1607,64 +1841,317 @@ function enqueuePendingTeacherVoicePersist(
   const current = readPendingTeacherVoicePersists();
   const prev = current[cleanId];
   if (prev && prev.updated_at > payload.updated_at) return;
-  current[cleanId] = payload;
+  const recent = recentTeacherChoices.get(cleanId);
+  const previous =
+    prev?.previous && prev.previous.updated_at > (recent?.updated_at ?? -1)
+      ? prev.previous
+      : recent;
+  current[cleanId] =
+    previous && previous.updated_at < payload.updated_at
+      ? { ...payload, previous }
+      : payload;
   writePendingTeacherVoicePersists(current);
 }
 
-function removePendingTeacherVoicePersist(childId: string): void {
-  const cleanId = childId.trim();
-  if (!cleanId) return;
+// Each in-flight write owns only its own completion. A later choice, a successful
+// retry or a change of account may have invalidated it while the network was down.
+const activeVoicePersists = new Map<
+  string,
+  PendingTeacherVoicePersistPayload
+>();
+let voiceActorGeneration = 0;
+
+// The dashboard list can predate a PATCH or be re-used after a child switch.
+// Keep the last confirmed choice separate from pending optimistic edits.
+const recentTeacherChoices = new Map<
+  string,
+  PendingTeacherVoicePersistPayload
+>();
+
+function rememberConfirmedVoice() {
+  // A reset stores null locally, but has a real effective speaker. Snapshot
+  // it before a new edit or a change of profile, including cross-tab updates.
+  const meta = getSpeechPreferencesMeta();
+  const id = meta.childId;
+  const stamp = meta.globalSelectionUpdatedAt;
+  if (
+    !id ||
+    (!stamp && !getSpeechPreferences().voiceId) ||
+    stamp <= (recentTeacherChoices.get(id)?.updated_at ?? -1) ||
+    activeVoicePersists.get(id)?.updated_at === stamp ||
+    readPendingTeacherVoicePersists()[id]?.updated_at === stamp
+  )
+    return;
+  const voiceId = getEffectiveVoiceId(true);
+  recentTeacherChoices.set(id, {
+    voice_id: voiceId,
+    gender: resolveVoiceGender(voiceId, meta.gender),
+    region: inferRegionFromVoiceId(voiceId, getVoicePolicyPreferences().region),
+    speed: getSpeechPreferences().speed,
+    updated_at: stamp,
+  });
+}
+
+function voiceForHydration(id: string, raw: unknown) {
+  rememberConfirmedVoice();
+  const remote =
+    raw && typeof raw === "object"
+      ? (raw as Record<string, unknown>)
+      : undefined;
+  const savedAt =
+    typeof remote?.voice_id === "string" &&
+    /^[A-Za-z0-9_-]{1,100}$/.test(remote.voice_id)
+      ? voiceSelectionRevision(remote.updated_at)
+      : 0;
+  const queued = readPendingTeacherVoicePersists()[id];
+  const recent = recentTeacherChoices.get(id);
+  const local =
+    queued && (!recent || queued.updated_at > recent.updated_at)
+      ? queued
+      : recent;
+  if (!local) return remote;
+  if (local.updated_at > savedAt) return local;
+  if (queued) removePendingTeacherVoicePersist(id, queued);
+  if (local.updated_at < savedAt) recentTeacherChoices.delete(id);
+  return remote;
+}
+
+function forgetPendingVoiceWork(): void {
+  voiceActorGeneration += 1;
+  activeVoicePersists.clear();
+  recentTeacherChoices.clear();
+  pendingUnboundVoicePersistForChildId = null;
+}
+
+function sameVoicePersist(
+  a: PendingTeacherVoicePersistPayload | undefined,
+  b: PendingTeacherVoicePersistPayload,
+): boolean {
+  return (
+    a?.updated_at === b.updated_at &&
+    a.voice_id === b.voice_id &&
+    a.speed === b.speed &&
+    a.region === b.region &&
+    a.gender === b.gender
+  );
+}
+
+function bindUnassignedVoice(childId: string): void {
+  const meta = getSpeechPreferencesMeta();
+  const prefs = getSpeechPreferences();
+  const voiceId = prefs.voiceId ?? getEffectiveVoiceId();
+  pendingUnboundVoicePersistForChildId = childId;
+  // Capture the actual selected voice now. The next online event may happen
+  // after a different child has opened a book.
+  enqueuePendingTeacherVoicePersist(childId, {
+    voice_id: voiceId,
+    gender: resolveVoiceGender(voiceId, meta.gender),
+    region: inferRegionFromVoiceId(voiceId, getVoicePolicyPreferences().region),
+    speed: clampSpeed(prefs.speed),
+    updated_at: meta.globalSelectionUpdatedAt,
+  });
+  setSpeechPreferencesMeta({ ...meta, childId });
+}
+
+function removePendingTeacherVoicePersist(
+  childId: string,
+  payload: PendingTeacherVoicePersistPayload,
+): void {
   const current = readPendingTeacherVoicePersists();
-  if (!(cleanId in current)) return;
-  delete current[cleanId];
+  const queued = current[childId];
+  if (
+    !queued ||
+    queued.updated_at > payload.updated_at ||
+    (queued.updated_at === payload.updated_at &&
+      !sameVoicePersist(queued, payload))
+  )
+    return;
+  delete current[childId];
   writePendingTeacherVoicePersists(current);
+}
+
+type VoicePersist = NonNullable<
+  GlobalTeacherVoiceSelectionInput["persistToBackend"]
+>;
+
+function restoreConfirmedVoice(id: string, rejectedAt: number) {
+  // Revert the voice, speed and locks together. A speed-only edit must
+  // never be able to submit the rejected speaker again.
+  const previous = recentTeacherChoices.get(id);
+  applyGlobalTeacherVoiceSelection({
+    childId: id,
+    voiceId: previous?.voice_id ?? DEFAULT_LOCAL_VOICE_ID,
+    storedVoiceId: previous?.voice_id ?? null,
+    gender: previous?.gender ?? "female",
+    region: previous?.region ?? "north",
+    speed: previous?.speed ?? DEFAULT_SPEED,
+    updatedAt: previous?.updated_at ?? 0,
+    revertedSelectionAt: rejectedAt,
+  });
+}
+
+function acknowledgeVoiceChoice(
+  id: string,
+  confirmed: PendingTeacherVoicePersistPayload,
+  request: PendingTeacherVoicePersistPayload,
+  verifiedResponse: boolean,
+) {
+  const previous = recentTeacherChoices.get(id);
+  if (previous && previous.updated_at > confirmed.updated_at) return;
+  recentTeacherChoices.set(id, confirmed);
+  const queue = readPendingTeacherVoicePersists();
+  const waiting = queue[id];
+  if (waiting) {
+    if (
+      waiting.updated_at > confirmed.updated_at &&
+      confirmed.updated_at > (waiting.previous?.updated_at ?? -1)
+    ) {
+      queue[id] = { ...waiting, previous: confirmed };
+      writePendingTeacherVoicePersists(queue);
+    }
+    return;
+  }
+  // If the newer edit was already refused, a late, verified save can still
+  // replace its rollback target. Never displace an unrelated active choice.
+  if (activeVoicePersists.has(id) && activeVoicePersists.get(id) !== request)
+    return;
+  const target = previous ?? {
+    voice_id: DEFAULT_LOCAL_VOICE_ID,
+    speed: DEFAULT_SPEED,
+    updated_at: 0,
+  };
+  const rejectedAt = verifiedResponse
+    ? getSharedVoiceRollback(id, previous)
+    : undefined;
+  const localRollback = getSpeechPreferencesMeta().revertedSelectionAt;
+  if (rejectedAt && request.updated_at < rejectedAt) {
+    restoreConfirmedVoice(id, rejectedAt);
+  } else if (
+    localRollback &&
+    request.updated_at < localRollback &&
+    ownsSpeechSelection(id, target)
+  ) {
+    restoreConfirmedVoice(id, localRollback);
+  }
+}
+
+export async function persistTeacherVoiceChoice(
+  childId: string,
+  payload: PendingTeacherVoicePersistPayload,
+  persistFn: VoicePersist,
+): Promise<boolean> {
+  const id = childId.trim();
+  if (!id) return false;
+  ensurePolicyStorageSync();
+  const active = activeVoicePersists.get(id);
+  if (active && active.updated_at >= payload.updated_at) return false;
+  const queued = readPendingTeacherVoicePersists()[id];
+  if (queued && queued.updated_at > payload.updated_at) return false;
+  const generation = voiceActorGeneration;
+  const ownsWrite = () =>
+    generation === voiceActorGeneration &&
+    activeVoicePersists.get(id) === payload;
+  activeVoicePersists.set(id, payload);
+  // A reload can cancel a request before its rejection handler runs.
+  if (!sameVoicePersist(queued, payload))
+    enqueuePendingTeacherVoicePersist(id, payload);
+  if (pendingUnboundVoicePersistForChildId === id)
+    pendingUnboundVoicePersistForChildId = null;
+  try {
+    const response = await persistFn(id, payload);
+    if (generation !== voiceActorGeneration) return false;
+    const profile =
+      response && typeof response === "object"
+        ? (response as {
+            id?: unknown;
+            settings?: Record<string, unknown> | null;
+          })
+        : undefined;
+    if (profile?.id !== undefined && profile.id !== id) return false;
+    const saved = parseVoiceChoice(profile?.settings?.voice_preferences);
+    if (saved && saved.updated_at < payload.updated_at) return false;
+    const current = ownsWrite();
+    // Only a response that identifies the same child and the saved revision
+    // can change the rollback target once another edit owns this tab.
+    if (!current && (profile?.id !== id || !saved)) return false;
+    if (current) removePendingTeacherVoicePersist(id, payload);
+    const confirmed = profile?.id === id && saved ? saved : payload;
+    acknowledgeVoiceChoice(
+      id,
+      confirmed,
+      payload,
+      profile?.id === id && !!saved,
+    );
+    // An older request may be the first one to observe a newer save from
+    // another device. Compare the returned revision, not the request order.
+    // Recheck shared storage before touching a tab whose owner may have changed.
+    const revision = getSpeechPreferencesMeta().globalSelectionUpdatedAt;
+    const newerOnServer =
+      profile?.id === id &&
+      saved &&
+      saved.updated_at > payload.updated_at &&
+      saved.updated_at > revision &&
+      saved.updated_at >
+        (readPendingTeacherVoicePersists()[id]?.updated_at ?? -1) &&
+      ownsSpeechSelection(id, {
+        voice_id: getEffectiveVoiceId(true),
+        speed: getSpeechPreferences().speed,
+        updated_at: revision,
+      });
+    if (
+      recentTeacherChoices.get(id) === confirmed &&
+      (newerOnServer ||
+        (current &&
+          !sameVoicePersist(confirmed, payload) &&
+          ownsSpeechSelection(id, payload)))
+    ) {
+      hydrateTeacherVoiceFromChildProfile(
+        { id, settings: { voice_preferences: confirmed } },
+        { force: true },
+      );
+    }
+    return current;
+  } catch (error) {
+    if (!ownsWrite()) return false;
+    if (isPermanentVoicePersistError(error)) {
+      const pending = readPendingTeacherVoicePersists()[id];
+      if (
+        sameVoicePersist(pending, payload) &&
+        pending?.previous &&
+        pending.previous.updated_at >
+          (recentTeacherChoices.get(id)?.updated_at ?? -1)
+      ) {
+        recentTeacherChoices.set(id, pending.previous);
+      }
+      removePendingTeacherVoicePersist(id, payload);
+      if (ownsSpeechSelection(id, payload))
+        restoreConfirmedVoice(id, payload.updated_at);
+    }
+    return false;
+  } finally {
+    if (ownsWrite()) activeVoicePersists.delete(id);
+  }
 }
 
 export async function flushPendingTeacherVoicePersists(
-  persistFn: (
-    childId: string,
-    payload: PendingTeacherVoicePersistPayload,
-  ) => Promise<unknown>,
+  persistFn: VoicePersist,
 ): Promise<number> {
+  const generation = voiceActorGeneration;
   const queued = readPendingTeacherVoicePersists();
-  if (pendingUnboundVoicePersistForChildId) {
-    const unboundChildId = pendingUnboundVoicePersistForChildId.trim();
-    if (unboundChildId && !(unboundChildId in queued)) {
-      const voiceId = getEffectiveVoiceId();
-      const policy = getVoicePolicyPreferences();
-      const prefs = getSpeechPreferences();
-      const meta = getSpeechPreferencesMeta();
-      queued[unboundChildId] = {
-        voice_id: voiceId,
-        gender: resolveVoiceGender(voiceId, meta.gender),
-        region: inferRegionFromVoiceId(voiceId, policy.region),
-        speed: clampSpeed(prefs.speed),
-        updated_at:
-          meta.updatedAt || meta.globalSelectionUpdatedAt || Date.now(),
-      };
-    }
-  }
-  const entries = Object.entries(queued);
-  if (entries.length === 0) return 0;
   let flushedCount = 0;
-  // Gửi lại thiết lập theo từng mã bé. Bỏ yêu cầu đã lưu hoặc gặp lỗi vĩnh viễn, giữ lỗi tạm
-  // thời để thử sau.
-  for (const [childId, payload] of entries) {
-    try {
-      await persistFn(childId, payload);
+  for (const [childId, payload] of Object.entries(queued)) {
+    if (generation !== voiceActorGeneration) break;
+    if (
+      activeVoicePersists.has(childId) ||
+      !sameVoicePersist(readPendingTeacherVoicePersists()[childId], payload)
+    )
+      continue;
+    const request = parseVoiceChoice(payload);
+    if (
+      request &&
+      (await persistTeacherVoiceChoice(childId, request, persistFn))
+    )
       flushedCount += 1;
-      removePendingTeacherVoicePersist(childId);
-      if (pendingUnboundVoicePersistForChildId === childId) {
-        pendingUnboundVoicePersistForChildId = null;
-      }
-    } catch (error) {
-      if (isPermanentVoicePersistError(error)) {
-        removePendingTeacherVoicePersist(childId);
-        if (pendingUnboundVoicePersistForChildId === childId) {
-          pendingUnboundVoicePersistForChildId = null;
-        }
-      }
-    }
   }
   return flushedCount;
 }
@@ -1681,11 +2168,12 @@ export function consumePendingUnboundVoicePersist(
 }
 
 export function resetVoiceLockAndPolicyForTests(): void {
+  speechUploadParent = null;
   cachedPolicy = null;
   activeSessionId = null;
   previousSessionIds.length = 0;
   lastHydratedChildVoiceKey = null;
-  pendingUnboundVoicePersistForChildId = null;
+  forgetPendingVoiceWork();
   memoryLocks.clear();
   voiceSwitchedSessions.clear();
   utteranceAudits.clear();

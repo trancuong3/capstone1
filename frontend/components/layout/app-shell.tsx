@@ -352,8 +352,15 @@ export function AppShell({ children }: AppShellProps) {
   const normalizedPathname = normalizeRoutePath(pathname);
   const isReadingPrepRoute = normalizedPathname === "/reading-preparation";
   const isManagingChildren = routeIsActive(normalizedPathname, "/children");
+  const isReaderList = [
+    "/reports",
+    "/reports/difficult-words",
+    "/sessions",
+    "/reading-management",
+  ].includes(normalizedPathname);
   const useHeaderAssistant =
     normalizedPathname === "/dashboard" ||
+    isReaderList ||
     normalizedPathname === "/karaoke" ||
     routeIsActive(normalizedPathname, "/entertainment");
   const isBookCatalogRoute = normalizedPathname === "/books";
@@ -934,14 +941,29 @@ export function AppShell({ children }: AppShellProps) {
                                           );
                                         }
                                       }
-                                      appStore.selectChild(child.id);
-                                      appStore.setValidatedSelectedChild(child);
-                                      hydrateTeacherVoiceFromChildProfile(
-                                        child,
-                                        {
-                                          force: true,
-                                        },
-                                      );
+                                      if (isReaderList) {
+                                        // A different reader starts without the previous
+                                        // reader's practice word, page or report period.
+                                        const shown = new URLSearchParams(
+                                          window.location.search,
+                                        ).get("childId");
+                                        if (shown !== child.id || !isSelected) {
+                                          router.replace(
+                                            `${normalizedPathname}?${new URLSearchParams({ childId: child.id })}`,
+                                          );
+                                        }
+                                      } else {
+                                        appStore.selectChild(child.id);
+                                        appStore.setValidatedSelectedChild(
+                                          child,
+                                        );
+                                        hydrateTeacherVoiceFromChildProfile(
+                                          child,
+                                          {
+                                            force: true,
+                                          },
+                                        );
+                                      }
                                       setChildSwitcherOpenForPath(null);
                                       childSwitcherButtonRef.current?.focus({
                                         preventScroll: true,

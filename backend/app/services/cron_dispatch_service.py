@@ -25,6 +25,7 @@ import httpx
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
+from app.database import config as settings
 from app.database.session import AsyncSessionLocal
 from app.jobs import (
     admin_ai_workflow_worker,
@@ -62,7 +63,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_CRON_TOTAL_BUDGET_SECONDS = 50.0
 DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS = 6.0
 REMINDERS_ALERTS_TIMEOUT_SECONDS = 20.0
-ENGAGEMENT_TIMEOUT_SECONDS = 12.0
+ENGAGEMENT_SCAN_LIMIT_SECONDS = 10.0
+ENGAGEMENT_SETUP_AND_COMMIT_SECONDS = 2.0
 TRAINING_MAINTENANCE_TIMEOUT_SECONDS = 12.0
 HEARTBEAT_PERSIST_TIMEOUT_SECONDS = 5.0
 DEFAULT_SWEEP_MAX_ITEMS = 5
@@ -1290,14 +1292,25 @@ async def run_scheduled_cron_dispatch(
 
     # 12. Parent engagement email dispatcher (weekly digest, inactivity, milestones)
     if engagement_runner is not None:
-        engagement_budget = _remaining_budget(deadline, ENGAGEMENT_TIMEOUT_SECONDS)
-        if engagement_budget > 0.25:
+        # max_seconds stops the scan between candidates, not an in-flight
+        # delivery. Cancelling asyncio.to_thread cannot stop the SMTP/HTTP
+        # sender. Leave room for one transport timeout and the DB updates.
+        send_reserve = settings.SMTP_SEND_TIMEOUT_SECONDS + ENGAGEMENT_SETUP_AND_COMMIT_SECONDS
+        engagement_budget = _remaining_budget(
+            deadline - HEARTBEAT_PERSIST_TIMEOUT_SECONDS,
+            ENGAGEMENT_SCAN_LIMIT_SECONDS + send_reserve,
+        )
+        scan_budget = engagement_budget - send_reserve
+        if scan_budget < 1.0:
+            # No delivery was claimed. Leave retries and the last genuine
+            # worker heartbeat untouched for the next scheduled sweep.
+            sweep_errors.append("parent_email_engagement")
+            logger.warning("cron_parent_email_engagement_deferred reason=insufficient_budget")
+        else:
             try:
                 engagement_kwargs: dict[str, Any] = {"now": current}
                 if _declares_kwarg(engagement_runner, "max_seconds"):
-                    engagement_kwargs["max_seconds"] = max(
-                        1.0, min(engagement_budget - 1.0, 10.0)
-                    )
+                    engagement_kwargs["max_seconds"] = min(scan_budget, ENGAGEMENT_SCAN_LIMIT_SECONDS)
                 engagement_emails_delivered = int(
                     await asyncio.wait_for(
                         engagement_runner(**engagement_kwargs),

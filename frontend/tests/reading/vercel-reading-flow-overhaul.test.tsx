@@ -36,6 +36,7 @@ import {
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
   setActiveVoiceSession,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
   subscribeVoiceLock,
   subscribeVoicePolicy,
@@ -216,6 +217,7 @@ describe("Vercel + Render Reading Flow Overhaul Regressions", () => {
     localStorage.clear();
     sessionStorage.clear();
     resetVoiceLockAndPolicyForTests();
+    setSpeechUploadParent("fixture-parent");
     resetVoiceEngineStatus();
     resetBrowserWasmSttForTests();
     resetLocalSttEmergencyStateForTests();

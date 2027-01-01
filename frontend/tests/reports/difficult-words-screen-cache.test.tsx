@@ -17,6 +17,7 @@ import {
   clearUserCache,
   readUserCache,
   USER_CACHE_STORAGE_PREFIX,
+  writeUserCache,
 } from "@/lib/cache/user-query-cache";
 import {
   childFixture,
@@ -122,6 +123,99 @@ describe("Difficult words session progress", () => {
       setValidatedSelectedChild: vi.fn(),
     };
   }
+
+  it.each([false, true])(
+    "reopens A while a superseded list for B is waiting (B cache present: %s)",
+    async (cached) => {
+      const sibling = {
+        ...childFixture,
+        id: TEST_FOREIGN_CHILD_ID,
+        alias: "Bé khác",
+      };
+      const a = selectedStore(),
+        b = selectedStore(sibling);
+      services.childService.list.mockResolvedValue([childFixture, sibling]);
+      let finish!: (words: DifficultWordDTO[]) => void;
+      const waiting = new Promise<DifficultWordDTO[]>((resolve) => {
+        finish = resolve;
+      });
+      list.mockImplementation((id) =>
+        id === sibling.id ? waiting : Promise.resolve([]),
+      );
+      const frame = (store: AppStore) => (
+        <AppStoreContext.Provider value={store}>
+          <DifficultWordsScreen />
+        </AppStoreContext.Provider>
+      );
+      const page = render(frame(a));
+      expect(await screen.findByText("Chưa có từ cần luyện")).toBeVisible();
+      if (cached) {
+        writeUserCache(
+          owner,
+          `difficult-words:${sibling.id}:d90`,
+          { child: sibling, words: [pending] },
+          { persist: "session" },
+        );
+      }
+      page.rerender(frame(b));
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      expect(screen.queryByText("Chưa có từ cần luyện")).toBeNull();
+      if (cached)
+        expect(document.querySelector("[data-book-group]")).toBeInTheDocument();
+      page.rerender(frame(a));
+      expect(await screen.findByText("Chưa có từ cần luyện")).toBeVisible();
+      expect(list).toHaveBeenCalledTimes(3);
+      await act(async () => finish([pending]));
+      expect(screen.getByText("Chưa có từ cần luyện")).toBeVisible();
+      expect(b.selectChild).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not let a late pinned practice request select the previous child again", async () => {
+    let finish!: (words: DifficultWordDTO[]) => void;
+    list.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const first = selectedStore();
+    const next = selectedStore({ ...childFixture, id: TEST_FOREIGN_CHILD_ID });
+    const page = render(
+      <AppStoreContext.Provider value={first}>{view}</AppStoreContext.Provider>,
+    );
+    await waitFor(() => expect(list).toHaveBeenCalledOnce());
+    page.rerender(
+      <AppStoreContext.Provider value={next}>{view}</AppStoreContext.Provider>,
+    );
+    await act(async () => finish([pending]));
+    expect(first.selectChild).not.toHaveBeenCalled();
+    expect(next.selectChild).not.toHaveBeenCalled();
+    expect(screen.queryByText(TEST_CHILD_ID)).not.toBeInTheDocument();
+    expect(screen.getByText("Hồ sơ đã thay đổi. Hãy chọn lại.")).toBeVisible();
+  });
+
+  it("allows an intentional verified practice link, then closes it permanently when another child is chosen", async () => {
+    const previous = selectedStore({
+      ...childFixture,
+      id: TEST_FOREIGN_CHILD_ID,
+    });
+    const first = selectedStore();
+    const frame = (store: AppStore) => (
+      <AppStoreContext.Provider value={store}>{view}</AppStoreContext.Provider>
+    );
+    const page = render(frame(previous));
+    expect(await screen.findByText(TEST_CHILD_ID)).toBeVisible();
+    expect(previous.selectChild).toHaveBeenCalledWith(TEST_CHILD_ID);
+    page.rerender(frame(first));
+    expect(screen.getByText(TEST_CHILD_ID)).toBeVisible();
+    page.rerender(frame(previous));
+    page.rerender(frame(first));
+    expect(screen.queryByText(TEST_CHILD_ID)).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Chọn bé" })).toHaveAttribute(
+      "href",
+      "/dashboard",
+    );
+  });
 
   it("starts the known child's word read alongside profile refresh, but does not display it before validation", async () => {
     let finishChildren!: (children: (typeof childFixture)[]) => void;

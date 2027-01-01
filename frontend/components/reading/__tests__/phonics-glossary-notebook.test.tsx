@@ -155,6 +155,44 @@ afterEach(() => {
 });
 
 describe("Feature #6: PhonicsLessonCard Glossary Tab + Sổ Từ Hay + Game Bridge", () => {
+  it.each([
+    { compact: true, supported: true },
+    { compact: false, supported: true },
+    { compact: true, supported: false },
+  ])(
+    "labels the active word button as stop and restores play (compact=$compact, supported=$supported)",
+    async ({ compact, supported }) => {
+      const user = userEvent.setup();
+      const lesson = supported
+        ? buildPhonicsLesson("mẹ")
+        : buildPhonicsLesson("Nam", { rejectCapitalizedProperNoun: true });
+      expect(lesson.supported).toBe(supported);
+      const play = vi.fn();
+      const stop = vi.fn();
+      const card = (playing: boolean) => (
+        <PhonicsLessonCard
+          activeStepIndex={null}
+          compact={compact}
+          isPlayingWord={playing}
+          lesson={lesson}
+          onPlayWord={play}
+          onStopAudio={stop}
+        />
+      );
+      const { rerender } = render(card(false));
+      await user.click(screen.getByRole("button", { name: "Nghe từ" }));
+      rerender(card(true));
+      const action = screen.getByRole("button", { name: "Dừng phát" });
+      expect(action).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Nghe từ" })).toBeNull();
+      await user.click(action);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(play).toHaveBeenCalledOnce();
+      rerender(card(false));
+      expect(screen.getByRole("button", { name: "Nghe từ" })).toBeEnabled();
+    },
+  );
+
   it("keeps 'Đánh vần' active by default, switches to 'Nghĩa & Ví dụ', plays TTS, and saves to Sổ Từ Hay", async () => {
     const user = userEvent.setup();
     const lesson = buildPhonicsLesson("lung linh");
@@ -401,6 +439,90 @@ describe("Feature #6: PhonicsLessonCard Glossary Tab + Sổ Từ Hay + Game Brid
     ).toBeInTheDocument();
     expect(screen.getByTestId("notebook-total-badge")).toHaveTextContent(
       "0 từ",
+    );
+  });
+
+  function openNotebookAudio() {
+    const item = makeFavoriteItem("mẹ", "27");
+    const service: VocabularyNotebookService = {
+      explainWord: vi.fn(),
+      listNotebook: vi.fn(async (childId) => ({
+        child_id: childId,
+        total: 1,
+        storytelling_words: [item.word],
+        items: [{ ...item, child_profile_id: childId }],
+      })),
+      saveWord: vi.fn(),
+      deleteWord: vi.fn(),
+    };
+    const releases: (() => void)[] = [];
+    const play = vi.fn(
+      () => new Promise<void>((resolve) => releases.push(resolve)),
+    );
+    const stop = vi.fn();
+    const draw = (isPlaying: boolean, onClose = vi.fn(), child = CHILD_ID) => (
+      <VocabularyNotebookDrawer
+        childAlias="Bé Na"
+        childId={child}
+        onClose={onClose}
+        open
+        service={service}
+        speechPlayer={{ play, stop, isPlaying }}
+      />
+    );
+    return {
+      ...render(draw(false)),
+      draw,
+      play,
+      stop,
+      releases,
+      user: userEvent.setup(),
+    };
+  }
+
+  it("keeps notebook playback active on player updates and closes with the latest callback", async () => {
+    const view = openNotebookAudio();
+    const listen = await screen.findByTestId("notebook-listen-mẹ");
+    await view.user.click(listen);
+    expect(view.play).toHaveBeenCalledTimes(1);
+    expect(view.play).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ cacheScope: "PRIVATE", isPrivateBook: true }),
+    );
+    view.stop.mockClear();
+    const close = vi.fn();
+    view.rerender(view.draw(true, close));
+    expect(view.stop).not.toHaveBeenCalled();
+    expect(listen).toHaveTextContent(/Dừng/);
+    await view.user.keyboard("{Escape}");
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(view.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the stop button when an earlier playback of the same word settles late", async () => {
+    const view = openNotebookAudio();
+    const listen = await screen.findByTestId("notebook-listen-mẹ");
+    await view.user.click(listen);
+    await view.user.click(listen);
+    await view.user.click(listen);
+    expect(view.play).toHaveBeenCalledTimes(2);
+    await act(async () => view.releases[0]!());
+    expect(listen).toHaveTextContent(/Dừng/);
+    await act(async () => view.releases[1]!());
+    expect(listen).toHaveTextContent(/Nghe/);
+  });
+
+  it("stops the old child's audio even if both notebooks contain the same word", async () => {
+    const view = openNotebookAudio();
+    const listen = await screen.findByTestId("notebook-listen-mẹ");
+    await view.user.click(listen);
+    view.stop.mockClear();
+    view.rerender(
+      view.draw(true, vi.fn(), "77777777-7777-4777-8777-777777777777"),
+    );
+    expect(view.stop).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId("notebook-listen-mẹ")).toHaveTextContent(
+      /Nghe/,
     );
   });
 

@@ -16,10 +16,10 @@ from app.database.session import AsyncSessionLocal
 from app.diagnostic_logging import log_diagnostic
 from app.models import AdminAiWorkflow, Book, BookPage
 from app.services.ocr_ai.review_mode import (
-    FINAL_TEXT_POLICY, PROOFREAD_PROMPT_VERSION, final_text_only, image_status, text_receipt,
+    PROOFREAD_PROMPT_VERSION, image_status, preserve_draft_text,
 )
 from app.services.ocr_ai.page_review import (
-    PageDecision, book_context, complete_text_report, original_ocr_warning, review_page,
+    PageDecision, book_context, complete_text_report, current_admin_review, original_ocr_warning, review_page,
 )
 from app.services.storage_service import download_object
 from app.repositories.admin_ai_workflow_repository import (
@@ -127,6 +127,8 @@ async def _load(workflow_id: UUID) -> dict[str, object] | None:
             "page_id": row.PageId,
             "revision_id": row.PageRevisionId,
             "input_text": row.InputText,
+            "admin_edited": bool(row.AdminInputHash and row.OriginalOcrHash
+                                 and row.AdminInputHash != row.OriginalOcrHash),
             "input_words": list(row.InputWords or []),
             "image_path": row.ImagePath,
             "stage": row.Stage,
@@ -190,13 +192,18 @@ def _review_metadata(
         # Legacy positions may block approval, but must never obscure a new
         # spelling or safety finding on the final text.
         or (row.UncertainWordIndices != [] and (
-            not final_text_only() or decision.approved
-            or decision.reason not in {"CHECK_CONTENT", "CHECK_SPELLING"}
+            decision.approved or decision.reason not in {"CHECK_CONTENT", "CHECK_IMAGE", "CHECK_SPELLING"}
         ))
     ):
         return {"page_review_status": "REVIEW_REQUIRED", "page_review_reason": "CHECK_SOURCE"}
     if not decision.approved:
-        held = {"page_review_status": decision.status, "page_review_reason": decision.reason}
+        # A fresh disagreement must not be mistaken for a historical OCR-only
+        # hold when the administrator opens the book or reruns the batch.
+        held = {
+            "page_review_status": decision.status,
+            "page_review_reason": decision.reason,
+            "full_page_review_attempted": True,
+        }
         if decision.reason in {"READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT"}:
             held["readers_rechecked"] = True
         context = snapshot.get("book_context")
@@ -307,7 +314,7 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
         if isinstance(retry_events, list) and retry_events
         else None
     )
-    check_final_text = final_text_only()
+    check_final_text = preserve_draft_text() or snapshot.get("admin_edited") is True
     proofread_retry_only = bool(
         not check_final_text and isinstance(latest_review_event, dict)
         and latest_review_event.get("event") == "WORKFLOW_STAGE_RETRY_QUEUED"
@@ -327,11 +334,8 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
         except Exception as exc:
             return None, exc
 
-    # Text-only review checks the submitted draft itself. Regenerating every
-    # word first can corrupt a correct page or invent uncertain positions.
-    # _review_snapshot checks spelling on this exact text after the complete
-    # child-safety report. Only the legacy comparison mode rewrites a draft.
-    # A text-only retry (e.g. after a worker outage) still needs both checks.
+    # Never regenerate an administrator's correction. Review its exact final text,
+    # the original image and the independent print evidence, also on retries.
     safety_task = (
         None
         if proofread_retry_only
@@ -398,7 +402,6 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
             "status": "SUCCEEDED",
         }
         if check_final_text:
-            run_metadata["prompt_version"] = FINAL_TEXT_POLICY
             if not decision or not decision.approved:
                 run_metadata["status"] = "REVIEW_REQUIRED" if decision else "PENDING"
     async with AsyncSessionLocal() as session:
@@ -611,9 +614,13 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
             decision = PageDecision("REVIEW_REQUIRED", "CHECK_CONTENT")
         # This stage also proofreads edits made after the original OCR pass.
         # Keep the proof tied to the exact candidate the model actually read.
-        if (decision.approved and text_receipt(decision.receipt)
-                and decision.receipt.get("text_sha256") == expected_hash == content_hash(candidate)
-                and row.CandidateText == candidate):
+        if (decision.approved and row.CandidateText == candidate
+                and row.SourceImageSha256 == snapshot.get("image_sha256")
+                and row.ImagePath == snapshot.get("image_path")
+                and current_admin_review(
+                    decision.receipt, text=candidate, image_sha256=row.SourceImageSha256,
+                    context=str(snapshot.get("book_context") or ""),
+                )):
             row.ProofreadText = candidate
             row.ProofreadOutputHash = expected_hash
             # Token positions from a previous transcription no longer describe
@@ -622,7 +629,7 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
             row.CorrectionSuggestions = []
             row.ProofreadMetadata = {
                 **dict(row.ProofreadMetadata or {}), "input_text_hash": expected_hash,
-                "corrected_text_hash": expected_hash, "prompt_version": FINAL_TEXT_POLICY,
+                "corrected_text_hash": expected_hash, "prompt_version": PROOFREAD_PROMPT_VERSION,
                 "status": "SUCCEEDED",
             }
         row.SafetyInputHash = expected_hash

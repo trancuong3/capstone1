@@ -277,6 +277,7 @@ class TestTtsCacheConcurrencyFormatAndPrivacy(unittest.IsolatedAsyncioTestCase):
             pages={
                 priv_page: {
                     "page_id": priv_page,
+                    "revision_id": priv_rev,
                     "book_id": priv_book,
                     "page_lifecycle_status": "ACTIVE",
                     "visibility_scope": "PARENT_PRIVATE",
@@ -364,9 +365,11 @@ class TestTtsCacheConcurrencyFormatAndPrivacy(unittest.IsolatedAsyncioTestCase):
                 ],
             )
 
-            # Verify storage paths live strictly under viread-private-books/private-books/{parent_a}/...
+            # Check the configured private bucket even when an isolated suite overrides its name.
+            from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
+            self.assertTrue(blobs)
             for bkt, path in blobs:
-                self.assertEqual(bkt, "viread-private-books")
+                self.assertEqual(bkt, SUPABASE_PRIVATE_BOOKS_BUCKET)
                 self.assertTrue(path.startswith(f"private-books/{parent_a}/{priv_book}/tts-cache/"))
 
             offline_local = MagicMock(spec=LocalVoiceProvider)
@@ -596,9 +599,14 @@ class TestVoiceWorkerHardeningAndClientVad(unittest.IsolatedAsyncioTestCase):
         sr = 16000
         pre = np.zeros(int(sr * 0.45), dtype=np.float32)
         t = np.linspace(0, 0.60, int(sr * 0.60), dtype=np.float32)
-        speech = (0.15 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+        tone = (0.15 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+        # A single steady frequency surrounded by silence is now rejected.
+        # Keep it as the negative control, and frame a voiced harmonic signal.
+        speech = tone + (0.04 * np.sin(2 * np.pi * 600 * t)).astype(np.float32)
         tail = np.zeros(int(sr * 0.20), dtype=np.float32)
         clip = np.concatenate([pre, speech, tail])
+        self.assertTrue(vw._is_stationary_noise_16k(np.concatenate([pre, tone, tail])))
+        self.assertFalse(vw._is_stationary_noise_16k(clip))
         voiced_s = vw.estimate_voiced_duration_s(clip, sample_rate=sr)
         self.assertLess(voiced_s, 0.8)
 
@@ -1140,7 +1148,7 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(cue, ALLOWED_COACHING_PHRASES)
 
-        # 5. CATALOG phonics lookup falls back read-only to shared COACHING phonics (never PRIVATE)
+        # 5. Book-scoped phonics may not use a shared COACHING clip without the authorized book identity.
         lookup_scopes: list[str] = []
         fake_entry = SimpleNamespace(
             Id=uuid4(),
@@ -1192,8 +1200,20 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
                 speed=0.9,
                 require_word_timings=True,
             )
-            self.assertIsNotNone(hit)
-            self.assertEqual(lookup_scopes, ["CATALOG", "COACHING"])
+            self.assertIsNone(hit)
+            self.assertEqual(lookup_scopes, ["CATALOG"])
+
+            # The same approved shared lesson remains available to explicit coaching.
+            lookup_scopes.clear()
+            shared_hit = await svc.lookup_cached_audio(
+                target=ResolvedCacheTarget("COACHING", None, None, None, None, False),
+                normalized_text=thuyet_key,
+                voice_id="local_north_truc_ly",
+                speed=0.9,
+                require_word_timings=True,
+            )
+            self.assertIsNotNone(shared_hit)
+            self.assertEqual(lookup_scopes, ["COACHING"])
 
             # PRIVATE must NEVER fall back to COACHING (Invariant #48)
             lookup_scopes.clear()

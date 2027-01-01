@@ -37,6 +37,7 @@ import {
 import { resetVoicePreloaderForTests } from "@/lib/reading/voice-preloader";
 import {
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import type { AuthService } from "@/lib/api/auth-service";
@@ -167,6 +168,7 @@ describe("QA Live Regression Suite: Render Loops, Notebook, Karaoke Covers & Sil
     resetAllApiCachesForTests();
     resetVoicePreloaderForTests();
     resetVoiceLockAndPolicyForTests();
+    setSpeechUploadParent("fixture-parent");
     setApiReadCacheEnabled(true);
     setApiReadCacheActorScope(PARENT_ID);
     writeSessionSelectedChildId(PARENT_ID, CHILD_ID);

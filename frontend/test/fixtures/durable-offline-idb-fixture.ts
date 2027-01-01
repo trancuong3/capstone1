@@ -4,6 +4,7 @@ export function durableStorageDouble() {
   const blobs = new Map<string, unknown>();
   const sessions = new Map<string, unknown>();
   const events = new Map<string, unknown>();
+  const outbox = new Map<string, unknown>();
   let failure: "error" | "abort" | null = null;
   const db = {
     close: () => undefined,
@@ -43,7 +44,9 @@ export function durableStorageDouble() {
                 ? sessions
                 : name === "events"
                   ? events
-                  : rows;
+                  : name === "outbox"
+                    ? outbox
+                    : rows;
           return {
             put: (record: {
               key?: string;
@@ -51,11 +54,13 @@ export function durableStorageDouble() {
               partitionBookKey?: string;
               blobKey?: string;
               sessionKey?: string;
+              client_sync_id?: string;
             }) => {
               const key =
                 record.storageKey ??
                 record.blobKey ??
                 record.sessionKey ??
+                record.client_sync_id ??
                 record.partitionBookKey ??
                 record.key!;
               stage(() => store.set(key, structuredClone(record)));
@@ -94,6 +99,7 @@ export function durableStorageDouble() {
   return {
     rows,
     blobs,
+    outbox,
     failNextWrite(kind: "error" | "abort" = "error") {
       failure = kind;
     },

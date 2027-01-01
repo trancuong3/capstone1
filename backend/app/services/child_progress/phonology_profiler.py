@@ -22,6 +22,8 @@ from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
 
+from app.services.reading_assessment import has_word_assessment, initial_snapshot
+from app.services.text_alignment import normalize_text
 from app.services.vietnamese_phonics import (
     decompose_vietnamese_syllable,
     normalize_vietnamese_word,
@@ -361,6 +363,23 @@ def compute_phonological_patterns(
         alignment = report.alignment
         if not isinstance(alignment, list):
             continue
+        summary = getattr(report, "summary", None)
+        confirmed = None
+        if has_word_assessment(summary):
+            snapshot = initial_snapshot(summary)
+            if not snapshot:
+                continue
+            # Alignment counts normalized tokens, while word IDs include punctuation
+            # and can cover multiple tokens. Bind a sound only to an unambiguous word.
+            confirmed = {}
+            position = 0
+            for word in sorted(snapshot, key=lambda item: item["word_index"]):
+                tokens = normalize_text(word["text"])
+                if word["status"] == "MISPRONUNCIATION" and len(tokens) == 1:
+                    confirmed[position] = tokens[0]
+                position += len(tokens)
+            if not confirmed:
+                continue
         entries = [item for item in alignment if isinstance(item, dict)]
         attempted = [
             item.get("book_index")
@@ -379,6 +398,11 @@ def compute_phonological_patterns(
             if item.get("status") != "SUBSTITUTE":
                 continue
             book_w = item.get("book_word")
+            if confirmed is not None and (
+                type(idx) is not int or not isinstance(book_w, str)
+                or normalize_text(book_w) != [confirmed.get(idx)]
+            ):
+                continue
             spoken_w = item.get("spoken_word")
             if isinstance(book_w, str) and isinstance(spoken_w, str):
                 hit = classify_syllable_confusion(book_w, spoken_w, recurrence_bucket=bucket)

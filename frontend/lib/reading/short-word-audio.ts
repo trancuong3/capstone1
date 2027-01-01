@@ -1,3 +1,9 @@
+import {
+  isBoundedNoiseBurst16k,
+  isStationaryNonSpeech16k,
+} from "./stationary-non-speech";
+import { preserveRecordingPolicy } from "@/lib/reading/device-stt-policy";
+
 /** Isolated beats can occupy many frames, but a syllable has adjacent energy. */
 function measureSpeechFrames(levels: readonly number[]) {
   let sustained = 0;
@@ -173,20 +179,184 @@ function repairShortClicks(samples: Float32Array, sampleRate: number) {
   return repaired ?? samples;
 }
 
+function uncoveredMargin(length: number, matchedSamples: number) {
+  if (!Number.isSafeInteger(matchedSamples) || matchedSamples <= 0) return 0;
+  const margin = Math.max(0, length - matchedSamples) + 320;
+  return margin * 2 < length ? margin : 0;
+}
+
+// A short live capture can miss the beginning or end of the actual recording.
+// Only use its verified match if *both* possible uncovered margins are quiet.
+// Include one 20 ms analysis frame for codec boundaries. A short or uncertain
+// capture is never, on its own, evidence against a reader.
+export function hasQuietPlaybackMargins(
+  samples: Float32Array,
+  matchedSamples: number,
+) {
+  const margin = uncoveredMargin(samples.length, matchedSamples);
+  if (!margin) return false;
+  for (let i = 0; i < margin; i++) {
+    if (!(
+      Math.abs(samples[i]) < 0.00015 &&
+      Math.abs(samples[samples.length - 1 - i]) < 0.00015
+    ))
+      return false;
+  }
+  return true;
+}
+
+type PlaybackMatch = (pcm: Float32Array, coverage?: "complete") => boolean;
+
+function withoutPlaybackEdge(
+  samples: Float32Array,
+  matches: PlaybackMatch,
+  matchedSamples: number,
+): Float32Array | null {
+  const frame = 160; // 10 ms at 16 kHz
+  if (samples.length < 23 * frame || samples.length > 8 * 16_000) return null;
+  const levels = new Float32Array(Math.ceil(samples.length / frame));
+  let peak = 0;
+  for (let i = 0; i < samples.length; i += frame) {
+    let power = 0;
+    const end = Math.min(samples.length, i + frame);
+    for (let j = i; j < end; j++) power += samples[j] ** 2;
+    const rms = Math.sqrt(power / frame);
+    levels[i / frame] = rms;
+    peak = Math.max(peak, rms);
+  }
+  const floor = Math.max(0.0006, peak * 0.007);
+  let voiced = 0;
+  let last = -1;
+  const pauses: {
+    split: number;
+    gap: number;
+    before: number;
+    start: number;
+    end: number;
+  }[] = [];
+  for (let i = 0; i < levels.length; i++) {
+    if (levels[i] <= floor) continue;
+    if (voiced >= 9 && i - last > 5) {
+      pauses.push({
+        split: ((last + 1 + i) * frame) / 2,
+        gap: i - last,
+        before: voiced,
+        start: (last + 1) * frame,
+        end: i * frame,
+      });
+    }
+    voiced++;
+    last = i;
+  }
+  // Instructions often contain a longer pause than the one between two
+  // clips. Try the longest first, then require a complete acoustic match
+  // at each remaining pause. The 8 s cap bounds the candidate count.
+  const candidates = pauses.filter((p) => voiced - p.before >= 9);
+  if (!candidates.length) return null;
+  const longest = candidates.reduce((a, b) => (a.gap >= b.gap ? a : b));
+  for (const { split } of [
+    longest,
+    ...candidates.filter((p) => p !== longest),
+  ]) {
+    const before = samples.subarray(0, split);
+    const after = samples.subarray(split);
+    if (matches(after, "complete")) return before;
+    if (matches(before, "complete")) return after;
+  }
+  // MediaRecorder compression can spoil an otherwise verified live match.
+  // Preserve a separate utterance outside the shared middle only if a
+  // pause spans the boundary and the opposite margin is silent. A word
+  // touching, or straddling, that boundary is never cut in two.
+  const margin = uncoveredMargin(samples.length, matchedSamples);
+  if (!margin) return null;
+  const opposite = samples.length - margin;
+  const quiet = (v: number) => Math.abs(v) < 0.00015;
+  for (const { start, end, split } of candidates) {
+    if (
+      start <= margin &&
+      end >= margin &&
+      samples.subarray(opposite).every(quiet)
+    )
+      return samples.subarray(0, split);
+    if (
+      start <= opposite &&
+      end >= opposite &&
+      samples.subarray(0, margin).every(quiet)
+    )
+      return samples.subarray(split);
+  }
+  return null;
+}
+
+/** Remove only verified playback at the edges. A cue and a sample can
+ * surround the answer. Never treat a second copy as the reader.
+ */
+export function separatePracticePlayback(
+  samples: Float32Array,
+  matches: PlaybackMatch,
+  matchedSamples = 0,
+): { kind: "reader"; samples: Float32Array } | { kind: "playback" } | null {
+  let reader = withoutPlaybackEdge(samples, matches, matchedSamples);
+  if (!reader) return null;
+  if (matches(reader)) return { kind: "playback" };
+  // The live timing applies only to the original recording.
+  const middle = withoutPlaybackEdge(reader, matches, 0);
+  if (middle) {
+    if (matches(middle)) return { kind: "playback" };
+    reader = middle;
+  }
+  const clean = new Float32Array(reader.length + 4000);
+  clean.set(reader, 1600);
+  return { kind: "reader", samples: clean };
+}
+
+/** Use the same samples for self-listening and grading. A derived clip
+ * inherits the recording's permission, even if settings have since changed.
+ */
+export function prepareIsolatedWord(source: Blob, samples: Float32Array) {
+  return preserveRecordingPolicy(
+    source,
+    attachShortWordAudioMeta(encodeConditionedMonoWav(samples, 16000), samples),
+  );
+}
+
 /** Condition the signal without cutting the child's initial or final consonants. */
 export async function prepareShortWordAudio(
   blob: Blob,
+  inspectDecoded?: (samples: Float32Array) => void,
 ): Promise<PreparedShortWordAudio | null> {
   const sampleRate = 16_000;
   const audio = await decodeAudio(blob, sampleRate, true);
   // Không giải mã được trên thiết bị thì giữ bản gốc để nguồn khác xử lý. Tín hiệu đã đo mà gần
   // như im lặng thì bỏ.
-  if (!audio) return attachShortWordAudioMeta(blob, null);
+  if (!audio)
+    return preserveRecordingPolicy(blob, attachShortWordAudioMeta(blob, null));
   if (audio.peak < 0.00015) return null;
+  inspectDecoded?.(audio.samples);
 
   const frameLength = sampleRate / 50; // 20ms (320 samples)
   const frameRms: number[] = [];
   const input = repairShortClicks(audio.samples, sampleRate);
+  // A brief beep surrounded by silence can look like a word to the level
+  // meter. Check the unamplified capture before adding synthetic padding.
+  if (isBoundedNoiseBurst16k(input, true)) return null;
+  // Recorder codecs ring at abrupt starts and stops. Check the original
+  // signal before padding, filtering and gain change those edges further.
+  // Check the full window first. Removing codec edges up front would
+  // miss bursts just long enough for the sustained-noise check.
+  const edge = 128;
+  let start = 0;
+  let end = input.length;
+  while (start < end && Math.abs(input[start]) <= 0.0008) start++;
+  while (end > start && Math.abs(input[end - 1]) <= 0.0008) end--;
+  const active = input.subarray(start, end);
+  if (
+    isStationaryNonSpeech16k(active) ||
+    (active.length > 2 * edge &&
+      isStationaryNonSpeech16k(active.subarray(edge, active.length - edge)))
+  ) {
+    return null;
+  }
   const filteredSamples = new Float32Array(input.length);
   // Roll off rumble and mic DC below the speech band.
   const highPass = 1 / (1 + (2 * Math.PI * 75) / sampleRate);
@@ -250,15 +420,28 @@ export async function prepareShortWordAudio(
   const leadSilence = firstActiveSample;
   const trailSilence = filteredSamples.length - lastActiveSample;
 
-  const sliceStart =
+  let sliceStart =
     leadSilence > maxDeadSamples
       ? Math.max(0, firstActiveSample - onsetMargin)
       : 0;
-  const sliceEnd =
+  let sliceEnd =
     trailSilence > maxDeadSamples
       ? Math.min(filteredSamples.length, lastActiveSample + trailMargin)
       : filteredSamples.length;
 
+  // In a practice turn a loud narration can dominate the level estimate.
+  // Do not let trimming erase a quieter answer and turn the rest into an
+  // apparent playback-only recording.
+  if (inspectDecoded) {
+    const audible = (sample: number) => Math.abs(sample) >= 0.00015;
+    if (sliceStart && audio.samples.subarray(0, sliceStart).some(audible))
+      sliceStart = 0;
+    if (
+      sliceEnd < audio.samples.length &&
+      audio.samples.subarray(sliceEnd).some(audible)
+    )
+      sliceEnd = audio.samples.length;
+  }
   const trimmed =
     sliceEnd > sliceStart
       ? filteredSamples.subarray(sliceStart, sliceEnd)
@@ -279,7 +462,10 @@ export async function prepareShortWordAudio(
     conditioned[i] = 0.94 * Math.tanh(scaled / 0.94);
   }
   const wavBlob = encodeConditionedMonoWav(conditioned, sampleRate);
-  return attachShortWordAudioMeta(wavBlob, conditioned);
+  return preserveRecordingPolicy(
+    blob,
+    attachShortWordAudioMeta(wavBlob, conditioned),
+  );
 }
 
 export interface PrepareWordSampleOptions {

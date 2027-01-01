@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -571,6 +572,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
   });
 
   it("does not treat a quick repetition after the sample cooldown as speaker echo", async () => {
+    allowFixtureSpeechUpload();
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
     await openVoiceStage(false);
@@ -584,6 +586,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
   });
 
   it("never suggests the answer or counts a low-confidence transcript as a correct chant", async () => {
+    allowFixtureSpeechUpload();
     const { transcribe } = await openVoiceStage(false);
     transcribe.mockResolvedValue({
       text: "lung linh",
@@ -627,6 +630,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
   });
 
   it("does not reuse an assessment request after remounting the same cached activity", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const evaluate = vi
       .fn<NonNullable<DifficultWordService["evaluatePracticeWord"]>>()
@@ -667,6 +671,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
   });
 
   it("returns to retry after backgrounding an in-flight assessment and ignores its late result", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     let resolveAttempt!: (value: DifficultWordPracticeAttemptDTO) => void;
     const evaluate = vi.fn<
@@ -741,6 +746,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
   });
 
   it("uses a fresh request identity for new audio after an unclear chant attempt", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const evaluate = vi
       .fn<NonNullable<DifficultWordService["evaluatePracticeWord"]>>()
@@ -777,6 +783,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
   });
 
   it("completes 80 BPM beat tapping + voice graduation with SRS hygiene (evaluatePracticeWord once per unique weak word) and purges sessionStorage", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const chant = buildSampleChant();
     const createChantMock = vi.fn<
@@ -895,6 +902,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
   });
 
   it("handles expired chant_exp purge, 3-strike PhonicsLessonCard + Owl Rescue, NO_MIC_FALLBACK, and exit purge", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     const expired = buildSampleChant({
       chant_exp: Math.floor(Date.now() / 1000) - 20,

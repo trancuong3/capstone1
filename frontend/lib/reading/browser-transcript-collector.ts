@@ -16,6 +16,7 @@ export interface SegmentWordTimingMeta {
 }
 
 export interface SegmentResultMeta {
+  readonly fromWasm?: boolean;
   readonly epoch?: number;
   readonly sessionId?: string | null;
   readonly pageId?: string | null;
@@ -31,6 +32,7 @@ export interface SegmentResultMeta {
 
 export interface BrowserRecognitionResultLike {
   readonly isFinal: boolean;
+  readonly fromWasm?: boolean;
   readonly 0?: { readonly transcript?: string; readonly confidence?: number };
   readonly epoch?: number;
   readonly sessionId?: string | null;
@@ -55,6 +57,7 @@ export function extractSegmentResultMeta(
 ): SegmentResultMeta | undefined {
   if (!result) return undefined;
   const hasMeta =
+    result.fromWasm !== undefined ||
     result.epoch !== undefined ||
     result.sessionId !== undefined ||
     result.pageId !== undefined ||
@@ -68,6 +71,7 @@ export function extractSegmentResultMeta(
     result.words !== undefined;
   if (!hasMeta) return undefined;
   return {
+    fromWasm: result.fromWasm,
     epoch: result.epoch,
     sessionId: result.sessionId,
     pageId: result.pageId,

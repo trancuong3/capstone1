@@ -213,6 +213,9 @@ describe("admin components", () => {
       send(ACTOR_SWITCH_BROADCAST_KEY);
     });
     expect(screen.queryByText("Hồ sơ riêng")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Đăng nhập quản trị" }),
+    ).toHaveAttribute("href", "/admin/login");
     expect(services.auth.signOut).not.toHaveBeenCalled();
     expect(navigationMock.replace).toHaveBeenCalledExactlyOnceWith(
       "/admin/login",

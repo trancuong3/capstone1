@@ -74,6 +74,14 @@ function buildChoices(
   return others;
 }
 
+// The device worker already retries each model file. Avoid restarting the
+// whole download on every sample card while the voice is unavailable.
+const SAMPLE_VOICE_RETRY_MS = 30_000;
+type PlayWord = (
+  word: string,
+  source: "auto" | "tap",
+) => Promise<"played" | "stopped" | "unavailable">;
+
 interface PracticeProps {
   childId: string;
   words: readonly string[];
@@ -107,11 +115,54 @@ export function WordPractice({
   }
   const next = useCallback(() => setStep(step + 1), [step]);
   const { play, stop } = speech;
+  const sampleRetryAt = useRef(0);
+  const playbackId = useRef(0);
+  const playWord = useCallback<PlayWord>(
+    async (word, source) => {
+      const id = ++playbackId.current;
+      if (sampleMode && source === "auto" && Date.now() < sampleRetryAt.current)
+        return "unavailable";
+      try {
+        await play(word, {
+          wordSample: true,
+          bypassSessionLock: true,
+          ...(sampleMode ? { deviceOnly: true, ephemeral: true } : {}),
+        });
+        if (id !== playbackId.current) return "stopped";
+        sampleRetryAt.current = 0;
+        return "played";
+      } catch (error) {
+        if (
+          id !== playbackId.current ||
+          (error instanceof DOMException && error.name === "AbortError")
+        )
+          return "stopped";
+        if (sampleMode)
+          sampleRetryAt.current = Date.now() + SAMPLE_VOICE_RETRY_MS;
+        return "unavailable";
+      }
+    },
+    [play, sampleMode],
+  );
+
+  useEffect(() => {
+    if (!sampleMode) return;
+    const retryOnNextWord = () => {
+      sampleRetryAt.current = 0;
+    };
+    window.addEventListener("online", retryOnNextWord);
+    return () => window.removeEventListener("online", retryOnNextWord);
+  }, [sampleMode]);
+
+  const stopWord = useCallback(() => {
+    playbackId.current++;
+    stop();
+  }, [stop]);
 
   useEffect(() => {
     heading.current?.focus();
-    return () => stop();
-  }, [step, stop]);
+    return stopWord;
+  }, [step, stopWord]);
 
   return (
     <section className={styles.round} data-testid="word-practice">
@@ -156,8 +207,8 @@ export function WordPractice({
               )}
               words={words}
               sampleMode={sampleMode}
-              play={play}
-              stop={stop}
+              playWord={playWord}
+              stop={stopWord}
               audible={calmSound}
               automatic={autoPlayFlow}
               onNext={next}
@@ -192,15 +243,7 @@ export function WordPractice({
                   type="button"
                   key={word}
                   disabled={!calmSound}
-                  onClick={() =>
-                    void play(word, {
-                      wordSample: true,
-                      bypassSessionLock: true,
-                      ...(sampleMode
-                        ? { deviceOnly: true, ephemeral: true }
-                        : {}),
-                    }).catch(() => undefined)
-                  }
+                  onClick={() => void playWord(word, "tap")}
                 >
                   {calmSound ? (
                     <Volume2 className="size-5 shrink-0" aria-hidden="true" />
@@ -238,7 +281,8 @@ export function WordPractice({
   );
 }
 
-interface QuestionProps extends Pick<SpeechPlayer, "play" | "stop"> {
+interface QuestionProps extends Pick<SpeechPlayer, "stop"> {
+  playWord: PlayWord;
   childId: string;
   target: string;
   picture?: WordArtworkDTO;
@@ -257,7 +301,7 @@ function WordQuestion({
   picture,
   sampleMode,
   words,
-  play,
+  playWord,
   stop,
   audible,
   automatic,
@@ -280,24 +324,20 @@ function WordQuestion({
   );
   const correct = choice === target;
   const wrong = !!choice && !correct;
-  const listen = useCallback(() => {
-    if (!audible) return;
-    void play(target, {
-      wordSample: true,
-      bypassSessionLock: true,
-      ...(sampleMode ? { deviceOnly: true, ephemeral: true } : {}),
-    })
-      .then(() => setAudioError(false))
-      .catch((error: unknown) => {
-        if (!(error instanceof DOMException && error.name === "AbortError"))
-          setAudioError(true);
+  const listen = useCallback(
+    (source: "auto" | "tap") => {
+      if (!audible) return;
+      void playWord(target, source).then((result) => {
+        if (result !== "stopped") setAudioError(result === "unavailable");
       });
-  }, [audible, play, sampleMode, target]);
+    },
+    [audible, playWord, target],
+  );
 
   useEffect(() => {
     if (!audible || !automatic) return;
     // Defer until the parent's speech player has mounted, including on direct entry.
-    const timer = window.setTimeout(listen, 0);
+    const timer = window.setTimeout(() => listen("auto"), 0);
     return () => {
       window.clearTimeout(timer);
       stop();
@@ -343,7 +383,11 @@ function WordQuestion({
       </p>
       <div className="flex flex-wrap justify-center gap-x-3 gap-y-1">
         {audible ? (
-          <button className={styles.quiet} onClick={listen} type="button">
+          <button
+            className={styles.quiet}
+            onClick={() => listen("tap")}
+            type="button"
+          >
             <Volume2 aria-hidden="true" className="size-5 shrink-0" />
             {t("hub.listen")}
           </button>

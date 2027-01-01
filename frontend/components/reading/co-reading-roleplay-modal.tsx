@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { ParentRecording } from "@/components/common/parent-recording";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
 
 import { fetchAuthenticatedBlobUrl } from "@/lib/api/api-client";
 import {
@@ -26,6 +28,7 @@ export interface CoReadingRolePlayModalProps {
   pageId?: string;
   pageText?: string;
   teacherVoiceId?: string;
+  allowParentRecording?: boolean;
   onClose?: () => void;
   /** Override for testing */
   service?: CoReadingService;
@@ -106,82 +109,34 @@ function NarrationRecorder({
   service,
   onUpdated,
 }: NarrationRecorderProps) {
-  const [recording, setRecording] = useState(false);
   const [saving, setSaving] = useState(false);
-  // Track whether a local recording blob exists (safe to use in render)
-  const [hasLocalAudio, setHasLocalAudio] = useState(false);
+  const [hasLocalRecording, setHasLocalRecording] = useState(false);
+  const savedPlayer = React.useRef<HTMLAudioElement | null>(null);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const mediaRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const audioBlobRef = useRef<Blob | null>(null);
-
   // Stream private audio if already recorded
   useEffect(() => {
     if (!existingMeta?.audio_endpoint) return;
     let cancelled = false;
+    let mediaUrl: string | undefined;
     fetchAuthenticatedBlobUrl(existingMeta.audio_endpoint)
       .then((url) => {
-        if (!cancelled) setBlobUrl(url);
+        if (cancelled) URL.revokeObjectURL(url);
+        else {
+          mediaUrl = url;
+          setBlobUrl(url);
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
+      if (mediaUrl) URL.revokeObjectURL(mediaUrl);
     };
-  }, [existingMeta?.audio_endpoint]);
-
-  const startRecording = useCallback(async () => {
-    setError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mr = new MediaRecorder(stream, { mimeType: "audio/webm" });
-      chunksRef.current = [];
-      mr.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      mr.onstop = () => {
-        // Ghép các đoạn đã thu thành bản nghe thử trên máy.
-        // Phụ huynh có thể thu lại trước khi chọn lưu.
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-        audioBlobRef.current = blob;
-        const preview = URL.createObjectURL(blob);
-        setBlobUrl(preview);
-        setHasLocalAudio(true);
-        stream.getTracks().forEach((t) => t.stop());
-      };
-      mr.start();
-      mediaRef.current = mr;
-      setRecording(true);
-    } catch {
-      setError("Không thể truy cập micro. Vui lòng cấp quyền.");
-    }
-  }, []);
-
-  const stopRecording = useCallback(() => {
-    mediaRef.current?.stop();
-    setRecording(false);
-  }, []);
-
-  const uploadNarration = useCallback(async () => {
-    if (!audioBlobRef.current) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const file = new File([audioBlobRef.current], "narration.webm", {
-        type: "audio/webm",
-      });
-      // Gắn bản kể vào đúng sách và trang. Đây là giọng mẫu của phụ huynh, không phải lượt đọc
-      // để chấm cho bé.
-      const meta = await service.uploadNarration(bookId, pageId, file);
-      setHasLocalAudio(false);
-      audioBlobRef.current = null;
-      onUpdated(meta);
-    } catch {
-      setError("Không thể tải lên. Vui lòng thử lại.");
-    } finally {
-      setSaving(false);
-    }
-  }, [bookId, pageId, service, onUpdated]);
+  }, [
+    existingMeta?.audio_endpoint,
+    existingMeta?.id,
+    existingMeta?.updated_at,
+  ]);
 
   const deleteNarration = useCallback(async () => {
     setSaving(true);
@@ -189,8 +144,6 @@ function NarrationRecorder({
     try {
       await service.deleteNarration(bookId, pageId);
       setBlobUrl(null);
-      setHasLocalAudio(false);
-      audioBlobRef.current = null;
       onUpdated(null);
     } catch {
       setError("Không thể xóa. Vui lòng thử lại.");
@@ -210,27 +163,42 @@ function NarrationRecorder({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {!recording ? (
-          <button
-            type="button"
-            onClick={startRecording}
-            disabled={saving}
-            className="rounded-lg bg-rose-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-600 disabled:opacity-50"
-          >
-            ● Ghi âm
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={stopRecording}
-            className="rounded-lg bg-gray-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-700"
-          >
-            ■ Dừng
-          </button>
+        {!saving && (
+          <ParentRecording
+            kind="narration"
+            onActiveChange={setHasLocalRecording}
+            beforeRecord={() => {
+              const saved = savedPlayer.current;
+              if (saved && !saved.paused) saved.pause();
+            }}
+            scope={JSON.stringify([bookId, pageId])}
+            onConfirm={async ({ blob }, signal) => {
+              const ext = blob.type.startsWith("audio/mp4")
+                ? "m4a"
+                : blob.type.startsWith("audio/ogg")
+                  ? "ogg"
+                  : "webm";
+              const file = new File([blob], "narration." + ext, {
+                type: blob.type,
+              });
+              const meta = await service.uploadNarration(
+                bookId,
+                pageId,
+                file,
+                undefined,
+                signal,
+              );
+              signal.throwIfAborted();
+              if (meta.book_id !== bookId || meta.page_id !== pageId)
+                throw new Error("Unexpected page");
+              setBlobUrl(null);
+              onUpdated(meta);
+            }}
+          />
         )}
-
-        {blobUrl && !recording && (
+        {blobUrl && !hasLocalRecording && (
           <audio
+            ref={savedPlayer}
             src={blobUrl}
             controls
             className="h-8 max-w-[200px]"
@@ -240,18 +208,7 @@ function NarrationRecorder({
           </audio>
         )}
 
-        {hasLocalAudio && !recording && (
-          <button
-            type="button"
-            onClick={uploadNarration}
-            disabled={saving}
-            className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700 disabled:opacity-50"
-          >
-            {saving ? "Đang lưu..." : "💾 Lưu"}
-          </button>
-        )}
-
-        {existingMeta && !hasLocalAudio && (
+        {existingMeta && !hasLocalRecording && (
           <>
             <span className="text-xs text-green-700">
               ✓ Đã có giọng Ba Mẹ kể
@@ -276,16 +233,36 @@ function NarrationRecorder({
 // Main modal
 // ---------------------------------------------------------------------------
 
-export function CoReadingRolePlayModal({
+export function CoReadingRolePlayModal(props: CoReadingRolePlayModalProps) {
+  const actor = useApiActorGeneration();
+  return (
+    <ScopedRolePlay
+      key={JSON.stringify([
+        actor,
+        props.childId,
+        props.bookId,
+        props.pageId,
+        props.pageText,
+      ])}
+      {...props}
+    />
+  );
+}
+
+function ScopedRolePlay({
   childId,
   bookId,
   pageId,
   pageText,
   teacherVoiceId,
+  allowParentRecording = true,
   onClose,
   service: injectedService,
 }: CoReadingRolePlayModalProps) {
-  const service = injectedService ?? createCoReadingService();
+  const service = useMemo(
+    () => injectedService ?? createCoReadingService(),
+    [injectedService],
+  );
   const [liveVoiceId, setLiveVoiceId] = useState<string>(() =>
     getEffectiveVoiceId(),
   );
@@ -331,18 +308,26 @@ export function CoReadingRolePlayModal({
         ac.signal,
       )
       .then((data) => {
+        if (ac.signal.aborted) return;
         setScriptData(data);
         setError(null);
         setLoading(false);
         if (bookId && pageId) {
           return service
             .getNarrationMeta(bookId, pageId, ac.signal)
-            .then((m) => setNarrationMeta(m))
+            .then((m) => {
+              if (
+                !ac.signal.aborted &&
+                m?.book_id === bookId &&
+                m.page_id === pageId
+              )
+                setNarrationMeta(m);
+            })
             .catch(() => {}); // 404 means none yet — not an error
         }
       })
       .catch((e: Error) => {
-        if (e.name !== "AbortError") {
+        if (!ac.signal.aborted && e.name !== "AbortError") {
           setError("Không thể tải dữ liệu. Vui lòng thử lại.");
           setLoading(false);
         }
@@ -415,7 +400,7 @@ export function CoReadingRolePlayModal({
               </div>
 
               {/* Parent narration recorder (only if book+page available) */}
-              {bookId && pageId && (
+              {allowParentRecording && bookId && pageId && (
                 <NarrationRecorder
                   bookId={bookId}
                   pageId={pageId}

@@ -112,7 +112,7 @@ for (const fromBook of [false, true]) {
         return route.fulfill({
           headers: { "access-control-allow-origin": PLAYWRIGHT_ORIGIN },
           json: {
-            pack_version: 2,
+            pack_version: 3,
             generated_at: "2026-12-01T00:00:00Z",
             book: {
               book_id: ids.book,
@@ -452,6 +452,7 @@ async function prepareQuietDownload(page: Page, changedImage = false) {
   const imageHash = hash("reviewed source page");
   const editionHash = hash(
     JSON.stringify([
+      3,
       contextHash,
       "CATALOG",
       [[1, ids.page, ids.revision, textHash, imageHash]],
@@ -493,7 +494,7 @@ async function prepareQuietDownload(page: Page, changedImage = false) {
             savedAt: "2026-12-01",
             cachedAudioByPageId: {},
             pack: {
-              pack_version: 2,
+              pack_version: 3,
               parent_account_id: parent,
               context_sha256: contextHash,
               reviewed_text_sha256: { [revision]: textHash },

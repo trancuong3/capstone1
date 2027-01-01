@@ -64,7 +64,7 @@ from app.services.ocr_inference_job_service import (
     reconcile_orphaned_parent_submissions,
     worker_heartbeat_ttl_seconds,
 )
-from app.services.ocr_ai.review_mode import image_status, text_receipt
+from app.services.ocr_ai.review_mode import image_status, no_review_objection
 from app.services.ocr_ai.page_review import (
     ADMIN_CORRECTION_POLICY, MATRIX_CHECK, POLICY, original_ocr_warning,
 )
@@ -283,6 +283,7 @@ def _admin_task_approved(wf: AdminAiWorkflow) -> bool:
                 and wf.ImageSafetyImageSha256 == wf.SourceImageSha256)
         )
         and meta.get("page_review_status") == "APPROVED"
+        and no_review_objection(meta) and no_review_objection(review)
         and meta.get("image_safety_status") == image_status(review)
         and meta.get("content_hash") == wf.CandidateHash
         and meta.get("all_chunks_completed") is True
@@ -291,23 +292,15 @@ def _admin_task_approved(wf: AdminAiWorkflow) -> bool:
         and review.get("text_sha256") == wf.CandidateHash
         and review.get("spelling") == "CORRECT" and review.get("text_safety") == "SUITABLE"
         and type(review.get("text_chunks")) is int and 0 < review["text_chunks"] < 10000
+        and review.get("image_safety") == "SAFE"
+        and review.get("matrix_check") == MATRIX_CHECK and review.get("print_reader") == PRINT_READER
+        and type(review.get("views")) is int and 0 < review["views"] < 10000
+        and isinstance(review.get("vision_model"), str) and review["vision_model"].strip()
         and (
-            (
-                text_receipt(review)
-                and isinstance(review.get("text_model"), str) and review["text_model"].strip()
-            )
-            or (
-                review.get("image_safety") == "SAFE"
-                and review.get("matrix_check") == MATRIX_CHECK and review.get("print_reader") == PRINT_READER
-                and type(review.get("views")) is int and 0 < review["views"] < 10000
-                and isinstance(review.get("vision_model"), str) and review["vision_model"].strip()
-                and (
-                    (review.get("policy") == POLICY and review.get("transcription_matches") is True)
-                    or (review.get("policy") == ADMIN_CORRECTION_POLICY
-                        and review.get("transcription_matches") is False
-                        and review.get("correction") == "ORTHOGRAPHY_ONLY" and review.get("source_safety") == "SAFE")
-                )
-            )
+            (review.get("policy") == POLICY and review.get("transcription_matches") is True)
+            or (review.get("policy") == ADMIN_CORRECTION_POLICY
+                and review.get("transcription_matches") is False
+                and review.get("correction") == "ORTHOGRAPHY_ONLY" and review.get("source_safety") == "SAFE")
         )
         and (wf.TotalChunks or 0) > 0 and wf.CompletedChunks == wf.TotalChunks
         and meta.get("chunks_completed") == meta.get("chunks_total") == review.get("text_chunks") == wf.TotalChunks
@@ -1529,12 +1522,10 @@ class GlobalTasksService:
             mapped_status = "QUEUED"
         elif raw_status in ("RUNNING", "IN_PROGRESS", "PROOFREADING", "CHILD_SAFETY_SCANNING"):
             mapped_status = "RUNNING"
-        elif raw_status == "READY_FOR_ADMIN_REVIEW" and _admin_task_approved(wf):
-            mapped_status = "SUCCEEDED"
-        elif raw_status in ("READY_FOR_ADMIN_REVIEW", "READY_FOR_REVIEW", "NEEDS_REVIEW"):
+        elif raw_status in ("READY_FOR_ADMIN_REVIEW", "APPROVED", "COMPLETED", "VERIFIED"):
+            mapped_status = "SUCCEEDED" if _admin_task_approved(wf) else "WAITING_FOR_REVIEW"
+        elif raw_status in ("READY_FOR_REVIEW", "NEEDS_REVIEW"):
             mapped_status = "WAITING_FOR_REVIEW"
-        elif raw_status in ("APPROVED", "COMPLETED", "VERIFIED"):
-            mapped_status = "SUCCEEDED"
         elif raw_status == "FAILED":
             mapped_status = "FAILED"
         elif raw_status == "CANCELLED":
@@ -1559,6 +1550,10 @@ class GlobalTasksService:
             completed_chunks=completed_chunks,
             total_chunks=total_chunks,
         )
+        if mapped_status == "WAITING_FOR_REVIEW":
+            # Finishing the text chunks is not proof of image or source approval.
+            pct = completed = total = unit = None
+            progress_mode = "staged"
         attempts = int(wf.Attempts or 0)
         # The worker may already have consumed the extended quota budget.
         max_attempts = max(attempts, effective_admin_workflow_max_attempts(wf.ErrorCode))
@@ -1624,6 +1619,8 @@ class GlobalTasksService:
         created_at = wf.CreatedAt or datetime.now(timezone.utc)
         updated_at = wf.UpdatedAt or created_at
         stage = "COMPLETED" if mapped_status == "SUCCEEDED" else str(wf.Stage or "PROOFREADING")
+        if mapped_status == "WAITING_FOR_REVIEW" and stage in {"APPROVED", "COMPLETED", "VERIFIED"}:
+            stage = "READY_FOR_ADMIN_REVIEW"
         item = GlobalTaskItem(
             id=wf.Id,
             source="admin_ai_workflow",

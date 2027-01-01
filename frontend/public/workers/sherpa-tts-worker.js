@@ -132,6 +132,29 @@ let activeHighPriorityCount = 0;
 let highPriorityEpoch = 0;
 const PHONICS_UNIT_CACHE_MAX = 320;
 const PHONICS_UNIT_CACHE = new Map();
+const PHONICS_WARMUP = {
+  get: getCachedPhonicsUnit,
+  set: setCachedPhonicsUnit,
+};
+
+function phonicsUnitsForRequest(scope) {
+  // Private and unscoped requests may repeat the same syllable within the
+  // lesson. Drop their samples as soon as the request finishes or is stopped.
+  if (typeof scope !== "string" || !scope) return new Map();
+  const scoped = (key) => JSON.stringify([scope, key]);
+  return {
+    get(key, isFinalBlend) {
+      // Only the public warmup routine can populate the unscoped primitives.
+      return (
+        getCachedPhonicsUnit(scoped(key)) ??
+        (isFinalBlend ? null : getCachedPhonicsUnit(key))
+      );
+    },
+    set(key, samples) {
+      setCachedPhonicsUnit(scoped(key), samples);
+    },
+  };
+}
 
 function buildPhonicsUnitCacheKey(
   gender,
@@ -1401,6 +1424,7 @@ function synthesizePhonicsUnitFloat32(
   isFinalBlend,
   sr,
   reqId,
+  unitCache,
 ) {
   const normalizedUnit = String(unitText || "")
     .normalize("NFC")
@@ -1408,14 +1432,14 @@ function synthesizePhonicsUnitFloat32(
   if (!normalizedUnit) {
     return null;
   }
-  const cacheKey = buildPhonicsUnitCacheKey(
+  const unitKey = buildPhonicsUnitCacheKey(
     gender,
     espeakVoice,
     unitSpeed,
     isFinalBlend,
     normalizedUnit,
   );
-  const cached = getCachedPhonicsUnit(cacheKey);
+  const cached = unitCache.get(unitKey, isFinalBlend);
   if (cached) {
     return cached;
   }
@@ -1458,7 +1482,7 @@ function synthesizePhonicsUnitFloat32(
       maxGain: 2.4,
     },
   );
-  setCachedPhonicsUnit(cacheKey, normSamples);
+  unitCache.set(unitKey, normSamples);
   return normSamples;
 }
 
@@ -1471,6 +1495,7 @@ function buildPhonicsStepSegments(
   speed,
   sr,
   reqId,
+  unitCache,
 ) {
   const units = splitPhonicsStepUnits(step);
   if (!units.length) throw new Error("WASM phonics step has no spoken units");
@@ -1495,6 +1520,7 @@ function buildPhonicsStepSegments(
       isFinalBlend,
       sr,
       reqId,
+      unitCache,
     );
     if (!normSamples) {
       continue;
@@ -1528,6 +1554,7 @@ function synthesizePhonicsStepWav(
   speed,
   sr,
   reqId,
+  unitCache,
 ) {
   const { segments, sampleCount, unitStarts } = buildPhonicsStepSegments(
     piper,
@@ -1538,6 +1565,7 @@ function synthesizePhonicsStepWav(
     speed,
     sr,
     reqId,
+    unitCache,
   );
   const tailMs = sIdx < totalSteps - 1 ? phonicsStepGapMs(step) : 0;
   const totalSamples = Math.max(
@@ -1726,6 +1754,7 @@ self.onmessage = async (event) => {
           false,
           sr,
           id,
+          PHONICS_WARMUP,
         );
         if (samples && !alreadyCached) {
           warmedCount += 1;
@@ -1789,6 +1818,7 @@ self.onmessage = async (event) => {
 
   if (msg.type === "synthesize_phonics_stream") {
     const id = msg.id;
+    const unitCache = phonicsUnitsForRequest(msg.unitCacheScope);
     if (cancelledIds.has(id)) {
       cancelledIds.delete(id);
       return;
@@ -1845,6 +1875,7 @@ self.onmessage = async (event) => {
             speed,
             sr,
             id,
+            unitCache,
           );
         if (cancelledIds.has(id)) {
           cancelledIds.delete(id);
@@ -1913,6 +1944,7 @@ self.onmessage = async (event) => {
 
   if (msg.type === "synthesize_phonics") {
     const id = msg.id;
+    const unitCache = phonicsUnitsForRequest(msg.unitCacheScope);
     if (cancelledIds.has(id)) {
       cancelledIds.delete(id);
       return;
@@ -1967,6 +1999,7 @@ self.onmessage = async (event) => {
           speed,
           sr,
           id,
+          unitCache,
         );
         for (const seg of stepSegs) {
           segments.push(seg);

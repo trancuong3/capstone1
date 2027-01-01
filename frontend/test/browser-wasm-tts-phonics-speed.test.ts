@@ -390,6 +390,7 @@ describe("BrowserWasmTtsClient streaming phonics & warmup", () => {
         gender: "female",
         region: "north",
         speed: 1.0,
+        unitCacheScope: "approved-v1",
         onStepReady: (step) => receivedSteps.push(step),
       },
     );
@@ -414,6 +415,7 @@ describe("BrowserWasmTtsClient streaming phonics & warmup", () => {
     );
     expect(streamMsg).toBeDefined();
     expect(streamMsg?.priority).toBe("high");
+    expect(streamMsg?.unitCacheScope).toBe("approved-v1");
 
     // 2. Emit Step 0 first -> callback fires immediately before Step 1 arrives
     worker.emit({
@@ -577,6 +579,7 @@ describe("BrowserWasmTtsClient streaming phonics & warmup", () => {
     controller.abort();
 
     await expect(streamPromise).rejects.toThrow(/Aborted/i);
+    expect(streamMsg?.unitCacheScope).toBeNull();
     expect(
       worker.posted.some((m) => m.type === "cancel" && m.id === streamMsg?.id),
     ).toBe(true);
@@ -723,6 +726,69 @@ describe("BrowserWasmTtsClient streaming phonics & warmup", () => {
 });
 
 describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible warmup", () => {
+  it.each(["synthesize_phonics_stream", "synthesize_phonics"])(
+    "keeps private speech out of unit reuse and isolates each revision in %s",
+    async (type) => {
+      const harness = createWorkerHarness();
+      await harness.dispatch({
+        type: "init",
+        id: "init_scope",
+        gender: "female",
+      });
+      const read = async (id: string, unitCacheScope?: string | null) => {
+        const previous = harness.generatedCalls.length;
+        await harness.dispatch({
+          id,
+          type,
+          gender: "female",
+          region: "north",
+          speed: 1,
+          unitCacheScope,
+          steps: [
+            {
+              index: 0,
+              kind: "whole_syllable",
+              spokenText: "giấy",
+              pauseAfterMs: 80,
+            },
+            {
+              index: 1,
+              kind: "context_phrase",
+              spokenText: "Bé gấp giấy.",
+              pauseAfterMs: 0,
+            },
+            // The word at the end of the lesson already occurred above.
+            // It may be reused inside this request, even for a private scan.
+            {
+              index: 2,
+              kind: "whole_syllable",
+              spokenText: "giấy",
+              pauseAfterMs: 0,
+            },
+          ],
+        });
+        const resultType =
+          type === "synthesize_phonics"
+            ? "phonics_result"
+            : "phonics_stream_done";
+        expect(
+          harness.postedMessages.some(
+            (msg) => msg.id === id && msg.type === resultType,
+          ),
+        ).toBe(true);
+        return harness.generatedCalls.length - previous;
+      };
+      expect(await read("private_1", null)).toBe(2);
+      expect(harness.getCacheSize()).toBe(0);
+      expect(await read("public_1", "first")).toBe(2);
+      expect(await read("public_2", "first")).toBe(0);
+      expect(await read("private_2", null)).toBe(2);
+      expect(await read("different", "next")).toBe(2);
+      expect(await read("missing")).toBe(2);
+      expect(harness.getCacheSize()).toBe(4);
+    },
+  );
+
   it.each(["phonemes", "silence"] as const)(
     "rejects missing %s instead of silently dropping a spelling unit",
     async (mode) => {
@@ -833,6 +899,7 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
     await harness.dispatch({
       type: "synthesize_phonics_stream",
       id: "stream_nhin",
+      unitCacheScope: "approved-v1",
       steps: stepsNhin,
       gender: "female",
       region: "north",
@@ -853,6 +920,7 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
     await harness.dispatch({
       type: "synthesize_phonics_stream",
       id: "stream_bin",
+      unitCacheScope: "approved-v1",
       steps: [
         { index: 0, spokenText: "i, nờ, in", pauseAfterMs: 360 },
         { index: 1, spokenText: "bờ, in, bin", pauseAfterMs: 380 },
@@ -877,6 +945,7 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
     await harness.dispatch({
       type: "synthesize_phonics",
       id: "legacy_nhin",
+      unitCacheScope: "approved-v1",
       steps: stepsNhin,
       gender: "female",
       region: "north",
@@ -1087,6 +1156,7 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
     await harness.dispatch({
       type: "synthesize_phonics",
       id: "fill_lru",
+      unitCacheScope: "approved-v1",
       steps: [{ index: 0, spokenText: stepText, pauseAfterMs: 0 }],
       gender: "female",
       region: "north",
@@ -1101,6 +1171,7 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
     await harness.dispatch({
       type: "synthesize_phonics",
       id: "probe_lru",
+      unitCacheScope: "approved-v1",
       steps: [{ index: 0, spokenText: "u0, u324, final", pauseAfterMs: 0 }],
       gender: "female",
       region: "north",
@@ -1205,6 +1276,7 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
     await harness.dispatch({
       type: "synthesize_phonics_stream",
       id: "stream_lead",
+      unitCacheScope: "approved-v1",
       steps: [
         { index: 0, kind: "lead_unit", spokenText: "á", pauseAfterMs: 75 },
       ],

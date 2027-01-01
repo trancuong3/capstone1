@@ -3,14 +3,20 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import { AppServicesContext } from "@/components/providers/app-services-provider";
 import {
   getSpeechPreferences,
+  getSpeechPreferencesMeta,
   resetSpeechPreferencesCache,
   setSpeechPreferences,
 } from "@/lib/reading/speech-preferences";
 import {
+  applyGlobalTeacherVoiceSelection,
+  getActiveSessionVoiceLock,
   getVoicePolicyPreferences,
+  lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 
@@ -44,6 +50,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   resetSpeechPreferencesCache();
   resetVoiceLockAndPolicyForTests();
+  setSpeechUploadParent("fixture-parent");
   voiceStudioMock.listVoices.mockReset().mockResolvedValue(VOICES);
 });
 
@@ -63,6 +70,60 @@ function setup(
 }
 
 describe("reading voice settings", () => {
+  it.each([true, false])(
+    "keeps a saved Vietnamese voice and profile untouched on an incomplete catalog (worker ready %s)",
+    async (ready) => {
+      const chosen = "local_north_ngoc_linh";
+      const childId = "fixture-child";
+      applyGlobalTeacherVoiceSelection({
+        childId,
+        voiceId: chosen,
+        speed: 0.95,
+        updatedAt: 1234,
+      });
+      lockSessionVoice("fixture-session");
+      const before = getSpeechPreferencesMeta();
+      const updateVoicePreferences = vi.fn();
+      const services = {
+        childService: { updateVoicePreferences },
+      } as unknown as React.ContextType<typeof AppServicesContext>;
+      const onPreview = vi.fn();
+      voiceStudioMock.listVoices.mockResolvedValueOnce({
+        default_voice_id: "local_north_truc_ly",
+        voices: [
+          {
+            voice_id: "local_north_truc_ly",
+            name: "Cô Trúc Ly",
+            provider: "local",
+            region: "north",
+            gender: "female",
+          },
+        ],
+        local_worker_ready: ready,
+      });
+      const user = userEvent.setup();
+      render(
+        <AppServicesContext.Provider value={services}>
+          <ReadingVoiceSettings
+            childId={childId}
+            onPreview={onPreview}
+            onStopPreview={vi.fn()}
+          />
+        </AppServicesContext.Provider>,
+      );
+      await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+      const other = await screen.findByRole("radio", { name: /Trúc Ly/ });
+      expect(getSpeechPreferences()).toEqual({ voiceId: chosen, speed: 0.95 });
+      expect(other).not.toBeChecked();
+      expect(screen.getByText(/vẫn giữ giọng đã chọn/i)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: /Đóng hộp thoại/ }));
+      expect(getActiveSessionVoiceLock()?.voiceId).toBe(chosen);
+      expect(getSpeechPreferencesMeta()).toEqual(before);
+      expect(updateVoicePreferences).not.toHaveBeenCalled();
+      expect(onPreview).not.toHaveBeenCalled();
+    },
+  );
+
   it("resets a removed stored voice to default without guessing metadata", async () => {
     setSpeechPreferences({ voiceId: "deleted_voice" });
     const user = userEvent.setup();

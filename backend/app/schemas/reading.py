@@ -525,7 +525,7 @@ class OfflineReadingPackBookRead(BaseModel):
 
 
 class OfflineReadingPackResponse(BaseModel):
-    pack_version: int = 2
+    pack_version: Literal[3] = 3
     # Persistent copies need the owner and the digests of the accepted review.
     # One-page online previews have no permission to be stored as a book.
     parent_account_id: UUID | None = None

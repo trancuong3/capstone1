@@ -26,14 +26,12 @@ import { withRequestDeadline } from "@/lib/api/request-deadline";
 import { SHERPA_WASM_TTS_MODEL_IDS } from "@/lib/reading/browser-wasm-tts";
 import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import {
-  approveSessionVoiceSwitch,
-  clearPendingSessionVoiceSwitch,
+  captureSessionVoiceSwitch,
   DEFAULT_LOCAL_VOICE_ID,
   getActiveSessionVoiceLock,
   getDefaultVoiceIdForRegionAndGender,
   getEffectiveVoiceId,
   getVoicePolicyPreferences,
-  hasPendingSessionVoiceSwitch,
   inferModelVersionForVoiceId,
   isSyntheticClientVoiceSessionId,
   STATIC_LOCAL_VOICES,
@@ -48,7 +46,10 @@ import {
   getSpeechPreferences,
   getSpeechPreferencesMeta,
 } from "@/lib/reading/speech-preferences";
-import { setSynthesizedAudioMeta } from "@/lib/reading/synthesized-audio-meta";
+import {
+  matchesRequestedVoice,
+  setSynthesizedAudioMeta,
+} from "@/lib/reading/synthesized-audio-meta";
 import {
   buildTtsBrowserCacheKey,
   getCachedTimedTts,
@@ -510,6 +511,7 @@ export function createVoiceStudioService(): VoiceStudioService {
           : (speechPrefs.voiceId ?? effectiveVoiceId));
       const cacheVoiceId =
         resolvedRequestVoiceId ?? effectiveVoiceId ?? DEFAULT_LOCAL_VOICE_ID;
+      const voiceChange = captureSessionVoiceSwitch(sessionId, cacheVoiceId);
       const cacheModelVersion =
         activeLock && activeLock.voiceId === cacheVoiceId
           ? activeLock.modelVersion
@@ -518,6 +520,7 @@ export function createVoiceStudioService(): VoiceStudioService {
       const browserCacheKey = canUseBrowserCache
         ? buildTtsBrowserCacheKey({
             kind: "timed",
+            source: options,
             textOrTokens: words.map((w) => w.normalize("NFC")).join(" "),
             voiceId: cacheVoiceId,
             modelVersion: cacheModelVersion,
@@ -535,6 +538,7 @@ export function createVoiceStudioService(): VoiceStudioService {
         if (
           cached &&
           cached.audio.size > 0 &&
+          matchesRequestedVoice(cacheVoiceId, cached) &&
           cached.words.length === words.length
         ) {
           const resolvedId = cached.resolvedVoiceId ?? cacheVoiceId;
@@ -596,7 +600,7 @@ export function createVoiceStudioService(): VoiceStudioService {
           options.signal,
           options.timeoutMs,
         );
-      let sentLockUpdate = hasPendingSessionVoiceSwitch(sessionId);
+      let sentLockUpdate = voiceChange.pending();
       let payload: unknown;
       let headers: Headers;
       try {
@@ -610,17 +614,14 @@ export function createVoiceStudioService(): VoiceStudioService {
           targetVoiceId === effectiveVoiceId &&
           error instanceof ServiceError &&
           error.status === 409 &&
-          error.provider_code === "SESSION_VOICE_LOCKED"
+          error.provider_code === "SESSION_VOICE_LOCKED" &&
+          voiceChange.approveRetry()
         ) {
-          approveSessionVoiceSwitch(sessionId);
           sentLockUpdate = true;
           ({ payload, headers } = await sendTimedTts(true));
         } else {
           throw error;
         }
-      }
-      if (sentLockUpdate && sessionId) {
-        clearPendingSessionVoiceSwitch(sessionId);
       }
       const parsed = timedSpeechSchema.safeParse(payload);
       // Từ chối kết quả sai số mốc để khung tô chữ không trượt sang từ kế tiếp khi bé nghe mẫu.
@@ -663,7 +664,11 @@ export function createVoiceStudioService(): VoiceStudioService {
         resolvedRequestVoiceId ??
         options.voiceId ??
         null;
-      const usedFallbackVoice = Boolean(parsed.data.used_fallback_voice);
+      const usedFallbackVoice =
+        Boolean(parsed.data.used_fallback_voice) ||
+        headers.get("x-voice-fallback") === "1" ||
+        !matchesRequestedVoice(cacheVoiceId, { resolvedVoiceId: resolvedId });
+      if (sentLockUpdate && !usedFallbackVoice) voiceChange.acknowledge();
       const cachedSpeed =
         parsed.data.cached_speed ??
         parsePositiveSpeedHeader(headers.get("x-tts-cached-speed"));

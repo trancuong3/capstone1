@@ -64,6 +64,33 @@ describe("Vietnamese retry recognition", () => {
       "CORRECT",
     );
   });
+  it.each([
+    ["hai mươi mốt", "hai mươi một"],
+    ["hai mươi mốt", "Hai mươi một!"],
+    ["cỏ xanh", "có xanh"],
+    ["con mèo", "con méo"],
+    ["ngày mai đi học", "ngày mai đi hóc"],
+  ])(
+    "holds a single unscored tone mismatch in %s when the device heard %s",
+    (target, heard) => {
+      expect(
+        classifyPracticePhraseTranscript(target, heard, { uncalibrated: true }),
+      ).toBe("UNCERTAIN");
+      expect(classifyPracticePhraseTranscript(target, heard)).toBe("INCORRECT");
+    },
+  );
+  it("keeps the vowel, word and exact-match checks for unscored phrases", () => {
+    const options = { uncalibrated: true };
+    expect(
+      classifyPracticePhraseTranscript("lung linh", "lưng linh", options),
+    ).toBe("INCORRECT");
+    expect(
+      classifyPracticePhraseTranscript("hai mươi mốt", "hát như một", options),
+    ).toBe("INCORRECT");
+    expect(
+      classifyPracticePhraseTranscript("hai mươi mốt", "hai mươi mốt", options),
+    ).toBe("CORRECT");
+  });
   it("accepts a bare digit from ASR without merging different sounds", () => {
     expect(classifyRetryTranscript("một", "1.")).toBe("CORRECT");
     expect(classifyRetryTranscript("một", "2.")).toBe("INCORRECT");

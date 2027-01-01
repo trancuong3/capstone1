@@ -6,6 +6,7 @@ import { matchesReviewedText } from "@/lib/offline/review-proof";
 import { durableStorageDouble } from "@/test/fixtures/durable-offline-idb-fixture";
 import {
   clearAllOfflineReadingPacks,
+  enqueueOfflineReadingSession,
   fetchAndSaveOfflineReadingPack,
   getStoredOfflineReadingPack,
   listStoredOfflinePacksForUser,
@@ -16,6 +17,7 @@ import {
   downloadAndSaveOfflineBookPack,
   getOfflineBookPack,
   listOfflineBookPacks,
+  offlineReadingPackManifestSchema,
   resetOfflinePackStoreForTests,
   saveOfflineBookPack,
   type OfflineReadingPackManifestDTO,
@@ -34,7 +36,7 @@ const hash = (s: string) =>
   createHash("sha256").update(s.normalize("NFC")).digest("hex");
 function example() {
   return {
-    pack_version: 2 as const,
+    pack_version: 3 as const,
     parent_account_id: owner,
     generated_at: "2026-12-01",
     context_sha256: hash("Vườn nhà\nAn"),
@@ -93,7 +95,7 @@ function mediaCopy(parent = owner, edition = revision) {
   const sheet = quiet.pages[0];
   const manifest: OfflineReadingPackManifestDTO = {
     ...quiet.book,
-    manifest_version: 2,
+    manifest_version: 3,
     parent_account_id: parent,
     child_profile_id: child,
     context_sha256: quiet.context_sha256,
@@ -294,6 +296,16 @@ describe("quiet offline copies", () => {
     expect(await check(sheet.image_sha256, "checked:old:" + textOnly)).toBe(
       false,
     );
+    const legacyImageDigest = hash(
+      JSON.stringify([
+        manifest.context_sha256,
+        manifest.visibility_scope,
+        [[1, page, revision, sheet.text_sha256, sheet.image_sha256]],
+      ]),
+    );
+    expect(
+      await check(sheet.image_sha256, "checked:old:" + legacyImageDigest),
+    ).toBe(false);
     vi.stubGlobal("crypto", {});
     expect(await check(sheet.image_sha256)).toBe(false);
   });
@@ -454,6 +466,98 @@ describe("quiet offline copies", () => {
     await expect(download).rejects.toThrow();
     expect(await listStoredOfflinePacksForUser(owner)).toEqual([]);
   });
+  it("rejects version 2 on download before fetching any page or recording", async () => {
+    const quiet = { ...example(), pack_version: 2 };
+    const copy = mediaCopy();
+    const manifest = { ...copy.manifest, manifest_version: 2 };
+    expect(offlineReadingPackResponseSchema.safeParse(quiet).success).toBe(
+      false,
+    );
+    expect(offlineReadingPackManifestSchema.safeParse(manifest).success).toBe(
+      false,
+    );
+    vi.spyOn(api, "requestApi").mockResolvedValueOnce(quiet);
+    await expect(fetchAndSaveOfflineReadingPack(owner, book)).rejects.toThrow();
+    const fetchBinary = vi.fn();
+    await expect(
+      downloadAndSaveOfflineBookPack({
+        ...copy,
+        fetchManifest: async () => manifest,
+        fetchBinary,
+      }),
+    ).rejects.toThrow();
+    expect(fetchBinary).not.toHaveBeenCalled();
+  });
+
+  it("never lists or opens version 2 from durable storage even with matching edition and media hashes", async () => {
+    const quiet = durableStorageDouble();
+    const media = durableStorageDouble();
+    vi.stubGlobal("indexedDB", {
+      open: (name: string) =>
+        name === "viread-offline-packs-v1" ? quiet.open() : media.open(),
+    });
+    vi.stubGlobal("IDBKeyRange", {
+      bound: (lower: string, upper: string) => ({ lower, upper }),
+    });
+    try {
+      vi.spyOn(api, "requestApi").mockResolvedValueOnce(example());
+      const stored = await fetchAndSaveOfflineReadingPack(owner, book, {
+        requireDurableStorage: true,
+      });
+      await saveOfflineBookPack({
+        ...mediaCopy(),
+        pageImages: {
+          [page]: new Blob(["illustration"], { type: "image/webp" }),
+        },
+        requireDurableStorage: true,
+      });
+      expect(quiet.rows.size).toBe(1);
+      expect(media.rows.size).toBe(1);
+      expect(media.blobs.size).toBe(1);
+      const pending = await enqueueOfflineReadingSession(owner, {
+        childId: child,
+        bookId: book,
+        startedAt: "2026-12-01T00:00:00Z",
+        endedAt: "2026-12-01T00:01:00Z",
+        pages: [{ page_id: page, page_revision_id: revision, completed: true }],
+        requireDurableStorage: true,
+      });
+      quiet.rows.set(stored.key, {
+        ...stored,
+        pack: { ...stored.pack, pack_version: 2 },
+      });
+      for (const record of media.rows.values()) {
+        (
+          record as { manifest: { manifest_version: number } }
+        ).manifest.manifest_version = 2;
+      }
+      vi.resetModules();
+      const q = await import("@/lib/offline/offline-reading-pack");
+      const m = await import("@/lib/offline/reading-pack-store");
+      expect(await q.getStoredOfflineReadingPack(owner, book)).toBeNull();
+      expect(await q.listStoredOfflinePacksForUser(owner)).toEqual([]);
+      expect(await m.getOfflineBookPack(owner, child, book)).toBeNull();
+      expect(await m.listOfflineBookPacks(owner, child)).toEqual([]);
+      expect(await q.listPendingOfflineSessions(owner)).toEqual([pending]);
+      expect(quiet.outbox.get(pending.client_sync_id)).toEqual(pending);
+      for (const kind of ["image", "tts"] as const) {
+        expect(
+          await m.getOfflinePageMediaBlob(
+            owner,
+            child,
+            book,
+            page,
+            kind,
+            revision,
+          ),
+        ).toBeNull();
+      }
+      expect(media.blobs.size).toBe(1);
+    } finally {
+      vi.stubGlobal("indexedDB", undefined);
+    }
+  });
+
   it("does not report a durable quiet pack if IndexedDB is unavailable", async () => {
     vi.stubGlobal("indexedDB", undefined);
     vi.spyOn(api, "requestApi").mockResolvedValueOnce(example());

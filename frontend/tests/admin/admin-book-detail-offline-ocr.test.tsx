@@ -18,6 +18,10 @@ import {
 import { AiTaskCenterProvider } from "@/components/tasks/ai-task-center-provider";
 import { GlobalTaskCenter } from "@/components/tasks/global-task-center";
 import {
+  clearAdminBookUploadSessionForTests,
+  getAdminBookUploadSession,
+} from "@/lib/admin/admin-book-upload-session";
+import {
   AdminOcrJobQueuedSignal,
   cancelAdminOcrJob,
   createAdminPageService,
@@ -104,12 +108,82 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearAdminBookUploadSessionForTests(BOOK_ID);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("Admin offline OCR API & UI hardening", () => {
+  it("rechecks publication after returning to a fully reviewed book without rerunning AI", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    let allowed = true;
+    let flagged = false;
+    const freshPages = vi.fn(async () => [
+      {
+        ...existingPageFixture,
+        processing: {
+          ...existingPageFixture.processing,
+          verification_status: "VERIFIED",
+          current_verified_revision_id: REV_1_ID,
+          ocr_preview_metadata: {
+            ai_review_missing: false,
+            ai_review_warning: flagged,
+          },
+        },
+      },
+    ]);
+    const list = vi.fn(async () => [
+      {
+        book: bookFixture,
+        page_count: 1,
+        verified_count: 1,
+        processing_count: 0,
+        needs_review_count: 0,
+        parent_catalog_eligible: allowed,
+      },
+    ]);
+    const services = {
+      books: { get: vi.fn().mockResolvedValue(bookFixture), list },
+      pages: { list: freshPages, listOcrJobs: vi.fn().mockResolvedValue([]) },
+      ocr: { runCombinedWorkflow: vi.fn() },
+    } as unknown as AdminServices;
+    render(
+      <AdminServicesContext.Provider value={services}>
+        <AdminBookDetailScreen bookId={BOOK_ID} />
+      </AdminServicesContext.Provider>,
+    );
+    const published = "Sách đã có trong thư viện phụ huynh.";
+    await screen.findByText(published);
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    allowed = false;
+    expect(freshPages).toHaveBeenCalledTimes(1);
+    visibility.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(
+        new PageTransitionEvent("pageshow", { persisted: true }),
+      );
+    });
+    await screen.findByText(/Sách chưa hiển thị cho trẻ/);
+    expect(screen.queryByText(published)).toBeNull();
+    expect(freshPages).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(2);
+    flagged = true;
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    await screen.findByText("Cảnh báo nội dung hoặc hình ảnh");
+    expect(screen.queryByText(published)).toBeNull();
+    expect(screen.queryByText(/Sách chưa hiển thị cho trẻ/)).toBeNull();
+    expect(screen.queryByText("Chờ AI rà soát")).toBeNull();
+    expect(
+      screen.getByRole("link", { name: /Cần kiểm tra.*1.*Trang 1/i }),
+    ).toHaveAttribute("href", "/admin/books/" + BOOK_ID + "/pages/" + PAGE_ID);
+    expect(freshPages).toHaveBeenCalledTimes(3);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+  });
+
   it("only shows a persistent safety warning for a flagged page, not an OCR or AI provenance flag", async () => {
     const pages = [true, false, false].map((warning, index) => ({
       ...existingPageFixture,
@@ -139,6 +213,17 @@ describe("Admin offline OCR API & UI hardening", () => {
     );
     const warning = await screen.findByText("Cảnh báo nội dung hoặc hình ảnh");
     expect(warning.closest("article")).toHaveTextContent("Trang 1");
+    const shortcut = screen.getByRole("link", {
+      name: /Cần kiểm tra.*2.*Trang 1/i,
+    });
+    expect(shortcut).toHaveAttribute(
+      "href",
+      "/admin/books/" + BOOK_ID + "/pages/" + pages[0].processing.page_id,
+    );
+    expect(
+      screen.getAllByText("Chờ AI rà soát").find((el) => !el.closest("article"))
+        ?.parentElement,
+    ).toHaveTextContent("1");
     const conflict = screen.getByText("Xung đột nội dung");
     expect(conflict.closest("article")).toHaveTextContent("Trang 3");
     expect(
@@ -181,6 +266,12 @@ describe("Admin offline OCR API & UI hardening", () => {
     expect(
       screen.getByText("Chưa tải được danh sách tác vụ AI."),
     ).toBeVisible();
+    expect(
+      screen.getByText(/Chọn “Tải lại” để kiểm tra hàng chờ nhận diện chữ/),
+    ).toBeVisible();
+    expect(
+      screen.getByTestId("admin-book-kpi-processing-count"),
+    ).toHaveTextContent("—");
     expect(screen.getByRole("heading", { name: "Trang 1" })).toBeVisible();
     expect(batch()).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Tải lại" }));
@@ -188,12 +279,59 @@ describe("Admin offline OCR API & UI hardening", () => {
     expect(
       screen.queryByText("Chưa tải được danh sách tác vụ AI."),
     ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("admin-book-kpi-processing-count"),
+    ).toHaveTextContent("0");
     expect(batch()).toBeEnabled();
     // A response from the timed-out read must not override the fresh job status.
     await act(async () => {
       pending.resolve([]);
     });
     expect(batch()).toBeEnabled();
+  });
+
+  it("recovers an unknown OCR queue on reconnect and waits for the current pages before allowing review", async () => {
+    vi.useFakeTimers();
+    const current = Promise.withResolvers<readonly AdminPageListItemUI[]>();
+    const listJobs = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Network error"))
+      .mockResolvedValue([]);
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce([existingPageFixture])
+      .mockReturnValue(current.promise);
+    const services = {
+      books: { get: vi.fn().mockResolvedValue(bookFixture) },
+      pages: { list, listOcrJobs: listJobs, getImage: vi.fn() },
+    } as unknown as AdminServices;
+    const { unmount } = render(
+      <AdminServicesContext.Provider value={services}>
+        <AdminBookDetailScreen bookId={BOOK_ID} />
+      </AdminServicesContext.Provider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const batch = () =>
+      screen.getByRole("button", { name: /AI rà soát hàng loạt/ });
+    expect(batch()).toBeDisabled();
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(listJobs).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(batch()).toBeDisabled();
+    await act(async () =>
+      current.resolve([{ ...existingPageFixture, page_number: 2 }]),
+    );
+    expect(screen.getByRole("heading", { name: "Trang 2" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Trang 1" })).toBeNull();
+    expect(batch()).toBeEnabled();
+    window.dispatchEvent(new Event("online"));
+    unmount();
+    window.dispatchEvent(new Event("online"));
+    expect(listJobs).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(2);
   });
 
   it("locks actions on the old revision when jobs recover before pages and the refresh fails", async () => {
@@ -454,6 +592,12 @@ describe("Admin offline OCR API & UI hardening", () => {
     );
     expect(offlineEvents).toHaveLength(2);
     expect(offlineEvents.every((e) => e.queued_offline === true)).toBe(true);
+    expect(offlineEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ocr_job_ids: ["doc-j1", "doc-j2"] }),
+        expect.objectContaining({ ocr_job_ids: [JOB_QUEUE_1] }),
+      ]),
+    );
 
     // pollAdminBookOcrJobsBatch early-exits cleanly on offline queued jobs (no 60-poll hang!)
     const settledBatch = await pollAdminBookOcrJobsBatch(
@@ -492,72 +636,186 @@ describe("Admin offline OCR API & UI hardening", () => {
     window.removeEventListener("viread:tasks-changed", tasksChangedSpy);
   });
 
-  it("AdminPageUploader updates offline CTA and renders amber QUEUED_OFFLINE badge without 100%", async () => {
+  it.each([
+    "SUCCEEDED",
+    "CANCELLED",
+    "RUNNING",
+    "CLAIMED",
+    "DEAD_LETTER",
+    "QUEUED",
+  ] as const)(
+    "hands a queued image to the live list on %s without retaining an offline warning",
+    async (status) => {
+      const user = userEvent.setup();
+
+      vi.stubGlobal(
+        "createImageBitmap",
+        vi.fn(async () => ({ width: 800, height: 1000, close: vi.fn() })),
+      );
+
+      apiFetchFixture.mockImplementation(async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (path === "/health") {
+          return Response.json({
+            status: "ok",
+            ocr: { mode: "remote_worker", ready: false },
+          });
+        }
+        if (
+          path === `/books/admin/catalog/${BOOK_ID}/pages/jobs` &&
+          method === "POST"
+        ) {
+          return Response.json(
+            {
+              id: JOB_QUEUE_1,
+              job_kind: "ADMIN_PAGE_UPLOAD",
+              status: "QUEUED",
+              book_id: BOOK_ID,
+              worker_online: false,
+            },
+            { status: 202 },
+          );
+        }
+        if (
+          path === `/books/admin/catalog/${BOOK_ID}/pages` &&
+          method === "GET"
+        ) {
+          return Response.json([]);
+        }
+        throw new Error(`Unexpected API call: ${method} ${path}`);
+      });
+
+      const onUploaded = vi.fn();
+      const uploader = (jobs: AdminOcrJobDTO[]) => (
+        <AdminServicesProvider>
+          <AdminPageUploader
+            bookId={BOOK_ID}
+            onUploaded={onUploaded}
+            ocrJobs={jobs}
+          />
+        </AdminServicesProvider>
+      );
+      const { rerender } = render(uploader([]));
+
+      expect(
+        await screen.findByTestId("admin-ocr-worker-offline-banner"),
+      ).toBeInTheDocument();
+
+      const submitBtn = screen.getByRole("button", {
+        name: /Tải lên & đưa vào hàng chờ OCR/i,
+      });
+      expect(submitBtn).toBeInTheDocument();
+
+      const fileInput = document.getElementById(
+        "page-images",
+      ) as HTMLInputElement;
+      await user.upload(fileInput, makePageFile("offline-page.png"));
+      await user.click(submitBtn);
+
+      expect(
+        await screen.findByText(/Đã đưa vào hàng chờ OCR/i),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("100%")).not.toBeInTheDocument();
+      const finished: AdminOcrJobDTO = {
+        id: JOB_QUEUE_1,
+        book_id: BOOK_ID,
+        job_kind: "ADMIN_PAGE_UPLOAD",
+        status,
+        worker_online: true,
+        file_name: "offline-page.png",
+      };
+      // A matching filename or a different book must not dismiss this upload.
+      rerender(uploader([{ ...finished, id: "other" }]));
+      expect(screen.getByText(/Đã đưa vào hàng chờ OCR/i)).toBeInTheDocument();
+      rerender(uploader([{ ...finished, book_id: "other" }]));
+      expect(screen.getByText(/Đã đưa vào hàng chờ OCR/i)).toBeInTheDocument();
+      rerender(uploader([finished]));
+      await waitFor(() =>
+        expect(screen.queryByText(/Đã đưa vào hàng chờ OCR/i)).toBeNull(),
+      );
+      expect(getAdminBookUploadSession(BOOK_ID).progress).toHaveLength(0);
+      rerender(uploader([]));
+      expect(screen.queryByText(/trang trong hàng chờ/i)).toBeNull();
+      expect(onUploaded).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("hands an offline document to the page list only after all its OCR jobs settle", async () => {
     const user = userEvent.setup();
-
-    vi.stubGlobal(
-      "createImageBitmap",
-      vi.fn(async () => ({ width: 800, height: 1000, close: vi.fn() })),
-    );
-
-    apiFetchFixture.mockImplementation(async (input, init) => {
+    apiFetchFixture.mockImplementation(async (input) => {
       const path = new URL(String(input)).pathname;
-      const method = (init?.method ?? "GET").toUpperCase();
-      if (path === "/health") {
+      if (path === "/health")
         return Response.json({
           status: "ok",
           ocr: { mode: "remote_worker", ready: false },
         });
-      }
-      if (
-        path === `/books/admin/catalog/${BOOK_ID}/pages/jobs` &&
-        method === "POST"
-      ) {
+      if (path.endsWith("/documents/jobs")) {
         return Response.json(
           {
-            id: JOB_QUEUE_1,
-            job_kind: "ADMIN_PAGE_UPLOAD",
-            status: "QUEUED",
             book_id: BOOK_ID,
+            source_format: "PDF",
+            total_source_pages: 2,
+            job_ids: ["first", "second"],
+            queued_count: 2,
             worker_online: false,
           },
           { status: 202 },
         );
       }
-      if (
-        path === `/books/admin/catalog/${BOOK_ID}/pages` &&
-        method === "GET"
-      ) {
-        return Response.json([]);
-      }
-      throw new Error(`Unexpected API call: ${method} ${path}`);
+      if (path.endsWith("/pages")) return Response.json([]);
+      return Response.json({}, { status: 404 });
     });
-
-    render(
+    const onUploaded = vi.fn();
+    const upload = (jobs: AdminOcrJobDTO[]) => (
       <AdminServicesProvider>
-        <AdminPageUploader bookId={BOOK_ID} onUploaded={vi.fn()} />
-      </AdminServicesProvider>,
+        <AdminPageUploader
+          bookId={BOOK_ID}
+          onUploaded={onUploaded}
+          ocrJobs={jobs}
+        />
+      </AdminServicesProvider>
     );
-
-    expect(
-      await screen.findByTestId("admin-ocr-worker-offline-banner"),
-    ).toBeInTheDocument();
-
-    const submitBtn = screen.getByRole("button", {
+    const { rerender } = render(upload([]));
+    const submit = await screen.findByRole("button", {
       name: /Tải lên & đưa vào hàng chờ OCR/i,
     });
-    expect(submitBtn).toBeInTheDocument();
-
-    const fileInput = document.getElementById(
-      "page-images",
-    ) as HTMLInputElement;
-    await user.upload(fileInput, makePageFile("offline-page.png"));
-    await user.click(submitBtn);
-
+    await user.upload(
+      document.getElementById("page-images") as HTMLInputElement,
+      new File(["%PDF-1.4"], "hai-trang.pdf", { type: "application/pdf" }),
+    );
+    await user.click(submit);
+    await screen.findByText(/Đã đưa vào hàng chờ OCR/i);
+    const done: AdminOcrJobDTO = {
+      id: "first",
+      book_id: BOOK_ID,
+      job_kind: "ADMIN_PAGE_UPLOAD",
+      status: "SUCCEEDED",
+    };
+    rerender(upload([done]));
+    expect(screen.getByText(/Đã đưa vào hàng chờ OCR/i)).toBeInTheDocument();
+    rerender(
+      upload([
+        done,
+        {
+          ...done,
+          id: "second",
+          status: "FAILED_RETRYABLE",
+          worker_online: false,
+        },
+      ]),
+    );
+    expect(await screen.findByText(/Hoàn tất 1\/2 trang/)).toBeInTheDocument();
+    expect(screen.queryByText("100%")).toBeNull();
+    rerender(upload([done, { ...done, id: "second", status: "DEAD_LETTER" }]));
+    await waitFor(() =>
+      expect(screen.queryByText(/Đã đưa vào hàng chờ OCR/i)).toBeNull(),
+    );
+    // The book's job row owns the retry. Never offer to send the entire PDF again.
     expect(
-      await screen.findByText(/Đã đưa vào hàng chờ OCR/i),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("100%")).not.toBeInTheDocument();
+      screen.queryByRole("button", { name: /Thử lại các file thất bại/ }),
+    ).toBeNull();
+    expect(onUploaded).toHaveBeenCalledTimes(1);
   });
 
   it("AdminBookDetailScreen shows top offline banner even when uploader collapsed, includes pendingNewPageJobs in KPI, supports cancel/retry/DEAD_LETTER, and smooth queued reupload", async () => {
