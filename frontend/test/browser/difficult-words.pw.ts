@@ -1386,6 +1386,13 @@ test("AUTO-DW-02: max attempts advances, voice 'từ tiếp theo'/'dừng luyệ
   await expect(
     page.getByRole("button", { name: "Lưu lại kết quả" }),
   ).toBeVisible({ timeout: 10_000 });
+  const recognitionCount = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { __dwSpeech: { count: () => number } }
+      ).__dwSpeech.count(),
+    );
+  const beforeRetry = await recognitionCount();
   await page.getByRole("button", { name: "Lưu lại kết quả" }).click();
   await expect
     .poll(() => fixtureState.evaluateRequests.length)
@@ -1393,6 +1400,15 @@ test("AUTO-DW-02: max attempts advances, voice 'từ tiếp theo'/'dừng luyệ
   expect(fixtureState.evaluateRequests[1].request_id).toBe(
     fixtureState.evaluateRequests[0].request_id,
   );
+
+  // Retrying a save must leave the microphone off until the child resumes.
+  const resume = page.getByRole("button", { name: "Tiếp tục luyện" });
+  await expect(resume).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toHaveCount(
+    0,
+  );
+  expect(await recognitionCount()).toBe(beforeRetry);
+  await resume.click();
 
   // 2) Voice "dừng luyện" pauses cleanly; resume & say "từ tiếp theo" -> advances to "ngập ngừng"
   await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toBeVisible({
