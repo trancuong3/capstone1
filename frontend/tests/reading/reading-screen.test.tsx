@@ -666,28 +666,42 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       15000,
     );
 
-    it("similar lines cancel the old question on a new final or a change of reader", async () => {
-      repeatedLinePage();
-      const view = render(profileView(childFixture.id));
-      fireEvent.click(
-        await screen.findByRole("button", {
+    it.each(["a new final", "a change of reader"] as const)(
+      "similar lines cancel the old question on %s",
+      async (reason) => {
+        repeatedLinePage();
+        const view = render(profileView(childFixture.id));
+        const start = await screen.findByRole("button", {
           name: "Bé đọc với nhận diện giọng nói",
-        }),
-      );
-      await waitFor(() =>
-        expect(Recognition.instances[0]?.onresult).toBeTypeOf("function"),
-      );
-      const rec = Recognition.instances[0]!;
-      await act(async () => rec.say(["Bé Lan đi"]));
-      const old = await screen.findByTestId("reading-line-choice");
-      await act(async () => rec.say(["Bé Lan đi", "chợ"]));
-      expect(old).not.toBeInTheDocument();
-      expect(speechPlayerMock.play).not.toHaveBeenCalled();
-      view.rerender(profileView("sibling"));
-      expect(screen.queryByTestId("reading-line-choice")).toBeNull();
-      expect(speechRecorderMock.cancel).toHaveBeenCalled();
-      expect(compareTranscriptMock).not.toHaveBeenCalled();
-    });
+        });
+        vi.useFakeTimers();
+        try {
+          await act(async () => fireEvent.click(start));
+          const rec = Recognition.instances[0]!;
+          expect(rec.onresult).toBeTypeOf("function");
+          await act(async () => rec.say(["Bé Lan đi"]));
+
+          // The line picker waits for 300 ms of quiet while the mic is live.
+          await act(async () => vi.advanceTimersByTimeAsync(299));
+          expect(screen.queryByTestId("reading-line-choice")).toBeNull();
+          await act(async () => vi.advanceTimersByTimeAsync(1));
+          const old = screen.getByTestId("reading-line-choice");
+
+          if (reason === "a new final") {
+            await act(async () => rec.say(["Bé Lan đi", "chợ"]));
+          } else {
+            view.rerender(profileView("sibling"));
+            expect(speechRecorderMock.cancel).toHaveBeenCalled();
+          }
+          expect(old).not.toBeInTheDocument();
+          expect(screen.queryByTestId("reading-line-choice")).toBeNull();
+          expect(speechPlayerMock.play).not.toHaveBeenCalled();
+          expect(compareTranscriptMock).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
 
     function profileView(selectedChildId: string | null) {
       const store: AppStore = {
