@@ -12,6 +12,7 @@ import {
   inferRegionFromVoiceId,
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
+  setSpeechUploadParent,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import {
@@ -462,6 +463,7 @@ describe("Offline WASM Vietnamese TTS, sticky unconfigured latch & countdown sta
   it.each([true, false])(
     "arms standby calibration during 3s countdown, promotes at 0ms, and latches WS LOCAL_VOICE_UNCONFIGURED only with network permission (%s)",
     async (permitted) => {
+      setSpeechUploadParent("fixture-parent");
       setVoicePolicyPreferences({
         providerMode: permitted ? "local_with_google_fallback" : "local_only",
         allowGoogleSttFallback: permitted,
