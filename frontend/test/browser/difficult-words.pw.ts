@@ -1,4 +1,10 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+} from "@playwright/test";
 import type { DifficultWordDTO } from "../../types/reports";
 import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
@@ -820,6 +826,27 @@ test("Difficult words let children look up a private-book word without a spellin
   expect(fixtureState.evaluateRequests).toHaveLength(0);
 });
 
+async function playPracticeSample(page: Page, button: Locator) {
+  // The fixture uses silent PCM. Verify the transport entering playback,
+  // not sound quality. The player may detach the source before "ended".
+  await page.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      HTMLMediaElement.prototype.play = play;
+      this.addEventListener(
+        "playing",
+        () => Reflect.set(window, "samplePlayed", true),
+        { once: true },
+      );
+      return play.call(this);
+    };
+  });
+  await button.click();
+  await expect
+    .poll(() => page.evaluate(() => Reflect.get(window, "samplePlayed")))
+    .toBe(true);
+}
+
 test("Difficult words end-to-end flow: select child, practice, evaluate, persist across reload, and check 4 responsive widths", async ({
   page,
 }, testInfo) => {
@@ -888,7 +915,13 @@ test("Difficult words end-to-end flow: select child, practice, evaluate, persist
 
   // Hear a sample first, then verify a separate independent attempt after reload.
   await page.getByRole("button", { name: "Tạm dừng", exact: true }).click();
-  await page.getByRole("button", { name: "Nghe phát âm mẫu" }).click();
+  await playPracticeSample(
+    page,
+    page.getByRole("button", { name: "Nghe phát âm mẫu" }),
+  );
+  await expect(
+    page.getByRole("button", { name: "Nghe đánh vần" }),
+  ).toBeEnabled();
 
   // Check responsive widths inside practice panel
   for (const width of [1440, 1024, 768, 390]) {
@@ -1002,6 +1035,7 @@ for (const hint of ["the sample", "the word in a glossary example"] as const) {
           example_sentence_vi: "Bé có một bông hoa.",
           spoken_tts_text: "Bé có một bông hoa.",
           source_provider: "FALLBACK",
+          safety_checked: true,
           fallback_used: true,
         }),
       );
@@ -1012,31 +1046,21 @@ for (const hint of ["the sample", "the word in a glossary example"] as const) {
     await expect(
       page.getByRole("button", { name: "Tiếp tục luyện" }),
     ).toBeVisible();
-    // The fixture uses silent PCM. Verify the transport entering playback,
-    // not sound quality. The player may detach the source before "ended".
-    await page.evaluate(() => {
-      const play = HTMLMediaElement.prototype.play;
-      HTMLMediaElement.prototype.play = function () {
-        this.addEventListener(
-          "playing",
-          () => Reflect.set(window, "samplePlayed", true),
-          { once: true },
-        );
-        return play.call(this);
-      };
-    });
     if (glossary) {
       await page.getByTestId("phonics-tab-meaning").click();
       await expect(page.getByTestId("glossary-example-text")).toContainText(
         "Bé có một bông hoa.",
       );
-      await page.getByTestId("glossary-listen-tts-btn").click();
+      await playPracticeSample(
+        page,
+        page.getByTestId("glossary-listen-tts-btn"),
+      );
     } else {
-      await page.getByRole("button", { name: "Nghe phát âm mẫu" }).click();
+      await playPracticeSample(
+        page,
+        page.getByRole("button", { name: "Nghe phát âm mẫu" }),
+      );
     }
-    await expect
-      .poll(() => page.evaluate(() => Reflect.get(window, "samplePlayed")))
-      .toBe(true);
     if (glossary) await page.getByTestId("phonics-tab-spelling").click();
     await expect(
       page.getByRole("button", { name: "Nghe đánh vần" }),
