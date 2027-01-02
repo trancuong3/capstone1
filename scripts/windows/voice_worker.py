@@ -448,6 +448,7 @@ class TtsSynthesisRequest(BaseModel):
     word_sample: bool = False
     phonics_step: bool = False
     audio_format: Literal["wav", "mp3", "ogg"] | None = None
+    cache_partition: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class PhonicsStepRequestItem(BaseModel):
@@ -461,6 +462,16 @@ class PhonicsSynthesisRequest(BaseModel):
     voice_id: str = Field(default=DEFAULT_VOICE_ID, min_length=1, max_length=128)
     speed: float = Field(default=1.0, ge=0.7, le=1.3)
     audio_format: Literal["wav", "mp3", "ogg"] | None = None
+    cache_partition: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+# A legacy worker cannot serve these routes by ignoring an unknown JSON field.
+class ScopedTtsRequest(TtsSynthesisRequest):
+    cache_partition: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ScopedPhonicsRequest(PhonicsSynthesisRequest):
+    cache_partition: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def _ensure_bpe_vocab(model_dir: Path) -> Path | None:
@@ -1385,6 +1396,7 @@ def make_cache_key(
     payload: str,
     precision: str = TTS_PRECISION,
     model_version: str = TTS_MODEL_VERSION,
+    cache_partition: str | None = None,
 ) -> str:
     canonical = json.dumps(
         {
@@ -1393,6 +1405,7 @@ def make_cache_key(
             "model_version": model_version,
             "precision": precision,
             "norm_v": 9,
+            **({"partition": cache_partition} if cache_partition is not None else {}),
             "speed": normalize_speed(speed),
             "mode": mode,
             "payload": unicodedata.normalize("NFC", payload),
@@ -2157,6 +2170,7 @@ def synthesize_single_utterance_sync(
     *,
     phonics_step: bool = False,
     precision_override: str | None = None,
+    cache_partition: str | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> tuple[bytes, float]:
     syllable_estimate = len(text_nfc.split())
@@ -2177,6 +2191,7 @@ def synthesize_single_utterance_sync(
         mode=cache_mode,
         payload=text_nfc,
         precision=precision,
+        cache_partition=cache_partition,
     )
     wav_cache = TTS_CACHE_DIR / f"{key}.wav"
     meta_cache = TTS_CACHE_DIR / f"{key}.json"
@@ -2192,6 +2207,7 @@ def synthesize_single_utterance_sync(
         mode=f"{cache_mode}_base",
         payload=text_nfc,
         precision=precision,
+        cache_partition=cache_partition,
     )
     quiz_choice_match = None if phonics_step else _QUIZ_CHOICE_LABEL_RE.match(text_nfc)
     is_quiz_choice = bool(quiz_choice_match)
@@ -2347,6 +2363,7 @@ def synthesize_timed_passage_sync(
     speed: float,
     *,
     precision_override: str | None = None,
+    cache_partition: str | None = None,
     preferred_media_type: str = "audio/wav",
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
@@ -2358,6 +2375,7 @@ def synthesize_timed_passage_sync(
         mode="timed_passage",
         payload=text_nfc,
         precision=precision,
+        cache_partition=cache_partition,
     )
     wav_cache = TTS_CACHE_DIR / f"{key}.wav"
     meta_cache = TTS_CACHE_DIR / f"{key}.json"
@@ -2409,6 +2427,7 @@ def synthesize_timed_passage_sync(
             mode="timed_chunk_base",
             payload=chunk_text,
             precision=precision,
+            cache_partition=cache_partition,
         )
         base_hit = _base_wav_cache_get(chunk_base_key)
         if base_hit is not None:
@@ -2489,6 +2508,7 @@ def _make_phonics_cache_key(
     voice_id: str,
     speed: float,
     precision: str,
+    cache_partition: str | None = None,
 ) -> str:
     serialized_steps = json.dumps(
         [
@@ -2507,6 +2527,7 @@ def _make_phonics_cache_key(
         mode="phonics_steps_v2",
         payload=serialized_steps,
         precision=precision,
+        cache_partition=cache_partition,
     )
 
 
@@ -2542,6 +2563,7 @@ def synthesize_phonics_steps_sync(
     speed: float,
     *,
     precision_override: str | None = None,
+    cache_partition: str | None = None,
     preferred_media_type: str = "audio/wav",
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
@@ -2552,6 +2574,7 @@ def synthesize_phonics_steps_sync(
         voice_id=preset.voice_id,
         speed=norm_speed,
         precision=precision,
+        cache_partition=cache_partition,
     )
     wav_cache = TTS_CACHE_DIR / f"{key}.wav"
     meta_cache = TTS_CACHE_DIR / f"{key}.json"
@@ -2594,6 +2617,7 @@ def synthesize_phonics_steps_sync(
             mode="phonics_step_base",
             payload=spoken,
             precision=precision,
+            cache_partition=cache_partition,
         )
         base_hit = _base_wav_cache_get(step_base_key)
         if base_hit is not None:
@@ -2778,6 +2802,21 @@ async def _watch_client_disconnect(
         return
 
 
+@app.post("/v2/tts", dependencies=[Depends(require_voice_worker_token)])
+async def post_scoped_tts(req: ScopedTtsRequest, request: Request) -> Response:
+    return await post_tts(req, request)
+
+
+@app.post("/v2/tts/timed", dependencies=[Depends(require_voice_worker_token)])
+async def post_scoped_tts_timed(req: ScopedTtsRequest, request: Request) -> dict[str, Any]:
+    return await post_tts_timed(req, request)
+
+
+@app.post("/v2/tts/phonics", dependencies=[Depends(require_voice_worker_token)])
+async def post_scoped_tts_phonics(req: ScopedPhonicsRequest, request: Request) -> dict[str, Any]:
+    return await post_tts_phonics(req, request)
+
+
 @app.post("/tts", dependencies=[Depends(require_voice_worker_token)])
 async def post_tts(req: TtsSynthesisRequest, request: Request) -> Response:
     await _ensure_capability_loaded("tts")
@@ -2806,6 +2845,7 @@ async def post_tts(req: TtsSynthesisRequest, request: Request) -> Response:
         mode=cache_mode,
         payload=text_nfc,
         precision=used_precision,
+        cache_partition=req.cache_partition,
     )
 
     # Ultra-fast in-memory LRU cache (< 10ms TTFA, never blocks TTS semaphore)
@@ -2848,6 +2888,7 @@ async def post_tts(req: TtsSynthesisRequest, request: Request) -> Response:
                 req.word_sample,
                 phonics_step=is_phonics_step,
                 precision_override=used_precision,
+                cache_partition=req.cache_partition,
                 event_loop=asyncio.get_running_loop(),
             )
         finally:
@@ -2946,6 +2987,7 @@ async def post_tts_timed(req: TtsSynthesisRequest, request: Request) -> dict[str
                 preset,
                 speed,
                 precision_override=used_precision,
+                cache_partition=req.cache_partition,
                 preferred_media_type=preferred_media_type,
                 cancel_event=cancel_event,
             )
@@ -3001,6 +3043,7 @@ async def post_tts_phonics(req: PhonicsSynthesisRequest, request: Request) -> di
         voice_id=preset.voice_id,
         speed=speed,
         precision=used_precision,
+        cache_partition=req.cache_partition,
     )
 
     # 1) In-memory encoded LRU hit (<5ms, zero PyAV re-encode, NEVER blocks on tts_semaphore)
@@ -3095,6 +3138,7 @@ async def post_tts_phonics(req: PhonicsSynthesisRequest, request: Request) -> di
                 preset,
                 speed,
                 precision_override=used_precision,
+                cache_partition=req.cache_partition,
                 preferred_media_type=preferred_media_type,
                 cancel_event=cancel_event,
             )

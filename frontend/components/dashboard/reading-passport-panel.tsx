@@ -1,11 +1,11 @@
 "use client";
 
-import { Award, Flame, Heart, Mic, Play, Square, Trash2 } from "lucide-react";
+import { Award, Flame, Heart, Play, Square, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { AiProgressBar } from "@/components/common/ai-progress-bar";
+import { ParentRecording } from "@/components/common/parent-recording";
 import { Button } from "@/components/common/button";
-import { useAiProgress } from "@/hooks/use-ai-progress";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
 import { useTranslations } from "@/hooks/use-i18n";
 import {
   createFamilyPedagogyService,
@@ -21,7 +21,13 @@ interface ReadingPassportPanelProps {
   readonly defaultExpanded?: boolean;
 }
 
-export function ReadingPassportPanel({
+export function ReadingPassportPanel(props: ReadingPassportPanelProps) {
+  const actor = useApiActorGeneration();
+  return (
+    <PassportForChild key={JSON.stringify([actor, props.childId])} {...props} />
+  );
+}
+function PassportForChild({
   childId,
   childAlias,
   allowParentRecording = true,
@@ -60,26 +66,18 @@ export function ReadingPassportPanel({
       ? noteOverride.value
       : (noteResult?.value ?? null)
     : null;
-  const [isUploading, setIsUploading] = useState(false);
-  const [isRecording, setIsRecording] = useState(false);
   const [isPlayingNote, setIsPlayingNote] = useState(false);
+  const [hasLocalRecording, setHasLocalRecording] = useState(false);
   const [recordError, setRecordError] = useState<string | null>(null);
 
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const recordStartMsRef = useRef<number>(0);
-  const recordStopTimerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playRequest = useRef(0);
   const objectUrlRef = useRef<string | null>(null);
 
-  const uploadProgress = useAiProgress({
-    active: isUploading,
-    expectedDurationMs: 3_500,
-    resetKey: isUploading ? 1 : 0,
-  });
-
   const cleanupAudio = useCallback(() => {
+    playRequest.current++;
     if (audioRef.current) {
+      audioRef.current.onended = audioRef.current.onerror = null;
       audioRef.current.pause();
       audioRef.current = null;
     }
@@ -89,6 +87,20 @@ export function ReadingPassportPanel({
     }
     setIsPlayingNote(false);
   }, []);
+
+  useEffect(() => {
+    const hide = () => {
+      if (document.hidden) cleanupAudio();
+    };
+    document.addEventListener("visibilitychange", hide);
+    document.addEventListener("viread:android-background", cleanupAudio);
+    window.addEventListener("pagehide", cleanupAudio);
+    return () => {
+      document.removeEventListener("visibilitychange", hide);
+      document.removeEventListener("viread:android-background", cleanupAudio);
+      window.removeEventListener("pagehide", cleanupAudio);
+    };
+  }, [cleanupAudio]);
 
   useEffect(() => {
     // Hộ chiếu và lời động viên là hai kết quả độc lập. Không chờ lời nhắn
@@ -120,129 +132,35 @@ export function ReadingPassportPanel({
     return () => {
       active = false;
       cleanupAudio();
-      if (recordStopTimerRef.current !== null) {
-        window.clearTimeout(recordStopTimerRef.current);
-      }
-      streamRef.current?.getTracks().forEach((tr) => tr.stop());
     };
   }, [childId, cleanupAudio, isExpanded, service]);
 
   const handlePlayNote = useCallback(async () => {
-    if (!note) return;
+    if (!note || document.hidden || hasLocalRecording) return;
     if (isPlayingNote) {
       cleanupAudio();
       return;
     }
     setRecordError(null);
+    const request = ++playRequest.current;
+    setIsPlayingNote(true);
     try {
       const blob = await service.fetchEncouragementAudioBlob(note);
-      cleanupAudio();
+      if (request !== playRequest.current || document.hidden) return;
       const url = URL.createObjectURL(blob);
       objectUrlRef.current = url;
       const audio = new Audio(url);
       audioRef.current = audio;
-      setIsPlayingNote(true);
-      audio.onended = () => cleanupAudio();
-      audio.onerror = () => cleanupAudio();
+      audio.onended = audio.onerror = () => {
+        if (playRequest.current === request) cleanupAudio();
+      };
       await audio.play();
     } catch {
+      if (request !== playRequest.current) return;
       cleanupAudio();
       setRecordError(t("passport.encouragementPlayError"));
     }
-  }, [cleanupAudio, isPlayingNote, note, service, t]);
-
-  const stopRecording = useCallback(() => {
-    if (recordStopTimerRef.current !== null) {
-      window.clearTimeout(recordStopTimerRef.current);
-      recordStopTimerRef.current = null;
-    }
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
-      recorderRef.current.stop();
-    }
-  }, []);
-
-  const startRecording = useCallback(async () => {
-    setRecordError(null);
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === "undefined"
-    ) {
-      setRecordError(t("passport.micUnsupported"));
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      const preferredTypes = [
-        "audio/webm;codecs=opus",
-        "audio/webm",
-        "audio/ogg;codecs=opus",
-        "audio/mp4",
-      ];
-      const mimeType = preferredTypes.find((candidate) =>
-        MediaRecorder.isTypeSupported(candidate),
-      );
-      const recorder = mimeType
-        ? new MediaRecorder(stream, {
-            mimeType,
-            audioBitsPerSecond: 32_000,
-          })
-        : new MediaRecorder(stream);
-      const chunks: BlobPart[] = [];
-      recordStartMsRef.current = Date.now();
-      recorderRef.current = recorder;
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          chunks.push(ev.data);
-        }
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach((tr) => tr.stop());
-        streamRef.current = null;
-        setIsRecording(false);
-        const durationMs = Math.min(
-          10_000,
-          Math.max(500, Date.now() - recordStartMsRef.current),
-        );
-        const blob = new Blob(chunks, {
-          type: recorder.mimeType || "audio/webm",
-        });
-        if (blob.size <= 0 || blob.size > 262_144) {
-          setRecordError(t("passport.clipTooLarge"));
-          return;
-        }
-        setIsUploading(true);
-        service
-          .uploadEncouragementNote(childId, {
-            blob,
-            durationMs,
-            title: t("passport.defaultEncouragementTitle", {
-              alias: childAlias,
-            }),
-          })
-          .then((saved) => {
-            setNoteOverride({ childId, value: saved });
-          })
-          .catch(() => {
-            setRecordError(t("passport.uploadFailed"));
-          })
-          .finally(() => {
-            setIsUploading(false);
-          });
-      };
-
-      recorder.start();
-      setIsRecording(true);
-      // Auto-stop at 9.5s to stay safely under 10s / 256 KB!
-      recordStopTimerRef.current = window.setTimeout(() => {
-        stopRecording();
-      }, 9_500);
-    } catch {
-      setRecordError(t("passport.micDenied"));
-    }
-  }, [childAlias, childId, service, stopRecording, t]);
+  }, [cleanupAudio, isPlayingNote, hasLocalRecording, note, service, t]);
 
   const handleDeleteNote = useCallback(async () => {
     if (!note) return;
@@ -365,7 +283,7 @@ export function ReadingPassportPanel({
           </span>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {note ? (
+            {note && !hasLocalRecording ? (
               <>
                 <Button
                   data-testid="play-parent-encouragement-btn"
@@ -401,28 +319,33 @@ export function ReadingPassportPanel({
             ) : null}
 
             {allowParentRecording && noteReady ? (
-              <Button
-                data-testid="record-parent-encouragement-btn"
-                disabled={isUploading}
-                onClick={() =>
-                  isRecording ? stopRecording() : void startRecording()
-                }
-                size="compact"
-                type="button"
-                variant={isRecording ? "secondary" : "primary"}
-              >
-                {isRecording ? (
-                  <>
-                    <Square aria-hidden="true" className="size-3.5" />
-                    {t("passport.stopRecordButton")}
-                  </>
-                ) : (
-                  <>
-                    <Mic aria-hidden="true" className="size-3.5" />
-                    {t("passport.recordButton")}
-                  </>
-                )}
-              </Button>
+              <ParentRecording
+                kind="encouragement"
+                onActiveChange={setHasLocalRecording}
+                scope={childId}
+                alias={childAlias}
+                beforeRecord={() => {
+                  cleanupAudio();
+                  setRecordError(null);
+                }}
+                onConfirm={async ({ blob, durationMs }, signal) => {
+                  const saved = await service.uploadEncouragementNote(
+                    childId,
+                    {
+                      blob,
+                      durationMs,
+                      title: t("passport.defaultEncouragementTitle", {
+                        alias: childAlias,
+                      }),
+                    },
+                    signal,
+                  );
+                  signal.throwIfAborted();
+                  if (saved.child_id !== childId)
+                    throw new Error("Unexpected child");
+                  setNoteOverride({ childId, value: saved });
+                }}
+              />
             ) : null}
           </div>
         </div>
@@ -439,16 +362,6 @@ export function ReadingPassportPanel({
         <p className="text-xs text-muted">
           {t("passport.encouragementPrivacyHint")}
         </p>
-
-        {isUploading ? (
-          <AiProgressBar
-            active
-            label={tCommon("aiProgress.uploading")}
-            percent={uploadProgress.percent}
-            size="compact"
-            testId="parent-encouragement-upload-progress"
-          />
-        ) : null}
 
         {recordError ? (
           <p className="text-xs font-semibold text-danger" role="alert">

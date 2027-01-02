@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import { PictureDescriptionScreen } from "@/components/entertainment/picture-description/picture-description-screen";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
@@ -658,6 +659,7 @@ describe("PictureDescriptionScreen", () => {
   });
 
   it("displays realtime spoken words while recording and prefers ElevenLabs STT & TTS", async () => {
+    allowFixtureSpeechUpload();
     const { ttsTexts, getSttCallCount } = setupDefaultResponses();
     const recognitionState = {
       createdCount: 0,

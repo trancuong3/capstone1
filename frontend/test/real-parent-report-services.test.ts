@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { createSessionService } from "@/lib/api/session-service";
 import { createReportService } from "@/lib/api/report-service";
 import {
@@ -191,6 +192,7 @@ describe("real Parent report services", () => {
     );
   });
   it("starts, evaluates audio, completes, and fetches practice history cleanly", async () => {
+    allowFixtureSpeechUpload();
     const attemptId = "55555555-5555-4555-8555-555555555555";
     const requestId = "66666666-6666-4666-8666-666666666666";
     const completionId = "77777777-7777-4777-8777-777777777777";

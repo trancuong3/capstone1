@@ -1,3 +1,5 @@
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
+
 /**
  * Core state machine and fast isolated short-word evaluation helpers shared by:
  * - In-book reading retry flow (`ReadingScreen`)
@@ -365,9 +367,11 @@ export async function evaluateRecordedShortWord({
   const freshHealth = getVoiceEngineHealthForRouting();
   const permanentlyUnconfigured =
     isPermanentlyHostedLocalUnconfigured(freshHealth);
+  const deviceOnly = !canSendSpeech(audioBlob);
   const hostedWarmBypass =
     !freshHealth && isHostedBrowserOrigin() && shouldPreferWarmWasmBatchStt();
   const localSttUnavailable =
+    deviceOnly ||
     permanentlyUnconfigured ||
     (freshHealth !== null &&
       (!freshHealth.local.available || !freshHealth.local.stt_ready)) ||
@@ -405,9 +409,13 @@ export async function evaluateRecordedShortWord({
         recordSttEngineUsage({
           provider: "wasm",
           fallbackUsed:
-            !permanentlyUnconfigured && freshHealth?.local.configured !== false,
+            !deviceOnly &&
+            !permanentlyUnconfigured &&
+            freshHealth?.local.configured !== false,
           fallbackReason:
-            permanentlyUnconfigured || freshHealth?.local.configured === false
+            deviceOnly ||
+            permanentlyUnconfigured ||
+            freshHealth?.local.configured === false
               ? null
               : "LOCAL_STT_UNAVAILABLE",
         });
@@ -424,6 +432,7 @@ export async function evaluateRecordedShortWord({
         };
       }
       if (
+        deviceOnly ||
         permanentlyUnconfigured ||
         hostedWarmBypass ||
         freshHealth?.local.configured === false
@@ -445,6 +454,14 @@ export async function evaluateRecordedShortWord({
     }
   }
 
+  if (deviceOnly || !canSendSpeech(audioBlob)) {
+    return {
+      status: "ENGINE_ERROR",
+      source: "ENGINE_ERROR",
+      transcript: null,
+      sttDurationMs: elapsedMs(),
+    };
+  }
   try {
     const firstPass = await speechService.transcribe(audioBlob, {
       filename,

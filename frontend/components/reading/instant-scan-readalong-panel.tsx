@@ -14,6 +14,7 @@ import { Button } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { PhonicsLessonCard } from "@/components/reading/phonics-lesson-card";
 import { ReadingComfort } from "@/components/reading/reading-comfort";
+import { ReadingLinePicker } from "@/components/reading/reading-line-picker";
 import { useScanReadAlong } from "@/hooks/use-scan-read-along";
 import { useI18n } from "@/hooks/use-i18n";
 import { useSpeechPlayer, type SpeechPlayer } from "@/hooks/use-speech-player";
@@ -30,6 +31,10 @@ import {
   type PhonicsLessonPlan,
 } from "@/lib/reading/phonics-lesson";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
+import {
+  isInterruptedPlayback,
+  wasPlaybackCancelled,
+} from "@/lib/reading/playback-interruption";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
 import { cn } from "@/lib/utils/cn";
 import type { ChildProfileDTO } from "@/types/child";
@@ -106,7 +111,16 @@ export function InstantScanReadAlongPanel({
   const [ttsMode, setTtsMode] = useState<
     "idle" | "passage" | "word" | "phonics"
   >("idle");
-  const [ttsError, setTtsError] = useState<string | null>(null);
+  const [ttsError, setTtsError] = useState<
+    | "unavailable"
+    | {
+        readonly run: number;
+        readonly mode: "passage" | "word" | "phonics";
+      }
+    | null
+  >(null);
+  const interrupted =
+    ttsError && typeof ttsError !== "string" ? ttsError : null;
 
   const [selectedWordIndex, setSelectedWordIndex] = useState<number | null>(
     null,
@@ -203,15 +217,24 @@ export function InstantScanReadAlongPanel({
   }, [invalidatePlayback]);
 
   const stopPlayer = speechPlayer.stop;
-  const handleStopAudio = useCallback(() => {
-    invalidatePlayback();
-    clearPhonicsAutoHideTimer();
-    stopPlayer();
-    setTtsWordIndex(null);
-    setPhonicsStepIndex(null);
-    setPhonicsUnitIndex(null);
-    setTtsMode("idle");
-  }, [clearPhonicsAutoHideTimer, invalidatePlayback, stopPlayer]);
+  const stopForListening = speechPlayer.stopForListening ?? stopPlayer;
+  const stopPlayback = useCallback(
+    (stop: () => void) => {
+      invalidatePlayback();
+      clearPhonicsAutoHideTimer();
+      stop();
+      setTtsError(null);
+      setTtsWordIndex(null);
+      setPhonicsStepIndex(null);
+      setPhonicsUnitIndex(null);
+      setTtsMode("idle");
+    },
+    [clearPhonicsAutoHideTimer, invalidatePlayback],
+  );
+  const handleStopAudio = useCallback(
+    () => stopPlayback(stopPlayer),
+    [stopPlayback, stopPlayer],
+  );
 
   useEffect(() => {
     const onVisibility = () => {
@@ -232,6 +255,7 @@ export function InstantScanReadAlongPanel({
 
   const {
     snapshot: alignmentSnapshot,
+    chooseLine,
     micNotice,
     isRecording,
     busy: isTranscribing,
@@ -242,7 +266,36 @@ export function InstantScanReadAlongPanel({
     reset: handleResetAlignment,
     humEnabled,
     onHumChange,
-  } = useScanReadAlong(words, speechRecorder, speechService, handleStopAudio);
+  } = useScanReadAlong(
+    words,
+    speechRecorder,
+    speechService,
+    () => stopPlayback(stopForListening),
+    speechPlayer,
+  );
+
+  const sourceRef = useRef({ words, ownerId, childId: child?.id });
+  useLayoutEffect(() => {
+    const previous = sourceRef.current;
+    if (
+      previous.words === words &&
+      previous.ownerId === ownerId &&
+      previous.childId === child?.id
+    )
+      return;
+    sourceRef.current = { words, ownerId, childId: child?.id };
+    handleStopAudio();
+    pauseCapture();
+    handleResetAlignment();
+    setSelectedWordIndex(null);
+  }, [
+    child?.id,
+    handleStopAudio,
+    handleResetAlignment,
+    ownerId,
+    pauseCapture,
+    words,
+  ]);
 
   const handlePlayPassage = useCallback(async () => {
     const cleanPassage = ocrText.normalize("NFC").trim();
@@ -277,6 +330,7 @@ export function InstantScanReadAlongPanel({
         async () => {
           if (playback.current !== run) return;
           await speechPlayer.play(cleanPassage, {
+            utteranceKind: "page_sample",
             isPrivateBook: true,
             cacheScope: "PRIVATE",
             onEnded: () => {
@@ -289,21 +343,14 @@ export function InstantScanReadAlongPanel({
       );
     } catch (err) {
       if (playback.current !== run) return;
-      if (err instanceof Error && err.name === "AbortError") {
-        return;
-      }
       setTtsWordIndex(null);
       setTtsMode("idle");
-      setTtsError(t("scanInstant.panel.ttsError"));
+      if (wasPlaybackCancelled(err)) return;
+      setTtsError(
+        isInterruptedPlayback(err) ? { run, mode: "passage" } : "unavailable",
+      );
     }
-  }, [
-    ocrText,
-    speechPlayer,
-    pauseCapture,
-    clearPhonicsAutoHideTimer,
-    t,
-    words,
-  ]);
+  }, [ocrText, speechPlayer, pauseCapture, clearPhonicsAutoHideTimer, words]);
 
   const handleSelectWord = useCallback(
     (index: number) => {
@@ -318,6 +365,7 @@ export function InstantScanReadAlongPanel({
     if (!selectedWord) return;
     const run = ++playback.current;
     pauseCapture();
+    clearPhonicsAutoHideTimer();
     setTtsError(null);
     setPhonicsStepIndex(null);
     setTtsMode("word");
@@ -332,14 +380,17 @@ export function InstantScanReadAlongPanel({
       });
     } catch (err) {
       if (playback.current !== run) return;
-      if (err instanceof Error && err.name === "AbortError") return;
       setTtsMode("idle");
-      setTtsError(t("scanInstant.panel.ttsError"));
+      if (wasPlaybackCancelled(err)) return;
+      setTtsError(
+        isInterruptedPlayback(err) ? { run, mode: "word" } : "unavailable",
+      );
     }
-  }, [selectedWord, speechPlayer, pauseCapture, t]);
+  }, [selectedWord, speechPlayer, pauseCapture, clearPhonicsAutoHideTimer]);
 
   const handlePlaySelectedPhonics = useCallback(async () => {
     if (!activePhonicsLesson || !activePhonicsLesson.supported) return;
+    const manualRequestAt = performance.now();
     const run = ++playback.current;
     const expectedIndex = selectedWordIndex;
     clearPhonicsAutoHideTimer();
@@ -350,6 +401,7 @@ export function InstantScanReadAlongPanel({
     setTtsMode("phonics");
     try {
       await speechPlayer.playPhonicsLesson(activePhonicsLesson, {
+        manualRequestAt,
         isPrivateBook: true,
         cacheScope: "PRIVATE",
         onStepChange: (stepIndex) => {
@@ -381,10 +433,13 @@ export function InstantScanReadAlongPanel({
       }
     } catch (err) {
       if (playback.current !== run) return;
-      if (err instanceof Error && err.name === "AbortError") return;
       setPhonicsStepIndex(null);
+      setPhonicsUnitIndex(null);
       setTtsMode("idle");
-      setTtsError(t("scanInstant.panel.ttsError"));
+      if (wasPlaybackCancelled(err)) return;
+      setTtsError(
+        isInterruptedPlayback(err) ? { run, mode: "phonics" } : "unavailable",
+      );
     }
   }, [
     activePhonicsLesson,
@@ -392,8 +447,21 @@ export function InstantScanReadAlongPanel({
     selectedWordIndex,
     speechPlayer,
     pauseCapture,
-    t,
   ]);
+
+  function replayInterrupted() {
+    if (
+      !interrupted ||
+      playback.current !== interrupted.run ||
+      document.hidden ||
+      isRecording ||
+      isTranscribing
+    )
+      return;
+    if (interrupted.mode === "passage") void handlePlayPassage();
+    else if (interrupted.mode === "word") void handlePlaySelectedWord();
+    else void handlePlaySelectedPhonics();
+  }
 
   const matchedCount = useMemo(() => {
     let count = 0;
@@ -476,8 +544,22 @@ export function InstantScanReadAlongPanel({
       </div>
 
       <div ref={comfortOutlet} className="empty:hidden" />
+      {interrupted ? (
+        <p role="status" className="shrink-0 text-sm font-semibold text-ink">
+          {t("speech.playback.partialPlayback")}
+        </p>
+      ) : null}
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        {!isPassagePlaying ? (
+        {interrupted ? (
+          <Button
+            className="min-h-12 w-auto flex-1 basis-32 px-2"
+            onClick={replayInterrupted}
+            disabled={isTranscribing}
+          >
+            <Volume2 aria-hidden="true" className="size-5" />
+            {t("reading.comprehension.replayAudio")}
+          </Button>
+        ) : !isPassagePlaying ? (
           <Button
             className="min-h-12 w-auto flex-1 basis-32 px-2 text-sm sm:text-base"
             data-testid="instant-scan-listen-ai-btn"
@@ -563,7 +645,17 @@ export function InstantScanReadAlongPanel({
         ) : null}
       </div>
 
-      {isRecording ? (
+      {alignmentSnapshot.lineChoice && !isTranscribing && ttsMode === "idle" ? (
+        <ReadingLinePicker
+          choice={alignmentSnapshot.lineChoice}
+          listening={isRecording}
+          getIsSpeaking={speechRecorder.getIsSpeaking}
+          onChoose={(wordId) => {
+            if (alignmentSnapshot.lineChoice)
+              chooseLine(alignmentSnapshot.lineChoice, wordId);
+          }}
+        />
+      ) : isRecording ? (
         <p
           aria-live="polite"
           className="flex items-center gap-2 rounded-xl border border-primary/30 bg-sky/70 px-3.5 py-2.5 text-sm font-semibold text-primary"
@@ -683,9 +775,9 @@ export function InstantScanReadAlongPanel({
         </div>
       ) : null}
 
-      {ttsError ? (
+      {ttsError === "unavailable" ? (
         <StatusMessage title="" tone="error">
-          {ttsError}
+          {t("scanInstant.panel.ttsError")}
         </StatusMessage>
       ) : null}
 
@@ -706,10 +798,18 @@ export function InstantScanReadAlongPanel({
             activeStepIndex={phonicsStepIndex}
             activeUnitIndex={phonicsUnitIndex}
             autoHideDurationMs={PHONICS_AUTO_HIDE_DELAY_MS}
+            childId={child?.id ?? null}
+            childGrade={child?.grade}
+            childAlias={child?.alias}
             compact
+            onBeforeGlossaryPlay={pauseCapture}
+            glossaryCaptureActive={isRecording || isTranscribing}
             glossarySpeechPlayer={speechPlayer}
             isAutoHiding={isPhonicsAutoHiding}
-            isPlayingPhonics={ttsMode === "phonics" && speechPlayer.isPlaying}
+            isPlayingPhonics={ttsMode === "phonics"}
+            isPreparing={
+              ttsMode === "phonics" && speechPlayer.state === "loading"
+            }
             isPlayingWord={ttsMode === "word" && speechPlayer.isPlaying}
             lesson={activePhonicsLesson}
             onClose={() => {

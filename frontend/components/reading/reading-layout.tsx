@@ -49,6 +49,7 @@ export type RetryFeedback =
   | "microphone-unavailable"
   | "speech-unavailable"
   | "audio-unavailable"
+  | "page-unavailable"
   | "save-error";
 
 interface ReadingLayoutProps {
@@ -77,6 +78,7 @@ interface ReadingLayoutProps {
   isMicRecording?: boolean;
   isPageTransitioning?: boolean;
   retryMode?: boolean;
+  manualRetry?: boolean;
   retryFocusKey?: string | null;
   onSkipRetryWord?: () => void;
   retryWordPosition?: number;
@@ -129,6 +131,8 @@ interface ReadingLayoutProps {
   mobileTopBar?: ReactNode;
   /** Non-blocking feedback banner docked cleanly above reading controls. */
   feedbackBanner?: ReactNode;
+  /** Show the next action in place of scrollable hints after losing audio focus. */
+  playbackRecovery?: ReactNode;
 }
 
 // Thanh tiến độ phản ánh các từ trên trang đang mở. Màn đọc quản lý việc xác nhận trang và
@@ -157,6 +161,7 @@ export function ReadingLayout({
   isMicRecording = false,
   isPageTransitioning = false,
   retryMode = false,
+  manualRetry = false,
   retryFocusKey = null,
   onSkipRetryWord,
   retryWordPosition = 0,
@@ -206,10 +211,16 @@ export function ReadingLayout({
   onFocusSize,
   mobileTopBar,
   feedbackBanner,
+  playbackRecovery,
 }: ReadingLayoutProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("reading");
   const tc = useTranslations("child");
+  const manualChoice =
+    manualRetry &&
+    (retryFeedback === "awaiting-choice" ||
+      retryFeedback === "microphone-unavailable" ||
+      retryFeedback === "waiting");
   const inputHint =
     retryFeedback === "input-quiet"
       ? t("layout.retryInputQuiet")
@@ -512,16 +523,25 @@ export function ReadingLayout({
         data-reading-dock="true"
         className="reading-dock relative -mx-2.5 px-2.5 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5 sm:pt-2 sm:pb-1.5"
       >
-        {hasFeedbackPanel ? (
+        {playbackRecovery ? (
+          <div
+            className="mx-auto mb-1 w-full max-w-[1008px]"
+            data-reading-feedback="true"
+          >
+            {playbackRecovery}
+          </div>
+        ) : hasFeedbackPanel ? (
           <div
             data-reading-feedback="true"
             className={cn(
-              "mx-auto mb-1 w-full max-w-[1104px] space-y-1 overflow-y-auto overscroll-contain sm:mb-1.5 sm:space-y-1.5",
-              retryMode
-                ? "max-h-[24dvh] sm:max-h-[30dvh]"
-                : phonicsPanel || sentenceReinforcementPanel
-                  ? "max-h-[26dvh] sm:max-h-[27dvh]"
-                  : "max-h-[14dvh] sm:max-h-[18dvh]",
+              "mx-auto mb-1 w-full max-w-[1104px] space-y-1 overflow-y-auto overscroll-contain has-[[data-reading-line-picker]]:max-h-[calc(42dvh+4rem)] sm:mb-1.5 sm:space-y-1.5",
+              phonicsPanel && !retryMode
+                ? "max-h-[min(42dvh,max(12rem,26dvh))] sm:max-h-[27dvh]"
+                : retryMode
+                  ? "max-h-[24dvh] sm:max-h-[30dvh]"
+                  : sentenceReinforcementPanel
+                    ? "max-h-[26dvh] sm:max-h-[27dvh]"
+                    : "max-h-[14dvh] sm:max-h-[18dvh]",
             )}
           >
             {retryMode ? (
@@ -534,8 +554,8 @@ export function ReadingLayout({
                 )}
                 aria-live="polite"
               >
-                {inputHint ? (
-                  <div className="col-span-2 flex min-w-0 items-center gap-2 sm:col-span-1">
+                {inputHint || manualChoice ? (
+                  <div className="col-span-2 flex min-w-0 flex-1 items-center gap-2 sm:col-span-1">
                     <span
                       className="viread-learning-content max-w-[38%] rounded-control bg-warning-surface px-2 py-1 text-base font-extrabold text-ink [overflow-wrap:anywhere]"
                       lang="vi"
@@ -547,7 +567,7 @@ export function ReadingLayout({
                       {currentWordText}
                     </span>
                     <p className="min-w-0 flex-1 text-sm font-semibold leading-snug text-ink">
-                      {inputHint}
+                      {manualChoice ? t("layout.retryManual") : inputHint}
                     </p>
                   </div>
                 ) : (
@@ -602,9 +622,12 @@ export function ReadingLayout({
                                                   ? t(
                                                       "layout.retryStatusSaveError",
                                                     )
-                                                  : t(
-                                                      "layout.retryStatusDefault",
-                                                    )}
+                                                  : retryFeedback ===
+                                                      "page-unavailable"
+                                                    ? null
+                                                    : t(
+                                                        "layout.retryStatusDefault",
+                                                      )}
                     </p>
 
                     <p
@@ -645,12 +668,13 @@ export function ReadingLayout({
                     onClick={onSkipRetryWord}
                     className="min-h-11 shrink-0 rounded-control border border-border bg-white px-3.5 py-2 text-xs font-semibold text-ink hover:bg-canvas disabled:cursor-not-allowed disabled:opacity-55"
                   >
-                    {retryFeedback === "completed-retry"
+                    {retryFeedback === "completed-retry" || manualRetry
                       ? t("session.continueReadingAction")
                       : t("layout.skipWord")}
                   </button>
                 ) : null}
-                {retryFeedback === "microphone-unavailable" &&
+                {!manualRetry &&
+                retryFeedback === "microphone-unavailable" &&
                 onRetryMicrophonePermission ? (
                   <button
                     type="button"
@@ -661,7 +685,8 @@ export function ReadingLayout({
                     {t("layout.retryMic")}
                   </button>
                 ) : null}
-                {(inputHint ||
+                {!manualRetry &&
+                (inputHint ||
                   retryFeedback === "incorrect" ||
                   retryFeedback === "awaiting-choice" ||
                   retryFeedback === "not-recognized" ||
@@ -839,7 +864,13 @@ export function ReadingLayout({
           isListening={isMicRecording}
           isPlayingSample={isPlayingSample}
           retryMode={retryMode}
-          retryCompleted={retryMode && retryFeedback === "completed-retry"}
+          hideListenToggle={
+            retryMode &&
+            (manualRetry ||
+              retryFeedback === "completed-retry" ||
+              (retryFeedback === "microphone-unavailable" &&
+                !!onRetryMicrophonePermission))
+          }
           onFinish={onFinish}
           onHelp={onHelp}
           onPause={onPause}

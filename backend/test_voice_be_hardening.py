@@ -277,6 +277,7 @@ class TestTtsCacheConcurrencyFormatAndPrivacy(unittest.IsolatedAsyncioTestCase):
             pages={
                 priv_page: {
                     "page_id": priv_page,
+                    "revision_id": priv_rev,
                     "book_id": priv_book,
                     "page_lifecycle_status": "ACTIVE",
                     "visibility_scope": "PARENT_PRIVATE",
@@ -1052,6 +1053,9 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
             def get_bind(self):
                 return SimpleNamespace(dialect=postgresql.dialect())
 
+            async def execute(self, stmt):
+                return await self.scalar(stmt)
+
             async def scalar(self, stmt):
                 compiled_sqls.append(
                     str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
@@ -1095,6 +1099,8 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
             duration_seconds=None,
             word_timings_json=None,
         )
+        self.assertIn("pg_advisory_xact_lock", compiled_sqls[0])
+        self.assertIn("hashtextextended", compiled_sqls[0])
         self.assertTrue(
             any("nullif(" in sql.lower() and "'null'::jsonb" in sql.lower() for sql in compiled_sqls),
             msg=compiled_sqls,
@@ -1140,7 +1146,7 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(cue, ALLOWED_COACHING_PHRASES)
 
-        # 5. CATALOG phonics lookup falls back read-only to shared COACHING phonics (never PRIVATE)
+        # 5. A whole lesson must belong to the requested book, even in CATALOG.
         lookup_scopes: list[str] = []
         fake_entry = SimpleNamespace(
             Id=uuid4(),
@@ -1192,8 +1198,20 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
                 speed=0.9,
                 require_word_timings=True,
             )
-            self.assertIsNotNone(hit)
-            self.assertEqual(lookup_scopes, ["CATALOG", "COACHING"])
+            self.assertIsNone(hit)
+            self.assertEqual(lookup_scopes, ["CATALOG"])
+
+            # The same approved shared lesson remains available to explicit coaching.
+            lookup_scopes.clear()
+            shared_hit = await svc.lookup_cached_audio(
+                target=ResolvedCacheTarget("COACHING", None, None, None, None, False),
+                normalized_text=thuyet_key,
+                voice_id="local_north_truc_ly",
+                speed=0.9,
+                require_word_timings=True,
+            )
+            self.assertIsNotNone(shared_hit)
+            self.assertEqual(lookup_scopes, ["COACHING"])
 
             # PRIVATE must NEVER fall back to COACHING (Invariant #48)
             lookup_scopes.clear()

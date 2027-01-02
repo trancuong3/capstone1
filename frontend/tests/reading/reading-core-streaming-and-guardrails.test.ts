@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import type { SpeechService } from "@/lib/api/speech-service";
 import { BrowserTranscriptCollector } from "@/lib/reading/browser-transcript-collector";
 import { LocalSegmentSpeechRecognition } from "@/lib/reading/local-segment-speech-recognition";
@@ -172,6 +173,7 @@ class FakeWebSocket {
 
 describe("LocalSegmentSpeechRecognition WS /voice/stt-stream & HTTP fallback", () => {
   it("streams 64ms 16kHz Int16 PCM over WS /voice/stt-stream with metadata and falls back to HTTP without 260ms interim abort", async () => {
+    allowFixtureSpeechUpload();
     FakeWebSocket.instances.length = 0;
     const prevWs = globalThis.WebSocket;
     const prevMediaStream = (globalThis as unknown as { MediaStream?: unknown })

@@ -1,5 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import * as browserAuth from "@/lib/api/browser-auth";
@@ -262,6 +263,7 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
   });
 
   it("preloads voice engines cleanly and updates reactive preload state", async () => {
+    allowFixtureSpeechUpload();
     setCachedVoiceEngineHealth({
       default_mode: "local_only",
       default_voice_id: "local_north_truc_ly",
@@ -355,6 +357,7 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
   });
 
   it("stops queued page samples on pause and can warm them again on resume", async () => {
+    allowFixtureSpeechUpload();
     vi.stubEnv("NEXT_PUBLIC_API_URL", "http://127.0.0.1:8000");
     vi.spyOn(browserAuth, "getBrowserAccessToken").mockResolvedValue(
       "test-token",

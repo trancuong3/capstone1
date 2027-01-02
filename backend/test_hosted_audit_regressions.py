@@ -62,6 +62,7 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
         self.assertEqual(folded, "buổi sáng của an")
         folded_sha = canonical_tts_sha256(folded)
 
+        book_id, page_id = uuid4(), uuid4()
         fake_entry = SimpleNamespace(
             Id=uuid4(),
             ByteSize=128,
@@ -73,6 +74,8 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
             DurationSeconds=1.5,
             WordTimingsJson=[{"index": 0, "start": 0.0, "end": 0.4}],
             Scope="CATALOG",
+            BookId=book_id,
+            PageId=page_id,
         )
 
         async def _fake_get_active_entry(**kwargs):
@@ -95,8 +98,8 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
         target = ResolvedCacheTarget(
             scope="CATALOG",
             owner_parent_id=None,
-            book_id=uuid4(),
-            page_id=uuid4(),
+            book_id=book_id,
+            page_id=page_id,
             page_revision_id=None,
             can_store_on_miss=True,
         )
@@ -203,7 +206,7 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
         self.assertEqual(len(aligned_p3), 5)
 
         # Page #3 folded page-level lookup when cached NormalizedText kept standalone '-'.
-        page_id = uuid4()
+        book_id, page_id = uuid4(), uuid4()
         cached_entry = SimpleNamespace(
             Id=uuid4(),
             ByteSize=256,
@@ -215,6 +218,8 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
             DurationSeconds=1.2,
             WordTimingsJson=raw_timings_p3,
             Scope="CATALOG",
+            BookId=book_id,
+            PageId=page_id,
             NormalizedText="phi mác - xít đã",
         )
         svc = TtsAudioCacheService(None)
@@ -232,7 +237,7 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
         target = ResolvedCacheTarget(
             scope="CATALOG",
             owner_parent_id=None,
-            book_id=uuid4(),
+            book_id=book_id,
             page_id=page_id,
             page_revision_id=None,
             can_store_on_miss=True,
@@ -411,6 +416,8 @@ class HostedAuditBackendRegressionTests(unittest.TestCase):
                 {"index": 1, "start": 0.8, "end": 1.6},
             ],
             Scope="CATALOG",
+            BookId=book_id,
+            PageId=page_id,
             Speed=1.0,
             NormalizedText="con mèo",
         )

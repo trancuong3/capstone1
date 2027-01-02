@@ -1,5 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import { useKaraokeScoring } from "@/hooks/use-karaoke-scoring";
 import type { BrowserRecognitionEventLike } from "@/lib/reading/browser-transcript-collector";
@@ -94,6 +95,8 @@ async function startSinging({ result }: ReturnType<typeof mount>) {
 
 describe("the child's singing microphone", () => {
   beforeEach(() => {
+    // This suite drives a simulated Web Speech recognizer, including permission errors.
+    allowFixtureSpeechUpload();
     vi.useFakeTimers();
     mediaMs = 0;
     FakeRecognizer.instances = [];
@@ -653,6 +656,38 @@ describe("the child's singing microphone", () => {
     expect(result.current.status).toBe("scored");
   });
 
+  it("starts a new practice pass without reopening the microphone if its loop is still buffering", async () => {
+    const { result } = mount();
+    await act(async () => {
+      const permission = result.current.arm(lyrics.lines[0].id);
+      latest().onstart?.();
+      expect(await permission).toBe(true);
+      result.current.resume();
+      latest().onstart?.();
+      sing(latest(), 0, 3000, "bé đi học");
+    });
+    expect(result.current.liveScore?.matchedWords).toBe(3);
+    const previous = latest().onresult!;
+    const count = FakeRecognizer.instances.length;
+    act(() => {
+      result.current.pause();
+      mediaMs = 0;
+      result.current.seekBoundary(true);
+      previous(final("bé đi học"));
+    });
+    expect(result.current.liveScore?.evaluatedWords).toBe(0);
+    expect(result.current.status).toBe("paused");
+    expect(FakeRecognizer.instances).toHaveLength(count);
+    act(() => {
+      result.current.resume();
+      latest().onstart?.();
+      sing(latest(), 0, 1250, "bé");
+      result.current.finish();
+      latest().onend?.();
+    });
+    expect(result.current.score?.matchedWords).toBe(1);
+  });
+
   it("starts a fresh line result for each loop and ignores the previous pass", async () => {
     const { result } = mount();
     await act(async () => {
@@ -683,6 +718,66 @@ describe("the child's singing microphone", () => {
     });
     expect(result.current.songScore).toBeNull();
   });
+
+  it.each(["pause", "background", "keep-playing"] as const)(
+    "respects %s when the native input times out before its first onstart",
+    async (action) => {
+      class NativeInput extends FakeRecognizer {
+        readonly managesOwnMicrophone = true;
+      }
+      vi.stubGlobal("SpeechRecognition", NativeInput);
+      const { result } = mount();
+      await act(async () => {
+        const permission = result.current.arm();
+        latest().onstart?.();
+        expect(await permission).toBe(true);
+        result.current.resume();
+        latest().onerror?.({ error: "no-speech" });
+        latest().onend?.();
+        await vi.advanceTimersByTimeAsync(119);
+      });
+      expect(FakeRecognizer.instances).toHaveLength(2);
+      act(() => {
+        if (action === "pause") result.current.pause();
+        if (action === "background")
+          document.dispatchEvent(new Event("viread:android-background"));
+      });
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(FakeRecognizer.instances).toHaveLength(
+        action === "keep-playing" ? 3 : 2,
+      );
+      if (action !== "keep-playing")
+        expect(result.current.status).toBe("paused");
+    },
+  );
+
+  it.each(["pause", "background", "keep-playing"] as const)(
+    "respects %s between a native capture ending and its delayed restart",
+    async (change) => {
+      class NativeInput extends FakeRecognizer {
+        readonly managesOwnMicrophone = true;
+      }
+      vi.stubGlobal("SpeechRecognition", NativeInput);
+      const hook = mount();
+      const capture = await startSinging(hook);
+      await act(async () => {
+        capture.onend?.();
+        await vi.advanceTimersByTimeAsync(119);
+      });
+      expect(FakeRecognizer.instances).toHaveLength(2);
+      act(() => {
+        if (change === "pause") hook.result.current.pause();
+        if (change === "background")
+          document.dispatchEvent(new Event("viread:android-background"));
+      });
+      await act(() => vi.advanceTimersByTimeAsync(200));
+      expect(FakeRecognizer.instances).toHaveLength(
+        change === "keep-playing" ? 3 : 2,
+      );
+      if (change !== "keep-playing")
+        expect(hook.result.current.status).toBe("paused");
+    },
+  );
 
   it("does not restart an exhausted browser recognition loop", async () => {
     const hook = mount();

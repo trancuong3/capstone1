@@ -454,7 +454,10 @@ export function KaraokeStage({
     null,
   );
   const generation = useRef(0);
-  const preparingMic = useRef(false);
+  const preparingMic = useRef<{
+    phase: "input" | "backing";
+    resume: boolean;
+  } | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [started, setStarted] = useState(false);
   const [autoplayDismissed, setAutoplayDismissed] = useState(false);
@@ -491,7 +494,7 @@ export function KaraokeStage({
     null,
   );
   const userToggledMelodyGuideRef = useRef(false);
-  const [practiceReturnMs, setPracticeReturnMs] = useState(0);
+  const [practiceReturn, setPracticeReturn] = useState({ ms: 0, ended: false });
   const [manualEnded, setManualEnded] = useState(false);
   const [remoteProfile, setRemoteProfile] = useState<MusicalProfileData | null>(
     null,
@@ -809,9 +812,7 @@ export function KaraokeStage({
   const ended =
     countdown === null &&
     !practiceLine &&
-    (manualEnded ||
-      ((player.ended || player.currentMs >= source.duration_ms) &&
-        !player.playing));
+    (manualEnded || (player.ended && !player.playing));
   const secondsToNext =
     next?.start_ms === null || next?.start_ms === undefined
       ? null
@@ -1009,14 +1010,19 @@ export function KaraokeStage({
     countdownSound.current?.stop();
     countdownSound.current = null;
     setCountdown(null);
-    if (preparingMic.current) {
-      preparingMic.current = false;
-      if (practiceId) scoring.endPractice();
+    const pending = preparingMic.current;
+    if (pending) {
+      if (pending.phase === "backing") player.pause();
+      preparingMic.current = null;
+      if (pending.resume) pauseMic(true);
+      else if (practiceId) scoring.endPractice();
       else scoring.reset();
     }
   }
   const suspendStage = useEffectEvent(() => {
-    cancelPreparation();
+    if (practiceId && preparingMic.current && !preparingMic.current.resume)
+      leavePractice();
+    else cancelPreparation();
     cancelAutopilotCoach();
     setAutoplayDismissed(true);
     setMicBlockedOnAutoplay(false);
@@ -1038,6 +1044,49 @@ export function KaraokeStage({
       );
     };
   }, []);
+
+  // Wait for a new gesture after a real stall. A fresh play can also emit
+  // waiting before the first playing event, which keeps its muted standby.
+  const holdAfterStall = useEffectEvent(() => {
+    generation.current++;
+    preparingMic.current = null;
+    player.pause();
+    pauseMic(true);
+    setAutoplayDismissed(true);
+    cancelAutopilotCoach();
+    melodySynthRef.current?.stop();
+  });
+  const { onPlaybackStall } = player;
+  useEffect(() => {
+    if (!microphoneScoring) return;
+    return onPlaybackStall(() => holdAfterStall());
+  }, [microphoneScoring, onPlaybackStall]);
+
+  function playWhenInputReady(
+    play: () => void,
+    requestMic: boolean,
+    resume: boolean,
+    onMicDenied?: () => void,
+  ) {
+    const ticket = generation.current;
+    const live = requestMic ? scoring.startLiveInput() : undefined;
+    const begin = (ready: boolean) => {
+      if (ticket !== generation.current) return;
+      preparingMic.current =
+        ready && live ? { phase: "backing", resume } : null;
+      if (!ready) {
+        countdownSound.current?.stop();
+        onMicDenied?.();
+        return;
+      }
+      setStarted(true);
+      play();
+    };
+    if (live) {
+      preparingMic.current = { phase: "input", resume };
+      void live.then(begin);
+    } else begin(true);
+  }
 
   function reloadSource() {
     cancelPreparation();
@@ -1068,11 +1117,14 @@ export function KaraokeStage({
       if (ticket !== generation.current) return;
       if (calmSound) countdownSound.current?.play(value);
       if (value === 0) {
-        preparingMic.current = false;
         timer.current = null;
         setCountdown(null);
-        setStarted(true);
-        void player.play(start, end, loop);
+        playWhenInputReady(
+          () => void player.play(start, end, loop),
+          requestMic,
+          false,
+          onMicDenied,
+        );
       } else {
         setCountdown(value);
         timer.current = setTimeout(() => tick(value - 1), 1000);
@@ -1080,12 +1132,12 @@ export function KaraokeStage({
     }
     if (requestMic) {
       // Xin quyền mic từ thao tác bắt đầu/hát lại, trước khi đếm ngược.
-      preparingMic.current = true;
+      preparingMic.current = { phase: "input", resume: false };
       void scoring.arm(practiceLineId).then((granted) => {
         if (ticket !== generation.current) return;
         if (granted) tick(3);
         else {
-          preparingMic.current = false;
+          preparingMic.current = null;
           countdownSound.current?.stop();
           onMicDenied?.();
         }
@@ -1102,7 +1154,7 @@ export function KaraokeStage({
     !player.ended &&
     player.currentMs === 0
   ) {
-    if (micBlockedOnAutoplay) {
+    if (micBlockedOnAutoplay && !scoring.error) {
       isAutoplayBlocked = true;
     } else {
       if (player.error) {
@@ -1173,6 +1225,35 @@ export function KaraokeStage({
     }
     finishMic();
   }
+
+  // A blocked play or expired mic wait must cancel both sides of this start.
+  // A late "playing" event must never resume scoring after cancellation.
+  const settleBackingStart = useEffectEvent(() => {
+    const pending = preparingMic.current;
+    if (pending?.phase !== "backing") return;
+    if (
+      player.error ||
+      scoring.status === "unavailable" ||
+      (pending.resume && scoring.status === "paused")
+    ) {
+      preparingMic.current = null;
+      player.pause();
+      if (scoring.status === "arming") {
+        if (pending.resume) pauseMic(true);
+        else if (practiceId) scoring.endPractice();
+        else scoring.reset();
+      }
+    } else if (
+      player.playing &&
+      !player.waiting &&
+      scoring.status === "listening"
+    ) {
+      preparingMic.current = null;
+    }
+  });
+  useEffect(() => {
+    settleBackingStart();
+  }, [player.error, player.playing, player.waiting, scoring.status]);
 
   // Trạng thái audio thực tế, gồm lúc buffer, quyết định thời gian mic được thu/chấm.
   useEffect(() => {
@@ -1337,8 +1418,9 @@ export function KaraokeStage({
   function togglePlay() {
     if (countdown !== null || scoring.status === "arming") {
       setAutoplayDismissed(true);
+      const wasResuming = preparingMic.current?.resume;
       cancelPreparation();
-      if (practiceId && scoredMode) leavePractice();
+      if (practiceId && scoredMode && !wasResuming) leavePractice();
       return;
     }
     if (isAutoplayBlocked) {
@@ -1369,30 +1451,32 @@ export function KaraokeStage({
       return;
     }
     if (
-      practiceLine?.start_ms !== null &&
-      practiceLine?.start_ms !== undefined &&
-      practiceLine.end_ms !== null
+      practiceLine &&
+      useMic &&
+      ["idle", "scored", "insufficient", "unavailable"].includes(scoring.status)
     ) {
-      if (
-        useMic &&
-        ["idle", "scored", "insufficient", "unavailable"].includes(
-          scoring.status,
-        )
-      ) {
-        practice(practiceLine);
-        return;
-      }
-      const current = player.getCurrentMs();
-      void player.play(
-        current >= practiceLine.start_ms && current < practiceLine.end_ms
-          ? current
-          : practiceLine.start_ms,
-        practiceLine.end_ms,
-        repeat,
-        practiceLine.start_ms,
-      );
-    } else void player.play();
-    setStarted(true);
+      practice(practiceLine);
+      return;
+    }
+    playWhenInputReady(
+      () => {
+        const start = practiceLine?.start_ms;
+        const end = practiceLine?.end_ms;
+        if (start == null || end == null) {
+          void player.play();
+          return;
+        }
+        const current = player.getCurrentMs();
+        void player.play(
+          current >= start && current < end ? current : start,
+          end,
+          repeat,
+          start,
+        );
+      },
+      useMic && scoring.status === "paused",
+      true,
+    );
   }
 
   const practice = useCallback(
@@ -1423,7 +1507,10 @@ export function KaraokeStage({
         return;
       cancelAutopilotCoach();
       if (!practiceId)
-        setPracticeReturnMs(ended ? source.duration_ms : player.getCurrentMs());
+        setPracticeReturn({
+          ms: ended ? source.duration_ms : player.getCurrentMs(),
+          ended,
+        });
       setManualEnded(false);
       pauseMic();
       const nextMode = options?.mode ?? "LINE_PRACTICE";
@@ -1576,7 +1663,8 @@ export function KaraokeStage({
     cancelPreparation();
     player.pause();
     scoring.endPractice();
-    player.seek(practiceReturnMs);
+    player.seek(practiceReturn.ms);
+    setManualEnded(practiceReturn.ended);
     player.setRate(1);
     setPracticeId(null);
     setPracticeMode(rhythmTapResult ? "RHYTHM_TAP" : "FULL_SONG");
@@ -1630,30 +1718,35 @@ export function KaraokeStage({
   const status =
     countdown !== null || scoring.status === "arming"
       ? t("karaoke.stage.status.preparing")
-      : player.waiting
-        ? t("karaoke.stage.status.loading")
-        : autoplayEnabled &&
-            !autoplayDismissed &&
-            !player.ready &&
-            !player.error
-          ? t("karaoke.stage.autoplayPreparing")
-          : (!started || isAutoplayBlocked) &&
-              !practiceLine &&
-              player.currentMs === 0
-            ? t("karaoke.stage.status.pressStart")
-            : activeLine
-              ? player.playing
-                ? t("karaoke.stage.status.activePlaying")
-                : t("karaoke.stage.status.activeReady")
-              : !player.playing
-                ? t("karaoke.stage.status.pressResume")
-                : next
-                  ? secondsToNext !== null && secondsToNext <= 3
-                    ? t("karaoke.stage.status.countdownNext", {
-                        seconds: secondsToNext,
-                      })
-                    : t("karaoke.stage.status.interludeNext")
-                  : t("karaoke.stage.status.outro");
+      : microphoneScoring &&
+          started &&
+          scoring.status === "paused" &&
+          !player.playing
+        ? t("karaoke.stage.status.pressResume")
+        : player.waiting
+          ? t("karaoke.stage.status.loading")
+          : autoplayEnabled &&
+              !autoplayDismissed &&
+              !player.ready &&
+              !player.error
+            ? t("karaoke.stage.autoplayPreparing")
+            : (!started || isAutoplayBlocked) &&
+                !practiceLine &&
+                player.currentMs === 0
+              ? t("karaoke.stage.status.pressStart")
+              : activeLine
+                ? player.playing
+                  ? t("karaoke.stage.status.activePlaying")
+                  : t("karaoke.stage.status.activeReady")
+                : !player.playing
+                  ? t("karaoke.stage.status.pressResume")
+                  : next
+                    ? secondsToNext !== null && secondsToNext <= 3
+                      ? t("karaoke.stage.status.countdownNext", {
+                          seconds: secondsToNext,
+                        })
+                      : t("karaoke.stage.status.interludeNext")
+                    : t("karaoke.stage.status.outro");
   const finalScore =
     scoring.score ??
     (scoring.status === "insufficient" ? scoring.liveScore : null);
@@ -1816,7 +1909,9 @@ export function KaraokeStage({
         >
           <MicOff aria-hidden className={isMobile ? "size-4" : "size-5"} />
           {t(
-            source.guide_url || source.audio_role === "VOCAL_GUIDE"
+            scoring.status !== "arming" &&
+              !scoring.error &&
+              (source.guide_url || source.audio_role === "VOCAL_GUIDE")
               ? "karaoke.stage.singAlongMode"
               : "karaoke.stage.freeMode",
           )}
@@ -1901,7 +1996,11 @@ export function KaraokeStage({
         </p>
       )}
 
-      {!scoring.supported && practiceMode !== "RHYTHM_TAP" ? (
+      {scoring.preparingSpeech ? (
+        <p role="status" className="text-sm font-semibold text-primary">
+          {t("karaoke.stage.preparingLyrics")}
+        </p>
+      ) : !scoring.supported && practiceMode !== "RHYTHM_TAP" ? (
         <p className="text-sm text-muted">
           {t("karaoke.stage.unsupportedScoringWithRhythmHint")}
         </p>
@@ -2328,7 +2427,7 @@ export function KaraokeStage({
           )}
           {practiceLine && (
             <Button fullWidth={false} variant="quiet" onClick={leavePractice}>
-              {scoring.songScore || practiceReturnMs >= source.duration_ms
+              {scoring.songScore || practiceReturn.ended
                 ? t("karaoke.stage.backToSongScore")
                 : t(
                     scoredMode || practiceMode === "SEGMENT"

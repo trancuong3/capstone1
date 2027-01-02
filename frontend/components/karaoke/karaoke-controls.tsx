@@ -14,6 +14,7 @@ export function KaraokeControls({
   durationMs: number;
 }) {
   const t = useTranslations("entertainment");
+  const replay = player.ended || player.currentMs >= durationMs;
 
   // Chờ trình phát có dữ liệu rồi mới bật các nút. Khi bài kết thúc, nút phát đổi thành phát
   // lại trên cùng bộ điều khiển.
@@ -23,11 +24,14 @@ export function KaraokeControls({
         <Button
           className="sm:w-auto"
           disabled={!player.ready}
-          onClick={() => (player.playing ? player.pause() : void player.play())}
+          onClick={() => {
+            if (player.playing) player.pause();
+            else void player.play(replay ? 0 : undefined);
+          }}
         >
           {player.playing
             ? t("karaoke.controls.pause")
-            : player.currentMs >= durationMs
+            : replay
               ? t("karaoke.controls.replay")
               : t("karaoke.controls.play")}
         </Button>

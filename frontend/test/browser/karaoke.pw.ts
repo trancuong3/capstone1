@@ -806,6 +806,53 @@ async function installScoringCapture(
   }, quiet);
 }
 
+test("a scored stall stays silent at the same position until Hát tiếp", async ({ page }) => {
+  await installScoringCapture(page);
+  const { state, base } = await fixture(page);
+  state.lyrics = syllableLyrics();
+  await enter(page);
+  await page.getByRole("link", { name: `Hát bài ${state.title}`, exact: true }).click();
+  const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
+  const button = (name: string) => stage.getByRole("button", { name, exact: true });
+  await button("Hát có chấm điểm").click();
+  await button("Bắt đầu hát").click();
+  await page.waitForFunction(() => {
+    const f = (window as unknown as ScoringPage).__singingFixture;
+    return f.listening && f.liveTracks > 0 && !f.audio.paused && f.audio.currentTime > 0.3;
+  });
+  const held = await page.evaluate(() => {
+    const f = (window as unknown as ScoringPage).__singingFixture;
+    const starts = f.tracksStarted;
+    f.audio.dispatchEvent(new Event("waiting"));
+    const at = f.audio.currentTime;
+    // A ready event can already be queued before the next browser paint.
+    f.audio.dispatchEvent(new Event("playing"));
+    return { at, starts, stopped: f.audio.paused };
+  });
+  expect(held.stopped).toBe(true);
+  await expect(button("Hát tiếp")).toBeEnabled();
+  await page.evaluate(() => {
+    const {audio} = (window as unknown as ScoringPage).__singingFixture;
+    for (const name of ["canplay", "playing", "canplaythrough"]) {
+      audio.dispatchEvent(new Event(name));
+    }
+  });
+  const current = () => page.evaluate(() => {
+    const f = (window as unknown as ScoringPage).__singingFixture;
+    return { live: f.liveTracks, listening: f.listening, paused: f.audio.paused,
+      starts: f.tracksStarted, at: f.audio.currentTime };
+  });
+  await expect.poll(current).toEqual({ live: 0, listening: false, paused: true, starts: held.starts, at: held.at });
+  await expect(stage.getByLabel("Đang lắng nghe")).toHaveCount(0);
+  await button("Hát tiếp").click();
+  await expect.poll(current).toMatchObject({ listening: true, paused: false, starts: held.starts + 1 });
+  expect((await current()).at).toBeGreaterThanOrEqual(held.at);
+  await button("Tạm dừng").click();
+  await expect.poll(current).toMatchObject({ live: 0, listening: false, paused: true });
+  expect(state.unexpected).toEqual([]);
+  expect(base.unexpected).toEqual([]);
+});
+
 test("child live scoring confirms actual syllables and preserves song results after practice", async ({
   page,
 }, info) => {

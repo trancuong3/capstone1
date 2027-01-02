@@ -188,6 +188,7 @@
       "headphonesLabel": "Usando auriculares · Música instrumental activada",
       "headphonesHint": "Al usar un altavoz, sigue la letra en pantalla para que el micrófono solo capte tu voz.",
       "unsupportedScoringHint": "Este navegador permite cantar libremente. Para obtener una puntuación, por favor abra el sitio en un navegador con reconocimiento de voz.",
+      "preparingLyrics": "Preparando la evaluación de la letra. El micrófono sigue apagado.",
       "micArmingStatus": "Esperando permiso para el micrófono. Por favor, ayude a su hijo a seleccionar Permitir.",
       "micReadyNotice": "Cuando el niño empiece a cantar, permita el uso del micrófono. El navegador puede enviar audio a nuestro servicio de reconocimiento de voz.",
       "finishedHeading": "¡{alias} ha terminado de cantar!",
@@ -671,6 +672,7 @@
     "micNetwork": "Se interrumpió la conexión de reconocimiento. El niño puede seguir cantando.",
     "micLanguageUnsupported": "Este navegador aún no admite reconocimiento de vietnamita. El niño puede cantar libremente.",
     "micFallback": "No se pudo conectar el micrófono para puntuar. El niño puede reintentar o cantar libremente.",
+    "lyricsUnavailable": "No se pudo cargar la evaluación de la letra. Inténtalo de nuevo o canta libremente.",
     "micScoringUnsupported": "Este navegador no admite reconocimiento para puntuación. El niño puede cantar libremente."
   }
 }

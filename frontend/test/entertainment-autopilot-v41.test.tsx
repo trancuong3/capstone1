@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import { EntertainmentScreen } from "@/components/entertainment/entertainment-screen";
 import { MemoryGameScreen } from "@/components/entertainment/memory-game/memory-game-screen";
@@ -1461,6 +1462,7 @@ describe("Child Autopilot UX V4.1", () => {
   });
 
   it("H1: Picture Description triggers 2.2s VAD silence auto-submit on web browsers without SpeechRecognition", async () => {
+    allowFixtureSpeechUpload();
     vi.stubGlobal("SpeechRecognition", undefined);
     vi.stubGlobal("webkitSpeechRecognition", undefined);
     const picCatalog = makePictureCatalog();
@@ -1813,6 +1815,7 @@ describe("Child Autopilot UX V4.1", () => {
 
     // 3) H1 VAD edge cases: (a) recorder starts in child-passage mode, (b) unclear STT does NOT auto-submit old draft,
     //    (c) transient getIsSpeaking() spike resets countdown instead of freezing it.
+    allowFixtureSpeechUpload();
     vi.stubGlobal("SpeechRecognition", undefined);
     vi.stubGlobal("webkitSpeechRecognition", undefined);
     const picCatalog = makePictureCatalog();

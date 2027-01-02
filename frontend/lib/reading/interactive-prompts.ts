@@ -173,10 +173,9 @@ export const INTERACTIVE_PROMPT_BANKS: Readonly<
     "Tuyệt vời! Con đọc liền câu rõ ràng lắm.",
   ],
   pageFluentPraise: [
-    "Con đọc xong trang này trôi chảy quá! Cô khen nhé!",
-    "Giỏi quá, mình lật sang trang tiếp theo nhé!",
-    "Tuyệt vời, con đọc rõ lắm! Mình sang trang mới nào!",
-    "Hoan hô con, trang này con đọc mượt mà quá!",
+    "Con đọc hết trang này rồi!",
+    "Mình đã đọc xong trang này rồi!",
+    "Con đã đọc đến hết trang rồi!",
   ],
   fluentStreakPraise: [
     "Con đọc đều và trôi chảy quá!",
@@ -215,7 +214,7 @@ export const INTERACTIVE_PROMPT_BANKS: Readonly<
     "Suýt đúng rồi! Con thử đáp án khác xem sao nhé.",
   ],
   quizRemind: [
-    "Bé nói A, B, C hoặc bấm vào đáp án bé chọn nhé.",
+    "Con nói chữ cái hoặc chạm vào đáp án con chọn nhé.",
     "Con có thể đọc tên đáp án hoặc chạm trực tiếp trên màn hình nhé.",
   ],
 };

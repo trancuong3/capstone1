@@ -1317,8 +1317,9 @@ class _InMemoryTtsRepo:
     async def get_daily_usage(self, usage_day=None):
         return dict(self.daily)
 
-    async def record_hit(self, entry_id: UUID, *, byte_size: int, now=None):
-        if entry_id in self.entries:
+    async def record_hit(self, entry_id: UUID, *, byte_size: int, expected_object, now=None):
+        row = self.entries.get(entry_id)
+        if row and (row.StorageBucket, row.StoragePath) == expected_object:
             self.entries[entry_id].HitCount = int(self.entries[entry_id].HitCount or 0) + 1
             self.entries[entry_id].LastAccessedAt = now or datetime.now(timezone.utc)
         self.daily["bytes_served"] += int(byte_size)

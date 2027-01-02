@@ -6,6 +6,10 @@ import { I18nContext } from "@/components/i18n/i18n-provider";
 import { useI18n } from "@/hooks/use-i18n";
 import { getLocaleMetadata } from "@/lib/i18n/locales";
 import { translateMessage } from "@/lib/i18n/formatter";
+import {
+  resetSpeechPreferencesForActorSwitch,
+  setSpeechPreferences,
+} from "@/lib/reading/speech-preferences";
 import enParent from "@/messages/en/parent.json";
 
 const sessionService = vi.hoisted(() => ({ list: vi.fn(), getBook: vi.fn() }));
@@ -211,6 +215,40 @@ it("gives a visible, spoken next step only on a tap and cancels it on stop or ch
   expect(speak).toHaveBeenCalledTimes(2);
   expect(screen.queryByText(instruction.text)).toBeNull();
 });
+
+it.each(["profile", "account"] as const)(
+  "drops an old local Owl instruction on a %s change before the next render",
+  (change) => {
+    const { speak, cancel } = installOwlVoice();
+    setSpeechPreferences({ childId: child.id, voiceId: "local_north_truc_ly" });
+    const view = render(
+      <FamilyReadingDesk
+        child={child}
+        hasProfiles
+        summarySource="dashboard-summary"
+        onChooseBook={() => {}}
+      />,
+    );
+    try {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Nghe Cú chỉ đường" }),
+      );
+      expect(speak).toHaveBeenCalledOnce();
+      act(() => {
+        setSpeechPreferences({ voiceId: "local_central_ngoc_tran" });
+        expect(cancel).not.toHaveBeenCalled();
+        if (change === "profile") setSpeechPreferences({ childId: "child-b" });
+        else resetSpeechPreferencesForActorSwitch();
+      });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(speak).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("button", { name: "Dừng nghe" })).toBeNull();
+    } finally {
+      view.unmount();
+      resetSpeechPreferencesForActorSwitch();
+    }
+  },
+);
 
 it("offers text guidance while muted and stops the current guide as soon as the family mutes", () => {
   const { speak, cancel } = installOwlVoice();

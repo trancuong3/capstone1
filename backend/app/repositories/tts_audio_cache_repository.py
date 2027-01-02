@@ -409,7 +409,9 @@ class TtsAudioCacheRepository:
         speed: float,
         audio_formats: Sequence[str],
         folded_sha256: str | None = None,
+        book_id: UUID | None = None,
         page_id: UUID | None = None,
+        page_revision_id: UUID | None = None,
         allow_page_timed_fallback: bool = False,
         allow_speed_fallback: bool = True,
         require_word_timings: bool = False,
@@ -427,6 +429,9 @@ class TtsAudioCacheRepository:
         primary_scope_pred = and_(
             TtsAudioCacheEntry.Scope == scope,
             *self._owner_filter_predicates(scope, owner_parent_id),
+            TtsAudioCacheEntry.BookId == book_id,
+            TtsAudioCacheEntry.PageId == page_id,
+            TtsAudioCacheEntry.PageRevisionId == page_revision_id,
         )
 
         sha_candidates = [content_sha256]
@@ -558,30 +563,21 @@ class TtsAudioCacheRepository:
             filters.append(TtsAudioCacheEntry.VoiceId == voice_id)
         if target_speed is not None:
             filters.append(TtsAudioCacheEntry.Speed == self._quantize_speed(target_speed))
-        order_by: list[Any] = []
-        if content_sha256 or folded_sha256:
-            sha_whens: list[tuple[Any, int]] = []
-            if content_sha256:
-                sha_whens.append((TtsAudioCacheEntry.ContentSha256 == content_sha256, 0))
-            if folded_sha256 and folded_sha256 != content_sha256:
-                sha_whens.append((TtsAudioCacheEntry.ContentSha256 == folded_sha256, 1))
-            if sha_whens:
-                order_by.append(case(*sha_whens, else_=2).asc())
         if page_revision_id is not None:
-            order_by.append(
-                case((TtsAudioCacheEntry.PageRevisionId == page_revision_id, 0), else_=1).asc()
-            )
+            filters.append(TtsAudioCacheEntry.PageRevisionId == page_revision_id)
+        if content_sha256:
+            filters.append(TtsAudioCacheEntry.ContentSha256 == content_sha256)
+        elif folded_sha256 and page_revision_id is None:
+            filters.append(TtsAudioCacheEntry.ContentSha256 == folded_sha256)
         desired_speed = (
             self._quantize_speed(target_speed)
             if target_speed is not None
             else Decimal("1.00")
         )
-        order_by.extend(
-            [
-                func.abs(TtsAudioCacheEntry.Speed - desired_speed).asc(),
-                TtsAudioCacheEntry.CreatedAt.desc(),
-            ]
-        )
+        order_by = [
+            func.abs(TtsAudioCacheEntry.Speed - desired_speed).asc(),
+            TtsAudioCacheEntry.CreatedAt.desc(),
+        ]
         row = (
             await self.db.execute(
                 select(
@@ -646,6 +642,13 @@ class TtsAudioCacheRepository:
 
         ts = now or datetime.now(timezone.utc)
         q_speed = self._quantize_speed(speed)
+        dialect_name = self._get_dialect_name()
+        if dialect_name == "postgresql":
+            # Two simultaneous first writes can both observe an empty cache.
+            # Serialize only their short metadata transaction, after upload, so
+            # the loser can be reclaimed even when the original row was absent.
+            key = f"viread.tts:{scope}:{owner_parent_id}:{content_sha256}:{voice_id}:{model_version}:{q_speed}:{audio_format}"
+            await self.db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
         owner_filter = (
             TtsAudioCacheEntry.OwnerParentId == owner_parent_id
             if scope == "PRIVATE"
@@ -664,6 +667,7 @@ class TtsAudioCacheRepository:
                 TtsAudioCacheEntry.AudioFormat == audio_format,
             )
             .limit(1)
+            .execution_options(populate_existing=True)
         )
         existing = await self.db.scalar(existing_stmt)
         replaced: list[tuple[str, str]] = []
@@ -673,7 +677,6 @@ class TtsAudioCacheRepository:
         ) != (storage_bucket, storage_path):
             replaced.append((str(existing.StorageBucket), str(existing.StoragePath)))
 
-        dialect_name = self._get_dialect_name()
         if dialect_name == "postgresql":
             new_id = uuid4()
             pg_stmt = pg_insert(TtsAudioCacheEntry).values(
@@ -700,6 +703,10 @@ class TtsAudioCacheRepository:
                 CreatedAt=ts,
                 UpdatedAt=ts,
             )
+            same_audio = and_(
+                TtsAudioCacheEntry.StorageBucket == pg_stmt.excluded.storage_bucket,
+                TtsAudioCacheEntry.StoragePath == pg_stmt.excluded.storage_path,
+            )
             pg_stmt = pg_stmt.on_conflict_do_update(
                 index_elements=[
                     TtsAudioCacheEntry.Scope,
@@ -715,19 +722,16 @@ class TtsAudioCacheRepository:
                 ],
                 index_where=TtsAudioCacheEntry.Status == "ACTIVE",
                 set_={
-                    "book_id": func.coalesce(pg_stmt.excluded.book_id, TtsAudioCacheEntry.BookId),
-                    "page_id": func.coalesce(pg_stmt.excluded.page_id, TtsAudioCacheEntry.PageId),
-                    "page_revision_id": func.coalesce(
-                        pg_stmt.excluded.page_revision_id,
-                        TtsAudioCacheEntry.PageRevisionId,
-                    ),
+                    "book_id": pg_stmt.excluded.book_id,
+                    "page_id": pg_stmt.excluded.page_id,
+                    "page_revision_id": pg_stmt.excluded.page_revision_id,
                     "normalized_text": pg_stmt.excluded.normalized_text,
                     "storage_bucket": pg_stmt.excluded.storage_bucket,
                     "storage_path": pg_stmt.excluded.storage_path,
                     "byte_size": pg_stmt.excluded.byte_size,
                     "duration_seconds": func.coalesce(
                         pg_stmt.excluded.duration_seconds,
-                        TtsAudioCacheEntry.DurationSeconds,
+                        case((same_audio, TtsAudioCacheEntry.DurationSeconds)),
                     ),
                     "word_timings_json": func.coalesce(
                         func.nullif(
@@ -735,7 +739,7 @@ class TtsAudioCacheRepository:
                             literal_column("'null'::jsonb"),
                         ),
                         func.nullif(
-                            TtsAudioCacheEntry.WordTimingsJson,
+                            case((same_audio, TtsAudioCacheEntry.WordTimingsJson)),
                             literal_column("'null'::jsonb"),
                         ),
                     ),
@@ -744,30 +748,26 @@ class TtsAudioCacheRepository:
                 },
             ).returning(TtsAudioCacheEntry.Id)
             persisted_id = await self.db.scalar(pg_stmt)
-            entry = await self.db.get(TtsAudioCacheEntry, persisted_id)
+            entry = await self.db.get(TtsAudioCacheEntry, persisted_id, populate_existing=True)
             if entry is None:
                 entry = await self.db.scalar(existing_stmt)
             assert entry is not None
             return entry, replaced
 
         def _apply_update(target_row: TtsAudioCacheEntry) -> None:
-            if (target_row.StorageBucket, target_row.StoragePath) != (
-                storage_bucket,
-                storage_path,
-            ) and (str(target_row.StorageBucket), str(target_row.StoragePath)) not in replaced:
+            same_audio = (target_row.StorageBucket, target_row.StoragePath) == (storage_bucket, storage_path)
+            if not same_audio and (str(target_row.StorageBucket), str(target_row.StoragePath)) not in replaced:
                 replaced.append((str(target_row.StorageBucket), str(target_row.StoragePath)))
-            target_row.BookId = book_id if book_id is not None else target_row.BookId
-            target_row.PageId = page_id if page_id is not None else target_row.PageId
-            target_row.PageRevisionId = (
-                page_revision_id if page_revision_id is not None else target_row.PageRevisionId
-            )
+            target_row.BookId = book_id
+            target_row.PageId = page_id
+            target_row.PageRevisionId = page_revision_id
             target_row.NormalizedText = normalized_text
             target_row.StorageBucket = storage_bucket
             target_row.StoragePath = storage_path
             target_row.ByteSize = int(byte_size)
-            if duration_seconds is not None:
+            if duration_seconds is not None or not same_audio:
                 target_row.DurationSeconds = duration_seconds
-            if word_timings_json is not None:
+            if word_timings_json is not None or not same_audio:
                 target_row.WordTimingsJson = word_timings_json
             target_row.LastAccessedAt = ts
             target_row.UpdatedAt = ts
@@ -907,12 +907,18 @@ class TtsAudioCacheRepository:
         entry_id: UUID,
         *,
         byte_size: int,
+        expected_object: tuple[str, str],
         now: datetime | None = None,
     ) -> None:
         ts = now or datetime.now(timezone.utc)
         await self.db.execute(
             update(TtsAudioCacheEntry)
-            .where(TtsAudioCacheEntry.Id == entry_id, TtsAudioCacheEntry.Status == "ACTIVE")
+            .where(
+                TtsAudioCacheEntry.Id == entry_id,
+                TtsAudioCacheEntry.Status == "ACTIVE",
+                TtsAudioCacheEntry.StorageBucket == expected_object[0],
+                TtsAudioCacheEntry.StoragePath == expected_object[1],
+            )
             .values(
                 HitCount=TtsAudioCacheEntry.HitCount + 1,
                 LastAccessedAt=ts,
@@ -1012,16 +1018,20 @@ class TtsAudioCacheRepository:
         entry_ids: Sequence[UUID],
         *,
         status: str,
+        expected_object: tuple[str, str] | None = None,
         now: datetime | None = None,
     ) -> int:
         if not entry_ids:
             return 0
         ts = now or datetime.now(timezone.utc)
-        res = await self.db.execute(
-            update(TtsAudioCacheEntry)
-            .where(TtsAudioCacheEntry.Id.in_(list(entry_ids)))
-            .values(Status=status, UpdatedAt=ts)
-        )
+        stmt = update(TtsAudioCacheEntry).where(TtsAudioCacheEntry.Id.in_(list(entry_ids)))
+        if expected_object is not None:
+            stmt = stmt.where(
+                TtsAudioCacheEntry.Status == "ACTIVE",
+                TtsAudioCacheEntry.StorageBucket == expected_object[0],
+                TtsAudioCacheEntry.StoragePath == expected_object[1],
+            )
+        res = await self.db.execute(stmt.values(Status=status, UpdatedAt=ts))
         return int(res.rowcount or 0)
 
     async def mark_stale_for_target(

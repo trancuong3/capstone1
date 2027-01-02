@@ -1,4 +1,5 @@
 import { isServiceError } from "@/lib/api/service-error";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
 import type { SpeechService } from "@/lib/api/speech-service";
 import type {
   BrowserRecognitionEventLike,
@@ -125,6 +126,7 @@ export async function transcribeActivitySpeech(
   const health = getVoiceEngineHealthForRouting();
   const wasm = detectBrowserWasmSttSupport().supported;
   const useDevice =
+    !canSendSpeech(audio) ||
     isServerSttConfirmedUnavailable(health) ||
     (wasm && shouldPreferWarmWasmBatchStt());
   if (!useDevice) {

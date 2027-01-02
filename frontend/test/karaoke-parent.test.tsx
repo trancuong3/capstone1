@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   AuthRuntimeContext,
   type AuthRuntimeState,
@@ -416,6 +417,7 @@ describe("parent karaoke library with real guards and HTTP adapters", () => {
 
 describe("parent karaoke playback", () => {
   it("switches between a reviewed guide and the backing track, using the backing for scoring", async () => {
+    allowFixtureSpeechUpload();
     vi.stubGlobal("SpeechRecognition", class {});
     const guide = "https://media.example.test/guide.mp3";
     fetchMock.mockImplementation(async (input) =>
@@ -528,6 +530,7 @@ describe("parent karaoke playback", () => {
   });
 
   it("honors a scored link for a vocal-only upload without playing the singer", async () => {
+    allowFixtureSpeechUpload();
     vi.stubGlobal("SpeechRecognition", class {});
     fetchMock.mockImplementation(async (input) =>
       new URL(String(input)).pathname.endsWith("/playback")

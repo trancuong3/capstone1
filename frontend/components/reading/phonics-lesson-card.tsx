@@ -13,25 +13,22 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/common/button";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
+import { useGlossaryPlayback } from "@/hooks/use-glossary-playback";
 import { useTranslations } from "@/hooks/use-i18n";
 import type { SpeechPlayer } from "@/hooks/use-speech-player";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
-import { createSpeechService } from "@/lib/api/speech-service";
 import {
   buildLocalPreviewExplanation,
   createVocabularyNotebookService,
   type VocabularyNotebookService,
   type WordExplainDTO,
 } from "@/lib/api/vocabulary-notebook-service";
-import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
 import type { PhonicsLessonPlan } from "@/lib/reading/phonics-lesson";
-import { TtsPlayback } from "@/lib/reading/tts-playback";
-import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { cn } from "@/lib/utils/cn";
 import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
@@ -72,6 +69,8 @@ export interface PhonicsLessonCardProps {
   readonly bookId?: string | null;
   readonly pageId?: string | null;
   readonly glossaryService?: VocabularyNotebookService;
+  readonly onBeforeGlossaryPlay?: () => void;
+  readonly glossaryCaptureActive?: boolean;
   readonly glossarySpeechPlayer?: Pick<
     SpeechPlayer,
     "play" | "stop" | "isPlaying"
@@ -107,22 +106,26 @@ export function PhonicsLessonCard({
   pageId = null,
   glossaryService,
   glossarySpeechPlayer,
+  onBeforeGlossaryPlay,
+  glossaryCaptureActive = false,
 }: PhonicsLessonCardProps) {
   useEffect(() => {
     if (isAutoHiding) onAutoHideReady?.(lesson);
   }, [isAutoHiding, lesson, onAutoHideReady]);
 
   const t = useTranslations("reading");
-  const tCommon = useTranslations("common");
   const tGlossary = useWordGlossaryTranslations();
+  const tSpeech = useTranslations("speech");
   const teacherPersona = useTeacherPersona();
   const appStore = useContext(AppStoreContext);
 
+  // An explicit null is a preview, even when the global store has a child.
   const effectiveChildId =
-    childId ??
-    appStore?.selectedChildId ??
-    appStore?.validatedSelectedChild?.id ??
-    null;
+    childId === undefined
+      ? (appStore?.selectedChildId ??
+        appStore?.validatedSelectedChild?.id ??
+        null)
+      : childId;
   // Khi mở bài từ báo cáo, hồ sơ trên màn hình có thể khác hồ sơ đang chọn ở trang chủ.
   const matchingChild =
     appStore?.validatedSelectedChild?.id === effectiveChildId
@@ -135,7 +138,6 @@ export function PhonicsLessonCard({
     () => glossaryService ?? createVocabularyNotebookService(),
     [glossaryService],
   );
-  const lazyPlayerRef = useRef<TtsPlayback | null>(null);
 
   const [activeTab, setActiveTab] = useState<LessonTab>("PHONICS");
   const [explanationState, setExplanationState] = useState<{
@@ -147,7 +149,6 @@ export function PhonicsLessonCard({
   const [isSavingWord, setIsSavingWord] = useState(false);
   const [savedOverrideKey, setSavedOverrideKey] = useState<string | null>(null);
   const [saveErrorKey, setSaveErrorKey] = useState<string | null>(null);
-  const [isPlayingMeaning, setIsPlayingMeaning] = useState(false);
   const [notebookDrawerOpen, setNotebookDrawerOpen] = useState(false);
 
   // Ưu tiên từ được chọn trên thẻ luyện khi tra nghĩa. Cụm trong bài đánh vần chỉ giúp bé
@@ -173,21 +174,18 @@ export function PhonicsLessonCard({
       !/\p{Nd}/u.test(targetWord));
   const requestKey = `${effectiveChildId ?? "preview"}:${effectiveChildGrade ?? "auto"}:${targetWord.toLowerCase()}:${contextSentence ?? ""}:${reloadNonce}`;
 
-  const stopMeaningAudio = () => {
-    setIsPlayingMeaning(false);
-    if (glossarySpeechPlayer) {
-      glossarySpeechPlayer.stop();
-    } else {
-      lazyPlayerRef.current?.stop();
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      lazyPlayerRef.current?.dispose();
-      lazyPlayerRef.current = null;
-    };
-  }, []);
+  const meaning = useGlossaryPlayback(
+    requestKey,
+    glossarySpeechPlayer,
+    () => {
+      onStopAudio?.();
+      onBeforeGlossaryPlay?.();
+    },
+    glossaryCaptureActive || isListeningRetry,
+  );
+  const stopMeaningAudio = meaning.stop;
+  const isPlayingMeaning = meaning.playingId === requestKey;
+  const interruptedMeaning = meaning.interruptedId === requestKey;
 
   const localPreviewExplanation = useMemo(
     () =>
@@ -254,6 +252,65 @@ export function PhonicsLessonCard({
     targetWord,
   ]);
 
+  const audioButtonClass = compact
+    ? "min-h-11! w-auto! px-2! py-1! text-xs! max-[380px]:[&_svg]:hidden"
+    : "min-h-11! w-auto!";
+  const stopButton =
+    onStopAudio && (isPlayingWord || isPlayingPhonics) ? (
+      <Button
+        aria-label={
+          isPlayingPhonics
+            ? t("phonics.stopPhonics")
+            : t("controls.stopSampleAria")
+        }
+        className="size-11! shrink-0 p-0!"
+        onClick={() => onStopAudio()}
+        size="compact"
+        variant="secondary"
+      >
+        <Square aria-hidden="true" className="size-4" />
+      </Button>
+    ) : null;
+  // The two actions keep their identity and position throughout playback.
+  // A second tap on the active action is not a stop or a new request.
+  const audioButtons = (
+    <>
+      {onPlayWord ? (
+        <Button
+          aria-pressed={isPlayingWord}
+          className={audioButtonClass}
+          disabled={isListeningRetry}
+          onClick={() => {
+            onUserInteract?.();
+            if (!isPlayingWord) onPlayWord();
+          }}
+          size="compact"
+          variant="secondary"
+        >
+          <Volume2 aria-hidden="true" className="size-4" />
+          {t("phonics.listenWord")}
+        </Button>
+      ) : null}
+      {onPlayPhonics ? (
+        <Button
+          aria-pressed={isPlayingPhonics}
+          className={audioButtonClass}
+          disabled={isListeningRetry}
+          onClick={() => {
+            onUserInteract?.();
+            if (!isPlayingPhonics) onPlayPhonics();
+          }}
+          size="compact"
+          variant="primary"
+        >
+          <Volume2 aria-hidden="true" className="size-4" />
+          {t("phonics.listenPhonics")}
+        </Button>
+      ) : null}
+      {stopButton}
+    </>
+  );
+
   // Khi màn Luyện từ khó đã truyền từ cần tra, bé vẫn mở được nghĩa
   // và lưu vào sổ trong lúc chờ AI hoặc khi không có mẫu đánh vần.
   let unsupportedNotice = null;
@@ -303,6 +360,7 @@ export function PhonicsLessonCard({
                 {t("phonics.listenWord")}
               </Button>
             ) : null}
+            {stopButton}
             {onClose && !canShowGlossary ? (
               <button
                 type="button"
@@ -340,6 +398,34 @@ export function PhonicsLessonCard({
     lesson.supported && activeStepIndex !== null
       ? lesson.steps[activeStepIndex]
       : null;
+  // In the reading dock the child has only a few rows above the mic.
+  // Keep Stop and the current sound in view without scrolling every step.
+  const followingLesson =
+    isPlayingPhonics && !isAutoHiding && activeTab === "PHONICS";
+  // Keep a single row before the first sound, too. Collapsing a whole
+  // lesson at playback start scrolls Stop away on short screens.
+  const previewFirstStep =
+    !compact && followingLesson && (!activeStep || isPreparing);
+  const followStep =
+    previewFirstStep ||
+    (followingLesson && Boolean(activeStep) && !isPreparing);
+  const dockControls =
+    compact &&
+    lesson.supported &&
+    activeTab === "PHONICS" &&
+    (isPlayingPhonics || isPlayingWord) &&
+    !isAutoHiding;
+  const showPreparing = isPreparing && !isAutoHiding && activeTab === "PHONICS";
+  const preparingIndicator = showPreparing ? (
+    <span
+      aria-live="polite"
+      className="col-start-1 row-start-1 inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary"
+      data-testid="phonics-preparing-indicator"
+    >
+      <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />
+      {t("phonics.preparing")}
+    </span>
+  ) : null;
   const focusRange =
     lesson.supported && lesson.syllables.length > 1
       ? lesson.focusRangeInPhrase
@@ -378,43 +464,13 @@ export function PhonicsLessonCard({
     Boolean(currentExplanation?.is_saved_in_notebook) ||
     savedOverrideKey === savedKeyForWord;
 
-  const handleListenExplanation = async () => {
-    if (!currentExplanation) return;
-    if (isPlayingMeaning) {
-      stopMeaningAudio();
-      return;
-    }
-    onStopAudio?.();
-    stopMeaningAudio();
-    setIsPlayingMeaning(true);
-    const spokenExplanation = adaptTextToTeacherPersona(
+  const handleListenExplanation = () => {
+    if (!currentExplanation || isListeningRetry) return;
+    const text = adaptTextToTeacherPersona(
       currentExplanation.spoken_tts_text,
       teacherPersona.gender,
     );
-    try {
-      if (glossarySpeechPlayer) {
-        await glossarySpeechPlayer.play(spokenExplanation, {
-          coaching: true,
-          bypassSessionLock: true,
-        });
-      } else {
-        if (!lazyPlayerRef.current) {
-          lazyPlayerRef.current = new TtsPlayback(
-            createSpeechService(),
-            createVoiceStudioService(),
-            requiresDeviceTeacherVoice,
-          );
-        }
-        await lazyPlayerRef.current.play(spokenExplanation, {
-          coaching: true,
-          bypassSessionLock: true,
-        });
-      }
-    } catch {
-      // Calm silent recovery when audio output is unavailable.
-    } finally {
-      setIsPlayingMeaning(false);
-    }
+    return meaning.toggle(requestKey, text);
   };
 
   // Chỉ đánh dấu đã lưu sau khi sổ từ của đúng bé nhận được từ, lời giải và nguồn sách nếu
@@ -460,27 +516,70 @@ export function PhonicsLessonCard({
         "relative overflow-hidden rounded-2xl border-2 border-primary/25 bg-gradient-to-br from-sky/70 via-white to-emerald-50/50 p-4 shadow-sm transition-opacity duration-200",
         compact &&
           "border border-primary/30 bg-white/98 p-2.5 shadow-md sm:p-3",
+        dockControls
+          ? "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 md:grid-cols-[minmax(0,1fr)_auto_auto]"
+          : followStep && "flex flex-col",
       )}
       data-phonics-auto-hiding={isAutoHiding ? "true" : undefined}
       data-testid="phonics-lesson-card"
     >
-      <div className={cn(compact ? "space-y-1.5" : "space-y-2")}>
-        <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-xs font-bold text-primary">
-              {activeTab === "MEANING" ? (
-                <>
-                  <BookOpenText aria-hidden="true" className="size-3.5" />
-                  {tGlossary("meaningTitle", { word: targetWord })}
-                </>
-              ) : (
-                <>
-                  <Sparkles aria-hidden="true" className="size-3.5" />
-                  {t("phonics.title")}
-                </>
-              )}
-            </span>
-            {lesson.supported && activeTab === "PHONICS" ? (
+      <div
+        className={cn(
+          dockControls ? "contents" : compact ? "space-y-1.5" : "space-y-2",
+        )}
+      >
+        <div
+          className={
+            dockControls
+              ? "contents"
+              : "flex flex-wrap items-center justify-between gap-1.5 sm:gap-2"
+          }
+        >
+          <div
+            className={cn(
+              dockControls && followStep
+                ? "hidden"
+                : "flex flex-wrap items-center gap-1.5",
+              dockControls &&
+                "col-start-1 row-start-1 min-h-11 min-w-0 md:col-end-3",
+            )}
+          >
+            {!dockControls ? (
+              <span className="inline-grid min-w-0 items-center justify-items-start">
+                <span
+                  className={cn(
+                    "items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-xs font-bold text-primary",
+                    "col-start-1 row-start-1 inline-flex",
+                    showPreparing && "invisible",
+                  )}
+                >
+                  {activeTab === "MEANING" ? (
+                    <>
+                      <BookOpenText aria-hidden="true" className="size-3.5" />
+                      {tGlossary("meaningTitle", { word: targetWord })}
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles aria-hidden="true" className="size-3.5" />
+                      {t("phonics.title")}
+                    </>
+                  )}
+                </span>
+                {preparingIndicator}
+              </span>
+            ) : null}
+            {dockControls ? (
+              <span
+                lang="vi"
+                dir="ltr"
+                className="viread-learning-content text-lg font-extrabold text-primary"
+              >
+                {focusSyllable}
+              </span>
+            ) : null}
+            {lesson.supported &&
+            activeTab === "PHONICS" &&
+            !(dockControls && isPreparing) ? (
               <span
                 className="viread-learning-content rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-950"
                 dir="ltr"
@@ -489,25 +588,21 @@ export function PhonicsLessonCard({
                 {lesson.tone.label}
               </span>
             ) : null}
-            {isPreparing && !isAutoHiding && activeTab === "PHONICS" ? (
-              <span
-                aria-live="polite"
-                className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary"
-                data-testid="phonics-preparing-indicator"
-              >
-                <Loader2
-                  aria-hidden="true"
-                  className="size-3 shrink-0 animate-spin"
-                />
-                {tCommon("aiProgress.synthesizingVoice")}
-              </span>
-            ) : null}
+            {dockControls ? preparingIndicator : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            className={
+              dockControls ? "contents" : "flex flex-wrap items-center gap-1.5"
+            }
+          >
             <div
               aria-label={tGlossary("tabsAria")}
-              className="inline-flex rounded-xl border border-border bg-white/95 p-0.5"
+              className={cn(
+                "inline-flex rounded-xl border border-border bg-white/95 p-0.5",
+                dockControls &&
+                  "col-span-full row-start-3 w-fit md:col-start-2 md:row-start-2",
+              )}
               role="tablist"
             >
               <button
@@ -556,49 +651,13 @@ export function PhonicsLessonCard({
             </div>
 
             {lesson.supported && compact && activeTab === "PHONICS" ? (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {onPlayWord ? (
-                  <Button
-                    className="min-h-11! w-auto! px-2! py-1! text-xs!"
-                    disabled={isPlayingPhonics || isListeningRetry}
-                    onClick={() => {
-                      onUserInteract?.();
-                      if (isPlayingWord && onStopAudio) onStopAudio();
-                      else onPlayWord();
-                    }}
-                    size="compact"
-                    variant="secondary"
-                  >
-                    <Volume2 aria-hidden="true" className="size-3.5" />
-                    {t("phonics.listenWord")}
-                  </Button>
-                ) : null}
-
-                {onPlayPhonics ? (
-                  <Button
-                    className="min-h-11! w-auto! px-2! py-1! text-xs!"
-                    disabled={isPlayingWord || isListeningRetry}
-                    onClick={() => {
-                      if (isPlayingPhonics && onStopAudio) onStopAudio();
-                      else onPlayPhonics();
-                    }}
-                    size="compact"
-                    variant="primary"
-                  >
-                    {isPlayingPhonics ? (
-                      <>
-                        <Square aria-hidden="true" className="size-3.5" />
-                        {t("phonics.stopPhonics")}
-                      </>
-                    ) : (
-                      <>
-                        <Volume2 aria-hidden="true" className="size-3.5" />
-                        {t("phonics.listenPhonics")}
-                      </>
-                    )}
-                  </Button>
-                ) : null}
-
+              <div
+                className={cn(
+                  "flex flex-wrap items-center gap-1.5",
+                  dockControls && "col-span-full row-start-2 md:col-end-2",
+                )}
+              >
+                {audioButtons}
                 {onStartRetry ? (
                   <Button
                     className="min-h-11! w-auto! px-2! py-1! text-xs!"
@@ -642,6 +701,7 @@ export function PhonicsLessonCard({
                 className={cn(
                   "inline-flex shrink-0 items-center justify-center rounded-control border border-border bg-white text-xs font-semibold text-ink hover:bg-canvas focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
                   "min-h-11 min-w-11 px-2",
+                  dockControls && "col-start-2 row-start-1 md:col-start-3",
                 )}
               >
                 <X aria-hidden="true" className="size-4" />
@@ -653,47 +713,7 @@ export function PhonicsLessonCard({
 
         {lesson.supported && !compact && activeTab === "PHONICS" ? (
           <div className="flex flex-wrap items-center gap-2">
-            {onPlayWord ? (
-              <Button
-                className="w-auto!"
-                disabled={isPlayingPhonics || isListeningRetry}
-                onClick={() => {
-                  onUserInteract?.();
-                  if (isPlayingWord && onStopAudio) onStopAudio();
-                  else onPlayWord();
-                }}
-                size="compact"
-                variant="secondary"
-              >
-                <Volume2 aria-hidden="true" className="size-4" />
-                {t("phonics.listenWord")}
-              </Button>
-            ) : null}
-
-            {onPlayPhonics ? (
-              <Button
-                className="w-auto!"
-                disabled={isPlayingWord || isListeningRetry}
-                onClick={
-                  isPlayingPhonics && onStopAudio ? onStopAudio : onPlayPhonics
-                }
-                size="compact"
-                variant="primary"
-              >
-                {isPlayingPhonics ? (
-                  <>
-                    <Square aria-hidden="true" className="size-4" />
-                    {t("phonics.stopPhonics")}
-                  </>
-                ) : (
-                  <>
-                    <Volume2 aria-hidden="true" className="size-4" />
-                    {t("phonics.listenPhonics")}
-                  </>
-                )}
-              </Button>
-            ) : null}
-
+            {audioButtons}
             {onStartRetry ? (
               <Button
                 className="w-auto!"
@@ -728,6 +748,9 @@ export function PhonicsLessonCard({
         className={cn(
           "viread-learning-content flex flex-wrap items-baseline justify-center gap-1 rounded-xl border border-border bg-white text-center",
           compact ? "mt-1.5 px-2.5 py-1" : "mt-3 px-4 py-3",
+          dockControls
+            ? "col-span-full row-start-4 md:row-start-3"
+            : followStep && "order-last",
         )}
         data-testid="phonics-focus-display"
         dir="ltr"
@@ -808,14 +831,19 @@ export function PhonicsLessonCard({
           <ol
             aria-label={t("phonics.stepsAria")}
             className={cn(
-              "grid",
-              compact
-                ? "mt-2 grid-cols-2 gap-1.5 sm:grid-cols-4"
-                : "mt-3 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2",
+              dockControls && !followStep ? "sr-only" : "grid",
+              followStep
+                ? dockControls
+                  ? "col-start-1 row-start-1 min-h-11 min-w-0 grid-cols-1 md:col-end-3"
+                  : "mt-2 grid-cols-1"
+                : compact
+                  ? "mt-2 grid-cols-2 gap-1.5 sm:grid-cols-4"
+                  : "mt-3 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2",
             )}
           >
             {lesson.steps.map((step, idx) => {
-              const isCurrent = activeStepIndex === idx;
+              const isCurrent = !previewFirstStep && activeStepIndex === idx;
+              const inView = previewFirstStep ? idx === 0 : isCurrent;
               const isDone = activeStepIndex !== null && activeStepIndex > idx;
               const displayParts =
                 isCurrent && isPlayingPhonics && activeUnitIndex !== null
@@ -830,11 +858,16 @@ export function PhonicsLessonCard({
                   aria-current={isCurrent ? "step" : undefined}
                   className={cn(
                     "flex items-center rounded-xl border-2 font-bold transition-all",
+                    followStep && !inView && "sr-only",
+                    followStep && inView && "justify-center text-base!",
                     compact
                       ? "gap-1.5 px-2.5 py-1.5 text-xs sm:text-sm"
                       : "gap-2 px-3 py-2 text-sm",
                     isCurrent
-                      ? "scale-[1.02] border-primary bg-primary text-white shadow-sm"
+                      ? cn(
+                          !followStep && "scale-[1.02]",
+                          "border-primary bg-primary text-white shadow-sm",
+                        )
                       : isDone
                         ? "border-emerald-300 bg-emerald-50 text-emerald-950"
                         : "border-border bg-white text-ink",
@@ -1027,6 +1060,11 @@ export function PhonicsLessonCard({
                 </p>
               </div>
 
+              {interruptedMeaning ? (
+                <p className="text-sm font-semibold text-ink" role="status">
+                  {tSpeech("playback.partialPlayback")}
+                </p>
+              ) : null}
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <Button
                   className="min-h-11 w-auto!"
@@ -1045,7 +1083,9 @@ export function PhonicsLessonCard({
                   ) : (
                     <>
                       <Volume2 aria-hidden="true" className="size-4" />
-                      {tGlossary("listenExplanation")}
+                      {interruptedMeaning
+                        ? t("comprehension.replayAudio")
+                        : tGlossary("listenExplanation")}
                     </>
                   )}
                 </Button>
@@ -1089,6 +1129,7 @@ export function PhonicsLessonCard({
                       data-testid="glossary-open-notebook-btn"
                       onClick={() => {
                         onUserInteract?.();
+                        stopMeaningAudio();
                         setNotebookDrawerOpen(true);
                       }}
                       size="compact"
@@ -1151,6 +1192,9 @@ export function PhonicsLessonCard({
           open={notebookDrawerOpen}
           service={resolvedGlossaryService}
           speechPlayer={glossarySpeechPlayer}
+          onBeforePlay={onBeforeGlossaryPlay}
+          captureActive={glossaryCaptureActive || isListeningRetry}
+          disableAudio={isListeningRetry}
         />
       ) : null}
     </section>

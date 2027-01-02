@@ -36,7 +36,7 @@ export type AutomationPhase =
   | "recovering";
 
 export type AutomationWordState =
-  "pending" | "correct" | "retry" | "skipped" | "assisted";
+  "pending" | "correct" | "retry" | "skipped" | "assisted" | "uncertain";
 
 export interface AutomationSettings {
   /** Hỗ trợ tự động: tự nhắc nhẹ và tự đọc mẫu khi bé mắc kẹt. */
@@ -115,7 +115,7 @@ export interface AutomationWord {
   readonly punctAfter?: boolean;
 }
 
-export type ReadingChoice = "silence" | "limit" | "audio";
+export type ReadingChoice = "silence" | "limit" | "audio" | "unclear";
 
 export interface AutomationState {
   readonly phase: AutomationPhase;
@@ -136,6 +136,11 @@ export interface AutomationState {
     readonly wordId: string;
     readonly turnId: number;
   } | null;
+  readonly unclearPair: {
+    readonly wordId: string;
+    readonly turnId: number;
+    readonly stage: "first" | "asked" | "repeated";
+  } | null;
   readonly choice: ReadingChoice | null;
   readonly helped: readonly string[];
   readonly needsPractice: readonly string[];
@@ -143,6 +148,7 @@ export interface AutomationState {
   readonly gaveUp: readonly string[];
   readonly stuckWordId: string | null;
   readonly unsure: boolean;
+  readonly choosingLine: boolean;
   readonly paceMs: number;
   readonly listenStartedAt: number;
   readonly lastEvidenceAt: number;
@@ -191,6 +197,7 @@ export type PauseReason =
 export type AutomationEvent =
   | {
       readonly type: "START_PAGE";
+      readonly micHandoff?: true;
       readonly at: number;
       readonly page: PageContext;
       readonly words: readonly AutomationWord[];
@@ -219,11 +226,20 @@ export type AutomationEvent =
       readonly pageId: string;
       readonly revisionId: string;
       readonly wordId: string;
-      readonly outcome: "correct" | "retry" | "skipped";
+      readonly outcome: "correct" | "retry" | "skipped" | "unclear";
       /** Page-local sequence provided only for distinct, usable final turns. */
       readonly turnId?: number;
       /** A final from the old mic may arrive before its matching model starts. */
       readonly drainingModelGen?: number;
+    }
+  | {
+      readonly type: "LINE_LOCATION";
+      readonly at: number;
+      readonly runId: number;
+      readonly pageId: string;
+      readonly revisionId: string;
+      readonly currentWordId: string | null;
+      readonly waiting: boolean;
     }
   | {
       readonly type: "UNSURE_POSITION";
@@ -250,7 +266,12 @@ export type AutomationEvent =
     }
   | { readonly type: "MODEL_ENDED"; readonly at: number; readonly gen: number }
   | { readonly type: "MODEL_FAILED"; readonly at: number; readonly gen: number }
-  | { readonly type: "PAUSE"; readonly at: number; readonly by: PauseReason }
+  | {
+      readonly type: "PAUSE";
+      readonly at: number;
+      readonly by: PauseReason;
+      readonly micHandoff?: true;
+    }
   | {
       readonly type: "RESUME";
       readonly at: number;
@@ -334,6 +355,7 @@ export type AutomationMessage =
   | "offer-pause"
   | "offer-retry"
   | "offer-after-help"
+  | "offer-unclear"
   | "recovering";
 
 export type AutomationEffect =
@@ -347,12 +369,13 @@ export type AutomationEffect =
       readonly type: "PLAY_MODEL";
       readonly gen: number;
       readonly kind: ModelKind;
+      readonly unclear?: true;
       readonly wordId: string | null;
       readonly wordIds: readonly string[];
       /** Tốc độ tương đối: 1 = bình thường, < 1 = chậm, rõ hơn. */
       readonly speed: number;
     }
-  | { readonly type: "STOP_AUDIO" }
+  | { readonly type: "STOP_AUDIO"; readonly micHandoff?: true }
   | {
       readonly type: "SAVE_PAGE";
       readonly key: string;
@@ -361,6 +384,7 @@ export type AutomationEffect =
   | { readonly type: "TURN_PAGE"; readonly key: string }
   | { readonly type: "FINISH_SESSION" }
   | { readonly type: "GIVE_UP_WORD"; readonly wordId: string }
+  | { readonly type: "ADVANCE_UNCERTAIN"; readonly wordId: string }
   | { readonly type: "SHOW"; readonly message: AutomationMessage }
   | { readonly type: "NEEDS_PRACTICE"; readonly wordId: string };
 
@@ -391,12 +415,14 @@ export function createAutomationState(
     cursor: 0,
     attempts: {},
     lastRetry: null,
+    unclearPair: null,
     choice: null,
     helped: [],
     needsPractice: [],
     gaveUp: [],
     stuckWordId: null,
     unsure: false,
+    choosingLine: false,
     paceMs: config.initialPaceMs,
     listenStartedAt: 0,
     lastEvidenceAt: 0,
@@ -471,6 +497,7 @@ function canIntervene(state: AutomationState): boolean {
     !state.offline &&
     !state.permissionMissing &&
     !state.silencePauseOffered &&
+    !state.choosingLine &&
     !state.choice &&
     state.page !== null &&
     !isPageDone(state) &&
@@ -502,11 +529,13 @@ function offerReadingChoice(
   effects.push({
     type: "SHOW",
     message:
-      choice === "silence"
-        ? "offer-pause"
-        : choice === "audio"
-          ? "offer-retry"
-          : "offer-after-help",
+      choice === "unclear"
+        ? "offer-unclear"
+        : choice === "silence"
+          ? "offer-pause"
+          : choice === "audio"
+            ? "offer-retry"
+            : "offer-after-help",
   });
   return {
     ...state,
@@ -571,6 +600,7 @@ function startHelp(
       listening: false,
       stuckWordId: wordId,
       awaitingRetryWordId: null,
+      unclearPair: null,
       lastRetry: null,
       pendingErrorCheckAt: null,
       lastInterventionAt: at,
@@ -770,7 +800,12 @@ export function reduce(
       const settings = { ...state.settings, ...event.settings };
       let next: AutomationState = { ...state, settings };
       if (!settings.assist && state.config.confirmRepeatedAttempts) {
-        next = { ...next, lastRetry: null, pendingErrorCheckAt: null };
+        next = {
+          ...next,
+          lastRetry: null,
+          unclearPair: null,
+          pendingErrorCheckAt: null,
+        };
       }
       if (!settings.autoAdvance) next = { ...next, pageTurnAt: null };
       if (
@@ -807,12 +842,14 @@ export function reduce(
         cursor: startIndex,
         attempts: {},
         lastRetry: null,
+        unclearPair: null,
         choice: null,
         helped: [],
         needsPractice: [],
         gaveUp: [],
         stuckWordId: null,
         unsure: false,
+        choosingLine: false,
         listenStartedAt: at,
         lastEvidenceAt: at,
         lastInterventionAt: -Infinity,
@@ -841,7 +878,11 @@ export function reduce(
         lastGivenUpWordId: null,
         disambiguationCandidates: null,
       };
-      effects.push({ type: "STOP_AUDIO" });
+      effects.push(
+        event.micHandoff
+          ? { type: "STOP_AUDIO", micHandoff: true }
+          : { type: "STOP_AUDIO" },
+      );
       if (isPageDone(next)) {
         next = requestCompletion(next, at, effects);
         return { state: next, effects };
@@ -946,6 +987,39 @@ export function reduce(
       };
     }
 
+    case "LINE_LOCATION": {
+      if (
+        !state.page ||
+        state.ended ||
+        state.page.pageId !== event.pageId ||
+        state.page.revisionId !== event.revisionId ||
+        state.runId !== event.runId ||
+        state.choosingLine === event.waiting
+      )
+        return unchanged(state);
+      const index =
+        event.currentWordId === null
+          ? -1
+          : indexOfWord(state, event.currentWordId);
+      if (event.currentWordId !== null && index < 0) return unchanged(state);
+      // A location is not a score or a request for help. A paused microphone
+      // stays paused and the child's next word is still pending.
+      return {
+        state: {
+          ...state,
+          choosingLine: event.waiting,
+          cursor: !event.waiting && index >= 0 ? index : state.cursor,
+          lastEvidenceAt: at,
+          unclearPair: null,
+          lastRetry: null,
+          pendingErrorCheckAt: null,
+          stuckWordId: null,
+          unsure: false,
+        },
+        effects,
+      };
+    }
+
     case "UNSURE_POSITION": {
       if (event.runId !== state.runId) return unchanged(state);
       if (state.config.confirmRepeatedAttempts) {
@@ -985,6 +1059,46 @@ export function reduce(
       )
         return unchanged(state);
 
+      // A split, unanchored final is not an attempt. Wait for a correction
+      // before speaking and never count callback repeats as a second turn.
+      if (event.outcome === "unclear") {
+        const { turnId, wordId } = event;
+        if (
+          !state.config.confirmRepeatedAttempts ||
+          !state.settings.assist ||
+          state.modeling ||
+          state.choosingLine ||
+          !state.listening ||
+          index !== state.cursor ||
+          turnId === undefined ||
+          !Number.isSafeInteger(turnId) ||
+          turnId < 1 ||
+          (state.unclearPair && turnId <= state.unclearPair.turnId)
+        )
+          return unchanged(state);
+        const asked =
+          state.unclearPair?.wordId === wordId &&
+          state.unclearPair.stage !== "first";
+        return {
+          state: {
+            ...state,
+            unclearPair: {
+              wordId,
+              turnId,
+              stage: asked ? "repeated" : "first",
+            },
+            lastEvidenceAt: at,
+            lastRetry: null,
+            stuckWordId: null,
+            pendingErrorCheckAt: null,
+            waitUntilAt: null,
+            silencePauseOffered: false,
+            unsure: true,
+          },
+          effects,
+        };
+      }
+
       if (event.outcome === "retry" && state.config.confirmRepeatedAttempts) {
         const turnId = event.turnId;
         if (
@@ -1006,6 +1120,7 @@ export function reduce(
             lastEvidenceAt: at,
             unsure: false,
             lastRetry: { wordId: event.wordId, turnId },
+            unclearPair: null,
             stuckWordId: event.wordId,
             pendingErrorCheckAt: repeated
               ? at + state.config.selfCorrectWindowMs
@@ -1023,6 +1138,7 @@ export function reduce(
       let next: AutomationState = {
         ...state,
         lastRetry: null,
+        unclearPair: null,
         lastEvidenceAt: at,
         unsure: false,
         silenceReminders: 0,
@@ -1116,7 +1232,9 @@ export function reduce(
         state.modeling ||
         state.permissionMissing ||
         state.offline ||
-        (event.action === "continue" && state.choice !== "limit")
+        (event.action === "continue" &&
+          state.choice !== "limit" &&
+          state.choice !== "unclear")
       )
         return unchanged(state);
       const word = state.words[state.cursor];
@@ -1124,6 +1242,7 @@ export function reduce(
       let next: AutomationState = {
         ...state,
         choice: null,
+        unclearPair: null,
         silenceReminders: 0,
         silencePauseOffered: false,
         lastEvidenceAt: at,
@@ -1133,7 +1252,11 @@ export function reduce(
         awaitingRetryWordId: null,
         phase: "ready",
       };
-      if (event.action === "continue") {
+      if (event.action === "continue" && state.choice === "unclear") {
+        next = withWordState(next, word.id, "uncertain");
+        next = { ...next, cursor: next.cursor + 1, unsure: false };
+        effects.push({ type: "ADVANCE_UNCERTAIN", wordId: word.id });
+      } else if (event.action === "continue") {
         next = withWordState(next, word.id, "skipped");
         next = {
           ...next,
@@ -1276,7 +1399,11 @@ export function reduce(
     }
 
     case "PAUSE": {
-      effects.push({ type: "STOP_AUDIO" });
+      effects.push(
+        event.by === "child" && event.micHandoff
+          ? { type: "STOP_AUDIO", micHandoff: true }
+          : { type: "STOP_AUDIO" },
+      );
       effects.push({ type: "STOP_LISTENING", reason: "pause" });
       effects.push({ type: "SHOW", message: "paused" });
       return {
@@ -1285,6 +1412,7 @@ export function reduce(
           userStopped: true,
           pauseReason: event.by,
           choice: null,
+          unclearPair: null,
           lastRetry: null,
           silencePauseOffered: false,
           disambiguationCandidates: null,
@@ -1737,9 +1865,17 @@ function tick(inputState: AutomationState, at: number): ReduceResult {
     const plan = hesitationPlan(state);
     const word = state.words[Math.min(state.cursor, state.words.length - 1)];
     if (word && plan && at >= plan.dueAt) {
+      const pair = state.unclearPair;
+      if (pair && pair.stage !== "first") {
+        return {
+          state: offerReadingChoice(state, "unclear", effects),
+          effects,
+        };
+      }
       const maxReminders =
         state.config.maxSilenceReminders ?? state.config.maxPromptsPerPage;
       if (
+        !pair &&
         state.config.offerPauseOnProlongedSilence &&
         maxReminders > 0 &&
         state.silenceReminders >= maxReminders
@@ -1765,6 +1901,7 @@ function tick(inputState: AutomationState, at: number): ReduceResult {
           type: "PLAY_MODEL",
           gen,
           kind: "prompt",
+          ...(pair && { unclear: true as const }),
           wordId: word.id,
           wordIds: [],
           speed: 1,
@@ -1772,6 +1909,7 @@ function tick(inputState: AutomationState, at: number): ReduceResult {
         state = {
           ...state,
           modelGen: gen,
+          unclearPair: pair ? { ...pair, stage: "asked" } : null,
           modeling: {
             gen,
             wordId: null,
@@ -1814,6 +1952,9 @@ function hesitationPlan(
   const base = lastActivityAt(state);
   const threshold = hesitationThreshold(state);
   if (config.confirmRepeatedAttempts) {
+    if (state.unclearPair && state.unclearPair.stage !== "asked") {
+      return { dueAt: base + config.selfCorrectWindowMs, mode: "prompt" };
+    }
     // A pause is never a failed attempt. Allow a full quiet window after the reminder.
     return {
       dueAt: Math.max(
@@ -1903,11 +2044,12 @@ export interface AutomationPorts {
   playModel(
     effect: Extract<AutomationEffect, { type: "PLAY_MODEL" }>,
   ): Promise<void | ModelSkip>;
-  stopAudio(): void;
+  stopAudio(micHandoff?: boolean): void;
   savePage(key: string, attempt: number): Promise<boolean>;
   turnPage(key: string): void;
   finishSession(): void;
   giveUpWord(wordId: string): void;
+  advanceUncertainWord?(wordId: string): void;
   needsPractice(wordId: string): void;
   show(message: AutomationMessage): void;
 }
@@ -2008,7 +2150,8 @@ export class ReadingAutomationRuntime {
         );
         break;
       case "STOP_AUDIO":
-        ports.stopAudio();
+        if (effect.micHandoff) ports.stopAudio(true);
+        else ports.stopAudio();
         break;
       case "SAVE_PAGE":
         void ports.savePage(effect.key, effect.attempt).then(
@@ -2025,6 +2168,9 @@ export class ReadingAutomationRuntime {
         break;
       case "GIVE_UP_WORD":
         ports.giveUpWord(effect.wordId);
+        break;
+      case "ADVANCE_UNCERTAIN":
+        ports.advanceUncertainWord?.(effect.wordId);
         break;
       case "NEEDS_PRACTICE":
         ports.needsPractice(effect.wordId);

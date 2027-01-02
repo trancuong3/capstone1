@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import type { SpeechService } from "@/lib/api/speech-service";
 import {
@@ -10,6 +11,7 @@ import { resetVoiceEngineStatus } from "@/lib/reading/voice-engine-status";
 type Frame = { type: string; turn_id?: string; next_turn_id?: string };
 
 async function createFixture(transcribe = vi.fn()) {
+  allowFixtureSpeechUpload();
   const frames: Frame[] = [];
   const sockets: MockWs[] = [];
   class MockWs {

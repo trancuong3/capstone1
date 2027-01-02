@@ -6,6 +6,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { KaraokeScoreCard } from "@/components/karaoke/karaoke-score-card";
 import { PitchHighwayCanvas } from "@/components/karaoke/pitch-highway-canvas";
 import { KaraokePlayer } from "@/components/karaoke/karaoke-player";
@@ -750,6 +751,7 @@ describe("Pro Karaoke UI Components & Lifecycle Cleanup", () => {
   });
 
   it("useKaraokeScoring starts companion Vocal DSP stream even when SpeechRecognition.start(track) is unsupported (standard browsers)", async () => {
+    allowFixtureSpeechUpload();
     const song = buildTestSong();
     const recognizers: {
       start: ReturnType<typeof vi.fn>;

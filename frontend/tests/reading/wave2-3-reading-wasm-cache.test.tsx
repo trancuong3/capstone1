@@ -4,6 +4,7 @@ import vm from "node:vm";
 import { act, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockReadyDeviceTranscription } from "@/test/fixtures/on-device-transcription";
 
 import { ReadingCompanionBubble } from "@/components/reading/reading-companion-bubble";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
@@ -549,6 +550,7 @@ describe("Wave 2+3 reading core, WASM STT, cache, and hooks regressions", () => 
   });
 
   it("fences async openAudioGraph and stop callbacks by epoch across rapid abort/restart", async () => {
+    const decode = mockReadyDeviceTranscription("");
     let resolveGsm!: (stream: MediaStream) => void;
     const stopTrackSpy = vi.fn();
     const fakeStream = {
@@ -588,6 +590,8 @@ describe("Wave 2+3 reading core, WASM STT, cache, and hooks regressions", () => 
 
     expect(stopTrackSpy).toHaveBeenCalledTimes(1);
     expect(onend).not.toHaveBeenCalled();
+    expect(decode).not.toHaveBeenCalled();
+    expect(speechService.transcribeSegment).not.toHaveBeenCalled();
   });
 
   it("renders accurate offline cache badges/notices for explicit empty or single non-default cached_voice_ids and hides backend/.env", async () => {

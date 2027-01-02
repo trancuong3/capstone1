@@ -51,6 +51,22 @@ async function installReading(
   } = {},
 ) {
   const api = await installApiFixture(page);
+  // A local-only reading screen preloads the on-device recognizer even if
+  // Web Speech is unavailable. Keep this TTS-only fixture fully offline.
+  await page.route("**/workers/sherpa-stt-worker.js*", (route) =>
+    route.fulfill({
+      contentType: "application/javascript",
+      body: `
+        self.onmessage = ({ data }) => {
+          if (data.type === "init") {
+            self.postMessage({ type: "ready", id: data.id });
+          } else if (data.type !== "dispose") {
+            throw new Error("Unexpected recognition in TTS-only fixture");
+          }
+        };
+      `,
+    }),
+  );
   const secondPage = "55555555-5555-4555-8555-555555555556";
   const secondRevision = "66666666-6666-4666-8666-666666666667";
   const text = options.longPage
@@ -428,6 +444,9 @@ test("Phase 3: real voice IDs, honest metadata and speed apply to previews", asy
     path: testInfo.outputPath("voice-speed-settings.png"),
   });
   await page.getByRole("button", { name: "Đóng hộp thoại" }).click();
+  expect(await page.evaluate(() => window.__ttsProbe.microphoneRequests)).toBe(
+    0,
+  );
   expect(fixture.api.unexpected).toEqual([]);
   expect(fixture.unexpected).toEqual([]);
   expect(fixture.writes).toEqual([]);

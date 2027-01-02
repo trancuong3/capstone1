@@ -36,7 +36,7 @@ function lesson() {
   const evidence = (
     turnId: number,
     wordId = "w0",
-    outcome: "correct" | "retry" = "retry",
+    outcome: "correct" | "retry" | "unclear" = "retry",
   ) =>
     send({
       type: "WORD_EVIDENCE",
@@ -81,6 +81,137 @@ function lesson() {
 }
 
 describe("Live reading tutor — independently heard turns, not transcript callbacks", () => {
+  it("asks once to repeat, then offers listening or neutral continuation", () => {
+    const t = lesson();
+    t.evidence(1, "w0", "unclear");
+    t.evidence(1, "w0", "unclear");
+    t.tick(800);
+    expect(t.plays()).toEqual([]);
+    t.tick(1600);
+    expect(t.plays()).toEqual(["prompt"]);
+    expect(t.state.cursor).toBe(0);
+    expect(t.state.choice).toBeNull();
+    t.finish();
+    t.evidence(2, "w0", "unclear");
+    t.tick(2200);
+    expect(t.state.choice).toBe("unclear");
+    expect(t.state.listening).toBe(false);
+    t.tick(60000);
+    expect(t.plays()).toEqual(["prompt"]);
+    const effects = t.send({
+      type: "CHOOSE_READING",
+      action: "continue",
+      at: t.now,
+    });
+    expect(effects).toContainEqual({ type: "ADVANCE_UNCERTAIN", wordId: "w0" });
+    expect(t.state.cursor).toBe(1);
+    expect(t.state.wordStates.w0).toBe("uncertain");
+    expect(t.state.gaveUp).toEqual([]);
+    expect(t.state.needsPractice).toEqual([]);
+    expect(t.state.helped).toEqual([]);
+    expect(t.state.attempts).toEqual({});
+  });
+
+  it("lets the child finish, cancels a reminder on correction and ignores a stale pair", () => {
+    const t = lesson();
+    t.evidence(1, "w0", "unclear");
+    t.tick(950);
+    t.send({ type: "SPEECH_ACTIVITY", at: t.now, runId: t.state.runId });
+    t.tick(950);
+    expect(t.plays()).toEqual([]);
+    t.evidence(2, "w0", "correct");
+    t.evidence(3, "w0", "unclear");
+    t.tick(2000);
+    expect(t.plays()).toEqual([]);
+    expect(t.state.cursor).toBe(1);
+    expect(t.state.wordStates.w0).toBe("correct");
+    expect(t.state.needsPractice).toEqual([]);
+    expect(t.state.choice).toBeNull();
+  });
+
+  it("never uses two unclear syllables as a second clear failed attempt", () => {
+    const t = lesson();
+    t.evidence(1);
+    t.evidence(2, "w0", "unclear");
+    t.tick(1800);
+    expect(t.plays()).toEqual(["prompt"]);
+    t.finish();
+    t.evidence(3);
+    t.tick(1800);
+    expect(t.plays()).toEqual(["prompt"]);
+    t.evidence(4);
+    t.tick(1800);
+    expect(t.plays()).toEqual(["prompt", "spell"]);
+  });
+
+  it("does not interrupt a line choice or count silence as an attempt", () => {
+    const t = lesson();
+    t.evidence(1);
+    t.evidence(2);
+    const event = {
+      type: "LINE_LOCATION" as const,
+      runId: t.state.runId,
+      pageId: page.pageId,
+      revisionId: page.revisionId,
+      currentWordId: "w0",
+      waiting: true,
+    };
+    t.send({ ...event, at: t.now });
+    t.tick(30000);
+    expect(t.plays()).toEqual([]);
+    expect(t.state.needsPractice).toEqual([]);
+    expect(nextWakeAt(t.state, t.now)).toBeNull();
+    t.send({
+      ...event,
+      at: t.now,
+      waiting: false,
+      currentWordId: "w2",
+      revisionId: "previous",
+    });
+    t.tick(30000);
+    expect(t.plays()).toEqual([]);
+    t.send({ ...event, at: t.now, waiting: false, currentWordId: "w2" });
+    t.evidence(3, "w1", "correct");
+    expect(t.state.cursor).toBe(2);
+    expect(t.state.wordStates.w0).toBe("pending");
+    expect(t.state.wordStates.w1).toBe("correct");
+    t.tick(100);
+    expect(t.plays()).toEqual([]);
+    t.tick(30000);
+    expect(t.plays()).toEqual(["prompt"]);
+  });
+
+  it("a line selected after pausing sets the next cursor without starting a mic or supplying a score", () => {
+    const t = lesson();
+    t.send({ type: "PAUSE", at: t.now, by: "child" });
+    const event = {
+      type: "LINE_LOCATION" as const,
+      runId: t.state.runId,
+      pageId: page.pageId,
+      revisionId: page.revisionId,
+      currentWordId: "w0",
+      waiting: true,
+    };
+    t.send({ ...event, at: t.now });
+    const selected = t.send({
+      ...event,
+      at: t.now,
+      waiting: false,
+      currentWordId: "w3",
+    });
+    expect(selected).toEqual([]);
+    expect(t.state.cursor).toBe(3);
+    expect(t.state.userStopped).toBe(true);
+    expect(t.state.listening).toBe(false);
+    expect(Object.values(t.state.wordStates)).toEqual(
+      words.map(() => "pending"),
+    );
+    expect(nextWakeAt(t.state, t.now)).toBeNull();
+    t.send({ type: "RESUME", at: t.now, autoListen: false });
+    expect(t.state.cursor).toBe(3);
+    expect(t.state.listening).toBe(false);
+    expect(t.plays()).toEqual([]);
+  });
   it("waits for two different clear turns on the same word, then spells exactly once after the child finishes", () => {
     const t = lesson();
     t.evidence(1);

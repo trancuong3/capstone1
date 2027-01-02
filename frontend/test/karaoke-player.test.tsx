@@ -302,6 +302,74 @@ describe("karaoke single native-audio clock", () => {
     });
   });
 
+  it.each(["android", "tab"] as const)(
+    "does not replay a late loop ending after leaving the song via %s",
+    async (where) => {
+      const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
+      loaded();
+      const audio = instances[0];
+      await act(() => result.current.play(6000, 20000, true));
+      if (where === "tab")
+        vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      try {
+        act(() => {
+          audio.currentTime = 19.95;
+          document.dispatchEvent(
+            new Event(
+              where === "tab"
+                ? "visibilitychange"
+                : "viread:android-background",
+            ),
+          );
+          audio.ended = true;
+          audio.dispatchEvent(new Event("ended"));
+        });
+        expect(audio.play).toHaveBeenCalledOnce();
+        expect(audio.paused).toBe(true);
+        expect(audio.currentTime).toBe(19.95);
+        expect(result.current.playing).toBe(false);
+        expect(result.current.ended).toBe(false);
+        expect(result.current.loopPass).toBe(0);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it.each([19.99, 20])(
+    "keeps a genuine loop when pause arrives immediately before the native end at %s",
+    async (time) => {
+      const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
+      loaded();
+      const audio = instances[0];
+      await act(() => result.current.play(6000, 20000, true));
+      act(() => {
+        audio.currentTime = time;
+        audio.paused = true;
+        audio.ended = true;
+        audio.dispatchEvent(new Event("timeupdate"));
+        audio.dispatchEvent(new Event("pause"));
+        audio.dispatchEvent(new Event("ended"));
+      });
+      expect(audio.play).toHaveBeenCalledTimes(2);
+      expect(audio.currentTime).toBe(6);
+      expect(result.current.loopPass).toBe(1);
+    },
+  );
+
+  it("ignores a queued ending from before the user sought back", async () => {
+    const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
+    loaded();
+    await act(() => result.current.play());
+    act(() => {
+      result.current.seek(2000);
+      instances[0].dispatchEvent(new Event("ended"));
+    });
+    expect(result.current.ended).toBe(false);
+    expect(result.current.playing).toBe(true);
+    expect(result.current.currentMs).toBe(2000);
+  });
+
   it("ignores a queued buffering event after pause or a media error", async () => {
     const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
     loaded();

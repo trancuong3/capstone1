@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   AuthRuntimeContext,
   type AuthRuntimeState,
@@ -144,6 +145,7 @@ function waitForPlayerAudio(expectedSrc?: string) {
 }
 
 function installRecognition() {
+  allowFixtureSpeechUpload();
   const instances: Recognition[] = [];
   class Recognition {
     onspeechstart: (() => void) | null = null;

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import { BookPageViewer } from "@/components/reading/book-page-viewer";
 import { AudioQualityMonitor } from "@/lib/reading/audio-quality";
@@ -242,6 +243,7 @@ describe("Deep Audit P0/P1 Regressions (Mũi A–F)", () => {
     });
 
     it("authenticates WS via first JSON frame (never bearer.<jwt> subprotocol), preserves msg.words, and tolerates 1-sample clip", async () => {
+      allowFixtureSpeechUpload();
       const sentFrames: string[] = [];
       let sentPcmFrames = 0;
       const createdProtocols: Array<string | string[] | undefined> = [];
@@ -377,6 +379,7 @@ describe("Deep Audit P0/P1 Regressions (Mũi A–F)", () => {
     });
 
     it("does not flush truncated mid-sentence audio over WS when speech started before wsReady", async () => {
+      allowFixtureSpeechUpload();
       const sentFrames: string[] = [];
       let latestSocket: {
         readyState: number;

@@ -19,7 +19,7 @@ export const SCREENSHOT_DIR =
   process.env.COMPREHENSION_SCREENSHOT_DIR?.trim() ||
   "test-results/comprehension-evidence";
 
-export type ChoiceLetter = "A" | "B" | "C";
+export type ChoiceLetter = "A" | "B" | "C" | "D";
 
 export interface QuizChoiceFixture {
   readonly id: ChoiceLetter;
@@ -158,8 +158,9 @@ const FIXTURE_VOICES = [
   },
 ] as const;
 
-function buildWavBuffer(): Buffer {
-  const audio = Buffer.alloc(44 + 3200);
+function buildWavBuffer(durationMs = 100): Buffer {
+  const dataBytes = 32 * Math.round(durationMs);
+  const audio = Buffer.alloc(44 + dataBytes);
   audio.write("RIFF");
   audio.writeUInt32LE(audio.length - 8, 4);
   audio.write("WAVE", 8);
@@ -172,7 +173,7 @@ function buildWavBuffer(): Buffer {
   audio.writeUInt16LE(2, 32);
   audio.writeUInt16LE(16, 34);
   audio.write("data", 36);
-  audio.writeUInt32LE(3200, 40);
+  audio.writeUInt32LE(dataBytes, 40);
   return audio;
 }
 
@@ -207,6 +208,7 @@ interface QuizSpeechBridge {
   activeStartCount: () => number;
   totalStartCount: () => number;
   say: (transcript: string, confidence?: number, opts?: SayOptions) => void;
+  sayFinalBatch: (transcripts: readonly string[]) => void;
   sayAlternatives: (
     alts: readonly SpeechAlternativeInput[],
     opts?: SayOptions,
@@ -237,6 +239,8 @@ export interface ComprehensionHarnessOptions {
   readonly answerDelayMs?: number;
   readonly holdAnswers?: boolean;
   readonly ttsDelayMs?: number;
+  /** Give each silent fixture clip a known length to identify actual playback even when answers prefetch. */
+  readonly ttsDurationMs?: (text: string) => number;
   readonly holdTts?: boolean;
   readonly failAnswerCount?: number;
   readonly defaultVoiceId?: string;
@@ -290,6 +294,7 @@ export interface ComprehensionHarness {
       opts?: SayOptions,
     ) => Promise<void>;
     sayInterim: (transcript: string, opts?: SayOptions) => Promise<void>;
+    sayFinalBatch: (transcripts: readonly string[]) => Promise<void>;
     emitError: (error: string) => Promise<void>;
     triggerEnd: () => Promise<void>;
     emitErrorAndEnd: (error: string) => Promise<void>;
@@ -512,9 +517,13 @@ export async function installComprehensionHarness(
       });
     }
     if (urlPath === "/voice/text-to-speech") {
+      let durationMs: number | undefined;
       try {
         const body = route.request().postDataJSON() as { text?: string } | null;
-        if (body?.text) ttsRequests.push(body.text);
+        if (body?.text) {
+          ttsRequests.push(body.text);
+          durationMs = options.ttsDurationMs?.(body.text);
+        }
       } catch {
         // Ignore non-JSON body
       }
@@ -534,7 +543,7 @@ export async function installComprehensionHarness(
           status: 200,
           headers: buildCorsHeaders(route),
           contentType: "audio/wav",
-          body: buildWavBuffer(),
+          body: buildWavBuffer(durationMs),
         });
       } catch {
         // Request aborted or page closed while TTS gate was held
@@ -926,6 +935,18 @@ export async function installComprehensionHarness(
       ) => {
         getActive().say(transcript, confidence, opts);
       },
+      sayFinalBatch: (transcripts: readonly string[]) => {
+        const rec = getActive();
+        const resultIndex = rec.results.length;
+        for (const transcript of transcripts) {
+          rec.results.push({
+            isFinal: true,
+            length: 1,
+            0: { transcript, confidence: 0.95 },
+          });
+        }
+        rec.onresult?.({ resultIndex, results: [...rec.results] });
+      },
       sayAlternatives: (
         alts: ReadonlyArray<{ transcript: string; confidence?: number }>,
         opts?: {
@@ -997,6 +1018,12 @@ export async function installComprehensionHarness(
         },
         [transcript, confidence, opts] as const,
       ),
+    sayFinalBatch: (transcripts) =>
+      page.evaluate((texts) => {
+        const b = (window as unknown as { __quizSpeech: QuizSpeechBridge })
+          .__quizSpeech;
+        b.sayFinalBatch(texts);
+      }, transcripts),
     sayAlternatives: (alts, opts) =>
       page.evaluate(
         ([items, sayOpts]) => {
@@ -1140,8 +1167,9 @@ export function choiceButtonByLetter(
   page: Page,
   letter: ChoiceLetter,
 ): Locator {
-  const index = letter === "A" ? 0 : letter === "B" ? 1 : 2;
-  return page.locator("button[data-choice-state]").nth(index);
+  return page.locator("button[data-choice-state]").filter({
+    has: page.getByText(letter, { exact: true }),
+  });
 }
 
 export interface RgbColor {

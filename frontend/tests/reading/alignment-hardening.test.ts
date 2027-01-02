@@ -27,6 +27,165 @@ const engineFor = (text: string) =>
 const status = (e: RealtimeAlignmentEngine, id: string) =>
   e.getSnapshot().statusByWordId.get(id)?.status;
 
+describe("two unanchored syllables from a recognizer without word scores", () => {
+  const unscored = { unscored: true };
+
+  it.each(["Bé", "Bé đi"])(
+    "keeps ambiguous lines after %s when a stray pair arrives",
+    (opening) => {
+      for (const ending of ["học", "chơi"]) {
+        const engine = new RealtimeAlignmentEngine(
+          pageWords("Bé đi học Bé đi chơi").map((word, index) => ({
+            ...word,
+            line_index: Math.floor(index / 3),
+          })),
+        );
+        const before = engine.addFinalTranscript(opening, "opening", unscored);
+        const held = engine.addFinalTranscript("cưới ông", "noise", unscored);
+        expect(held.spokenWords).toEqual(before.spokenWords);
+        expect(held.statusByWordId.size).toBe(0);
+        expect(held.currentWordId).toBe(before.currentWordId);
+        expect(held.lineChoice).toBe(before.lineChoice);
+        expect(held.rejectedSegmentCount).toBe(1);
+        expect(held.unclearPairCount).toBe(0);
+        expect(engine.isOffTopicText("cưới ông", unscored)).toBe(true);
+        expect(engine.getTrailingMismatch()).toBeNull();
+        const rest = opening === "Bé" ? `đi ${ending}` : ending;
+        const found = engine.addFinalTranscript(rest, "end", unscored);
+        expect(found.lineChoice).toBeUndefined();
+        expect(found.spokenWords).toEqual(["bé", "đi", ending]);
+        const start = ending === "học" ? 0 : 3;
+        for (let i = 0; i < 6; i++) {
+          expect(status(engine, `w${i}`)).toBe(
+            i >= start && i < start + 3 ? "MATCH" : undefined,
+          );
+        }
+      }
+    },
+  );
+
+  it("preserves the distinguishing words of a distant line after a shared opening", () => {
+    const engine = new RealtimeAlignmentEngine(
+      pageWords("Bé đi học cùng bà dưới nắng Bé đi chơi xa").map(
+        (word, index) => ({
+          ...word,
+          line_index: index < 7 ? 0 : 1,
+        }),
+      ),
+    );
+    const opening = engine.addFinalTranscript("Bé đi", "start", unscored);
+    expect(opening.lineChoice?.candidates).toHaveLength(2);
+    expect(engine.isOffTopicText("chơi xa", unscored)).toBe(false);
+    const found = engine.addFinalTranscript("chơi xa", "end", unscored);
+    expect(found.rejectedSegmentCount).toBe(0);
+    expect(found.lineChoice).toBeUndefined();
+    expect(status(engine, "w7")).toBe("MATCH");
+    expect(status(engine, "w10")).toBe("MATCH");
+  });
+
+  it("does not charge a stray pair during phonics or discard the child's valid cues", () => {
+    const e = engineFor("Tôi ăn");
+    e.addFinalTranscript("ô i", "a", unscored);
+    const stray = e.addFinalTranscript("bàn ghế", "b", unscored);
+    expect(stray.currentWordId).toBe("w0");
+    expect(stray.spokenWords).toEqual([]);
+    expect(stray.rejectedSegmentCount).toBe(1);
+    expect(stray.unclearPairCount).toBe(0);
+    expect(stray.spellingInProgress).toBe(true);
+    expect(e.getBufferedSpellingTokens()).toEqual(["ô", "i"]);
+    e.addFinalTranscript("ôi tờ ôi tôi", "c", unscored);
+    expect(status(e, "w0")).toBe("MATCH");
+  });
+
+  it.each([false, true])(
+    "requires a second anchor after unclear speech, continued=%s",
+    (continued) => {
+      const e = engineFor("giấy màu và bút");
+      e.addFinalTranscript("cưới ông", "a", unscored);
+      if (continued) e.advanceUncertainWord("w0");
+      const held = e.addFinalTranscript("và", "b", unscored);
+      expect(held.currentWordId).toBe(continued ? "w1" : "w0");
+      expect(status(e, "w2")).toBeUndefined();
+      expect(e.getTrailingMismatch()).toBeNull();
+      e.addFinalTranscript("bút", "c", unscored);
+      expect(status(e, "w2")).toBe("MATCH");
+      expect(status(e, "w3")).toBe("MATCH");
+      expect(status(e, "w0")).not.toBe("DELETE");
+      expect(status(e, "w1")).not.toBe("DELETE");
+    },
+  );
+
+  it("does not let the same uncertain decision skip more than one word", () => {
+    const e = engineFor("giấy màu và bút");
+    e.addFinalTranscript("cưới ông", "a", unscored);
+    expect(e.advanceUncertainWord("w0").currentWordId).toBe("w1");
+    expect(e.advanceUncertainWord("w1").currentWordId).toBe("w1");
+    expect(status(e, "w1")).toBeUndefined();
+  });
+
+  it("holds giấy without accepting the machine's words or inventing a final omission", () => {
+    const e = engineFor("Bé gấp giấy màu");
+    e.addFinalTranscript("Bé gấp", "start", unscored);
+    expect(e.isOffTopicText("cưới ông", unscored)).toBe(true);
+    const result = e.addFinalTranscript("cưới ông", "ambiguous", unscored);
+    expect(result.currentWordId).toBe("w2");
+    expect(result.spokenWords).toEqual(["bé", "gấp"]);
+    expect(result.rejectedSegmentCount).toBe(1);
+    expect(result.unclearPairCount).toBe(1);
+    expect(e.getTrailingMismatch()).toBeNull();
+    expect(
+      e.addFinalTranscript("cưới ông", "ambiguous", unscored).unclearPairCount,
+    ).toBe(1);
+    e.finish();
+    expect(status(e, "w1")).toBe("MATCH");
+    expect(status(e, "w2")).toBeUndefined();
+    expect(status(e, "w3")).toBeUndefined();
+  });
+
+  it("only moves past the current word on request and keeps the word ungraded", () => {
+    const e = engineFor("giấy màu");
+    e.addFinalTranscript("cưới ông", "a", unscored);
+    e.addFinalTranscript("cưới ông", "b", unscored);
+    expect(e.advanceUncertainWord("w1").currentWordId).toBe("w0");
+    expect(e.advanceUncertainWord("w0").currentWordId).toBe("w1");
+    expect(e.advanceUncertainWord("w0").currentWordId).toBe("w1");
+    e.addFinalTranscript("màu", "c", unscored);
+    expect(e.finish().spokenWords).toEqual(["màu"]);
+    expect(status(e, "w0")).toBe("UNCERTAIN");
+    expect(status(e, "w1")).toBe("MATCH");
+    e.reset();
+    expect(e.getSnapshot().unclearPairCount).toBe(0);
+    e.addFinalTranscript("cưới ông", "a", unscored);
+    e.advanceUncertainWord("w0");
+    e.finish();
+    expect(status(e, "w1")).toBeUndefined();
+  });
+
+  it("allows a fresh correction, phonics in progress and a genuine scored attempt", () => {
+    const e = engineFor("giấy màu");
+    e.addFinalTranscript("cưới ông", "a", unscored);
+    const fresh = e.addFinalTranscript("giấy màu", "b", unscored);
+    expect(fresh.spokenWords).toEqual(["giấy", "màu"]);
+    expect(fresh.correctedWordIds?.size).toBe(0);
+    expect(status(e, "w0")).toBe("MATCH");
+    expect(status(e, "w1")).toBe("MATCH");
+    const own = engineFor("giấy");
+    own.addFinalTranscript("cưới giấy", "c", unscored);
+    expect(status(own, "w0")).toBe("MATCH");
+    const cues = engineFor("Tôi ăn");
+    expect(
+      cues.addFinalTranscript("ô i", "d", unscored).spellingInProgress,
+    ).toBe(true);
+    cues.addFinalTranscript("ôi tờ ôi tôi", "e", unscored);
+    expect(status(cues, "w0")).toBe("MATCH");
+    const scored = engineFor("giấy");
+    expect(
+      scored.addFinalTranscript("cưới ông", "f", { unscored: false })
+        .spokenWords,
+    ).toHaveLength(2);
+  });
+});
+
 describe("passage evidence for similar Vietnamese syllables", () => {
   it.each([
     ["ngọn", "ngon"],

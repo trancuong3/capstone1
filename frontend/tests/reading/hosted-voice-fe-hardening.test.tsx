@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import type { SpeechService } from "@/lib/api/speech-service";
 import type { VoiceStudioService } from "@/lib/api/voice-studio-service";
@@ -484,6 +485,7 @@ describe("Hosted Voice FE Hardening (STT-01..STT-10 & TTS-03..TTS-09)", () => {
 
   describe("STT-03 & STT-06: WebSocket first-frame auth, vad_mode: client, words timestamps & voiced-only RMS / sustained clipping", () => {
     it("authenticates via first JSON frame (no bearer in Sec-WebSocket-Protocol), sends vad_mode: client, forwards words, and retries once on 4401", async () => {
+      allowFixtureSpeechUpload();
       const sentFrames: Array<Record<string, unknown>> = [];
       const seenProtocols: Array<string | string[] | undefined> = [];
       const sockets: MockWs[] = [];

@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { ReadingReport } from "@/components/reading/ReadingReport";
 import { ReadingScreen } from "@/components/reading/reading-screen";
 import { SessionReadingReports } from "@/components/reports/session-reading-reports";
@@ -327,6 +328,7 @@ describe("QA Audit Scenarios A & C — Short-word 'một' retry, green sync, imm
   });
 
   it("records 'một' as assisted after the retry sample, preserving the missed first pass", async () => {
+    allowFixtureSpeechUpload();
     const user = userEvent.setup();
     render(
       <ReadingScreen
@@ -519,6 +521,7 @@ describe("QA Audit Scenarios A & C — Short-word 'một' retry, green sync, imm
   });
 
   it("Scenario C: verifies acoustic DSP 'short-word' sensitivity & zero-false-positive matrix for 'một'", async () => {
+    allowFixtureSpeechUpload();
     // 1) Speech bursts right at 40ms after mic opens -> must NOT poison calibration floor
     const monitor = new AudioQualityMonitor({ mode: "short-word" });
     for (let t = 0; t < 40; t += 20) {

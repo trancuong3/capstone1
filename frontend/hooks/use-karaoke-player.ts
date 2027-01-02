@@ -36,10 +36,19 @@ export function useKaraokePlayer(
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const segmentEnd = useRef<number | null>(null);
   const segmentLoop = useRef<number | null>(null);
+  const suspended = useRef(false);
   const operation = useRef<{
     audio: HTMLAudioElement;
     pending: boolean;
+    started: boolean;
   } | null>(null);
+  const stallHandler = useRef<(() => void) | null>(null);
+  const onPlaybackStall = useCallback((handler: () => void) => {
+    stallHandler.current = handler;
+    return () => {
+      if (stallHandler.current === handler) stallHandler.current = null;
+    };
+  }, []);
   const clockListeners = useRef(new Set<ClockListener>());
   const lastCommittedMs = useRef(0);
   const lastCommitWall = useRef(0);
@@ -91,7 +100,17 @@ export function useKaraokePlayer(
   // Một lệnh play cũ chỉ được dừng audio nếu không có lượt mới đang dùng nó.
   const playNative = useCallback(
     async (audio: HTMLAudioElement, loop = false) => {
-      const request = { audio, pending: true };
+      // Changing the loop on a playing element need not fire another playing event.
+      const previous = operation.current;
+      suspended.current = false;
+      const request = {
+        audio,
+        pending: true,
+        started:
+          previous?.audio === audio &&
+          previous.started &&
+          (loop || (!audio.paused && !audio.ended)),
+      };
       operation.current = request;
       try {
         await audio.play();
@@ -119,6 +138,7 @@ export function useKaraokePlayer(
   // giao URL và bắt đầu tải để không bỏ lỡ thông tin bài hát.
   useEffect(() => {
     blocked.current = false;
+    suspended.current = false;
     segmentEnd.current = null;
     segmentLoop.current = null;
     const audio = new Audio();
@@ -139,7 +159,12 @@ export function useKaraokePlayer(
       let loopedOrStopped = false;
       // Khi tới cuối đoạn luyện, quay lại đầu đoạn nếu đang lặp. Nếu chỉ luyện một lượt,
       // báo hết đoạn riêng để phần chấm dừng đúng lúc.
-      if (segmentEnd.current !== null && time >= segmentEnd.current) {
+      // At the physical end, only the native ended handler owns a loop restart.
+      if (
+        segmentEnd.current !== null &&
+        time >= segmentEnd.current &&
+        !(audio.ended && segmentLoop.current !== null)
+      ) {
         loopedOrStopped = true;
         if (segmentLoop.current !== null) {
           audio.currentTime = segmentLoop.current / 1000;
@@ -185,6 +210,7 @@ export function useKaraokePlayer(
     }
     function onPlaying() {
       if (audio.paused || operation.current?.audio !== audio) return;
+      operation.current.started = true;
       setPlaying(true);
       setWaiting(false);
       notifyStarted();
@@ -196,10 +222,15 @@ export function useKaraokePlayer(
     function onPause() {
       // A queued pause from an earlier play can arrive after a quick resume.
       if (!audio.paused && !audio.ended) return;
+      const active = operation.current?.audio === audio;
+      if (active && audio.ended && segmentLoop.current !== null) {
+        cancelAnimationFrame(frame);
+        return;
+      }
       invalidate();
       // Browsers may dispatch pause before ended at the natural end of the file.
       // Publish both together so the microphone can drain the last sung words.
-      if (audio.ended && segmentLoop.current === null) setEnded(true);
+      if (active && audio.ended && segmentLoop.current === null) setEnded(true);
       setPlaying(false);
       setWaiting(false);
       cancelAnimationFrame(frame);
@@ -210,16 +241,29 @@ export function useKaraokePlayer(
       if (audio.paused || audio.ended || operation.current?.audio !== audio)
         return;
       cancelAnimationFrame(frame);
+      // React may batch waiting and playing into a single render. A scored
+      // performance must be held synchronously before that second event.
+      if (operation.current.started && stallHandler.current) {
+        stallHandler.current();
+        sync(true);
+        return;
+      }
       setWaiting(true);
       sync(true);
     }
     function onEnded() {
+      if (!audio.ended || suspended.current || blocked.current) return;
       const start = segmentLoop.current;
-      if (start === null || blocked.current) {
+      if (start === null) {
         setEnded(true);
         onPause();
         return;
       }
+      if (operation.current?.audio !== audio) return;
+      // The loop may wait for data before playing again. During that gap
+      // the previous capture must not run into the new pass.
+      setPlaying(false);
+      setWaiting(true);
       audio.currentTime = start / 1000;
       setLoopPass((previous) => previous + 1);
       void playNative(audio, true);
@@ -275,8 +319,14 @@ export function useKaraokePlayer(
       audio.addEventListener(event, listener),
     );
     const onAndroidBackground = () => {
+      suspended.current = true;
       invalidate();
+      segmentLoop.current = null;
+      segmentEnd.current = null;
+      cancelAnimationFrame(frame);
       audio.pause();
+      setPlaying(false);
+      setWaiting(false);
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") onAndroidBackground();
@@ -318,6 +368,7 @@ export function useKaraokePlayer(
   }, [url, durationMs, invalidate, emitClock, playNative]);
 
   const pause = useCallback(() => {
+    suspended.current = true;
     invalidate();
     segmentEnd.current = null;
     segmentLoop.current = null;
@@ -361,7 +412,7 @@ export function useKaraokePlayer(
         return;
       }
       if (start !== undefined) seek(start);
-      else if (audio.ended || audio.currentTime * 1000 >= durationMs) seek(0);
+      else if (audio.ended || audio.currentTime >= audio.duration) seek(0);
       segmentEnd.current = end ?? null;
       segmentLoop.current =
         repeat &&
@@ -375,7 +426,7 @@ export function useKaraokePlayer(
       setError("");
       await playNative(audio);
     },
-    [durationMs, expiresAt, pause, playNative, ready, seek],
+    [expiresAt, pause, playNative, ready, seek],
   );
   const setVolume = useCallback((value: number) => {
     if (!Number.isFinite(value)) return;
@@ -429,6 +480,7 @@ export function useKaraokePlayer(
     setRate,
     setKeyShift,
     getCurrentMs,
+    onPlaybackStall,
     subscribeClock,
   };
 }

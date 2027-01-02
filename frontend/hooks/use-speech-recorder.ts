@@ -1,6 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { bindSpeechRecording } from "@/lib/reading/device-stt-policy";
+import {
+  getSpeechUploadGrant,
+  subscribeVoicePolicy,
+} from "@/lib/reading/session-voice-lock";
 import {
   AudioQualityMonitor,
   type AudioQualityMode,
@@ -74,6 +79,8 @@ export function useSpeechRecorder(
   const streamRef = useRef<MediaStream | null>(null);
   const streamGenerationRef = useRef(0);
   const chunksRef = useRef<Blob[]>([]);
+  const recordingGrantRef = useRef<string | null>(null);
+  const releasePolicyRef = useRef<(() => void) | null>(null);
   const isRecordingRef = useRef(false);
   const isSpeakingRef = useRef(false);
   const audioLevelRef = useRef(0);
@@ -138,6 +145,10 @@ export function useSpeechRecorder(
 
   const finish = useCallback(
     (recording: Blob | null, error?: Error, retainStream = false) => {
+      releasePolicyRef.current?.();
+      releasePolicyRef.current = null;
+      if (recording) bindSpeechRecording(recording, recordingGrantRef.current);
+      recordingGrantRef.current = null;
       const recorder = recorderRef.current;
 
       recorderRef.current = null;
@@ -301,6 +312,7 @@ export function useSpeechRecorder(
 
   const begin = useCallback(
     async (options?: SpeechRecorderStartOptions) => {
+      const grant = getSpeechUploadGrant();
       const retainStream = options?.retainStream === true;
       const requestedGeneration = streamGenerationRef.current;
       // Join a permission preflight instead of opening a second microphone request.
@@ -320,6 +332,11 @@ export function useSpeechRecorder(
       chunksRef.current = [];
       captureErrorRef.current = null;
       noAudioRef.current = false;
+      recordingGrantRef.current =
+        grant === getSpeechUploadGrant() ? grant : null;
+      releasePolicyRef.current = subscribeVoicePolicy(() => {
+        if (grant !== getSpeechUploadGrant()) recordingGrantRef.current = null;
+      });
       qualityRef.current = new AudioQualityMonitor({ mode: options?.mode });
 
       try {

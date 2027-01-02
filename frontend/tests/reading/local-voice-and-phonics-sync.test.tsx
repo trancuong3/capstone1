@@ -602,6 +602,16 @@ describe("ReadingScreen in-place step-by-step phonics ('mốt' & unsupported wor
 });
 
 describe("DifficultWordPracticePanel phonics, voice commands & mastery outcomes", () => {
+  beforeEach(() => {
+    // These fixtures return SERVER_STT and use a simulated browser recognizer.
+    // The default on-device policy must never enable either transport.
+    setVoicePolicyPreferences({
+      providerMode: "local_with_google_fallback",
+      allowGoogleSttFallback: true,
+      allowGoogleTtsFallback: false,
+    });
+  });
+
   it("supports Nghe đánh vần & voice commands ('Đánh vần giúp con', 'Đọc lại'), rejects intermediate 'ô tờ ốt', and labels 'Đọc đúng sau đánh vần'", async () => {
     const motWord = makeWordDto("mốt");
     evaluatePracticeWordMock.mockResolvedValueOnce(
@@ -711,6 +721,9 @@ describe("DifficultWordPracticePanel phonics, voice commands & mastery outcomes"
       "Đọc đúng sau gợi ý",
     );
     expect(evaluatePracticeWordMock.mock.calls.at(-1)?.[1].assisted).toBe(true);
+    expect(evaluatePracticeWordMock.mock.calls.at(-1)?.[1].provider_mode).toBe(
+      "local_with_google_fallback",
+    );
   });
 
   it("distinguishes first-pass, self-correction, guided retries and unsupported words", async () => {

@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockReadyDeviceTranscription } from "@/test/fixtures/on-device-transcription";
 
 import { MemoryGameScreen } from "@/components/entertainment/memory-game/memory-game-screen";
 import { PictureDescriptionScreen } from "@/components/entertainment/picture-description/picture-description-screen";
@@ -377,6 +378,7 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
   });
 
   it("syncs Nam Miền Trung @ 0.85x in DifficultWordPracticePanel, adapts feedback to Thầy, and keeps target word 'cô' verbatim", async () => {
+    const decode = mockReadyDeviceTranscription("cô");
     const wordCo: DifficultWordDTO = {
       normalized_word: "cô",
       display_text: "cô",
@@ -475,6 +477,13 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
     expect(
       await screen.findByText("Thầy khen bé đọc rất chuẩn!"),
     ).toBeInTheDocument();
+    expect(decode).toHaveBeenCalledOnce();
+    expect(evaluatePracticeWordMock.mock.calls[0][1]).toMatchObject({
+      browser_transcript: "cô",
+      audio_quality_status: "BROWSER_WASM_VERIFIED",
+      provider_mode: "local_only",
+    });
+    expect(evaluatePracticeWordMock.mock.calls[0][1].audio).toBeUndefined();
     expect(screen.queryByText(/Cô khen bé/)).not.toBeInTheDocument();
   });
 

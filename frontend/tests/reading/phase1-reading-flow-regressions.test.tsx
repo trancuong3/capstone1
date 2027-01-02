@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
@@ -22,6 +22,7 @@ import {
 } from "@/lib/reading/native-speech-bridge";
 import { RealtimeAlignmentEngine } from "@/lib/reading/realtime-alignment";
 import {
+  hasPendingSessionVoiceSwitch,
   lockSessionVoice,
   releaseSessionVoiceLock,
   resetVoiceLockAndPolicyForTests,
@@ -221,12 +222,25 @@ describe("Phase 1 Reading Flow Regressions (STT, TTS, SessionLock, Preview Highl
       });
     });
 
+    const requestsFor = (text: string) =>
+      fetchMock.mock.calls
+        .filter(
+          ([url, init]) =>
+            String(url).endsWith("/voice/text-to-speech") &&
+            typeof init?.body === "string" &&
+            JSON.parse(init.body).text === text,
+        )
+        .map(([, init]) => init as RequestInit);
+    await waitFor(() => expect(requestsFor("Chào con nhé.")).toHaveLength(1));
+    const activeSignal = requestsFor("Chào con nhé.")[0].signal;
+    expect(activeSignal?.aborted).toBe(false);
     act(() => {
       lockSessionVoice("sess-no-abort", { voiceId: "local_north_truc_ly" });
       setActiveVoiceSession("sess-no-abort");
       releaseSessionVoiceLock("sess-no-abort");
     });
 
+    expect(activeSignal?.aborted).toBe(false);
     expect(abortedByLock).toBe(false);
 
     // forceUpdate sets X-Voice-Lock-Update: 1 on speechService requests
@@ -240,18 +254,23 @@ describe("Phase 1 Reading Flow Regressions (STT, TTS, SessionLock, Preview Highl
       voiceId: "local_south_thuc_doan",
       forceUpdate: true,
     });
+    expect(hasPendingSessionVoiceSwitch("sess-hdr")).toBe(true);
 
     await createSpeechService().synthesize("Xin chào.", {
       sessionId: "sess-hdr",
       voiceId: "local_south_thuc_doan",
     });
-    const headers = fetchMock.mock.calls.at(-1)?.[1]?.headers as
-      Headers | Record<string, string>;
-    const headerValue =
-      headers instanceof Headers
-        ? headers.get("x-voice-lock-update")
-        : (headers as Record<string, string>)["X-Voice-Lock-Update"];
-    expect(headerValue).toBe("1");
+    const switched = requestsFor("Xin chào.");
+    expect(switched).toHaveLength(1);
+    expect(JSON.parse(String(switched[0].body))).toMatchObject({
+      session_id: "sess-hdr",
+      voice_id: "local_south_thuc_doan",
+    });
+    expect(new Headers(switched[0].headers).get("X-Voice-Lock-Update")).toBe(
+      "1",
+    );
+    expect(activeSignal?.aborted).toBe(false);
+    expect(abortedByLock).toBe(false);
   });
 
   it("uses offline Android TTS inside a locked local_only session without server opt-in and supports pause/resume", async () => {

@@ -1,5 +1,6 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { parentRecordingFixture } from "@/test/fixtures/parent-recording";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CoReadingRolePlayModal } from "@/components/reading/co-reading-roleplay-modal";
@@ -140,7 +141,67 @@ function makeService(
 describe("CoReadingRolePlayModal", () => {
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
+  });
+
+  it("parent voice sends only a confirmed narration for the selected page", async () => {
+    const user = userEvent.setup(),
+      rig = parentRecordingFixture(),
+      service = makeService();
+    render(
+      <CoReadingRolePlayModal
+        childId={CHILD_ID}
+        bookId={BOOK_ID}
+        pageId={PAGE_ID}
+        service={service}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: /Ghi âm/u }));
+    await user.click(screen.getByRole("button", { name: /Dừng/u }));
+    expect(service.uploadNarration).not.toHaveBeenCalled();
+    expect(rig.stopTrack).toHaveBeenCalledOnce();
+    await user.click(
+      await screen.findByRole("button", { name: /Xác nhận gửi.*giọng kể/u }),
+    );
+    expect(service.uploadNarration).toHaveBeenCalledExactlyOnceWith(
+      BOOK_ID,
+      PAGE_ID,
+      expect.any(File),
+      undefined,
+      expect.any(AbortSignal),
+    );
+    expect(rig.urls.revoke).toHaveBeenCalledWith("blob:local-preview");
+  });
+
+  it("parent voice cannot be sent to another page when the modal stays open", async () => {
+    const user = userEvent.setup(),
+      rig = parentRecordingFixture(),
+      service = makeService();
+    const ui = render(
+      <CoReadingRolePlayModal
+        childId={CHILD_ID}
+        bookId={BOOK_ID}
+        pageId={PAGE_ID}
+        service={service}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: /Ghi âm/u }));
+    await user.click(screen.getByRole("button", { name: /Dừng/u }));
+    ui.rerender(
+      <CoReadingRolePlayModal
+        childId={CHILD_ID}
+        bookId={BOOK_ID}
+        pageId="next-page"
+        service={service}
+      />,
+    );
+    await screen.findByTestId("turns-list");
+    expect(rig.urls.revoke).toHaveBeenCalledWith("blob:local-preview");
+    expect(
+      screen.queryByTestId("parent-voice-preview"),
+    ).not.toBeInTheDocument();
+    expect(service.uploadNarration).not.toHaveBeenCalled();
   });
 
   it("renders all turns with correct turn_owner labels", async () => {
@@ -249,6 +310,39 @@ describe("CoReadingRolePlayModal", () => {
     await waitFor(() =>
       expect(service.deleteNarration).toHaveBeenCalledWith(BOOK_ID, PAGE_ID),
     );
+  });
+
+  it("pauses the saved narration and prevents it from playing over a new recording", async () => {
+    const user = userEvent.setup();
+    parentRecordingFixture();
+    const service = makeService({
+      getNarrationMeta: vi.fn().mockResolvedValue({
+        book_id: BOOK_ID,
+        page_id: PAGE_ID,
+        audio_endpoint: "/private/audio",
+      }),
+    });
+    render(
+      <CoReadingRolePlayModal
+        childId={CHILD_ID}
+        bookId={BOOK_ID}
+        pageId={PAGE_ID}
+        service={service}
+      />,
+    );
+    const saved = await screen.findByTestId("narration-audio");
+    const pause = vi
+      .spyOn(saved as HTMLAudioElement, "pause")
+      .mockImplementation(() => {});
+    Object.defineProperty(saved, "paused", {
+      value: false,
+      configurable: true,
+    });
+    await user.click(screen.getByTestId("record-parent-narration-btn"));
+    expect(pause).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("narration-audio")).toBeNull();
+    expect(screen.queryByTestId("delete-narration-btn")).toBeNull();
+    expect(service.uploadNarration).not.toHaveBeenCalled();
   });
 
   it("audio endpoint uses private cache-control guard (PARENT_PRIVATE)", async () => {

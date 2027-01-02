@@ -9,29 +9,19 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useEffectEvent, useId, useMemo, useState } from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
+import { useGlossaryPlayback } from "@/hooks/use-glossary-playback";
+import { useTranslations } from "@/hooks/use-i18n";
 import type { SpeechPlayer } from "@/hooks/use-speech-player";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
-import { createSpeechService } from "@/lib/api/speech-service";
 import {
   createVocabularyNotebookService,
   type FavoriteWordDTO,
   type VocabularyNotebookListDTO,
   type VocabularyNotebookService,
 } from "@/lib/api/vocabulary-notebook-service";
-import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
-import { TtsPlayback } from "@/lib/reading/tts-playback";
-import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
 
@@ -41,6 +31,9 @@ export interface VocabularyNotebookDrawerProps {
   readonly childId: string | null;
   readonly childAlias?: string | null;
   readonly service?: VocabularyNotebookService;
+  readonly onBeforePlay?: () => void;
+  readonly captureActive?: boolean;
+  readonly disableAudio?: boolean;
   readonly speechPlayer?: Pick<SpeechPlayer, "play" | "stop" | "isPlaying">;
   readonly initialNotebook?: VocabularyNotebookListDTO | null;
   readonly onNotebookChange?: (notebook: VocabularyNotebookListDTO) => void;
@@ -62,6 +55,9 @@ function OpenVocabularyNotebookDrawer({
   childAlias = null,
   service,
   speechPlayer,
+  onBeforePlay,
+  captureActive,
+  disableAudio = false,
   initialNotebook = null,
   onNotebookChange,
   showGameLinks = true,
@@ -73,7 +69,8 @@ function OpenVocabularyNotebookDrawer({
     () => service ?? createVocabularyNotebookService(),
     [service],
   );
-  const lazyPlayerRef = useRef<TtsPlayback | null>(null);
+  const t = useTranslations("reading");
+  const tSpeech = useTranslations("speech");
 
   const [fetchedState, setFetchedState] = useState<{
     readonly childId: string;
@@ -88,35 +85,18 @@ function OpenVocabularyNotebookDrawer({
       onNotebookChange?.(data);
     },
   );
-  const [playingItemId, setPlayingItemId] = useState<string | null>(null);
+  const {
+    playingId: playingItemId,
+    interruptedId,
+    toggle,
+    stop: stopAudio,
+  } = useGlossaryPlayback(
+    childId ?? "preview",
+    speechPlayer,
+    onBeforePlay,
+    captureActive,
+  );
   const [removingItemId, setRemovingItemId] = useState<string | null>(null);
-
-  const stopExternalAudio = useCallback(() => {
-    if (speechPlayer) {
-      speechPlayer.stop();
-    } else {
-      lazyPlayerRef.current?.stop();
-    }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // Ignore synthesis cancel errors.
-      }
-    }
-  }, [speechPlayer]);
-
-  const stopAudio = useCallback(() => {
-    setPlayingItemId(null);
-    stopExternalAudio();
-  }, [stopExternalAudio]);
-
-  useEffect(() => {
-    return () => {
-      lazyPlayerRef.current?.dispose();
-      lazyPlayerRef.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -127,11 +107,8 @@ function OpenVocabularyNotebookDrawer({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      stopExternalAudio();
-    };
-  }, [onClose, open, stopAudio, stopExternalAudio]);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, open, stopAudio]);
 
   // Chỉ tải sổ khi ngăn xem đang mở và đã biết hồ sơ bé.
   // Khi đóng, đổi bé hoặc thử lại, hủy yêu cầu cũ.
@@ -168,48 +145,17 @@ function OpenVocabularyNotebookDrawer({
   const confirmedTotal =
     fetchStatus === "success" && notebook ? notebook.total : null;
 
-  const handlePlayItem = async (item: FavoriteWordDTO) => {
-    if (playingItemId === item.id) {
-      stopAudio();
-      return;
-    }
-    stopAudio();
-    setPlayingItemId(item.id);
-    const spokenText = adaptTextToTeacherPersona(
-      item.spoken_tts_text,
-      teacherPersona.gender,
+  const handlePlayItem = (item: FavoriteWordDTO) => {
+    if (disableAudio) return;
+    return toggle(
+      item.id,
+      adaptTextToTeacherPersona(item.spoken_tts_text, teacherPersona.gender),
     );
-    try {
-      if (speechPlayer) {
-        await speechPlayer.play(spokenText, {
-          coaching: true,
-          bypassSessionLock: true,
-        });
-      } else {
-        if (!lazyPlayerRef.current) {
-          lazyPlayerRef.current = new TtsPlayback(
-            createSpeechService(),
-            createVoiceStudioService(),
-            requiresDeviceTeacherVoice,
-          );
-        }
-        await lazyPlayerRef.current.play(spokenText, {
-          coaching: true,
-          bypassSessionLock: true,
-        });
-      }
-    } catch {
-      // Calm silent recovery if audio device is unavailable.
-    } finally {
-      setPlayingItemId((prev) => (prev === item.id ? null : prev));
-    }
   };
 
   const handleDeleteItem = async (item: FavoriteWordDTO) => {
     if (!childId || removingItemId) return;
-    if (playingItemId === item.id) {
-      stopAudio();
-    }
+    if (playingItemId === item.id || interruptedId === item.id) stopAudio();
     setRemovingItemId(item.id);
     try {
       // Chờ máy chủ xác nhận xóa đúng mục trong sổ của
@@ -420,9 +366,9 @@ function OpenVocabularyNotebookDrawer({
 
                       <div className="flex flex-wrap items-center gap-2">
                         <Button
-                          className="min-h-10 w-auto!"
+                          className="min-h-11 w-auto!"
                           data-testid={`notebook-listen-${item.normalized_word}`}
-                          disabled={isRemoving}
+                          disabled={isRemoving || disableAudio}
                           onClick={() => void handlePlayItem(item)}
                           size="compact"
                           type="button"
@@ -439,7 +385,9 @@ function OpenVocabularyNotebookDrawer({
                                 aria-hidden="true"
                                 className="size-3.5"
                               />
-                              {tGlossary("listenItem")}
+                              {interruptedId === item.id
+                                ? t("comprehension.replayAudio")
+                                : tGlossary("listenItem")}
                             </>
                           )}
                         </Button>
@@ -460,6 +408,14 @@ function OpenVocabularyNotebookDrawer({
                       </div>
                     </div>
 
+                    {interruptedId === item.id ? (
+                      <p
+                        className="mt-2 text-sm font-semibold text-ink"
+                        role="status"
+                      >
+                        {tSpeech("playback.partialPlayback")}
+                      </p>
+                    ) : null}
                     <p
                       className="viread-learning-content mt-2 text-sm font-semibold text-ink"
                       dir="ltr"

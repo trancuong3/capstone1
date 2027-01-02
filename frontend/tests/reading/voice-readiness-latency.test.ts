@@ -1,3 +1,4 @@
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as auth from "@/lib/api/browser-auth";
@@ -15,8 +16,10 @@ import * as status from "@/lib/reading/voice-engine-status";
 import {
   awaitSttReadyBeforeListening,
   awaitVoiceEnginesReadyBeforeListening,
+  getVoicePreloadState,
   preloadReadingVoiceEngines,
   resetVoicePreloaderForTests,
+  tryTranscribeWithWarmWasm,
 } from "@/lib/reading/voice-preloader";
 
 const healthy = {
@@ -93,6 +96,60 @@ describe("time from tapping the microphone to voice readiness", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([true, false])(
+    "device-only warms the browser decoder despite a healthy remote worker, Android %s",
+    async (android) => {
+      vi.mocked(native.isAndroidNativeSpeechAvailable).mockReturnValue(android);
+      vi.spyOn(native, "getAndroidSpeechCapabilities").mockResolvedValue(null);
+      status.setCachedVoiceEngineHealth(healthy);
+      const client = stt.getBrowserWasmSttClient();
+      vi.mocked(client.init).mockImplementation(async () => {
+        vi.mocked(client.isReady).mockReturnValue(true);
+      });
+      await preloadReadingVoiceEngines({ warmTts: false });
+      expect(client.init).toHaveBeenCalledOnce();
+      expect(getVoicePreloadState()).toMatchObject({
+        sttEngineLabel: "Offline (WASM)",
+        sttStatus: "ready",
+      });
+      expect(await awaitSttReadyBeforeListening()).toBe(true);
+      expect(status.getVoiceEngineStatus().stt).toMatchObject({
+        fallbackUsed: false,
+        tier: "browser_wasm",
+      });
+    },
+  );
+
+  it("device-only refuses to count a healthy external worker as an available microphone when WASM cannot run", async () => {
+    vi.mocked(stt.detectBrowserWasmSttSupport).mockReturnValue({
+      ...stt.detectBrowserWasmSttSupport(),
+      supported: false,
+    });
+    status.setCachedVoiceEngineHealth(healthy);
+    await preloadReadingVoiceEngines({ warmTts: false });
+    expect(getVoicePreloadState().sttStatus).toBe("degraded");
+    expect(await awaitSttReadyBeforeListening()).toBe(false);
+  });
+
+  it("device-only recognizes a short word in the WebView even if native Android could fall back to a network recognizer", async () => {
+    vi.mocked(native.isAndroidNativeSpeechAvailable).mockReturnValue(true);
+    status.setCachedVoiceEngineHealth(healthy);
+    const client = stt.getBrowserWasmSttClient();
+    const decode = vi
+      .spyOn(client, "transcribeBlob")
+      .mockResolvedValue({ text: "giấy" } as Awaited<
+        ReturnType<typeof client.transcribeBlob>
+      >);
+    const take = new Blob(["synthetic"]);
+    const local = await tryTranscribeWithWarmWasm(take);
+    expect(local).toEqual({ text: "giấy", handled: true });
+    expect(decode).toHaveBeenCalledWith(
+      take,
+      expect.objectContaining({ initTimeoutMs: 20000 }),
+    );
+    expect(status.getVoiceEngineStatus().stt.fallbackUsed).toBe(false);
+  });
+
   it("does not hold an already ready recognizer behind a slow status response", async () => {
     vi.mocked(status.fetchVoiceEngineHealth).mockImplementation(() =>
       delayed(healthy, 3500),
@@ -131,6 +188,7 @@ describe("time from tapping the microphone to voice readiness", () => {
   });
 
   it("keeps the shared Android probe alive without holding the microphone for its full 8.5 s deadline", async () => {
+    allowFixtureSpeechUpload();
     vi.mocked(native.isAndroidNativeSpeechAvailable).mockReturnValue(true);
     const lateProbe = delayed(null, 8500);
     vi.spyOn(native, "getAndroidSpeechCapabilities").mockReturnValue(lateProbe);
@@ -147,6 +205,7 @@ describe("time from tapping the microphone to voice readiness", () => {
   });
 
   it("avoids speculative downloads when the server recognizes speech and only one teacher is selected", async () => {
+    allowFixtureSpeechUpload();
     hostedBrowser();
     status.setCachedVoiceEngineHealth(healthy);
     applyGlobalTeacherVoiceSelection({
@@ -244,6 +303,7 @@ describe("time from tapping the microphone to voice readiness", () => {
   });
 
   it("still falls back if the refreshed worker is unavailable", async () => {
+    allowFixtureSpeechUpload();
     hostedBrowser();
     status.setCachedVoiceEngineHealth(healthy);
     vi.mocked(status.fetchVoiceEngineHealth).mockResolvedValue({
@@ -255,6 +315,7 @@ describe("time from tapping the microphone to voice readiness", () => {
   });
 
   it("keeps waiting for a healthy worker when an in-progress model fails", async () => {
+    allowFixtureSpeechUpload();
     hostedBrowser();
     vi.mocked(status.fetchVoiceEngineHealth).mockImplementation(() =>
       delayed(healthy, 250),

@@ -3,6 +3,7 @@ import path from "node:path";
 import vm from "node:vm";
 import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import {
   createSpeechService,
@@ -402,7 +403,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     expect(recognizerFreed).toBe(true);
   });
 
-  it("wires WASM STT into LocalSegmentSpeechRecognition under local_only outage & recovers to local_offline", async () => {
+  it("stays on WASM when a worker recovers and uses the recovered worker only after opt-in", async () => {
     class MockWorker {
       onmessage: ((e: MessageEvent) => void) | null = null;
       onerror: ((e: ErrorEvent) => void) | null = null;
@@ -485,7 +486,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     expect(direct.text).toBe("con mèo");
     expect(new BrowserWasmSttClient()).toBeInstanceOf(BrowserWasmSttClient);
 
-    // Now local :8010 recovers -> switches back to local_offline automatically
+    // A recovered worker still runs outside the browser.
     setCachedVoiceEngineHealth({
       default_mode: "local_only",
       default_voice_id: "local_north_truc_ly",
@@ -502,8 +503,17 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       () => ({ sessionId: "s-wasm-2", pageId: "p-1" }),
     );
     rec2.start();
-    expect(getVoiceEngineStatus().stt.tier).toBe("local_offline");
+    expect(getVoiceEngineStatus().stt.tier).toBe("browser_wasm");
+    expect(transcribe).not.toHaveBeenCalled();
     rec2.abort();
+    allowFixtureSpeechUpload();
+    const optedIn = new LocalSegmentSpeechRecognition(
+      { transcribe } as unknown as SpeechService,
+      () => ({ sessionId: "s-wasm-3", pageId: "p-1" }),
+    );
+    optedIn.start();
+    expect(getVoiceEngineStatus().stt.tier).toBe("local_offline");
+    optedIn.abort();
   });
 
   it("caches CATALOG/COACHING TTS in 50MB LRU IndexedDB gated on X-TTS-Scope (decoupled from Cache-Control: no-store) and NEVER persists PRIVATE", async () => {
@@ -897,7 +907,8 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       "LOCAL_VOICE_UNCONFIGURED",
     );
 
-    // 4. awaitSttReadyBeforeListening returns immediately when local STT is healthy
+    // 4. An allowed healthy server should be immediately available.
+    allowFixtureSpeechUpload();
     setCachedVoiceEngineHealth({
       default_mode: "local_only",
       default_voice_id: "local_north_truc_ly",

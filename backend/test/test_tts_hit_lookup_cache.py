@@ -379,6 +379,7 @@ class TestTtsHitLookupCache(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(bg2.tasks), 1)
                     self.assertIs(bg2.tasks[0].func, _bg_record_hit)
                     self.assertEqual(bg2.tasks[0].args, (entry.Id, len(mp3_bytes)))
+                    self.assertEqual(bg2.tasks[0].kwargs["expected_object"], (entry.StorageBucket, entry.StoragePath))
 
     async def test_private_scope_never_uses_hit_lookup_cache(self) -> None:
         mp3_bytes = _make_mp3_bytes(b"private-parent-audio")

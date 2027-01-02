@@ -3,7 +3,16 @@ import {
   type SpeechService,
 } from "@/lib/api/speech-service";
 import type { BrowserRecognitionEventLike } from "@/lib/reading/browser-transcript-collector";
-import { resolveLocalFirstSpeechRecognitionConstructor } from "@/lib/reading/local-segment-speech-recognition";
+import { canSendSpeech } from "@/lib/reading/device-stt-policy";
+import {
+  detectBrowserWasmSttSupport,
+  getBrowserWasmSttClient,
+} from "@/lib/reading/browser-wasm-stt";
+import {
+  LocalSegmentSpeechRecognition,
+  requiresDeviceSttPreparation,
+  resolveLocalFirstSpeechRecognitionConstructor,
+} from "@/lib/reading/local-segment-speech-recognition";
 import {
   AndroidNativeSpeechRecognition,
   getCachedAndroidSpeechCapabilities,
@@ -16,6 +25,10 @@ export interface SingingRecognizer {
   lang: string;
   maxAlternatives: number;
   readonly managesOwnMicrophone?: boolean;
+  /** A cold recognizer must be ready before the permission probe or music. */
+  prepare?(signal: AbortSignal): Promise<void> | undefined;
+  /** Verify the audio path before playback, without submitting or grading samples. */
+  primeTrack?(track: MediaStreamTrack, ready: () => void): Promise<boolean>;
   onstart: (() => void) | null;
   onspeechstart: (() => void) | null;
   onspeechend: (() => void) | null;
@@ -30,7 +43,7 @@ export interface SingingRecognizer {
 type SingingRecognizerConstructor = new () => SingingRecognizer;
 
 function canUseAndroidNativeSingingRecognizer(): boolean {
-  if (!isAndroidNativeSpeechAvailable()) return false;
+  if (!canSendSpeech() || !isAndroidNativeSpeechAvailable()) return false;
   const caps = getCachedAndroidSpeechCapabilities();
   return caps ? caps.sttAvailable : true;
 }
@@ -115,20 +128,71 @@ function getKaraokeSpeechService(): SpeechService {
   return cachedKaraokeSpeechService;
 }
 
-function browserNativeRecognitionConstructor(): SingingRecognizerConstructor | null {
-  if (typeof window === "undefined") return null;
-  const browser = window as Window & {
-    SpeechRecognition?: SingingRecognizerConstructor;
-    webkitSpeechRecognition?: SingingRecognizerConstructor;
-  };
-  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition ?? null;
+/** Translate the local capture lifecycle into events expected by the singing
+ * session. A permission grant alone is not evidence that frames are flowing. */
+class SegmentSingingRecognizer implements SingingRecognizer {
+  continuous = true;
+  interimResults = true;
+  lang = "vi-VN";
+  maxAlternatives = 1;
+  onstart: (() => void) | null = null;
+  onspeechstart: (() => void) | null = null;
+  onspeechend: (() => void) | null = null;
+  onresult: SingingRecognizer["onresult"] = null;
+  onerror: SingingRecognizer["onerror"] = null;
+  onend: SingingRecognizer["onend"] = null;
+
+  constructor(private readonly inner: LocalSegmentSpeechRecognition) {}
+
+  primeTrack(track: MediaStreamTrack, ready: () => void) {
+    return this.inner.armStandby(track, ready);
+  }
+
+  prepare(signal: AbortSignal) {
+    if (!requiresDeviceSttPreparation()) return;
+    const client = getBrowserWasmSttClient();
+    if (client.isReady()) return;
+    // Cancelling one song must leave the worker available to other readers.
+    return client.init(signal).then(() => {
+      if (!client.isReady()) throw new Error("Device recognizer unavailable");
+    });
+  }
+
+  start(track?: MediaStreamTrack): void {
+    // startInput intentionally passes its closed probe track to detect support.
+    // A stale track must never cause the local recorder to acquire a new mic.
+    if (track && track.readyState !== "live")
+      throw new DOMException("Inactive microphone track", "InvalidStateError");
+    this.inner.lang = this.lang;
+    this.inner.continuous = this.continuous;
+    this.inner.interimResults = this.interimResults;
+    this.inner.maxAlternatives = this.maxAlternatives;
+    let started = false;
+    this.inner.oncapturechange = (ready) => {
+      if (!ready || started) return;
+      started = true;
+      this.onstart?.();
+    };
+    this.inner.onresult = (event) => this.onresult?.(event);
+    this.inner.onerror = (event) => this.onerror?.(event);
+    this.inner.onend = () => this.onend?.();
+    this.inner.start(track);
+  }
+
+  stop(): void {
+    this.inner.stop();
+  }
+
+  abort(): void {
+    this.inner.cancelStandby();
+    this.inner.abort();
+  }
 }
 
-/** Ưu tiên Web Speech của trình duyệt; nếu thiếu thì dùng adapter nhận diện theo đoạn được dự án cung cấp. */
+/** Use the same consent-aware session and cancellation paths as read-along. */
 function recognitionConstructor(): SingingRecognizerConstructor | null {
-  const nativeCtor = browserNativeRecognitionConstructor();
-  if (nativeCtor) return nativeCtor;
   if (typeof window === "undefined") return null;
+  if (!canSendSpeech() && !detectBrowserWasmSttSupport().supported) return null;
   const fallbackCtor = resolveLocalFirstSpeechRecognitionConstructor(
     window as unknown as Parameters<
       typeof resolveLocalFirstSpeechRecognitionConstructor
@@ -164,6 +228,9 @@ export const browserSingingProvider: SingingRecognitionProvider = {
     const Constructor = recognitionConstructor();
     if (!Constructor) return null;
     const recognition = new Constructor();
+    if (recognition instanceof LocalSegmentSpeechRecognition) {
+      return new SegmentSingingRecognizer(recognition);
+    }
     recognition.lang = "vi-VN";
     recognition.continuous = true;
     recognition.interimResults = true;

@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import { MemoryGameScreen } from "@/components/entertainment/memory-game/memory-game-screen";
 import { PictureDescriptionScreen } from "@/components/entertainment/picture-description/picture-description-screen";
@@ -392,6 +393,7 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
   });
 
   it("falls back to local MediaRecorder + server STT with keyterms in MemoryGameScreen when SpeechRecognition is absent", async () => {
+    allowFixtureSpeechUpload();
     vi.stubGlobal("MediaRecorder", class {});
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       const path = new URL(url).pathname;
@@ -724,6 +726,7 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
       keyShift: 0,
       error: "",
       getCurrentMs: () => 0,
+      onPlaybackStall: () => () => {},
       subscribeClock: () => () => {},
       play: vi.fn(async () => {}),
       pause: vi.fn(),
@@ -972,6 +975,8 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
         liveTranscript: "",
         signal: "voice",
         arm: armSpy,
+        startLiveInput: vi.fn(),
+        preparingSpeech: false,
         getPitchRing: () => [],
         getLatestPitchSample: () => null,
         observePlayback: vi.fn(),
@@ -1003,6 +1008,7 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
         keyShift,
         error: "",
         getCurrentMs: () => (ended ? 10000 : 1000),
+        onPlaybackStall: () => () => {},
         subscribeClock: () => () => {},
         play: vi.fn(async () => {}),
         pause: vi.fn(),
@@ -1151,6 +1157,8 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
         liveTranscript: "",
         signal: "voice",
         arm: vi.fn(async () => true),
+        startLiveInput: vi.fn(),
+        preparingSpeech: false,
         getPitchRing: () => [],
         getLatestPitchSample: () => null,
         observePlayback: vi.fn(),
@@ -1202,6 +1210,7 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
               keyShift: 0,
               error: "",
               getCurrentMs: () => 10000,
+              onPlaybackStall: () => () => {},
               subscribeClock: () => () => {},
               play: vi.fn(async () => {}),
               pause: vi.fn(),

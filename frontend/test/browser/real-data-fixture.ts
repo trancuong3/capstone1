@@ -197,6 +197,7 @@ export const child = {
 };
 export const book = {
   id: ids.book,
+  visibility_scope: "CATALOG",
   name: "Tên sách từ API",
   title: "Câu chuyện từ API",
   author: "Tác giả API",

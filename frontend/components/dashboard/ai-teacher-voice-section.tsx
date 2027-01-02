@@ -31,6 +31,7 @@ import { isAndroidNativeSpeechAvailable } from "@/lib/reading/native-speech-brid
 import {
   applyGlobalTeacherVoiceSelection,
   consumePendingUnboundVoicePersist,
+  persistTeacherVoiceChoice,
   getDefaultVoiceIdForRegionAndGender,
   getDefaultVoicePolicyPreferences,
   getEffectiveTeacherPersona,
@@ -50,6 +51,7 @@ import {
   clampVolume,
   getSpeechPreferences,
   getSpeechPreferencesMeta,
+  ownsSpeechSelection,
   SPEED_MAX,
   SPEED_MIN,
   SPEED_STEP,
@@ -415,17 +417,21 @@ export function AiTeacherVoiceSection({
     ) => {
       if (typeof childService.updateVoicePreferences !== "function") return;
       const seq = ++persistSeqRef.current;
-      try {
-        const updated = await childService.updateVoicePreferences(
-          childId,
-          payload,
-        );
-        if (mountedRef.current && seq === persistSeqRef.current) {
-          onChildSettingsUpdated?.(updated);
-        }
-      } catch {
-        // Offline/transient failure: local preference remains active without blocking UX.
+      // Let the shared preference queue distinguish temporary failures from
+      // acknowledgements, including a choice made before selecting a child.
+      const updated = await childService.updateVoicePreferences(
+        childId,
+        payload,
+      );
+      if (
+        mountedRef.current &&
+        seq === persistSeqRef.current &&
+        updated?.id === childId &&
+        ownsSpeechSelection(childId, payload)
+      ) {
+        onChildSettingsUpdated?.(updated);
       }
+      return updated;
     },
     [childService, onChildSettingsUpdated],
   );
@@ -452,6 +458,7 @@ export function AiTeacherVoiceSection({
     const childId = selectedChild?.id;
     if (!childId) return;
     const meta = getSpeechPreferencesMeta();
+    if (meta.childId && meta.childId !== childId) return;
     const boundByHydrator = consumePendingUnboundVoicePersist(childId);
     const hasNewerUnbound =
       meta.globalSelectionUpdatedAt > 0 &&
@@ -473,13 +480,17 @@ export function AiTeacherVoiceSection({
     const resolvedVoiceId =
       prefs.voiceId?.trim() ||
       getDefaultVoiceIdForRegionAndGender(activeRegion, activeGender);
-    void persistChildVoice(childId, {
-      voice_id: resolvedVoiceId,
-      gender: resolveVoiceGender(resolvedVoiceId),
-      region: inferRegionFromVoiceId(resolvedVoiceId, activeRegion),
-      speed: clampSpeed(prefs.speed),
-      updated_at: meta.globalSelectionUpdatedAt,
-    });
+    void persistTeacherVoiceChoice(
+      childId,
+      {
+        voice_id: resolvedVoiceId,
+        gender: resolveVoiceGender(resolvedVoiceId),
+        region: inferRegionFromVoiceId(resolvedVoiceId, activeRegion),
+        speed: clampSpeed(prefs.speed),
+        updated_at: meta.globalSelectionUpdatedAt,
+      },
+      persistChildVoice,
+    );
   }, [
     activeGender,
     activeRegion,

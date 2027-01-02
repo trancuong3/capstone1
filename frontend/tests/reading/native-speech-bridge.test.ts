@@ -25,7 +25,11 @@ import {
   stopAndroidNativeTts,
   type ViReadNativeSpeechPort,
 } from "@/lib/reading/native-speech-bridge";
-import { resetVoiceLockAndPolicyForTests } from "@/lib/reading/session-voice-lock";
+import {
+  resetVoiceLockAndPolicyForTests,
+  setVoicePolicyPreferences,
+} from "@/lib/reading/session-voice-lock";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { resetSpeechPreferencesCache } from "@/lib/reading/speech-preferences";
 import { TtsPlayback } from "@/lib/reading/tts-playback";
 import {
@@ -77,6 +81,51 @@ afterEach(() => {
 });
 
 describe("Android Native Speech Bridge Client (window.ViReadNativeSpeech)", () => {
+  it.each([true, false])(
+    "device-only never starts a native recognizer that can downgrade on Android, on-device flag %s",
+    async (onDeviceSttAvailable) => {
+      const port = new FakeAndroidSpeechPort();
+      installAndroidPort(port);
+      const ready = getAndroidSpeechCapabilities();
+      port.emit({
+        type: "capabilities",
+        requestId: port.sent[0].requestId,
+        sttAvailable: true,
+        onDeviceSttAvailable,
+        ttsAvailable: true,
+        viVoicesCount: 2,
+        platform: "android-webview",
+      });
+      await ready;
+      const recognition = new AndroidNativeSpeechRecognition();
+      const error = vi.fn();
+      recognition.onerror = error;
+      recognition.start();
+      await Promise.resolve();
+      expect.soft(shouldPreferAndroidNativeStt()).toBe(false);
+      expect(port.sent.some((m) => m.action === "startStt")).toBe(false);
+      expect(error).toHaveBeenCalledWith({ error: "stt-unavailable" });
+    },
+  );
+
+  it("device-only cancels the running Android STT session and ignores late transcripts", () => {
+    allowFixtureSpeechUpload();
+    const port = new FakeAndroidSpeechPort();
+    installAndroidPort(port);
+    const rec = new AndroidNativeSpeechRecognition();
+    rec.onresult = vi.fn();
+    rec.start();
+    const requestId = port.sent.find((x) => x.action === "startStt")?.requestId;
+    expect(requestId).toBeTruthy();
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleSttFallback: false,
+    });
+    expect(port.sent.at(-1)).toMatchObject({ action: "cancelStt", requestId });
+    port.emit({ type: "stt_final", requestId, transcript: "giấy" });
+    expect(rec.onresult).not.toHaveBeenCalled();
+  });
+
   it("reports availability and resolves capabilities & install settings", async () => {
     expect(isAndroidNativeSpeechAvailable()).toBe(false);
     const port = new FakeAndroidSpeechPort();
@@ -157,6 +206,7 @@ describe("Android Native Speech Bridge Client (window.ViReadNativeSpeech)", () =
   });
 
   it("bridges AndroidNativeSpeechRecognition with onsetAt normalization, rmsDb, partial & final alternatives", () => {
+    allowFixtureSpeechUpload();
     const port = new FakeAndroidSpeechPort();
     installAndroidPort(port);
 
@@ -228,6 +278,7 @@ describe("Android Native Speech Bridge Client (window.ViReadNativeSpeech)", () =
   });
 
   it("parses hasMaleViVoice/hasFemaleViVoice in capabilities and invokes onready on stt_ready", async () => {
+    allowFixtureSpeechUpload();
     const port = new FakeAndroidSpeechPort();
     installAndroidPort(port);
 
@@ -460,6 +511,7 @@ describe("Deterministic 0-VND TTS & STT Routing", () => {
   });
 
   it("handles LOCAL_VOICE_UNCONFIGURED by releasing WebView mic and failing over immediately to Android Native STT", async () => {
+    allowFixtureSpeechUpload();
     const port = new FakeAndroidSpeechPort();
     installAndroidPort(port);
 

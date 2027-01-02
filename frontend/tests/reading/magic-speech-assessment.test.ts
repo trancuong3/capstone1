@@ -30,6 +30,7 @@ vi.mock("@/lib/reading/voice-capture-guard", async (importOriginal) => ({
   refreshVoiceHealthQuietlyAfterSttFailure: vi.fn(),
 }));
 
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 function scenario(serverReady: boolean) {
   setCachedVoiceEngineHealth({
     default_mode: "local_only",
@@ -112,6 +113,24 @@ describe("Magic activity recognition routing", () => {
     resetVoiceEngineStatus();
     resetVoiceLockAndPolicyForTests();
   });
+  it("keeps device-only game evidence text-only even with a healthy worker", async () => {
+    const { run, target, transcribe, decode } = scenario(true);
+    const evaluate = vi.fn().mockResolvedValue({
+      assessment_status: "CORRECT",
+      spoken_transcript: "thức",
+    });
+    target.evaluatePracticeWord = evaluate;
+    await run();
+    expect(evaluate.mock.calls[0][1]).toMatchObject({
+      audio: null,
+      browser_transcript: "thức",
+      audio_quality_status: "BROWSER_WASM_VERIFIED",
+      ephemeralTranscript: true,
+    });
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(decode).toHaveBeenCalledOnce();
+  });
+
   it("uses the conditioned recording when the live meter missed a short word", async () => {
     const { run, decode, pcm16k, transcribe } = scenario(false);
     const meter = silentMeter();
@@ -127,6 +146,7 @@ describe("Magic activity recognition routing", () => {
     expect(transcribe).not.toHaveBeenCalled();
   });
   it("does not forward a stale silence label or a zero duration to word practice", async () => {
+    allowFixtureSpeechUpload();
     const { run, target, decode } = scenario(true);
     target.source = "magic_rhythm_chant";
     const evaluate = vi.fn().mockResolvedValue({
@@ -185,6 +205,7 @@ describe("Magic activity recognition routing", () => {
     expect(transcribe).not.toHaveBeenCalled();
   });
   it("recovers a transient server failure with a single local decode of the same take", async () => {
+    allowFixtureSpeechUpload();
     const { run, decode, transcribe, target } = scenario(true);
     const loading = vi.fn();
     target.onDeviceLoading = loading;
@@ -215,6 +236,7 @@ describe("Magic activity recognition routing", () => {
     expect(transcribe).not.toHaveBeenCalled();
   });
   it("does not start a fallback after cancellation", async () => {
+    allowFixtureSpeechUpload();
     const { run, decode, transcribe, controller } = scenario(true);
     transcribe.mockImplementation(async () => {
       controller.abort();
@@ -224,6 +246,7 @@ describe("Magic activity recognition routing", () => {
     expect(decode).not.toHaveBeenCalled();
   });
   it("does not retry a failed progress write or award credit locally", async () => {
+    allowFixtureSpeechUpload();
     const { run, target, decode, transcribe } = scenario(true);
     const evaluate = vi.fn().mockRejectedValue(new Error("write timed out"));
     target.evaluatePracticeWord = evaluate;
@@ -233,6 +256,7 @@ describe("Magic activity recognition routing", () => {
     expect(transcribe).not.toHaveBeenCalled();
   });
   it("recovers a weak-word engine outage from this recording without another progress write", async () => {
+    allowFixtureSpeechUpload();
     const { run, target, decode, transcribe } = scenario(true);
     const evaluate = vi.fn().mockResolvedValue({
       assessment_status: "ENGINE_ERROR",
@@ -275,6 +299,7 @@ describe("Magic activity recognition routing", () => {
     expect(transcribe).not.toHaveBeenCalled();
   });
   it("never overrides a real assessment, a permission error or a late cancellation", async () => {
+    allowFixtureSpeechUpload();
     const { run, target, decode, controller } = scenario(true);
     const forbidden = new ServiceError({
       code: "FORBIDDEN",

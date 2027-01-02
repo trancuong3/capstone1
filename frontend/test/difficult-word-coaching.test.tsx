@@ -6,6 +6,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { DifficultWordPracticePanel } from "@/components/reports/difficult-word-practice-panel";
 import { SHORT_WORD_CAPTURE_CONFIG } from "@/lib/reading/word-practice-engine";
 import type {
@@ -186,6 +187,7 @@ describe("hands-free word coaching", () => {
   const next = { ...word, normalized_word: "có", display_text: "có" };
 
   it("leaves the first mismatch for self-correction and advances only after success", async () => {
+    allowFixtureSpeechUpload();
     const selectWord = vi.fn();
     evaluate
       .mockResolvedValueOnce(result("INCORRECT", "mốt"))
@@ -209,6 +211,7 @@ describe("hands-free word coaching", () => {
   });
 
   it("spells after two clear mismatches, models a phrase on the third and lets the child choose", async () => {
+    allowFixtureSpeechUpload();
     const selectWord = vi.fn();
     for (let turn = 0; turn < 3; turn++) {
       evaluate.mockResolvedValueOnce(result("INCORRECT", "mốt"));
@@ -245,6 +248,7 @@ describe("hands-free word coaching", () => {
   });
 
   it("never reveals an answer or advances on two uncertain turns", async () => {
+    allowFixtureSpeechUpload();
     const selectWord = vi.fn();
     evaluate
       .mockResolvedValueOnce(result("UNCERTAIN", "mốt"))
@@ -330,6 +334,7 @@ describe("hands-free word coaching", () => {
   });
 
   it("uses server-only help, accepts the guided read and shows success while refresh is pending", async () => {
+    allowFixtureSpeechUpload();
     evaluate
       .mockResolvedValueOnce(result("UNCERTAIN", "con chưa biết"))
       .mockResolvedValueOnce(result("CORRECT", "một"));
@@ -349,6 +354,7 @@ describe("hands-free word coaching", () => {
   });
 
   it("aborts a stalled evaluation, reuses the same recording and ID, and ignores a late reply", async () => {
+    allowFixtureSpeechUpload();
     let late!: (value: unknown) => void;
     evaluate
       .mockImplementationOnce(
