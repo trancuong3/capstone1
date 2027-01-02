@@ -253,6 +253,9 @@ describe("LocalSegmentSpeechRecognition live segment lifecycle", () => {
         };
         deliver(message);
         expect(report).not.toHaveBeenCalled();
+        // A track can end after this response and before the local flush.
+        // Only a rejected final rules out retrying the whole recording.
+        expect(rec.hasHandledLiveAudio()).toBe(type === "final");
         internal.consumeSamples16k(new Float32Array(640).fill(-0.04));
         deliver(message);
         expect(report).toHaveBeenCalledOnce();

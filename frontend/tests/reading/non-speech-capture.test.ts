@@ -153,6 +153,8 @@ describe("Non-speech in local reading capture", () => {
       expect(f.transcribe).not.toHaveBeenCalled();
       expect(f.results).toEqual([]);
       expect(f.rejected).toHaveBeenCalledOnce();
+      // A recorder-only fallback must not re-grade rejected noise.
+      expect(f.rec.hasHandledLiveAudio()).toBe(true);
     },
   );
   it("does not request a live transcript for a steady tone and resumes on speech", async () => {

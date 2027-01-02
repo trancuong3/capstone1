@@ -188,6 +188,7 @@
       "headphonesLabel": "正在使用耳機 · 已啟用伴奏",
       "headphonesHint": "使用喇叭時，請跟隨滾動歌詞，以確保麥克風只收錄寶貝的聲音。",
       "unsupportedScoringHint": "此瀏覽器支援自由歡唱。若要使用評分功能，請使用支援語音辨識的瀏覽器開啟。",
+      "preparingLyrics": "正在準備歌詞評分，麥克風仍然關閉。",
       "micArmingStatus": "正在等待麥克風權限。請爸媽協助寶貝選擇「允許」。",
       "micReadyNotice": "開始演唱時，請允許存取麥克風。瀏覽器可能會將音訊傳送至我們的語音辨識服務。",
       "finishedHeading": "{alias} 已經唱完囉！",
@@ -671,6 +672,7 @@
     "micNetwork": "辨識連線中斷。孩子仍可繼續歌唱。",
     "micLanguageUnsupported": "此瀏覽器不支援越南語辨識。孩子可自由歌唱。",
     "micFallback": "無法連接麥克風進行評分。孩子可重試或自由歌唱。",
+    "lyricsUnavailable": "無法載入歌詞評分。可以再試一次，也可以自由歡唱。",
     "micScoringUnsupported": "此瀏覽器不支援辨識評分。孩子可自由歌唱。"
   }
 }

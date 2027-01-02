@@ -198,6 +198,35 @@ export const LOCAL_OUTAGE_RETRY_MS = 45_000;
 
 let lastLocalSttOutageAt = 0;
 
+function inLocalSttCooldown(now: number): boolean {
+  if (
+    !lastLocalSttOutageAt ||
+    now - lastLocalSttOutageAt >= LOCAL_OUTAGE_RETRY_MS
+  )
+    return false;
+  const tier = getVoiceEngineStatus().stt.tier;
+  return (
+    tier === "browser_wasm" ||
+    tier === "browser_default" ||
+    tier === "android_native"
+  );
+}
+
+/** Only wait on a cold device model if this segment would actually select it.
+ * A parent grant permits another route, but cannot make a failed engine ready. */
+export function requiresDeviceSttPreparation(): boolean {
+  if (!canSendSpeech()) return true;
+  const health =
+    getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+  if (health?.local.available && health.local.stt_ready) return false;
+  return (
+    (health !== null ||
+      isPermanentlyHostedLocalUnconfigured(health) ||
+      inLocalSttCooldown(Date.now())) &&
+    detectBrowserWasmSttSupport().supported
+  );
+}
+
 export function resetLocalSttEmergencyStateForTests(): void {
   lastLocalSttOutageAt = 0;
 }
@@ -685,6 +714,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private resultsHistory: SegmentSpeechResultItem[] = [];
   private captureOriginAt: number | null = null;
   private capturedSamples = 0;
+  private discardedPlayback = false;
+  private discardedNoise = false;
   private shortTurnFrames: Float32Array[] | null = null;
   private captureCutoffFrame: number | null = null;
   private readonly preRoll = new SpeechPreRoll(PRE_ROLL_SAMPLES);
@@ -769,6 +800,18 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
   getEpoch(): number {
     return this.epoch;
+  }
+
+  /** A device decoder can correctly return no text (silence or playback).
+   * Never re-grade that same audio from a second recording. A ready model
+   * with no incoming frames has not processed this turn, however. */
+  hasHandledLiveAudio(): boolean {
+    return (
+      this.discardedPlayback ||
+      this.discardedNoise ||
+      this.usingBrowserFallback ||
+      (this.usingWasmStt && this.capturedSamples > 0)
+    );
   }
 
   /** Consume the whole live turn once, before recording compression.
@@ -911,6 +954,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.standbyMode = false;
     this.captureOriginAt = null;
     this.capturedSamples = 0;
+    this.discardedPlayback = false;
+    this.discardedNoise = false;
     this.shortTurnFrames = null;
     this.captureCutoffFrame =
       wasStandby && this.audioCtx && Number.isFinite(this.audioCtx.currentTime)
@@ -1009,12 +1054,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         (freshHealth !== null &&
           (!freshHealth.local.available || !freshHealth.local.stt_ready));
       const now = Date.now();
-      const withinEmergencyCooldown =
-        lastLocalSttOutageAt > 0 &&
-        now - lastLocalSttOutageAt < LOCAL_OUTAGE_RETRY_MS &&
-        (getVoiceEngineStatus().stt.tier === "browser_wasm" ||
-          getVoiceEngineStatus().stt.tier === "browser_default" ||
-          getVoiceEngineStatus().stt.tier === "android_native");
+      const withinEmergencyCooldown = inLocalSttCooldown(now);
 
       const caps = getCachedAndroidSpeechCapabilities();
       const androidSttReady =
@@ -2056,15 +2096,15 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         Boolean(msg.turn_id) &&
         msg.turn_id === this.wsCurrentTurnId;
 
-      // A socket can report an interim or unsolicited final before our local
-      // flush. Pending (already flushed) turns have their own PCM decision.
+      // Keep both the rendered-playback and unfinished-tone evidence gates.
+      // A rejected final is handled; do not decode the whole take again.
       if (isCurrentStreamingTurn && rawText && this.speechSamples > 0) {
         const samples = this.currentSegmentSamples();
-        if (
-          ctx.matchesRecentPlayback?.(samples) ||
-          (msg.type === "interim" && isSteadyTonePreview16k(samples))
-        )
+        if (ctx.matchesRecentPlayback?.(samples)) {
+          if (msg.type === "final") this.discardedPlayback = true;
           return;
+        }
+        if (msg.type === "interim" && isSteadyTonePreview16k(samples)) return;
       }
 
       if (msg.type === "interim") {
@@ -3182,6 +3222,10 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
     const ctx = this.getContext?.() ?? {};
     const playbackCopy = ctx.matchesRecentPlayback?.(audioToEncode) === true;
+    // A whole-recording fallback would put this rejected segment back,
+    // even after the short-lived PCM reference has expired. Later live
+    // segments still get their own independent comparison.
+    if (playbackCopy) this.discardedPlayback = true;
     if (!this.usingWasmStt && !this.maySendCapture()) return;
     const canFlushViaWs =
       wasStreamingViaWs &&
@@ -3350,6 +3394,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       );
     };
     if (noiseOnly) {
+      // The stopped recorder can contain this same rejected sound.
+      this.discardedNoise = true;
       // The socket has already received PCM. Advance its turn, but never
       // register a pending final or let a late "OK" trigger an HTTP retry.
       if (canFlushViaWs) {
