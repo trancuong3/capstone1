@@ -78,126 +78,150 @@ test.describe("Tier 3: Cross-Feature Journeys & Responsive Separation", () => {
     assertCleanHarness(state, errors);
   });
 
-  test("F8: Live STT <-> TTS sync (Bé đọc -> emitTranscript -> word highlight -> Nghe mẫu -> EchoGuard settle -> emitTranscript -> /compare + comprehension)", async ({
-    page,
-  }) => {
-    const state = await installE2eSuiteFixture(page, {
-      seedChildId: ids.child1,
-      disableBrowserSpeechRecognition: false,
+  for (const staleFirstComparison of [false, true]) {
+    const title = staleFirstComparison
+      ? "F8: A stale comparison cannot finish a session and retry keeps the original page"
+      : "F8: Live STT <-> TTS sync (Bé đọc -> emitTranscript -> word highlight -> Nghe mẫu -> EchoGuard settle -> emitTranscript -> /compare + comprehension)";
+    test(title, async ({ page }) => {
+      const state = await installE2eSuiteFixture(page, {
+        seedChildId: ids.child1,
+        disableBrowserSpeechRecognition: false,
+        staleFirstComparison,
+      });
+      const errors = attachPageErrorCollector(page);
+
+      await page.goto(`/reading/${ids.session1}?state=reading`);
+      await expect(
+        page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }),
+      ).toBeVisible();
+
+      // 1. Start listening via Bé đọc
+      await page
+        .getByRole("button", { name: "Bé đọc với nhận diện giọng nói" })
+        .click();
+      await expect(
+        page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+      ).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            Boolean(
+              (
+                window as {
+                  __e2eSpeechControl?: { isActive(): boolean };
+                }
+              ).__e2eSpeechControl?.isActive(),
+            ),
+          ),
+        )
+        .toBe(true);
+
+      // 2. Emit partial transcript "Bé mèo" -> verify word tokens transition to data-reading-state="correct"
+      const firstEmitted = await page.evaluate(() =>
+        (
+          window as {
+            __e2eSpeechControl?: {
+              emitTranscript(text: string, isFinal?: boolean): boolean;
+            };
+          }
+        ).__e2eSpeechControl?.emitTranscript("Bé mèo", true),
+      );
+      expect(firstEmitted).toBe(true);
+      await expect(
+        page.locator('[data-word-id="90000000-0000-4000-8000-000000000001"]'),
+      ).toHaveAttribute("data-reading-state", "correct");
+      await expect(
+        page.locator('[data-word-id="90000000-0000-4000-8000-000000000002"]'),
+      ).toHaveAttribute("data-reading-state", "correct");
+
+      // 3. Interrupt with sample TTS ("Nghe đọc mẫu cả trang"), verify TTS plays and mic cleanly resumes after HAL settle
+      await page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }).click();
+      await expect.poll(() => state.ttsRequests).toBeGreaterThanOrEqual(1);
+      await expect(
+        page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+      ).toBeVisible();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            Boolean(
+              (
+                window as {
+                  __e2eSpeechControl?: { isActive(): boolean };
+                }
+              ).__e2eSpeechControl?.isActive(),
+            ),
+          ),
+        )
+        .toBe(true);
+
+      // 4. Wait past EchoGuard tailMs (1500ms) and emit remaining words "đọc sách"
+      await page.waitForTimeout(1600);
+      const secondEmitted = await page.evaluate(() =>
+        (
+          window as {
+            __e2eSpeechControl?: {
+              emitTranscript(text: string, isFinal?: boolean): boolean;
+            };
+          }
+        ).__e2eSpeechControl?.emitTranscript("đọc sách", true),
+      );
+      expect(secondEmitted).toBe(true);
+
+      // Force the important ordering. The screen has advanced, but the speech belongs to page 1.
+      await expect(page.getByText(/Trang 2 · Đã đọc/)).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Kết thúc buổi đọc" }),
+      ).toBeEnabled();
+
+      // 5. Finish reading -> confirm /compare -> comprehension -> complete
+      await page.getByRole("button", { name: "Kết thúc buổi đọc" }).click();
+      await page
+        .getByRole("dialog", { name: "Bé muốn nghỉ hôm nay?" })
+        .getByRole("button", { name: "Lưu và dừng" })
+        .click();
+      const expected = {
+        pageId: ids.page1,
+        revisionId: ids.revision1,
+        transcript: expect.stringMatching(/^bé mèo đọc sách$/iu),
+      };
+      await expect.poll(() => state.comparisons).toEqual([expected]);
+      if (staleFirstComparison) {
+        const dialog = page.getByRole("dialog", {
+          name: "Bé muốn nghỉ hôm nay?",
+        });
+        await expect(dialog.getByText(/Chưa lưu được bài đọc/)).toBeVisible();
+        expect(state.readingFinished).toBe(false);
+        expect(state.requests).not.toContain(
+          `POST /reading/sessions/${ids.session1}/finish`,
+        );
+        await dialog.getByRole("button", { name: "Lưu và dừng" }).click();
+        await expect
+          .poll(() => state.comparisons)
+          .toEqual([expected, expected]);
+      }
+      await expect(
+        page.getByRole("heading", { name: "Mình cùng trả lời nhé" }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: /Bé mèo/ }).click();
+      await expect(
+        page.getByRole("button", { name: /Bé mèo/ }),
+      ).toHaveAttribute("data-choice-state", "correct");
+      await expect(
+        page.getByRole("heading", {
+          name: /Buổi đọc đã hoàn thành|Đã lưu tiến độ đọc/,
+        }),
+      ).toBeVisible();
+
+      expect(state.readingFinished).toBe(true);
+      expect(state.comparisons).toHaveLength(staleFirstComparison ? 2 : 1);
+      expect(
+        state.requests.filter(
+          (entry) => entry === `POST /reading/sessions/${ids.session1}/finish`,
+        ),
+      ).toHaveLength(1);
+      assertCleanHarness(state, errors);
     });
-    const errors = attachPageErrorCollector(page);
-
-    await page.goto(`/reading/${ids.session1}?state=reading`);
-    await expect(
-      page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }),
-    ).toBeVisible();
-
-    // 1. Start listening via Bé đọc
-    await page
-      .getByRole("button", { name: "Bé đọc với nhận diện giọng nói" })
-      .click();
-    await expect(
-      page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
-    ).toBeVisible();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          Boolean(
-            (
-              window as {
-                __e2eSpeechControl?: { isActive(): boolean };
-              }
-            ).__e2eSpeechControl?.isActive(),
-          ),
-        ),
-      )
-      .toBe(true);
-
-    // 2. Emit partial transcript "Bé mèo" -> verify word tokens transition to data-reading-state="correct"
-    const firstEmitted = await page.evaluate(() =>
-      (
-        window as {
-          __e2eSpeechControl?: {
-            emitTranscript(text: string, isFinal?: boolean): boolean;
-          };
-        }
-      ).__e2eSpeechControl?.emitTranscript("Bé mèo", true),
-    );
-    expect(firstEmitted).toBe(true);
-    await expect(
-      page.locator('[data-word-id="90000000-0000-4000-8000-000000000001"]'),
-    ).toHaveAttribute("data-reading-state", "correct");
-    await expect(
-      page.locator('[data-word-id="90000000-0000-4000-8000-000000000002"]'),
-    ).toHaveAttribute("data-reading-state", "correct");
-
-    // 3. Interrupt with sample TTS ("Nghe đọc mẫu cả trang"), verify TTS plays and mic cleanly resumes after HAL settle
-    await page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }).click();
-    await expect.poll(() => state.ttsRequests).toBeGreaterThanOrEqual(1);
-    await expect(
-      page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
-    ).toBeVisible();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          Boolean(
-            (
-              window as {
-                __e2eSpeechControl?: { isActive(): boolean };
-              }
-            ).__e2eSpeechControl?.isActive(),
-          ),
-        ),
-      )
-      .toBe(true);
-
-    // 4. Wait past EchoGuard tailMs (1500ms) and emit remaining words "đọc sách"
-    await page.waitForTimeout(1600);
-    const secondEmitted = await page.evaluate(() =>
-      (
-        window as {
-          __e2eSpeechControl?: {
-            emitTranscript(text: string, isFinal?: boolean): boolean;
-          };
-        }
-      ).__e2eSpeechControl?.emitTranscript("đọc sách", true),
-    );
-    expect(secondEmitted).toBe(true);
-
-    // Wait for page-turn / page 2 transition if autoAdvance fired cleanly
-    await expect(
-      page.getByRole("button", { name: "Kết thúc buổi đọc" }),
-    ).toBeEnabled();
-
-    // 5. Finish reading -> confirm /compare -> comprehension -> complete
-    await page.getByRole("button", { name: "Kết thúc buổi đọc" }).click();
-    await page
-      .getByRole("dialog", { name: "Bé muốn nghỉ hôm nay?" })
-      .getByRole("button", { name: "Lưu và dừng" })
-      .click();
-    await expect
-      .poll(() =>
-        state.requests.some((req) =>
-          req.startsWith(`POST /reading/sessions/${ids.session1}/compare`),
-        ),
-      )
-      .toBe(true);
-    await expect(
-      page.getByRole("heading", { name: "Mình cùng trả lời nhé" }),
-    ).toBeVisible();
-    await page.getByRole("button", { name: /Bé mèo/ }).click();
-    await expect(page.getByRole("button", { name: /Bé mèo/ })).toHaveAttribute(
-      "data-choice-state",
-      "correct",
-    );
-    await expect(
-      page.getByRole("heading", {
-        name: /Buổi đọc đã hoàn thành|Đã lưu tiến độ đọc/,
-      }),
-    ).toBeVisible();
-
-    assertCleanHarness(state, errors);
-  });
+  }
 
   test("F8: Restored practice-state hydrates saved word mastery & retry prompt cleanly", async ({
     page,

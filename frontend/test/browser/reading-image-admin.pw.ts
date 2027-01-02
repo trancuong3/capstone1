@@ -191,7 +191,10 @@ test("Admin uploads two real PNGs, keeps page images distinct and replaces only 
     page.getByText("Đã nhận trang mới", { exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText(/kiểm tra chính tả và nội dung trước khi bé đọc/),
+    page.getByText(
+      "ViRead đang kiểm tra chính tả, nội dung và hình ảnh của trang mới. Bản cũ vẫn có trong lịch sử.",
+      { exact: true },
+    ),
   ).toBeVisible();
   await expect(
     page.getByText("Ảnh mới đang chờ duyệt", { exact: true }),
@@ -204,5 +207,68 @@ test("Admin uploads two real PNGs, keeps page images distinct and replaces only 
     path: testInfo.outputPath("admin-replacement-needs-review.png"),
     fullPage: true,
   });
+  expect(api.unexpected).toEqual([]);
+});
+
+test("The assistant leaves verified page editing controls free at every admin breakpoint", async ({
+  page,
+}, testInfo) => {
+  const api = await installApiFixture(page);
+  await setRole(page, "admin");
+  await page.goto("/admin/books/" + ids.book + "/pages/" + ids.page);
+  const edit = page.getByRole("button", { name: "Sửa nội dung", exact: true });
+  const assistant = page.getByTestId("viread-assistant-launcher");
+  await expect(edit).toBeVisible();
+  await expect(assistant).toBeVisible();
+  const sizes =
+    testInfo.project.name === "mobile"
+      ? [390, 320, 360, 414, 540]
+      : [640, 768, 1024, 1440];
+  for (const width of sizes) {
+    await page.setViewportSize({ width, height: width >= 1024 ? 900 : 844 });
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    await expect(
+      page.locator("header").getByTestId("viread-assistant-launcher"),
+    ).toBeVisible();
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const header = document.querySelector("header")!;
+            const buttons = [
+              ...header.querySelectorAll<HTMLElement>("button, a[href]"),
+            ]
+              .map((el) => el.getBoundingClientRect())
+              .filter((r) => r.width > 2 && r.height > 2);
+            return buttons.every(
+              (rect, i) =>
+                rect.left >= -1 &&
+                rect.right <= window.innerWidth + 1 &&
+                buttons
+                  .slice(i + 1)
+                  .every(
+                    (other) =>
+                      Math.min(rect.right, other.right) -
+                        Math.max(rect.left, other.left) <=
+                        1 ||
+                      Math.min(rect.bottom, other.bottom) -
+                        Math.max(rect.top, other.top) <=
+                        1,
+                  ),
+            );
+          }),
+        { message: "Header actions at " + width },
+      )
+      .toBe(true);
+    await edit.evaluate((el) =>
+      el.scrollIntoView({ block: "center", behavior: "instant" }),
+    );
+    await edit.click({ trial: true });
+  }
+  await edit.click();
+  await expect(
+    page.getByLabel("Nội dung trang", { exact: true }),
+  ).toBeEditable();
+  expect(api.draftCreateSourceRevisionId).toBe(ids.revision);
   expect(api.unexpected).toEqual([]);
 });
