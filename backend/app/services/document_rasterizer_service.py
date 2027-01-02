@@ -69,7 +69,7 @@ _FORMAT_EXTENSIONS: dict[SourceDocumentFormat, set[str]] = {
 
 _FORMAT_MIMES: dict[SourceDocumentFormat, set[str]] = {
     "JPEG": {"image/jpeg", "image/jpg", "image/pjpeg"},
-    "PNG": {"image/png"},
+    "PNG": {"image/png", "image/x-png"},
     "WEBP": {"image/webp"},
     "BMP": {"image/bmp", "image/x-ms-bmp", "image/x-bmp"},
     "TIFF": {"image/tiff", "image/x-tiff"},
@@ -107,6 +107,31 @@ def _is_constrained_web_runtime() -> bool:
 # One lock across uploads, per-page rasterization and training crops. Take it
 # inside the worker thread: cancelling an asyncio caller cannot stop Pillow.
 _PAGE_MEMORY_LOCK = threading.Lock()
+
+# PDFium's native API is not thread-safe even for independent documents.
+# Render callers may use multiple thread-pool workers (including DOCX
+# conversions and early iterator cleanup). Protect native work everywhere,
+# irrespective of the optional constrained-web memory guard. Release after
+# each yielded page so no storage/DB/network wait occupies this mutex.
+_PDF_ENGINE_LOCK = threading.Lock()
+
+
+def _serialized_pdf_pages(fn):
+    @wraps(fn)
+    def guarded(*args, **kwargs):
+        pages = fn(*args, **kwargs)
+        try:
+            while True:
+                with _PDF_ENGINE_LOCK:
+                    try:
+                        page = next(pages)
+                    except StopIteration:
+                        return
+                yield page
+        finally:
+            with _PDF_ENGINE_LOCK:
+                pages.close()
+    return guarded
 
 
 def limit_page_memory(fn):
@@ -248,7 +273,9 @@ async def spool_upload_file(
             spool_file=spool,
             header_bytes=bytes(header_buf),
         )
-    except Exception:
+    except (asyncio.CancelledError, Exception):
+        # A client disconnect can interrupt UploadFile.read(); the spool
+        # is owned here until a successful return, even on cancellation.
         try:
             spool.close()
         except Exception:
@@ -764,6 +791,7 @@ def _rasterize_image_bytes(
     return list(_iter_image_pages(data, source_format))
 
 
+@_serialized_pdf_pages
 def _iter_pdf_with_pypdfium2(source: bytes | Path) -> Iterator[RasterizedDocumentPage]:
     import pypdfium2  # type: ignore[import-not-found]
 
@@ -773,6 +801,8 @@ def _iter_pdf_with_pypdfium2(source: bytes | Path) -> Iterator[RasterizedDocumen
     try:
         try:
             pdf = pypdfium2.PdfDocument(str(source) if isinstance(source, Path) else source)
+        except (OSError, MemoryError):
+            raise
         except Exception as exc:
             message = str(exc).lower()
             if "password" in message or "encrypt" in message:
@@ -829,6 +859,18 @@ def _iter_pdf_with_pypdfium2(source: bytes | Path) -> Iterator[RasterizedDocumen
             )
             del out_bytes
             gc.collect()
+    except (OSError, MemoryError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="PDF rendering engine is not available on the server",
+        ) from exc
+    except (RuntimeError, ValueError) as exc:
+        # A native failure after the document opened is not a successful
+        # page. Do not return a partial/blank page or try a second engine.
+        raise HTTPException(
+            status_code=422,
+            detail="The uploaded document is empty or corrupted",
+        ) from exc
     finally:
         if pdf is not None:
             pdf.close()
@@ -838,6 +880,7 @@ def _rasterize_pdf_with_pypdfium2(data: bytes) -> list[RasterizedDocumentPage]:
     return list(_iter_pdf_with_pypdfium2(data))
 
 
+@_serialized_pdf_pages
 def _iter_pdf_with_pymupdf(source: bytes | Path) -> Iterator[RasterizedDocumentPage]:
     import pymupdf  # type: ignore[import-not-found]
 
@@ -851,6 +894,8 @@ def _iter_pdf_with_pymupdf(source: bytes | Path) -> Iterator[RasterizedDocumentP
                 if isinstance(source, Path)
                 else pymupdf.open(stream=source, filetype="pdf")
             )
+        except (OSError, MemoryError):
+            raise
         except Exception as exc:
             raise HTTPException(
                 status_code=422,
@@ -923,6 +968,16 @@ def _iter_pdf_with_pymupdf(source: bytes | Path) -> Iterator[RasterizedDocumentP
             )
             del out_bytes
             gc.collect()
+    except (OSError, MemoryError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="PDF rendering engine is not available on the server",
+        ) from exc
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="The uploaded document is empty or corrupted",
+        ) from exc
     finally:
         if doc is not None:
             doc.close()
@@ -935,7 +990,7 @@ def _rasterize_pdf_with_pymupdf(data: bytes) -> list[RasterizedDocumentPage]:
 def _iter_pdf_pages(source: bytes | Path) -> Iterator[RasterizedDocumentPage]:
     try:
         import pypdfium2  # noqa: F401
-    except ImportError:
+    except (ImportError, OSError):
         pypdfium2_available = False
     else:
         pypdfium2_available = True
@@ -946,7 +1001,7 @@ def _iter_pdf_pages(source: bytes | Path) -> Iterator[RasterizedDocumentPage]:
 
     try:
         import pymupdf  # noqa: F401
-    except ImportError:
+    except (ImportError, OSError):
         pymupdf_available = False
     else:
         pymupdf_available = True
