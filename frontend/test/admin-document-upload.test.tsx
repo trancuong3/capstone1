@@ -682,6 +682,61 @@ describe("Admin multi-format document upload service and UI", () => {
     ).toContain("mật khẩu");
   });
 
+  it("accepts only matching image MIME aliases and generic file-picker metadata", async () => {
+    const user = userEvent.setup();
+    const uploadBook = "92929292-9292-4292-8292-929292929292";
+    const posts: Array<{ name: string; mime: string }> = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/pages/jobs") && init?.method === "POST") {
+        const uploaded = (init.body as FormData).get("image") as File;
+        posts.push({ name: uploaded.name, mime: uploaded.type });
+        return Response.json({
+          id: "accepted-" + posts.length,
+          job_kind: "ADMIN_PAGE_UPLOAD",
+          status: "QUEUED",
+          worker_online: false,
+        });
+      }
+      return Response.json([]);
+    });
+    const onUploaded = vi.fn();
+    render(
+      <AdminServicesProvider>
+        <AdminPageUploader bookId={uploadBook} onUploaded={onUploaded} />
+      </AdminServicesProvider>,
+    );
+    const input = screen.getByLabelText(/Chọn một hoặc nhiều ảnh trang sách/);
+    // Some native file pickers produce generic or legacy MIME metadata.
+    // Fire the actual selection event because the test browser's accept
+    // matching would otherwise filter these non-canonical values.
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(["jpeg"], "generic.jpg", {
+            type: "application/octet-stream",
+          }),
+          new File(["jpeg"], "legacy.jpg", { type: "image/pjpeg" }),
+          new File(["png"], "legacy.png", { type: "image/x-png" }),
+          new File(["png"], "wrong.png", { type: "image/jpg" }),
+          new File(["jpeg"], "wrong.jpg", { type: "image/x-png" }),
+        ],
+      },
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Upload và chạy OCR" }),
+    );
+    await waitFor(() => expect(onUploaded).toHaveBeenCalled());
+    expect(posts).toEqual([
+      { name: "generic.jpg", mime: "application/octet-stream" },
+      { name: "legacy.jpg", mime: "image/pjpeg" },
+      { name: "legacy.png", mime: "image/x-png" },
+    ]);
+    expect(
+      screen.getAllByText("Định dạng MIME và phần mở rộng tệp không khớp."),
+    ).toHaveLength(2);
+    expect(screen.getAllByText("Đã đưa vào hàng chờ OCR")).toHaveLength(3);
+  });
+
   it("classifies .tiff (application/octet-stream) and .bmp (empty MIME) in AdminPageUploader", async () => {
     const user = userEvent.setup();
     const multiBookId = "88888888-8888-4888-8888-888888888888";

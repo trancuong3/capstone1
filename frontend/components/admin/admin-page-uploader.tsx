@@ -144,11 +144,15 @@ function classifyUploadFile(
 
   const stdMime = STANDARD_IMAGE_EXTENSIONS[ext];
   if (stdMime) {
-    if (
-      !GENERIC_MIMES.has(rawMime) &&
-      rawMime !== stdMime &&
-      rawMime !== "image/jpg"
-    ) {
+    // Match the server's exact legacy aliases. Generic MIME metadata
+    // still requires a successful image decode and server validation.
+    const normalizedMime =
+      rawMime === "image/jpg" || rawMime === "image/pjpeg"
+        ? "image/jpeg"
+        : rawMime === "image/x-png"
+          ? "image/png"
+          : rawMime;
+    if (!GENERIC_MIMES.has(rawMime) && normalizedMime !== stdMime) {
       return {
         kind: "invalid",
         error: t("books.uploader.errors.mimeMismatch"),

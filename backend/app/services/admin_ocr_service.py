@@ -161,6 +161,16 @@ ALLOWED_FORMATS = {
     "WEBP": ("image/webp", "webp"),
 }
 
+# Browser/OS file pickers may supply a generic binary MIME or a known
+# legacy alias. These are not proof of an image type: the decode, exact
+# extension, dimensions, full-frame and opacity checks still apply below.
+_GENERIC_IMAGE_MIMES = {"", "application/octet-stream", "binary/octet-stream"}
+_IMAGE_MIME_ALIASES = {
+    "image/jpg": "image/jpeg",
+    "image/pjpeg": "image/jpeg",
+    "image/x-png": "image/png",
+}
+
 
 @dataclass(frozen=True)
 class PreparedLocalOcrCorrection:
@@ -557,7 +567,7 @@ class AdminOcrService:
         except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
             raise HTTPException(status_code=422, detail="The uploaded file is not a valid image") from exc
         actual = ALLOWED_FORMATS.get(image_format)
-        if actual is None or actual[0] != declared_type:
+        if actual is None or (declared_type not in _GENERIC_IMAGE_MIMES and actual[0] != declared_type):
             raise HTTPException(status_code=415, detail="File content does not match the declared image type")
         suffix = PurePath(filename).suffix.lower()
         allowed_extensions = {"JPEG": {".jpg", ".jpeg"}, "PNG": {".png"}, "WEBP": {".webp"}}
@@ -583,7 +593,8 @@ class AdminOcrService:
             if not data:
                 raise HTTPException(status_code=422, detail="Image file is empty")
             declared_type = (file.content_type or "").split(";", 1)[0].strip().lower()
-            if declared_type not in {"image/jpeg", "image/png", "image/webp"}:
+            declared_type = _IMAGE_MIME_ALIASES.get(declared_type, declared_type)
+            if declared_type not in _GENERIC_IMAGE_MIMES and declared_type not in {"image/jpeg", "image/png", "image/webp"}:
                 raise HTTPException(status_code=415, detail="Only JPEG, PNG, and WebP images are supported")
             filename = file.filename
         finally:
