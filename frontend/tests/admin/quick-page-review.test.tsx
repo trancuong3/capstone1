@@ -18,9 +18,12 @@ import {
   workflowFixture,
 } from "@/test/fixtures/admin-service-fixture";
 
-const textHash = workflowFixture.candidate_hash;
-if (textHash === null)
-  throw new Error("Expected a candidate hash in workflow fixture");
+function fixtureCandidateHash(value: string | null): string {
+  if (value === null)
+    throw new Error("Expected a candidate hash in workflow fixture");
+  return value;
+}
+const textHash = fixtureCandidateHash(workflowFixture.candidate_hash);
 const imageHash = "d".repeat(64);
 const draft = {
   ...adminR2Fixture,
