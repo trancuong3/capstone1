@@ -83,6 +83,33 @@ function fixture() {
     flush: () => feed(new Float32Array(8000)),
   };
 }
+async function socketFixture() {
+  const controls: { type: string; turn_id: string; next_turn_id: string }[] =
+    [];
+  const sockets: Socket[] = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    constructor() {
+      sockets.push(this);
+    }
+    send(data: unknown) {
+      if (typeof data === "string") controls.push(JSON.parse(data));
+    }
+    reply(data: object) {
+      this.onmessage?.({ data: JSON.stringify(data) });
+    }
+  }
+  vi.stubGlobal("WebSocket", Socket);
+  const f = fixture();
+  await f.capture.openSttWebSocket();
+  const ws = sockets[0];
+  ws.onopen?.();
+  ws.reply({ type: "ready" });
+  return { f, ws, controls };
+}
 afterEach(() => vi.unstubAllGlobals());
 describe("Non-speech in local reading capture", () => {
   beforeEach(() => {
@@ -128,6 +155,67 @@ describe("Non-speech in local reading capture", () => {
       expect(f.rejected).toHaveBeenCalledOnce();
     },
   );
+  it("does not request a live transcript for a steady tone and resumes on speech", async () => {
+    const f = fixture();
+    f.rec.interimResults = true;
+    f.feed(tone(440).subarray(0, 8000));
+    expect(f.transcribe).not.toHaveBeenCalled();
+    f.feed(syllable());
+    f.flush();
+    await f.capture.uploadChain;
+    expect(f.transcribe).toHaveBeenCalled();
+    expect(f.results).toHaveLength(1);
+  });
+  it.each([0, 320])(
+    "does not score a pure beep starting %i samples after capture begins",
+    async (leading) => {
+      const f = fixture();
+      if (leading) f.feed(new Float32Array(leading));
+      f.feed(tone(440).subarray(0, 5120));
+      f.flush();
+      await f.capture.uploadChain;
+      expect(f.transcribe).not.toHaveBeenCalled();
+      expect(f.results).toEqual([]);
+      expect(f.rejected).toHaveBeenCalledOnce();
+      f.feed(syllable());
+      f.flush();
+      await f.capture.uploadChain;
+      expect(f.results).toHaveLength(1);
+    },
+  );
+  it("keeps a quiet syllable mixed into the first short tone", async () => {
+    const f = fixture();
+    const mixed = tone(190).slice(0, 5120);
+    const word = syllable().subarray(3840, 7040);
+    for (let i = 0; i < word.length; i++) mixed[i + 1600] += word[i] * 0.08;
+    f.feed(mixed);
+    f.flush();
+    await f.capture.uploadChain;
+    expect(f.rejected).not.toHaveBeenCalled();
+    expect(f.results).toHaveLength(1);
+  });
+  it("drops a live tone over WebSocket and accepts speech in the same turn", async () => {
+    const { f, ws, controls } = await socketFixture();
+    f.rec.interimResults = true;
+    const heard = vi.fn();
+    f.rec.onresult = (ev) => {
+      const item = ev.results[ev.resultIndex];
+      heard(item.isFinal, item[0].transcript);
+    };
+    f.feed(tone(440).subarray(0, 5120));
+    const turn = controls.find((c) => c.type === "start")!.turn_id;
+    ws.reply({ type: "interim", turn_id: turn, text: "tôi" });
+    expect(heard).not.toHaveBeenCalled();
+    f.feed(syllable().subarray(3840, 7040));
+    ws.reply({ type: "interim", turn_id: turn, text: "thức" });
+    expect(heard).toHaveBeenCalledWith(false, "thức");
+    f.flush();
+    ws.reply({ type: "final", turn_id: turn, text: "thức" });
+    await f.capture.uploadChain;
+    expect(heard).toHaveBeenLastCalledWith(true, "thức");
+    expect(f.transcribe).not.toHaveBeenCalled();
+    expect(f.rejected).not.toHaveBeenCalled();
+  });
   it("does not send a short hum heard between two pauses to the scorer", async () => {
     const f = fixture();
     f.feed(new Float32Array(4800));
@@ -161,30 +249,7 @@ describe("Non-speech in local reading capture", () => {
     expect(f.transcribe).toHaveBeenCalledOnce();
   });
   it("drops a late OK over WebSocket and still accepts the next short word", async () => {
-    const controls: { type: string; turn_id: string; next_turn_id: string }[] =
-      [];
-    const sockets: Socket[] = [];
-    class Socket {
-      static OPEN = 1;
-      readyState = 1;
-      onopen?: () => void;
-      onmessage?: (event: { data: string }) => void;
-      constructor() {
-        sockets.push(this);
-      }
-      send(data: unknown) {
-        if (typeof data === "string") controls.push(JSON.parse(data));
-      }
-      reply(data: object) {
-        this.onmessage?.({ data: JSON.stringify(data) });
-      }
-    }
-    vi.stubGlobal("WebSocket", Socket);
-    const f = fixture();
-    await f.capture.openSttWebSocket();
-    const ws = sockets[0];
-    ws.onopen?.();
-    ws.reply({ type: "ready" });
+    const { f, ws, controls } = await socketFixture();
     f.feed(whiteNoise());
     f.flush();
     const noise = controls.find((c) => c.type === "flush")!;

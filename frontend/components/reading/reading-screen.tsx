@@ -36,6 +36,8 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
+import type { PhonicsLessonCardProps } from "@/components/reading/phonics-lesson-card";
+import { PhonicsUnavailableNotice } from "@/components/reading/phonics-unavailable-notice";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { ReadingProfileBoundary } from "@/components/reading/reading-profile-boundary";
 import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
@@ -629,7 +631,7 @@ function SessionComplete(
   );
 }
 
-const PhonicsLessonCard = dynamic(
+const LazyPhonicsLessonCard = dynamic(
   () =>
     import("@/components/reading/phonics-lesson-card").then(
       (mod) => mod.PhonicsLessonCard,
@@ -639,6 +641,26 @@ const PhonicsLessonCard = dynamic(
     loading: (loadingProps) => <ReadingPhonicsFallback {...loadingProps} />,
   },
 );
+
+function PhonicsLessonCard(props: PhonicsLessonCardProps) {
+  const { lesson, compact, onClose } = props;
+  if (
+    !lesson.supported &&
+    !lesson.canPlayWholeWord &&
+    !props.isPlayingPhonics &&
+    !props.isAutoHiding &&
+    !props.isAnalyzingAi
+  ) {
+    return (
+      <PhonicsUnavailableNotice
+        lesson={lesson}
+        compact={compact}
+        onClose={onClose}
+      />
+    );
+  }
+  return <LazyPhonicsLessonCard {...props} />;
+}
 
 const ReadingPagePickerModal = dynamic(
   () =>

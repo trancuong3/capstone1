@@ -40,7 +40,9 @@ import { SPEECH_CAPTURE_WORKLET } from "@/lib/reading/speech-capture-worklet";
 import { SpeechPreRoll } from "@/lib/reading/speech-pre-roll";
 import {
   isBoundedNoiseBurst16k,
+  isInitialToneBurst16k,
   isStationaryNonSpeech16k,
+  isSteadyTonePreview16k,
 } from "@/lib/reading/stationary-non-speech";
 import { tokenizeVietnameseText } from "@/lib/reading/vietnamese-text";
 import {
@@ -2056,13 +2058,14 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
       // A socket can report an interim or unsolicited final before our local
       // flush. Pending (already flushed) turns have their own PCM decision.
-      if (
-        isCurrentStreamingTurn &&
-        rawText &&
-        this.speechSamples > 0 &&
-        ctx.matchesRecentPlayback?.(this.currentSegmentSamples())
-      )
-        return;
+      if (isCurrentStreamingTurn && rawText && this.speechSamples > 0) {
+        const samples = this.currentSegmentSamples();
+        if (
+          ctx.matchesRecentPlayback?.(samples) ||
+          (msg.type === "interim" && isSteadyTonePreview16k(samples))
+        )
+          return;
+      }
 
       if (msg.type === "interim") {
         if (
@@ -2932,7 +2935,10 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       total - this.segmentPreRollSamples,
     );
     const ctx = this.getContext?.() ?? {};
-    if (ctx.matchesRecentPlayback?.(combined)) {
+    if (
+      ctx.matchesRecentPlayback?.(combined) ||
+      isSteadyTonePreview16k(combined)
+    ) {
       parentSignal?.removeEventListener("abort", forwardAbort);
       if (this.interimAbortController === interimCtrl)
         this.interimAbortController = null;
@@ -3143,7 +3149,12 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         ),
         continuesNoise,
       ) ||
-      (!carryOverlap && !continuesNoise && isBoundedNoiseBurst16k(combined));
+      (!carryOverlap &&
+        !continuesNoise &&
+        (isBoundedNoiseBurst16k(combined) ||
+          (sliceStart === 0 &&
+            silenceTailSamples > 0 &&
+            isInitialToneBurst16k(combined))));
     this.resetSegmentState();
     this.overlapEndSample = emitsWithOverlapCarry ? this.capturedSamples : null;
     this.overlapWasNoise = emitsWithOverlapCarry && noiseOnly;

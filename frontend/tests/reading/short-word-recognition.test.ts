@@ -795,12 +795,20 @@ describe("12 mandatory recognition test cases for target word 'có'", () => {
       ).toBe(false);
     });
 
-    it.each([false, true])(
-      "separates a 250 ms beep from speech-like harmonics and retains WAV and PCM for speech (harmonics=%s)",
-      async (harmonics) => {
+    it.each([
+      { leadingMs: 0, harmonics: false },
+      { leadingMs: 0, harmonics: true },
+      { leadingMs: 20, harmonics: false },
+      { leadingMs: 20, harmonics: true },
+      { leadingMs: 100, harmonics: false },
+      { leadingMs: 100, harmonics: true },
+    ])(
+      "separates a 250 ms beep from speech at $leadingMs ms and retains WAV and PCM for speech (harmonics=$harmonics)",
+      async ({ leadingMs, harmonics }) => {
         const sr = 16_000;
         const samples = new Float32Array(Math.round(sr * 0.5));
-        for (let i = Math.round(sr * 0.1); i < Math.round(sr * 0.35); i += 1) {
+        const start = (sr * leadingMs) / 1000;
+        for (let i = start; i < start + sr / 4; i += 1) {
           const phase = (2 * Math.PI * 280 * i) / sr;
           samples[i] = 0.04 * Math.sin(phase);
           if (harmonics) samples[i] += 0.012 * Math.sin(2 * phase);
@@ -830,6 +838,232 @@ describe("12 mandatory recognition test cases for target word 'có'", () => {
         expect(prepared!.blob).toBeInstanceOf(Blob);
         expect(prepared!.pcm16k).toBeInstanceOf(Float32Array);
         expect(prepared!.pcm16k!.length).toBeGreaterThan(0);
+      },
+    );
+
+    it.each([
+      ["beep", false],
+      ["weak harmonic", true],
+      ["change of pitch", true],
+      ["soft second sound", true],
+      ["open ending", true],
+    ] as const)(
+      "checks a WebM tone with codec ripples and %s",
+      async (kind, keep) => {
+        const length = kind === "open ending" ? 5_120 : 9_600;
+        const samples = new Float32Array(length);
+        for (let i = 0; i < 5_120; i++) {
+          const phase = (2 * Math.PI * 240 * i) / 16_000;
+          const bend =
+            kind === "change of pitch" && i >= 2_560 ? (i - 2_560) * 0.0004 : 0;
+          samples[i] =
+            0.08 * Math.sin(phase + bend) + 0.0003 * Math.sin(3 * phase);
+          if (kind === "weak harmonic")
+            samples[i] += 0.002 * Math.sin(2 * phase);
+        }
+        for (let i = 5_120; i < Math.min(samples.length, 5_360); i++)
+          samples[i] = 0.0014 * Math.sin(i * 0.14);
+        if (kind === "soft second sound") {
+          for (let i = 6_400; i < 7_600; i++)
+            samples[i] = 0.0024 * Math.sin(i * 0.081);
+        }
+        vi.stubGlobal(
+          "OfflineAudioContext",
+          class {
+            async decodeAudioData() {
+              return { numberOfChannels: 1, getChannelData: () => samples };
+            }
+          },
+        );
+        const audio = await prepareShortWordAudio(
+          new Blob(["recording"], { type: "audio/webm;codecs=opus" }),
+        );
+        if (keep) expect(audio?.pcm16k).toBeInstanceOf(Float32Array);
+        else expect(audio).toBeNull();
+      },
+    );
+
+    it.each([
+      ["isolated", false],
+      ["new faint sound", true],
+    ] as const)(
+      "recognizes a fading Opus tail while retaining %s",
+      async (kind, keep) => {
+        const samples = new Float32Array(12_800);
+        for (let i = 0; i < 4_000; i++) {
+          samples[i] = 0.08 * Math.sin((2 * Math.PI * 196 * i) / 16_000);
+        }
+        // An Opus tail decays over several frames. A later soft onset is
+        // independent evidence and must never be counted as ringing.
+        for (let i = 4_000; i < 4_640; i++) {
+          const fading = 0.00165 - (i - 4_000) * 0.00000165;
+          const level = kind === "isolated" ? fading : i >= 4_360 ? 0.001 : 0;
+          samples[i] = level * Math.sin(i * 0.11);
+        }
+        vi.stubGlobal(
+          "OfflineAudioContext",
+          class {
+            async decodeAudioData() {
+              return { numberOfChannels: 1, getChannelData: () => samples };
+            }
+          },
+        );
+        const result = await prepareShortWordAudio(
+          new Blob(["take"], { type: "audio/webm" }),
+        );
+        if (keep) expect(result?.pcm16k).toBeInstanceOf(Float32Array);
+        else expect(result === null).toBe(true);
+      },
+    );
+
+    it.each(["before", "after"] as const)(
+      "keeps a quiet syllable %s a much louder ambiguous sound",
+      async (position) => {
+        const samples = new Float32Array(22_400);
+        const soft = position === "before" ? 800 : 12_800;
+        const loud = position === "before" ? 12_800 : 800;
+        for (let i = 0; i < 4_000; i++) {
+          const phase = (2 * Math.PI * 440 * i) / 16_000;
+          samples[loud + i] =
+            0.08 * Math.sin(phase) + 0.012 * Math.sin(2 * phase);
+          samples[soft + i] =
+            0.0018 * Math.sin(phase / 2) + 0.0006 * Math.sin(phase);
+        }
+        vi.stubGlobal(
+          "OfflineAudioContext",
+          class {
+            async decodeAudioData() {
+              return { numberOfChannels: 1, getChannelData: () => samples };
+            }
+          },
+        );
+        const audio = await prepareShortWordAudio(
+          new Blob(["retry"], { type: "audio/webm;codecs=opus" }),
+        );
+        const pcm = audio!.pcm16k!;
+        const loudIndex = pcm.findIndex((v) => Math.abs(v) > 0.04);
+        expect(loudIndex).toBeGreaterThanOrEqual(0);
+        // Neither sound can safely be called a beep. Verify that at least
+        // 200 ms of the softer, separated syllable survive the trim.
+        const offset = loudIndex + soft - loud;
+        const answer = pcm.subarray(
+          Math.max(0, offset),
+          Math.max(0, offset + 3_200),
+        );
+        expect(answer.length).toBe(3_200);
+        const rms = Math.sqrt(
+          answer.reduce((sum, v) => sum + v * v, 0) / answer.length,
+        );
+        expect(rms).toBeGreaterThan(0.001);
+        expect(rms).toBeLessThan(0.01);
+      },
+    );
+
+    it.each([20, 300])(
+      "never grades the opening beep in place of a faint %i ms retry",
+      async (durationMs) => {
+        const samples = new Float32Array(19_200);
+        const onset = 9_600;
+        for (let i = onset; i < onset + durationMs * 16; i++) {
+          const phase = (2 * Math.PI * 210 * i) / 16_000;
+          samples[i] = 0.0018 * Math.sin(phase) + 0.0006 * Math.sin(2 * phase);
+        }
+        vi.stubGlobal(
+          "OfflineAudioContext",
+          class {
+            async decodeAudioData() {
+              return { numberOfChannels: 1, getChannelData: () => samples };
+            }
+          },
+        );
+        // The retry button, unlike echo inspection, passes no callback.
+        const take = () =>
+          prepareShortWordAudio(
+            new Blob(["retry"], { type: "audio/webm;codecs=opus" }),
+          );
+        const withoutBeep = await take();
+        for (let i = 0; i < 4_000; i++)
+          samples[i] = 0.08 * Math.sin((2 * Math.PI * 440 * i) / 16_000);
+        const original = samples.slice();
+        const afterBeep = await take();
+        if (durationMs === 20) {
+          expect(withoutBeep).toBeNull();
+          expect(afterBeep).toBeNull();
+        } else {
+          expect(withoutBeep?.pcm16k?.some((v) => Math.abs(v) > 0.01)).toBe(
+            true,
+          );
+          const reference = withoutBeep!.pcm16k!;
+          const actual = afterBeep?.pcm16k;
+          expect(actual?.length).toBe(reference.length);
+          expect(actual?.every((v, i) => v === reference[i])).toBe(true);
+        }
+        expect(samples.every((v, i) => v === original[i])).toBe(true);
+      },
+    );
+
+    it.each([
+      ["separated", true],
+      ["nearly touching", false],
+      ["harmonic", false],
+      ["pitch glide", false],
+      ["uncompressed", false],
+    ] as const)(
+      "preserves a soft answer after a %s sound",
+      async (kind, separate) => {
+        const samples = new Float32Array(16_000);
+        for (let i = 0; i < 4_000; i++) {
+          const phase = (2 * Math.PI * 440 * i) / 16_000;
+          samples[i] =
+            0.08 *
+            Math.sin(phase + (kind === "pitch glide" ? i * i * 0.0000004 : 0));
+          if (kind === "harmonic") samples[i] += 0.006 * Math.sin(2 * phase);
+        }
+        const onset = kind === "nearly touching" ? 4_240 : 5_600;
+        samples.set(
+          createSyntheticFormantSpeechFrame(4_800, 16_000, 0.013),
+          onset,
+        );
+        const original = samples.slice();
+        vi.stubGlobal(
+          "OfflineAudioContext",
+          class {
+            async decodeAudioData() {
+              return { numberOfChannels: 1, getChannelData: () => samples };
+            }
+          },
+        );
+        const raw = vi.fn();
+        const result = await prepareShortWordAudio(
+          new Blob(["take"], {
+            type: kind === "uncompressed" ? "audio/wav" : "audio/webm",
+          }),
+          raw,
+        );
+        expect(raw).toHaveBeenCalledOnce();
+        expect(
+          raw.mock.calls[0][0].every(
+            (v: number, i: number) => v === original[i],
+          ),
+        ).toBe(true);
+        expect(samples.every((v, i) => v === original[i])).toBe(true);
+        const pcm = result?.pcm16k;
+        expect(pcm).toBeInstanceOf(Float32Array);
+        const peak = (chunk: Float32Array) =>
+          chunk.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+        if (separate) {
+          // The unmodified playback reference keeps the leading margin.
+          // Look past 160 ms of padding so a surviving beep cannot pass.
+          expect(peak(pcm!.subarray(0, 4_000))).toBe(0);
+          expect(peak(pcm!.subarray(onset, onset + 3_200))).toBeGreaterThan(
+            0.05,
+          );
+        } else {
+          expect(peak(pcm!.subarray(2_600, 4_000))).toBeGreaterThan(0.04);
+          expect(
+            peak(pcm!.subarray(onset + 2_650, onset + 4_200)),
+          ).toBeGreaterThan(0.001);
+        }
       },
     );
 

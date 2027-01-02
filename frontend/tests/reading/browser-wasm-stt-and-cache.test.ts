@@ -398,6 +398,27 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       expect.objectContaining({ type: "result", text: "", decodeMs: 0 }),
     );
 
+    // A microphone can deliver a fragment of a steady tone before either
+    // quiet edge. Never turn it into a word while the child is listening.
+    const shortTone = Float32Array.from(
+      { length: 5120 },
+      (_, i) => 0.07 * Math.sin((2 * Math.PI * 190 * i) / 16000),
+    );
+    for (const [id, samples, interim] of [
+      ["tone-preview", shortTone, true],
+      ["tone-final", shortTone, false],
+      ["quiet-vowel-preview", makeHarmonics(5120), true],
+    ] as const) {
+      await onmessage({
+        data: { type: "transcribe", id, samples, sampleRate: 16000, interim },
+      });
+    }
+    expect(
+      posted.find((p) => (p as { id?: string }).id === "tone-preview"),
+    ).toMatchObject({ type: "result", text: "", noSpeech: true });
+    expect(acceptedLengths).toHaveLength(5);
+    expect(freedStreams).toHaveLength(5);
+
     // Worker source must never inject expected book text into OfflineRecognizer
     expect(workerSrc).not.toContain("hotwords");
     expect(workerSrc).not.toContain("keyterms");
