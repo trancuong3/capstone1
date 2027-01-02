@@ -1719,6 +1719,55 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     ).toBeInTheDocument();
   });
 
+  it.each([true, undefined, false])(
+    "describes the proofreading result without asserting image completion for review mode %s",
+    async (imageReviewRequired) => {
+      const services = createAdminServiceFixture();
+      const pending = makeEditableDetail();
+      services.ocr.getRevision.mockResolvedValue(pending);
+      services.ocr.runCombinedWorkflow.mockResolvedValue({
+        ...makeReadyWorkflow(pending.draft_text ?? ""),
+        ...(imageReviewRequired === undefined
+          ? {}
+          : { image_review_required: imageReviewRequired }),
+        page_review_complete: false,
+      });
+      render(
+        withAdminFixture(
+          <AdminOcrReviewScreen
+            bookId={ADMIN_BOOK_ID}
+            pageId={ADMIN_PAGE_ID}
+          />,
+          services,
+        ),
+      );
+      await openAdvancedTools();
+      await userEvent.click(
+        await screen.findByRole("button", {
+          name: /AI rà soát và duyệt trang/,
+        }),
+      );
+      if (imageReviewRequired === false) {
+        expect(
+          await screen.findByText(
+            /Máy chủ chưa kiểm tra ảnh nên trang vẫn bị giữ lại/,
+          ),
+        ).toBeInTheDocument();
+        expect(
+          screen.queryByText(/Nếu chế độ kiểm duyệt hình ảnh được bật/),
+        ).not.toBeInTheDocument();
+      } else {
+        expect(
+          await screen.findByText(
+            /AI chưa phát hiện lỗi chính tả cần chỉnh sửa.*Nếu chế độ kiểm duyệt hình ảnh được bật, chỉ duyệt khi nội dung và hình ảnh đều an toàn cho trẻ/,
+          ),
+        ).toBeInTheDocument();
+      }
+      expect(screen.queryByText("AI đã kiểm tra ảnh và chữ")).toBeNull();
+      expect(services.revisions.verify).not.toHaveBeenCalled();
+    },
+  );
+
   it("activates the verified words and version only after Admin verification", async () => {
     const services = createAdminServiceFixture();
     const pending = makeEditableDetail();
@@ -1764,7 +1813,9 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       screen.getByRole("button", { name: /AI rà soát và duyệt trang/ }),
     );
     expect(
-      await screen.findByText(/AI chưa phát hiện lỗi chính tả cần chỉnh sửa/),
+      await screen.findByText(
+        /AI chưa phát hiện lỗi chính tả.*nội dung và hình ảnh đều an toàn cho trẻ/,
+      ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: /An toàn/i }));
     await user.click(

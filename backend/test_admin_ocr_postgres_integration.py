@@ -1082,6 +1082,62 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self._resolve_old_print_disagreement(edit=True, uncertain=True, warning="CHECK_SPELLING")
 
     @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
+    async def test_admin_preview_only_exposes_a_current_review_reason_for_its_exact_draft(self):
+        from app.services.book_service import AdminCatalogService
+
+        snapshot = (await self._seed_batch_review(count=1))["pages"][0]
+        async with self.sessions() as session:
+            row = await session.get(AdminAiWorkflow, UUID(snapshot["workflow_id"]))
+            revision = await session.get(PageRevision, R1_ID)
+            revision.ProcessingMeta = {
+                **revision.ProcessingMeta,
+                "ai_review_conflict": True,
+                "ai_review_reason": "CHECK_SPELLING",
+            }
+            original = revision.DraftText
+
+            async def preview():
+                await session.flush()
+                result = (await AdminCatalogService(session).pages(BOOK_ID))[0]
+                return result.processing.ocr_preview_metadata
+
+            held = {
+                "page_review_status": "REVIEW_REQUIRED", "content_hash": row.CandidateHash,
+                "full_page_review_attempted": True,
+            }
+            for reason in (
+                "CHECK_SPELLING", "READERS_DISAGREE", "CHECK_DETAIL_TEXT",
+                "PRINT_DIFFERS", "CHECK_FRAMING", "CONTENT_CONFLICT", "CHECK_TEXT",
+            ):
+                row.SafetyMetadata = {**held, "page_review_reason": reason}
+                metadata = await preview()
+                self.assertIs(metadata.get("ai_review_conflict"), True)
+                self.assertEqual(metadata.get("ai_review_reason"), reason)
+                self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+            row.SafetyMetadata = {**held, "page_review_reason": "CHECK_SPELLING"}
+            previous_status = row.SafetyStatus
+            for state in ("STALE", "PENDING", "FAILED"):
+                row.SafetyStatus = state
+                with self.subTest(status=state):
+                    metadata = await preview()
+                    self.assertNotIn("ai_review_conflict", metadata)
+                    self.assertNotIn("ai_review_reason", metadata)
+                    self.assertIs(metadata.get("ai_review_recheck"), True)
+                    self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+            row.SafetyStatus = previous_status
+            revision.DraftText = "Bản nháp đã sửa."
+            self.assertNotIn("ai_review_reason", await preview())
+            revision.DraftText = original
+            row.SafetyMetadata = {**held, "page_review_reason": "CHECK_SPELLING", "content_hash": "b" * 64}
+            self.assertNotIn("ai_review_reason", await preview())
+            row.SafetyMetadata = {**held, "page_review_reason": "UNKNOWN_PROVIDER_DETAIL"}
+            self.assertNotIn("ai_review_reason", await preview())
+            row.SafetyMetadata = {**held, "page_review_reason": "CHECK_SPELLING"}
+            row.SourceImageSha256 = "d" * 64
+            self.assertNotIn("ai_review_reason", await preview())
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_reader_mismatch_cached_hold_can_run_once_on_its_original_page(self):
         from app.services.book_service import AdminCatalogService
 

@@ -6,6 +6,11 @@ import { KaraokePlayer } from "@/components/karaoke/karaoke-player";
 import { KaraokeStage } from "@/components/karaoke/karaoke-stage";
 import { useKaraokePlayer } from "@/hooks/use-karaoke-player";
 import { previewDetail, syllableLyrics } from "@/test/karaoke-fixtures";
+import {
+  delayDeviceRecognition,
+  mockReadyDeviceTranscription,
+} from "@/test/fixtures/on-device-transcription";
+import { installSyntheticSpeechInput } from "@/test/fixtures/synthetic-speech-input";
 
 const audios: StageAudio[] = [];
 class StageAudio extends EventTarget {
@@ -511,6 +516,120 @@ async function scoredStage(audioRole?: "INSTRUMENTAL") {
   act(() => capture.onstart?.());
   return { view, recognizers, capture };
 }
+
+describe("device-only karaoke microphone lifecycle", () => {
+  it.each(["INSTRUMENTAL", "VOCAL_GUIDE"] as const)(
+    "offers free singing on %s while the local recognizer loads without opening the mic or starting the song",
+    async (role) => {
+      const mic = installSyntheticSpeechInput();
+      mockReadyDeviceTranscription("");
+      const model = delayDeviceRecognition();
+      stage(role, false);
+      clickButton("Hát có chấm điểm");
+      clickButton("Bắt đầu hát");
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(mic.getUserMedia).not.toHaveBeenCalled();
+      expect(audios[0].play).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("karaoke-countdown")).toBeNull();
+      expect(screen.getByText(/Đang chuẩn bị chấm lời/)).toBeVisible();
+      expect(screen.queryByText(/chờ quyền micro/)).toBeNull();
+      expect(screen.queryByLabelText("Đang lắng nghe")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Hủy chuẩn bị" }),
+      ).toBeEnabled();
+      clickButton("Hát tự do");
+      await act(async () => {
+        model.release();
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mic.getUserMedia).not.toHaveBeenCalled();
+      expect(audios[0].play).not.toHaveBeenCalled();
+      expect(screen.queryByText(/Đang chuẩn bị chấm lời/)).toBeNull();
+      clickButton("Bắt đầu hát");
+      await finishPreparation();
+      expect(audios[0].play).toHaveBeenCalledOnce();
+      expect(audios[0].muted).toBe(false);
+      expect(mic.getUserMedia).not.toHaveBeenCalled();
+    },
+  );
+
+  it("starts the countdown only after the device recognizer and mic are both ready", async () => {
+    const mic = installSyntheticSpeechInput();
+    mockReadyDeviceTranscription("");
+    const model = delayDeviceRecognition();
+    stage("INSTRUMENTAL", false);
+    clickButton("Hát có chấm điểm");
+    clickButton("Bắt đầu hát");
+    await act(() => vi.advanceTimersByTimeAsync(19_000));
+    expect(mic.getUserMedia).not.toHaveBeenCalled();
+    await act(async () => {
+      model.release();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mic.getUserMedia).toHaveBeenCalledOnce();
+    expect(mic.tracks[0].stop).toHaveBeenCalledOnce();
+    expect(audios[0].play).not.toHaveBeenCalled();
+    expect(screen.getByTestId("karaoke-countdown")).toHaveTextContent("3");
+    expect(screen.queryByText(/Đang chuẩn bị chấm lời/)).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(2_999));
+    expect(audios[0].play).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(audios[0].play).not.toHaveBeenCalled();
+    expect(mic.getUserMedia).toHaveBeenCalledTimes(2);
+    expect(screen.queryByLabelText("Đang lắng nghe")).toBeNull();
+    await act(async () => mic.feed(mic.inputs[0].onaudioprocess!));
+    expect(audios[0].play).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("Đang lắng nghe")).toBeVisible();
+  });
+
+  it.each(["denied", "silent", "cancelled"] as const)(
+    "never starts a scored song when the live track after countdown is %s",
+    async (mode) => {
+      const mic = installSyntheticSpeechInput();
+      mockReadyDeviceTranscription("");
+      stage("INSTRUMENTAL", false);
+      clickButton("Hát có chấm điểm");
+      clickButton("Bắt đầu hát");
+      await act(() => vi.advanceTimersByTimeAsync(5));
+      expect(mic.getUserMedia).toHaveBeenCalledOnce();
+      if (mode === "denied")
+        mic.getUserMedia.mockRejectedValueOnce(
+          new DOMException("Denied", "NotAllowedError"),
+        );
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(mic.getUserMedia).toHaveBeenCalledTimes(2);
+      const late = mic.inputs[0]?.onaudioprocess;
+      if (mode === "cancelled") clickButton("Hủy chuẩn bị");
+      await act(() => vi.advanceTimersByTimeAsync(16000));
+      if (late) await act(async () => mic.feed(late));
+      expect(audios[0].play).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("Đang lắng nghe")).toBeNull();
+      expect(mic.tracks.every((track) => track.readyState === "ended")).toBe(
+        true,
+      );
+      clickButton("Hát tự do");
+      clickButton("Bắt đầu hát");
+      await finishPreparation();
+      expect(audios[0].play).toHaveBeenCalledOnce();
+      expect(mic.getUserMedia).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("lets the child sing manually without opening Web Speech when device-only recognition is unavailable", async () => {
+    const recognizers = installRecognition();
+    stage();
+    expect(
+      screen.getByRole("button", { name: "Hát có chấm điểm" }),
+    ).toBeDisabled();
+    clickButton("Hát tự do");
+    clickButton("Bắt đầu hát");
+    await finishPreparation();
+    expect(audios[0].play).toHaveBeenCalledOnce();
+    finishSong();
+    expect(recognizers).toHaveLength(0);
+    expect(screen.queryByText(/^\d+\/100$/)).toBeNull();
+  });
+});
 
 describe("child karaoke microphone lifecycle", () => {
   beforeEach(() => {

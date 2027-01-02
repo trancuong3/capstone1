@@ -236,7 +236,7 @@ function ComparePages() {
             row.before.errors +
             " thành " +
             row.after.errors +
-            ". ViRead chỉ mở trang sau khi kiểm tra chính tả và nội dung."}
+            ". Trước khi bé đọc, ViRead kiểm tra chính tả, nội dung và hình ảnh."}
       </p>
     </div>
   );

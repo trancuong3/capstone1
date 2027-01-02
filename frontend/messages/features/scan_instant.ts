@@ -3,7 +3,7 @@ export { scanInstantVi } from "./scan_instant.vi";
 
 export const scanInstantEn = {
   preparing: "ViRead is getting your new page ready.",
-  reviewing: "Checking spelling and content…",
+  reviewing: "Checking spelling, content and images…",
   stopWaiting: "Stop waiting",
   stopped: "The edit has no confirmed result yet. Choose an approved book.",
   continueLast: "Continue your last approved reading",
@@ -32,7 +32,7 @@ export const scanInstantEn = {
     "Parent draft. All changes must pass a new AI review before reading.",
   recheck: "Check again with AI",
   retry: "Try the checks again",
-  approved: "Spelling and content checked",
+  approved: "Page approved for reading",
   readNowCta: "Read along with AI now",
   saveToMyBooksCta: "Save to My Books",
   autoOcrCalmNotice:

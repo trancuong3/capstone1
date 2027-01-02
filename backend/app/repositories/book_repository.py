@@ -605,28 +605,46 @@ class AdminCatalogRepository(CatalogRepository):
             not preserve_draft_text(),
             meta.has_key("full_page_review_attempted"),
         )
-        conflict = (
-            select(and_(
-                review.Status == "READY_FOR_ADMIN_REVIEW", review.ErrorCode.is_(None),
-                review.SourceImageSha256 == latest.c.source_sha,
-                review.InputText == case(
-                    (latest.c.verification_status == "VERIFIED", latest.c.verified_text),
-                    else_=latest.c.draft_text,
-                ),
-                review.CandidateHash == review.SafetyInputHash,
-                meta["content_hash"].as_string() == review.CandidateHash,
-                or_(
-                    # Legacy rewriter positions require a fresh final-text
-                    # check. They are not evidence of a print conflict.
-                    and_(current_attempt, review.UncertainWordIndices != []),
-                    and_(
-                        meta["page_review_status"].as_string() == "REVIEW_REQUIRED",
-                        or_(
-                            meta["page_review_reason"].as_string().in_(conflicts),
-                            and_(current_attempt, meta["page_review_reason"].as_string().in_(print_holds)),
-                        ),
+        current_conflict = and_(
+            review.Status == "READY_FOR_ADMIN_REVIEW", review.ErrorCode.is_(None),
+            review.SafetyStatus.in_(("PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED")),
+            review.SourceImageSha256 == latest.c.source_sha,
+            review.InputText == case(
+                (latest.c.verification_status == "VERIFIED", latest.c.verified_text),
+                else_=latest.c.draft_text,
+            ),
+            review.CandidateHash == review.SafetyInputHash,
+            meta["content_hash"].as_string() == review.CandidateHash,
+            or_(
+                # Legacy rewriter positions require a fresh final-text
+                # check. They are not evidence of a print conflict.
+                and_(current_attempt, review.UncertainWordIndices != []),
+                and_(
+                    meta["page_review_status"].as_string() == "REVIEW_REQUIRED",
+                    or_(
+                        meta["page_review_reason"].as_string().in_(conflicts),
+                        and_(current_attempt, meta["page_review_reason"].as_string().in_(print_holds)),
                     ),
                 ),
+            ),
+        )
+        # Keep the latest workflow's reason attached to the very same check as
+        # the hold. A stale draft, replaced image or older workflow has no hint.
+        # Only fixed codes reach the admin list, never provider output.
+        reason = meta["page_review_reason"].as_string()
+        hold_hint = case(
+            (and_(
+                meta["page_review_status"].as_string() == "REVIEW_REQUIRED",
+                or_(reason.in_(conflicts), and_(current_attempt, reason.in_(print_holds))),
+            ), reason),
+            else_="CONFLICT",
+        )
+        review_hold = (
+            # Edits can reuse the revision ID. Explicitly retire cached advice
+            # when a newer workflow no longer has an actionable finding.
+            select(case(
+                (current_conflict, hold_hint),
+                (latest.c.verification_status == "NEEDS_REVIEW", "RECHECK"),
             ))
             .where(review.PageId == BookPage.Id, review.BookId == book_id,
                    review.PageRevisionId == latest.c.revision_id)
@@ -648,7 +666,7 @@ class AdminCatalogRepository(CatalogRepository):
                             _page_review_warning(), unsafe_image_flag(latest.c.revision_id, latest.c.source_sha),
                         ),
                         "ai_review_missing", missing_receipt,
-                        "ai_review_conflict", conflict,
+                        "ai_review_hold", review_hold,
                     ),
                 ).label("processing_meta"),
             )

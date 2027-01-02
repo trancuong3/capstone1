@@ -169,6 +169,130 @@ afterEach(() => {
 });
 
 describe("Admin book batch safety review", () => {
+  it.each([
+    [{ safety_status: "STALE" as const, hash_match: false }, /hết hiệu lực/i],
+    [
+      { status: "FAILED" as const, error_code: "PAGE_IMAGE_UNAVAILABLE" },
+      /không tải được ảnh/i,
+    ],
+    [
+      { status: "FAILED" as const, error_code: "PROVIDER_TIMEOUT" },
+      /hết thời gian chờ/i,
+    ],
+    [{ status: "FAILED" as const, error_code: "PROVIDER_QUOTA" }, /hạn mức/i],
+  ])(
+    "shows the affected page and recovery reason for %o",
+    async (patch, reason) => {
+      const { start, services, onCompleted } = setup(1, {
+        ...patch,
+        page_review_complete: false,
+      });
+      fireEvent.click(start);
+      await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent("Trang 1");
+      expect(dialog).toHaveTextContent(reason);
+      expect(screen.getByRole("link", { name: "Xem trang" })).toHaveAttribute(
+        "href",
+        "/admin/books/" +
+          ADMIN_BOOK_ID +
+          "/pages/" +
+          page(1).processing.page_id,
+      );
+      expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
+      expect(services.revisions.createDraft).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "INVALID_IMAGE",
+      "Đối chiếu ảnh và chữ",
+      /Chưa xác nhận được toàn bộ hình ảnh/,
+    ],
+    [
+      "MISSING_SOURCE",
+      "Đối chiếu ảnh và chữ",
+      /Chưa xác nhận được toàn bộ hình ảnh/,
+    ],
+    [
+      "IMAGE_CHANGED",
+      "Đối chiếu ảnh và chữ",
+      /Chưa xác nhận được toàn bộ hình ảnh/,
+    ],
+    [
+      "CHECK_SOURCE",
+      "Đối chiếu ảnh và chữ",
+      /Chưa xác nhận được toàn bộ hình ảnh/,
+    ],
+    ["CHECK_SPELLING", "Chính tả · Cần xem", /Kiểm tra chính tả trên trang/],
+    ["READERS_DISAGREE", "Đối chiếu ảnh và chữ", /Không cần chụp lại/],
+    ["PRINT_DIFFERS", "Đối chiếu ảnh và chữ", /Chữ nhận dạng khác bản in/],
+    ["CHECK_FRAMING", "Đối chiếu ảnh và chữ", /Chỉ thay ảnh nếu thiếu chữ/],
+    ["CONTENT_CONFLICT", "Xung đột nội dung", /Đối chiếu tên riêng/],
+  ] as const)(
+    "guides the admin to the actual held check %s",
+    async (reason, label, hint) => {
+      const { services, start, onCompleted } = setup(1, {
+        page_review_complete: false,
+        safety_status: "PROVISIONAL",
+        ocr_approved_at: null,
+        final_approved_text_hash: null,
+        safety_metadata: {
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: reason,
+          content_hash: hash,
+        },
+      });
+      fireEvent.click(start);
+      await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent(label);
+      expect(dialog).toHaveTextContent(hint);
+      if (reason !== "CONTENT_CONFLICT") {
+        expect(dialog).not.toHaveTextContent(
+          /Xung đột nội dung|Đối chiếu tên riêng/,
+        );
+      }
+      expect(dialog).toHaveTextContent(/Sách chưa hiển thị cho trẻ/);
+      expect(
+        screen.getByRole("link", { name: "Kiểm tra riêng" }),
+      ).toHaveAttribute(
+        "href",
+        "/admin/books/" +
+          ADMIN_BOOK_ID +
+          "/pages/" +
+          page(1).processing.page_id,
+      );
+      fireEvent.keyDown(document, { key: "Escape" });
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(screen.getByRole("dialog")).toHaveTextContent(hint);
+      expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledTimes(1);
+      expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the stronger safety warning when a spelling finding also exists", async () => {
+    const { start, onCompleted } = setup(1, {
+      page_review_complete: false,
+      safety_status: "PROVISIONAL",
+      image_safety_status: "ADMIN_FLAGGED_UNSAFE",
+      safety_metadata: {
+        content_hash: hash,
+        page_review_status: "REVIEW_REQUIRED",
+        page_review_reason: "CHECK_SPELLING",
+      },
+    });
+    fireEvent.click(start);
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Cảnh báo nội dung hoặc hình ảnh",
+    );
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(
+      "Chính tả · Cần xem",
+    );
+  });
+
   function verifiedPage(
     item: AdminPageListItemUI,
     metadata: Record<string, unknown>,
@@ -575,6 +699,163 @@ describe("Admin book batch safety review", () => {
     expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
     expect(screen.queryByRole("link", { name: /Kiểm tra riêng/ })).toBeNull();
   });
+
+  it.each([
+    [
+      "invalid geometry",
+      { ai_review_recheck: true },
+      /Có vùng OCR không hợp lệ/,
+    ],
+    [
+      "unaligned words",
+      { ai_review_conflict: true, ai_review_reason: "CHECK_SPELLING" },
+      /Danh sách từ và vùng OCR không khớp/,
+    ],
+  ] as const)(
+    "keeps the correction link after a book refresh for %s",
+    async (problem, metadata, hint) => {
+      const listed = (item: AdminPageListItemUI) => ({
+        ...item,
+        processing: {
+          ...item.processing,
+          ocr_preview_metadata: { ...metadata },
+        },
+      });
+      const { services, start, onCompleted, showPages } = setup(1, {}, listed);
+      const current = page(1);
+      services.ocr.getRevision.mockResolvedValueOnce({
+        ...adminR2Fixture,
+        page_id: current.processing.page_id,
+        page_revision_id: current.processing.page_revision_id,
+        verification_status: "NEEDS_REVIEW",
+        draft_text: "Bé",
+        words:
+          problem === "invalid geometry"
+            ? [
+                {
+                  ...adminR2Fixture.words[0],
+                  text: "Bé",
+                  normalized_text: "bé",
+                  geometry_quality: "invalid",
+                },
+              ]
+            : [],
+      });
+      fireEvent.click(start);
+      await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+      expect(screen.getByRole("dialog")).toHaveTextContent(hint);
+      // onCompleted reloads the list, which creates new objects even when
+      // the same draft was held before its AI workflow could start.
+      showPages([listed(current)]);
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent(hint);
+      expect(dialog).toHaveTextContent("Kiểm tra từ và vị trí");
+      expect(dialog).not.toHaveTextContent("Chính tả · Cần xem");
+      expect(
+        screen.getByRole("link", { name: "Kiểm tra riêng" }),
+      ).toHaveAttribute(
+        "href",
+        "/admin/books/" +
+          ADMIN_BOOK_ID +
+          "/pages/" +
+          current.processing.page_id,
+      );
+      const warning = page(1);
+      showPages([
+        {
+          ...warning,
+          processing: {
+            ...warning.processing,
+            ocr_preview_metadata: { ai_review_warning: true },
+          },
+        },
+      ]);
+      expect(dialog).toHaveTextContent("Cảnh báo nội dung hoặc hình ảnh");
+      expect(dialog).not.toHaveTextContent(hint);
+      showPages([
+        {
+          ...current,
+          processing: {
+            ...current.processing,
+            page_revision_id: page(2).processing.page_revision_id,
+          },
+        },
+      ]);
+      expect(screen.queryByRole("link", { name: "Kiểm tra riêng" })).toBeNull();
+      expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+      expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refreshes the reason and clears obsolete guidance on the same draft revision", async () => {
+    const { services, start, onCompleted, showPages } = setup(1, {
+      page_review_complete: false,
+      safety_status: "PROVISIONAL",
+      safety_metadata: {
+        page_review_status: "REVIEW_REQUIRED",
+        page_review_reason: "CHECK_SPELLING",
+        content_hash: hash,
+      },
+    });
+    fireEvent.click(start);
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+    expect(screen.getByRole("dialog")).toHaveTextContent("Chính tả · Cần xem");
+    const refreshed = (metadata: Record<string, unknown>) => {
+      const current = page(1);
+      showPages([
+        {
+          ...current,
+          processing: {
+            ...current.processing,
+            ocr_preview_metadata: metadata,
+          },
+        },
+      ]);
+    };
+    refreshed({
+      ai_review_conflict: true,
+      ai_review_reason: "CONTENT_CONFLICT",
+    });
+    expect(screen.getByRole("dialog")).toHaveTextContent("Xung đột nội dung");
+    expect(screen.getByRole("dialog")).toHaveTextContent(/Đối chiếu tên riêng/);
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(
+      "Chính tả · Cần xem",
+    );
+    refreshed({ ai_review_warning: true, ai_review_recheck: true });
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Cảnh báo nội dung hoặc hình ảnh",
+    );
+    refreshed({ ai_review_recheck: true });
+    expect(screen.queryByRole("link", { name: "Kiểm tra riêng" })).toBeNull();
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(
+      /Chính tả · Cần xem|Xung đột nội dung/,
+    );
+    expect(screen.getByRole("button", { name: /Rà soát lại/ })).toBeEnabled();
+    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    expect(services.revisions.verifyBatch).not.toHaveBeenCalled();
+  });
+
+  it.each(["PENDING", "STALE", "FAILED"] as const)(
+    "never asks the admin to fix a spelling finding from a %s safety result",
+    async (safety_status) => {
+      const { start, onCompleted } = setup(1, {
+        safety_status,
+        page_review_complete: false,
+        safety_metadata: {
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: "CHECK_SPELLING",
+          content_hash: hash,
+        },
+      });
+      fireEvent.click(start);
+      await waitFor(() => expect(onCompleted).toHaveBeenCalledOnce());
+      expect(screen.queryByRole("link", { name: "Kiểm tra riêng" })).toBeNull();
+      expect(screen.getByRole("dialog")).not.toHaveTextContent(
+        "Chính tả · Cần xem",
+      );
+      expect(screen.getByRole("button", { name: /Rà soát lại/ })).toBeEnabled();
+    },
+  );
 
   it("removes resolved and replaced warnings from a reopened batch report", async () => {
     const { services, start, onCompleted, showPages } = setup(3, {

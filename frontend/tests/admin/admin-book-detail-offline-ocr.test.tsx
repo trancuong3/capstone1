@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -182,6 +183,62 @@ describe("Admin offline OCR API & UI hardening", () => {
     expect(freshPages).toHaveBeenCalledTimes(3);
     expect(list).toHaveBeenCalledTimes(2);
     expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("restores spelling and image comparison guidance after reload without masking safety", async () => {
+    const reviews = [
+      { ai_review_conflict: true, ai_review_reason: "CHECK_SPELLING" },
+      { ai_review_conflict: true, ai_review_reason: "READERS_DISAGREE" },
+      {
+        ai_review_conflict: true,
+        ai_review_reason: "CHECK_SPELLING",
+        ai_review_warning: true,
+      },
+      { ai_review_reason: "CHECK_SPELLING" },
+    ];
+    const pages = reviews.map((meta, index) => ({
+      ...existingPageFixture,
+      page_number: index + 1,
+      processing: {
+        ...existingPageFixture.processing,
+        page_id: PAGE_ID.slice(0, -1) + index,
+        page_revision_id: REV_1_ID.slice(0, -1) + index,
+        ocr_preview_metadata: meta,
+      },
+    }));
+    const services = {
+      books: { get: vi.fn().mockResolvedValue(bookFixture) },
+      pages: {
+        list: vi.fn().mockResolvedValue(pages),
+        listOcrJobs: vi.fn().mockResolvedValue([]),
+        getImage: vi.fn(),
+      },
+    } as unknown as AdminServices;
+    render(
+      <AdminServicesContext.Provider value={services}>
+        <AdminBookDetailScreen bookId={BOOK_ID} />
+      </AdminServicesContext.Provider>,
+    );
+    await screen.findByText("Cảnh báo nội dung hoặc hình ảnh");
+    expect(
+      screen.getByText("Chính tả · Cần xem").closest("article"),
+    ).toHaveTextContent("Trang 1");
+    expect(
+      screen.getByText("Đối chiếu ảnh và chữ").closest("article"),
+    ).toHaveTextContent("Trang 2");
+    expect(
+      screen.getByText("Cảnh báo nội dung hoặc hình ảnh").closest("article"),
+    ).toHaveTextContent("Trang 3");
+    expect(
+      screen.getByRole("link", { name: "Xem trang" }).closest("article"),
+    ).toHaveTextContent("Trang 4");
+    expect(
+      screen.getByRole("link", { name: /Cần kiểm tra.*3.*Trang 3/i }),
+    ).toHaveAttribute(
+      "href",
+      "/admin/books/" + BOOK_ID + "/pages/" + pages[2].processing.page_id,
+    );
+    expect(screen.queryByText("Xung đột nội dung")).toBeNull();
   });
 
   it("only shows a persistent safety warning for a flagged page, not an OCR or AI provenance flag", async () => {
@@ -367,6 +424,13 @@ describe("Admin offline OCR API & UI hardening", () => {
       screen.getByRole("button", { name: /AI rà soát hàng loạt/ });
     expect(batch()).toBeEnabled();
     expect(screen.getByRole("link", { name: "Xem trang" })).toBeVisible();
+    const counts = () =>
+      within(screen.getByRole("region", { name: "Tóm tắt sách" }));
+    const approved = () => counts().getByText("Đã duyệt trang").parentElement;
+    const pendingCount = () =>
+      counts().getByText("Chờ AI rà soát").parentElement;
+    expect(approved()).toHaveTextContent("0");
+    expect(pendingCount()).toHaveTextContent("1");
     fireEvent.click(screen.getByText("Nếu sách chưa được duyệt"));
     expect(screen.getByText(/kiểm tra tiếp bằng ảnh đã lưu/i)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Xóa trang" }));
@@ -377,14 +441,20 @@ describe("Admin offline OCR API & UI hardening", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(batch()).toBeDisabled();
     expect(screen.queryByRole("link", { name: "Xem trang" })).toBeNull();
+    expect(approved()).toHaveTextContent("—");
+    expect(pendingCount()).toHaveTextContent("—");
     await act(async () => pending.reject(new Error("offline")));
     expect(
       screen.getByText("Không thể làm mới trạng thái trang"),
     ).toBeVisible();
     expect(batch()).toBeDisabled();
     expect(services.pages.retire).not.toHaveBeenCalled();
+    expect(approved()).toHaveTextContent("—");
+    expect(pendingCount()).toHaveTextContent("—");
     fireEvent.click(screen.getByRole("button", { name: "Tải lại" }));
     await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(approved()).toHaveTextContent("0");
+    expect(pendingCount()).toHaveTextContent("1");
     expect(screen.getByRole("heading", { name: "Trang 2" })).toBeVisible();
     expect(batch()).toBeEnabled();
     expect(screen.queryByRole("heading", { name: "Trang 1" })).toBeNull();

@@ -13,11 +13,9 @@ import {
   waitForRouteSettled,
 } from "./geometry-audit";
 
-const SCREENSHOT_DIR = path.resolve(
-  process.cwd(),
-  "test-results",
-  "e2e-suite-screenshots",
-);
+const SCREENSHOT_DIR =
+  process.env.VIREAD_E2E_SUITE_SCREENSHOT_DIR ??
+  path.resolve(process.cwd(), "test-results", "e2e-suite-screenshots");
 
 test.describe("Tier 4: Real-World End-to-End Scenarios & Visual Screenshot Audit", () => {
   test("Scenario 1: Parent Account, Profile Edit, Settings & Child Creation Setup", async ({
@@ -228,6 +226,7 @@ test.describe("Tier 4: Real-World End-to-End Scenarios & Visual Screenshot Audit
     await expect(page.getByTestId("hub-active-child-badge")).toBeVisible();
     await page.getByRole("link", { name: /Khám phá trí nhớ/i }).click();
     await expect(page).toHaveURL(/\/entertainment\/memory-game/);
+    await page.getByTestId("memory-customize").locator("summary").click();
     await page.getByTestId("start-memory-game-btn").click();
     await expect(page.getByTestId("observe-stage")).toBeVisible();
     await page.getByTestId("finish-observe-btn").click();

@@ -118,6 +118,8 @@ class AdminAiWorkflowRead(BaseModel):
     all_chunks_completed: bool = False
     page_review_complete: bool = False
     image_review_required: bool = True
+    # This server checks all sibling workflows before allowing a legacy rescan.
+    handles_legacy_review_upgrade: bool = True
     text_recheck_available: bool = False
     findings: list[dict[str, Any]] = Field(default_factory=list)
     provider_events: list[dict[str, Any]] = Field(default_factory=list)

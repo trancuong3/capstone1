@@ -27,6 +27,7 @@ import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
 import { type SpeechPlayer, useSpeechPlayer } from "@/hooks/use-speech-player";
+import { isInterruptedPlayback } from "@/lib/reading/playback-interruption";
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { useRecordingPlayback } from "@/hooks/use-recording-playback";
@@ -332,6 +333,15 @@ function mapMicrophoneErrorMessage(error: unknown): string {
   return translateMic("micGenericError");
 }
 
+type InterruptedPracticeAudio =
+  | { kind: "sample" }
+  | { kind: "spelling"; core: boolean }
+  | {
+      kind: "cue";
+      cueKind: "coach" | "sample" | "phrase" | "spelling";
+      text: string;
+    };
+
 interface DifficultWordPracticePanelProps {
   readonly autoStart?: boolean;
   readonly contextPhrase?: string | null;
@@ -365,6 +375,7 @@ export function DifficultWordPracticePanel({
   const { formatDateTime } = useI18n();
   const t = useTranslations("difficultWords");
   const tReading = useTranslations("reading");
+  const tSpeech = useTranslations("speech");
   const tDialect = useRegionalDialectTranslations();
   const { difficultWordService } = useReportServices();
   const teacherPersona = useTeacherPersona();
@@ -377,6 +388,9 @@ export function DifficultWordPracticePanel({
   const [flowState, setFlowState] = useState<WordPracticeState>("IDLE");
   const [phraseTurn, setPhraseTurn] = useState(false);
   const [sampleError, setSampleError] = useState<string | null>(null);
+  const [interruptedSample, setInterruptedSample] = useState<
+    (InterruptedPracticeAudio & { generation: number }) | null
+  >(null);
   const [coachCue, setCoachCue] = useState<string | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -469,6 +483,7 @@ export function DifficultWordPracticePanel({
   // Microphone preparation, local decoding and preflight remain cancellable.
   const submittedRef = useRef<{ quiet: boolean } | null>(null);
   const wordCardRef = useRef<HTMLDivElement | null>(null);
+  const replayControlRef = useRef<HTMLDivElement | null>(null);
   const practiceActionsRef = useRef<HTMLDivElement | null>(null);
   const phonicsCardRef = useRef<HTMLFieldSetElement | null>(null);
   const captureTurnRef = useRef<(generation: number) => Promise<void>>(
@@ -655,6 +670,10 @@ export function DifficultWordPracticePanel({
 
   useEffect(() => {
     cleanupRef.current = (keepSubmission = false) => {
+      if (mountedRef.current) {
+        if (interruptedSample) setSampleError(null);
+        setInterruptedSample(null);
+      }
       finishManualSample();
       micPreparedRef.current = false;
       if (!keepSubmission) {
@@ -749,11 +768,20 @@ export function DifficultWordPracticePanel({
   ]);
 
   const pauseAfterPlaybackFailure = useCallback(
-    (message: string) => {
+    (message: string, replay?: InterruptedPracticeAudio) => {
       micPreparedRef.current = false;
       speechRecorder.cancel({ retainStream: false });
       speechPlayer.stop();
       setSampleError(message);
+      setInterruptedSample(
+        replay ? { ...replay, generation: flowGenerationRef.current } : null,
+      );
+      if (replay) {
+        setActivePhonicsStep(null);
+        setActivePhonicsUnit(null);
+        setCoachCue(null);
+      }
+      // Playback failure must never undo an already saved success.
       setFlowState(audioTransition("TECHNICAL_ERROR"));
     },
     [speechPlayer, speechRecorder],
@@ -887,10 +915,15 @@ export function DifficultWordPracticePanel({
                 }),
           () => echoGuard.discardPlayback(playbackId),
         );
-      } catch {
+      } catch (error) {
         if (!mountedRef.current || generation !== flowGenerationRef.current)
           return false;
-        pauseAfterPlaybackFailure(t("practice.sampleErrorGeneric"));
+        pauseAfterPlaybackFailure(
+          t("practice.sampleErrorGeneric"),
+          isInterruptedPlayback(error)
+            ? { kind: "cue", cueKind: kind, text }
+            : undefined,
+        );
         return false;
       } finally {
         echoGuard.playbackEnded(playbackId, performance.now());
@@ -936,6 +969,7 @@ export function DifficultWordPracticePanel({
       });
       stopSelfPlayback();
       setSampleError(null);
+      setInterruptedSample(null);
       setFailureLabel(null);
 
       if (!phonicsLesson.supported) {
@@ -1039,10 +1073,15 @@ export function DifficultWordPracticePanel({
               return;
           }
         }
-      } catch {
+      } catch (error) {
         if (!mountedRef.current || generation !== flowGenerationRef.current)
           return;
-        pauseAfterPlaybackFailure(t("practice.phonicsLockedBusy"));
+        pauseAfterPlaybackFailure(
+          t("practice.phonicsLockedBusy"),
+          isInterruptedPlayback(error)
+            ? { kind: "spelling", core: automatic }
+            : undefined,
+        );
         return;
       } finally {
         echoGuard.playbackEnded(phonicsPlaybackId, performance.now());
@@ -2479,6 +2518,7 @@ export function DifficultWordPracticePanel({
     setRetryLoopPaused(false);
     setFailureLabel(null);
     setSampleError(null);
+    setInterruptedSample(null);
     setMicError(null);
     setSubmitError(null);
     setPendingSavePayload(null);
@@ -2674,6 +2714,7 @@ export function DifficultWordPracticePanel({
       retainStream: !isAndroidNativeSpeechAvailable(),
     });
     setSampleError(null);
+    setInterruptedSample(null);
     stopSelfPlayback();
     if (isPlayingPhonics) {
       setIsPlayingPhonics(false);
@@ -2718,14 +2759,56 @@ export function DifficultWordPracticePanel({
       ) {
         await captureWordTurn(generation);
       }
-    } catch {
+    } catch (error) {
       if (mountedRef.current && generation === flowGenerationRef.current) {
-        pauseAfterPlaybackFailure(t("practice.sampleErrorDevice"));
+        pauseAfterPlaybackFailure(
+          t("practice.sampleErrorDevice"),
+          isInterruptedPlayback(error) ? { kind: "sample" } : undefined,
+        );
       }
     } finally {
       finishManualSample(generation);
       echoGuard.playbackEnded(playbackId, performance.now());
     }
+  }
+
+  async function replayInterruptedAudio(): Promise<void> {
+    const replay = interruptedSample;
+    if (
+      !replay ||
+      replay.generation !== flowGenerationRef.current ||
+      document.hidden ||
+      !mountedRef.current ||
+      !canPlayTarget ||
+      isEvaluatingPronunciation ||
+      evaluationRef.current ||
+      pendingSavePayload !== null
+    )
+      return;
+    // This is an explicit listening-only action, never a new attempt.
+    micPreparedRef.current = false;
+    setInterruptedSample(null);
+    setSampleError(null);
+    setFlowState(audioTransition("IDLE"));
+    if (replay.kind === "sample") {
+      await handlePlaySample();
+      return;
+    }
+    const generation = ++flowGenerationRef.current;
+    clearTimers();
+    if (replay.kind === "spelling") {
+      await runPhonicsGuidance(
+        generation,
+        false,
+        replay.core,
+        false,
+        performance.now(),
+      );
+      return;
+    }
+    setFlowState(audioTransition("INSTRUCTING"));
+    if (await playCue(replay.text, generation, replay.cueKind))
+      setFlowState(audioTransition("IDLE"));
   }
 
   async function handlePlayPhonics(): Promise<void> {
@@ -2780,6 +2863,8 @@ export function DifficultWordPracticePanel({
 
   async function handlePlaySelfRecording(): Promise<void> {
     if (!recordedBlob || isPlayingPhonics) return;
+    if (interruptedSample) setSampleError(null);
+    setInterruptedSample(null);
     finishManualSample();
     flowGenerationRef.current += 1;
     clearTimers();
@@ -2827,6 +2912,17 @@ export function DifficultWordPracticePanel({
       flowState === "IDLE" ||
       flowState === "INSTRUCTING" ||
       flowState === "PAUSED");
+  // The replay state is cleared with each new capture, scope or media cleanup.
+  // Its generation is revalidated in the replay event before any playback.
+  const activeReplay = interruptedSample;
+  useEffect(() => {
+    const control = replayControlRef.current;
+    if (!control || !activeReplay || document.hidden) return;
+    const bounds = control.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
+      control.scrollIntoView?.({ block: "center", behavior: "instant" });
+    }
+  }, [activeReplay]);
   const stageLabel = waitingToSave
     ? t("practice.stageSavePending")
     : flowState === "SUCCESS"
@@ -3013,6 +3109,24 @@ export function DifficultWordPracticePanel({
           {word.display_text}
         </h2>
 
+        {activeReplay && !waitingToSave && !isEvaluatingPronunciation ? (
+          <div
+            ref={replayControlRef}
+            className="flex w-full flex-col items-center gap-2"
+          >
+            <p role="status" className="text-sm font-semibold text-ink">
+              {tSpeech("playback.partialPlayback")}
+            </p>
+            <Button
+              onClick={() => void replayInterruptedAudio()}
+              variant="secondary"
+              className="min-h-11 w-auto"
+            >
+              <Volume2 aria-hidden="true" className="size-4" />
+              {tReading("comprehension.replayAudio")}
+            </Button>
+          </div>
+        ) : null}
         <p aria-live="polite" className="max-w-md text-base font-bold text-ink">
           {waitingToSave
             ? submitError
@@ -3101,7 +3215,7 @@ export function DifficultWordPracticePanel({
         ) : null}
       </div>
 
-      {sampleError ? (
+      {sampleError && !activeReplay ? (
         <StatusMessage tone="warning">{sampleError}</StatusMessage>
       ) : null}
       {micError ? (
