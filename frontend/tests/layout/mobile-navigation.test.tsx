@@ -213,30 +213,33 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
     expect(more).toHaveFocus();
   });
 
-  it("keeps the assistant above the report instead of covering its values", async () => {
-    navigationState.pathname = "/reports";
-    function Launcher() {
-      const slot = useAssistantHeaderSlot();
-      return slot ? createPortal(<button>Trợ lý thử</button>, slot) : null;
-    }
-    render(
-      withAuthFixture(
-        <AppStoreProvider>
-          <AppShell>
-            <div>Tiến bộ của Bé An</div>
-          </AppShell>
-          <Launcher />
-        </AppStoreProvider>,
-        createAuthServiceFixture(),
-        { session: authSessionFixture },
-      ),
-    );
-    expect(
-      within(screen.getByRole("banner")).getByRole("button", {
-        name: "Trợ lý thử",
-      }),
-    ).toBeVisible();
-  });
+  it.each(["/reports", "/reading-preparation"])(
+    "keeps the assistant in the header, clear of the controls on %s",
+    (pathname) => {
+      navigationState.pathname = pathname;
+      function Launcher() {
+        const slot = useAssistantHeaderSlot();
+        return slot ? createPortal(<button>Trợ lý thử</button>, slot) : null;
+      }
+      render(
+        withAuthFixture(
+          <AppStoreProvider>
+            <AppShell>
+              <div>Nội dung</div>
+            </AppShell>
+            <Launcher />
+          </AppStoreProvider>,
+          createAuthServiceFixture(),
+          { session: authSessionFixture },
+        ),
+      );
+      expect(
+        within(screen.getByRole("banner")).getByRole("button", {
+          name: "Trợ lý thử",
+        }),
+      ).toBeVisible();
+    },
+  );
 
   it.each([
     ["/reports", "period_start=2026-01-01&period_end=2026-01-31"],

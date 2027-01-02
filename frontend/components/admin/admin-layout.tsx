@@ -24,6 +24,7 @@ import { clearAdminBookAiBatchSessions } from "@/components/admin/admin-book-ai-
 import { Button, ButtonSizeContext } from "@/components/common/button";
 import { ViReadLogo } from "@/components/common/viread-logo";
 import { LanguageSelector } from "@/components/i18n/language-selector";
+import { AssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
 import {
   ADMIN_MOBILE_MORE_ITEMS,
   ADMIN_MOBILE_PRIMARY_TABS,
@@ -244,10 +245,11 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             <div className="flex min-h-10 min-w-0 items-center gap-2 sm:gap-2.5 lg:border-b lg:border-[#cfe3db] lg:px-1.5 lg:pb-4">
               <ViReadLogo
                 ariaLabel={t("layout.logoAria")}
+                className="max-[365px]:min-w-11 max-[365px]:justify-center max-[365px]:[&>span:last-child]:sr-only"
                 href="/admin/parents"
                 size="md"
               />
-              <span className="hidden shrink-0 whitespace-nowrap rounded-full border border-[#c2ddd3] bg-sky/75 px-2 py-0.5 text-[11px] font-bold tracking-wide text-primary-hover min-[440px]:inline-flex">
+              <span className="hidden shrink-0 whitespace-nowrap rounded-full border border-[#c2ddd3] bg-sky/75 px-2 py-0.5 text-[11px] font-bold tracking-wide text-primary-hover min-[500px]:inline-flex">
                 {t("layout.badge")}
               </span>
             </div>
@@ -301,12 +303,16 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                 hideOnPaths={["/admin/login"]}
                 variant={isDesktopSidebar ? "sidebar" : "topbar"}
               />
-              <LanguageSelector
-                align="end"
-                className="max-[380px]:max-w-[7.25rem] [&>button]:min-h-10 [&>button]:py-1.5 lg:w-full lg:[&>button]:border lg:[&>button]:border-border"
-                presentation={isDesktopSidebar ? "sheet" : "auto"}
-                variant={isDesktopSidebar ? "menu" : "compact"}
-              />
+              <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                <LanguageSelector
+                  align="end"
+                  className="min-w-0 [&>button]:min-h-10 [&>button]:py-1.5 lg:flex-1 lg:[&>button]:border lg:[&>button]:border-border"
+                  iconOnMobile
+                  presentation={isDesktopSidebar ? "sheet" : "auto"}
+                  variant={isDesktopSidebar ? "menu" : "compact"}
+                />
+                <AssistantHeaderSlot />
+              </div>
               <Button
                 className="shrink-0 lg:w-full lg:justify-start"
                 disabled={isSigningOut}
