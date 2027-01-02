@@ -19,6 +19,36 @@ function feed(
 }
 
 describe("audio quality and adaptive activity", () => {
+  it("dates a short word from its first active frame without treating one click as speech", () => {
+    const monitor = new AudioQualityMonitor({ mode: "short-word" });
+    feed(monitor, 0.001, 0, 2_980);
+    expect(monitor.getSpeechCandidateStart()).toBeNull();
+    expect(monitor.addFrame(frame(0.02), 2_995).isSpeaking).toBe(false);
+    expect(monitor.getSpeechCandidateStart()).toBe(2_995);
+    expect(monitor.addFrame(frame(0.001), 3_010).isSpeaking).toBe(false);
+    expect(monitor.getSpeechCandidateStart()).toBeNull();
+    feed(monitor, 0.02, 3_030, 3_090);
+    expect(monitor.getSpeechCandidateStart()).toBe(3_030);
+    expect(monitor.getSnapshot().isSpeaking).toBe(true);
+  });
+
+  it("retains the confirmed onset through a brief gap across the 3 s boundary", () => {
+    const monitor = new AudioQualityMonitor({ mode: "short-word" });
+    feed(monitor, 0.001, 0, 2_940);
+    monitor.addFrame(frame(0.001), 2_954);
+    for (const time of [2_970, 2_986, 3_002, 3_018, 3_034]) {
+      monitor.addFrame(frame(0.022), time);
+    }
+    const tail = monitor.addFrame(frame(0.001), 3_050);
+    expect(tail.isSpeaking).toBe(true);
+    expect(tail.speechDurationMs).toBeGreaterThanOrEqual(40);
+    expect(monitor.getSpeechCandidateStart()).toBe(2_970);
+    feed(monitor, 0.001, 3_070, 3_350);
+    expect(monitor.getSpeechCandidateStart()).toBeNull();
+    monitor.addFrame(frame(0.022), 3_366);
+    expect(monitor.getSpeechCandidateStart()).toBe(3_366);
+  });
+
   it("remains unknown without an analyzer", () => {
     const snapshot = new AudioQualityMonitor().getSnapshot();
     expect(snapshot.status).toBe("UNKNOWN");

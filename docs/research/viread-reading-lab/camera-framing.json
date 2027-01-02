@@ -1300,9 +1300,9 @@
     }
   },
   "current": {
-    "detector": "5b7e66cd4d3f817b4b87d36a9ab2b025c6ed26f2895e131f60efa9a6ddcd5697",
+    "detector": "3593113339b52f248addfe60b1e5b5bc8755a061e13a708fcd6d9407c928bb0f",
     "controller": "292f31d8ddc9d3ab776ab39b9e3d549a5d163847938f08774f4c662f525964ca",
-    "sizePolicy": "d79d7b9b81a6a5d23aef38995abe9f7154024dd9dd9f3fda7928fa5a1ac9c17c",
+    "sizePolicy": "610c71599023e9068431d54d413d5fdf230293c1cccb746105bd072d7cb1af6b",
     "holdMs": 12000,
     "intervalMs": 400,
     "calibrated": 504,

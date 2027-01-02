@@ -486,46 +486,36 @@ describe("ReadingAutomationRuntime states, 2-round ladder, WAIT_REQUESTED, TRY_M
     await h.advance(10_000);
     expect(h.played).toHaveLength(0);
 
-    // Round 1 wrong -> hinting
-    h.runtime.dispatch({
-      type: "WORD_EVIDENCE",
-      runId: h.runtime.getState().runId,
-      pageId: "p",
-      revisionId: "r",
-      wordId: "w0",
-      outcome: "retry",
-    });
-    await h.advance(1_600);
-    expect(h.played.at(-1)).toMatchObject({ kind: "hint", wordId: "w0" });
-
-    // WAIT_REQUESTED ("chờ con") cancels active modeling & extends wait cleanly
+    const retry = (turnId: number) =>
+      h.runtime.dispatch({
+        type: "WORD_EVIDENCE",
+        runId: h.runtime.getState().runId,
+        pageId: "p",
+        revisionId: "r",
+        wordId: "w0",
+        outcome: "retry",
+        turnId,
+      });
+    retry(1);
+    await h.advance(1600);
+    expect(h.played).toHaveLength(0);
+    retry(2);
+    await h.advance(2100);
+    expect(h.played).toEqual([
+      expect.objectContaining({ kind: "spell", wordId: "w0" }),
+    ]);
     h.runtime.dispatch({ type: "WAIT_REQUESTED", extendMs: 20_000 });
-    expect(h.stopAudio).toHaveBeenCalled();
     expect(h.shown).toContain("wait-extended");
-
-    // Round 2 wrong -> phrase
-    h.runtime.dispatch({
-      type: "WORD_EVIDENCE",
-      runId: h.runtime.getState().runId,
-      pageId: "p",
-      revisionId: "r",
-      wordId: "w0",
-      outcome: "retry",
-    });
-    await h.advance(1_600);
+    await h.advance(10_000);
+    expect(h.played).toHaveLength(1);
+    retry(3);
+    await h.advance(1800);
     expect(h.played.at(-1)).toMatchObject({ kind: "phrase", wordId: "w0" });
-
-    // Attempt 3 (> 2 rounds) -> encourage + giveUpWord
-    h.runtime.dispatch({
-      type: "WORD_EVIDENCE",
-      runId: h.runtime.getState().runId,
-      pageId: "p",
-      revisionId: "r",
-      wordId: "w0",
-      outcome: "retry",
-    });
-    await h.advance(1_600);
+    expect(h.shown).toContain("offer-after-help");
+    expect(h.giveUpWord).not.toHaveBeenCalled();
+    h.runtime.dispatch({ type: "CHOOSE_READING", action: "continue" });
     expect(h.giveUpWord).toHaveBeenCalledWith("w0");
+    await h.advance(300);
 
     // TRY_MORE_REQUESTED ("cho con thử thêm") allows extra retry even after 2 rounds!
     h.runtime.dispatch({ type: "TRY_MORE_REQUESTED", wordId: "w0" });

@@ -14,6 +14,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { BookScannerScreen } from "@/components/reading/book-scanner-screen";
 import { CameraPreview } from "@/components/reading/camera-preview";
+import {
+  readStoredScanJobId,
+  writeStoredScanJobId,
+} from "@/lib/cache/scan-job-storage";
 import { withholdEdition } from "@/lib/offline/reviewed-edition";
 import { setChildModeLockedForUser } from "@/lib/security/child-mode-lock";
 import * as pageStability from "@/lib/reading/scan-page-stability";
@@ -186,6 +190,8 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => setChildModeLockedForUser("parent-a", false));
+  writeStoredScanJobId("parent-a", null, TEST_CHILD_ID, BOOK_ID);
+  writeStoredScanJobId("parent-a", null, TEST_CHILD_ID);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -409,6 +415,212 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
       expect(encode).not.toHaveBeenCalled();
     },
   );
+  it.each(["QUEUED", "RUNNING"] as const)(
+    "reports the scan stage without inventing a measured percentage for %s",
+    async (status) => {
+      const job = {
+        job_id: REV_ID,
+        child_id: TEST_CHILD_ID,
+        worker_online: status === "RUNNING",
+        status,
+        created_at: "2026-12-22T10:00:00Z",
+        updated_at: "2026-12-22T10:00:00Z",
+        progress_pct: 55,
+        result: null,
+      };
+      apiFetchFixture.mockImplementation(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path === `/profiles/children/${TEST_CHILD_ID}`)
+          return Response.json(childFixture);
+        if (path === "/reading/scan-page-ocr/jobs")
+          return Response.json({
+            worker_online: job.worker_online,
+            jobs: [job],
+          });
+        if (path.endsWith(job.job_id)) return Response.json(job);
+        return Response.json(null);
+      });
+      render(
+        <WithSelectedChild childId={TEST_CHILD_ID}>
+          <AppServicesProvider>
+            <BookScannerScreen />
+          </AppServicesProvider>
+        </WithSelectedChild>,
+      );
+      const waiting = await screen.findByTestId("scanner-queued-progress");
+      expect(waiting).not.toHaveTextContent(/\d+\s*%/);
+      expect(waiting.querySelector("[aria-valuenow]")).toBeNull();
+    },
+  );
+
+  it("keeps a previous queued page in the list while the parent captures another one", async () => {
+    const { track } = cameraFixture();
+    const job = {
+      job_id: REV_ID,
+      child_id: TEST_CHILD_ID,
+      status: "QUEUED",
+      worker_online: true,
+      created_at: "2026-12-22T10:00:00Z",
+      updated_at: "2026-12-22T10:00:00Z",
+      result: null,
+    };
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/profiles/children/" + TEST_CHILD_ID)
+        return Response.json(childFixture);
+      if (path === "/reading/scan-page-ocr/jobs")
+        return Response.json({ worker_online: true, jobs: [job] });
+      if (path.endsWith(job.job_id))
+        return Response.json({
+          ...job,
+          status: "RUNNING",
+          worker_phase: "PAGE_REVIEW",
+        });
+      return Response.json(null);
+    });
+    render(
+      <WithSelectedChild childId={TEST_CHILD_ID}>
+        <AppServicesProvider>
+          <BookScannerScreen />
+        </AppServicesProvider>
+      </WithSelectedChild>,
+    );
+    await screen.findByTestId("scanner-queued-progress");
+    fireEvent.click(screen.getByRole("button", { name: "Bật camera để quét" }));
+    await screen.findByRole("button", { name: /Chụp & Quét ngay/i });
+    expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(
+      apiFetchFixture.mock.calls.some(([, init]) => init?.method === "DELETE"),
+    ).toBe(false);
+  });
+
+  it.each(["online", "new-camera", "denied"] as const)(
+    "recovers the same lost receipt on reconnect without touching newer choices (%s)",
+    async (scenario) => {
+      const { getUserMedia } = cameraFixture();
+      stubCanvas();
+      let posts = 0,
+        lookups = 0;
+      let key = "";
+      const job = {
+        job_id: REV_ID,
+        child_id: TEST_CHILD_ID,
+        status: "RUNNING",
+        worker_online: true,
+        created_at: "2026-12-22T10:00:00Z",
+        updated_at: "2026-12-22T10:00:00Z",
+        result: null,
+      };
+      apiFetchFixture.mockImplementation(async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/profiles/children/" + TEST_CHILD_ID)
+          return Response.json(childFixture);
+        if (path === "/reading/scan-page-ocr/jobs")
+          return Response.json({ worker_online: true, jobs: [] });
+        if (path === "/reading/match-page") {
+          posts++;
+          key = String((init?.body as FormData).get("idempotency_key"));
+          if (scenario === "denied") return Response.json({}, { status: 403 });
+          throw new TypeError("offline after send");
+        }
+        if (path === "/reading/scan-page-ocr/submissions/" + key) {
+          lookups++;
+          if (lookups === 1) throw new TypeError("still offline");
+          return Response.json(job);
+        }
+        return Response.json({}, { status: 404 });
+      });
+      render(
+        <WithSelectedChild childId={TEST_CHILD_ID}>
+          <AppServicesProvider>
+            <BookScannerScreen />
+          </AppServicesProvider>
+        </WithSelectedChild>,
+      );
+      const start = () =>
+        screen.findByRole("button", { name: "Bật camera để quét" });
+      fireEvent.click(await start());
+      const shutter = await screen.findByRole("button", {
+        name: /Chụp & Quét ngay/i,
+      });
+      await waitFor(() => expect(shutter).toBeEnabled());
+      fireEvent.click(shutter);
+      await start();
+      expect(posts).toBe(1);
+      if (scenario === "new-camera") {
+        fireEvent.click(await start());
+        await screen.findByRole("button", { name: /Chụp & Quét ngay/i });
+        expect(
+          screen.getByRole("button", { name: /Tự động quét/i }),
+        ).toHaveAttribute("aria-pressed", "false");
+      }
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+        window.dispatchEvent(new Event("online"));
+      });
+      if (scenario === "online") {
+        await screen.findByTestId("scanner-queued-progress");
+        expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBe(REV_ID);
+      } else expect(screen.queryByTestId("scanner-queued-progress")).toBeNull();
+      expect(lookups).toBe(
+        scenario === "denied" ? 0 : scenario === "online" ? 2 : 1,
+      );
+      expect(posts).toBe(1);
+      expect(getUserMedia).toHaveBeenCalledTimes(
+        scenario === "new-camera" ? 2 : 1,
+      );
+    },
+  );
+
+  it("does not let a late queue restore interrupt a camera chosen by the reader", async () => {
+    const { track } = cameraFixture();
+    let release!: (value: Response) => void;
+    const delayed = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/profiles/children/${TEST_CHILD_ID}`)
+        return Response.json(childFixture);
+      if (path === "/reading/scan-page-ocr/jobs") return delayed;
+      return Response.json(null);
+    });
+    render(
+      <WithSelectedChild childId={TEST_CHILD_ID}>
+        <AppServicesProvider>
+          <BookScannerScreen />
+        </AppServicesProvider>
+      </WithSelectedChild>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Bật camera để quét" }),
+    );
+    await screen.findByRole("button", { name: /Chụp & Quét ngay/i });
+    await act(async () =>
+      release(
+        Response.json({
+          worker_online: true,
+          jobs: [
+            {
+              job_id: REV_ID,
+              child_id: TEST_CHILD_ID,
+              status: "RUNNING",
+              worker_online: true,
+              worker_phase: "PAGE_REVIEW",
+              created_at: "2026-12-22T10:00:00Z",
+              updated_at: "2026-12-22T10:00:00Z",
+            },
+          ],
+        }),
+      ),
+    );
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: /Chụp & Quét ngay/i }),
+    ).toBeEnabled();
+  });
+
   it.each(["idle", "failed"] as const)(
     "requires a fresh tap for the page camera after a child lock change while %s",
     async (state) => {
@@ -671,6 +883,262 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
     },
   );
 
+  it.each([
+    "queued",
+    "wrong-child",
+    "wrong-book",
+    "contradictory",
+    "no-proof",
+  ] as const)(
+    "hands one camera frame to review and closes capture for %s",
+    async (scenario) => {
+      const { track } = cameraFixture();
+      stubCanvas();
+      const submitted = vi.fn();
+      const open = vi.fn();
+      const job = {
+        job_id: REV_ID,
+        child_id: scenario === "wrong-child" ? "other" : TEST_CHILD_ID,
+        book_id: scenario === "wrong-book" ? PAGE_ID : BOOK_ID,
+        status: "QUEUED",
+        worker_online: true,
+        created_at: "2026-12-22T10:00:00Z",
+        updated_at: "2026-12-22T10:00:00Z",
+      };
+      apiFetchFixture.mockImplementation(async () =>
+        Response.json({
+          framing_valid: true,
+          matched: scenario === "no-proof",
+          status_code: scenario === "no-proof" ? "MATCHED" : "SCAN_SUBMITTED",
+          message: "Unverified draft",
+          confidence: scenario === "no-proof" ? 0.95 : 0,
+          review_status: ["contradictory", "no-proof"].includes(scenario)
+            ? "VERIFIED_LIBRARY_PAGE"
+            : null,
+          matched_page:
+            scenario === "no-proof"
+              ? {
+                  ...ocrSuccessPayload.matched_page,
+                  text: scanText,
+                  confidence: 0.95,
+                }
+              : null,
+          book_id: scenario === "no-proof" ? BOOK_ID : null,
+          scan_job: scenario === "no-proof" ? null : job,
+        }),
+      );
+      const { container } = render(
+        <CameraPreview
+          actorId="parent-a"
+          childId={TEST_CHILD_ID}
+          bookId={BOOK_ID}
+          enableScanner
+          onScanSubmitted={submitted}
+          onBookPageDetected={open}
+        />,
+      );
+      const shutter = screen.getByRole("button", { name: /Chụp & Quét ngay/i });
+      await waitFor(() => expect(shutter).toBeEnabled());
+      fireEvent.click(shutter);
+      fireEvent.click(shutter);
+      await waitFor(() => expect(track.stop).toHaveBeenCalledTimes(1));
+      expect(apiFetchFixture).toHaveBeenCalledTimes(1);
+      const body = apiFetchFixture.mock.calls[0][1]?.body as FormData;
+      expect(body.get("child_id")).toBe(TEST_CHILD_ID);
+      expect(body.get("idempotency_key")).toMatch(/^[a-f0-9-]{36}$/i);
+      expect(body.getAll("file")).toHaveLength(1);
+      expect(open).not.toHaveBeenCalled();
+      if (scenario === "queued") expect(submitted).toHaveBeenCalledWith(job);
+      else expect(submitted).not.toHaveBeenCalled();
+      expect(container.querySelector("video, img")).toBeNull();
+      expect(screen.queryByText(/Unverified draft|Cánh đồng/)).toBeNull();
+    },
+  );
+
+  it.each(["background", "track-ended", "unmount", "legacy-webview"] as const)(
+    "keeps one dispatched review separate from camera lifetime on %s",
+    async (event) => {
+      const { track, getUserMedia } = cameraFixture();
+      stubCanvas();
+      if (event === "legacy-webview")
+        vi.stubGlobal("crypto", {
+          getRandomValues: crypto.getRandomValues.bind(crypto),
+        });
+      let release!: (value: Response) => void;
+      const receipt = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      const submitted = vi.fn();
+      const pending = vi.fn();
+      const unavailable = vi.fn();
+      const pickImage = vi.fn();
+      apiFetchFixture.mockImplementation(async () => receipt);
+      const { unmount } = render(
+        <CameraPreview
+          actorId="parent-a"
+          childId={TEST_CHILD_ID}
+          enableScanner
+          onScanSubmitted={submitted}
+          onScanPending={pending}
+          onScanUnavailable={unavailable}
+          onPickDeviceImage={pickImage}
+        />,
+      );
+      const shutter = screen.getByRole("button", { name: /Chụp & Quét ngay/i });
+      await waitFor(() => expect(shutter).toBeEnabled());
+      fireEvent.click(shutter);
+      await waitFor(() => expect(apiFetchFixture).toHaveBeenCalledTimes(1));
+      const request = apiFetchFixture.mock.calls[0][1]!;
+      expect((request.body as FormData).get("idempotency_key")).toMatch(
+        /^[a-f0-9-]{36}$/i,
+      );
+      if (event === "background") {
+        act(() => {
+          document.dispatchEvent(new Event("viread:android-background"));
+        });
+      } else if (event === "track-ended") {
+        act(() => {
+          track.addEventListener.mock.calls.find(
+            ([name]) => name === "ended",
+          )![1]();
+        });
+      } else if (event === "unmount") unmount();
+      if (event !== "legacy-webview") expect(track.stop).toHaveBeenCalledOnce();
+      if (event !== "unmount") {
+        expect(request.signal?.aborted).toBe(false);
+        expect(pending).toHaveBeenLastCalledWith(true);
+        expect(
+          screen.queryByRole("button", { name: /Bật lại camera/i }),
+        ).toBeNull();
+        const picker = screen.queryByRole("button", { name: /Chọn ảnh nét/i });
+        if (picker) fireEvent.click(picker);
+        expect(pickImage).not.toHaveBeenCalled();
+      }
+      const job = {
+        job_id: REV_ID,
+        child_id: TEST_CHILD_ID,
+        status: "QUEUED",
+        worker_online: true,
+        created_at: "2026-12-22T10:00:00Z",
+        updated_at: "2026-12-22T10:00:00Z",
+      };
+      await act(async () => {
+        release(
+          Response.json({
+            framing_valid: true,
+            matched: false,
+            status_code: "SCAN_SUBMITTED",
+            confidence: 0,
+            matched_page: null,
+            message: "server-only",
+            scan_job: job,
+          }),
+        );
+      });
+      if (event === "unmount") expect(submitted).not.toHaveBeenCalled();
+      else {
+        await waitFor(() => expect(submitted).toHaveBeenCalledWith(job));
+        expect(pending).toHaveBeenLastCalledWith(false);
+      }
+      expect(unavailable).not.toHaveBeenCalled();
+      expect(apiFetchFixture).toHaveBeenCalledOnce();
+      expect(getUserMedia).toHaveBeenCalledOnce();
+      if (event === "unmount") {
+        const submittedId = (request.body as FormData).get("idempotency_key");
+        expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBe(
+          "camera:" + submittedId,
+        );
+        expect(readStoredScanJobId("parent-b", TEST_CHILD_ID)).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    "recovered",
+    "unknown",
+    "wrong-child",
+    "denied",
+    "malformed",
+  ] as const)(
+    "resolves an uncertain camera receipt without uploading the page twice (%s)",
+    async (scenario) => {
+      const { track } = cameraFixture();
+      stubCanvas();
+      const submitted = vi.fn();
+      const unavailable = vi.fn();
+      const open = vi.fn();
+      let key = "";
+      apiFetchFixture.mockImplementation(async (_input, init) => {
+        if (init?.method === "POST") {
+          key = String((init.body as FormData).get("idempotency_key"));
+          if (scenario === "denied") return Response.json({}, { status: 403 });
+          if (scenario === "malformed")
+            return Response.json({ matched: false });
+          throw new TypeError("connection lost after upload");
+        }
+        if (scenario === "unknown") return Response.json({}, { status: 404 });
+        return Response.json({
+          job_id: REV_ID,
+          child_id:
+            scenario === "wrong-child" ? "another-child" : TEST_CHILD_ID,
+          book_id: BOOK_ID,
+          status: "RUNNING",
+          worker_online: true,
+          created_at: "2026-12-22T10:00:00Z",
+          updated_at: "2026-12-22T10:00:00Z",
+          result: null,
+        });
+      });
+      render(
+        <CameraPreview
+          actorId="parent-a"
+          childId={TEST_CHILD_ID}
+          bookId={BOOK_ID}
+          enableScanner
+          onScanSubmitted={submitted}
+          onScanUnavailable={unavailable}
+          onBookPageDetected={open}
+        />,
+      );
+      const shutter = screen.getByRole("button", { name: /Chụp & Quét ngay/i });
+      await waitFor(() => expect(shutter).toBeEnabled());
+      fireEvent.click(shutter);
+      await waitFor(() => expect(track.stop).toHaveBeenCalledOnce());
+      const posts = apiFetchFixture.mock.calls.filter(
+        ([, init]) => init?.method === "POST",
+      );
+      expect(posts).toHaveLength(1);
+      const reads = apiFetchFixture.mock.calls.filter(
+        ([, init]) => init?.method === "GET",
+      );
+      if (scenario === "denied" || scenario === "malformed")
+        expect(reads).toHaveLength(0);
+      else {
+        expect(reads).toHaveLength(1);
+        const lookup = new URL(String(reads[0][0]));
+        expect(lookup.pathname).toBe(
+          "/reading/scan-page-ocr/submissions/" + key,
+        );
+        expect(lookup.searchParams.get("child_id")).toBe(TEST_CHILD_ID);
+        expect(lookup.searchParams.get("book_id")).toBe(BOOK_ID);
+        expect(reads[0][1]?.body).toBeUndefined();
+      }
+      expect(readStoredScanJobId("parent-a", TEST_CHILD_ID, BOOK_ID)).toBe(
+        scenario === "unknown" ? "camera:" + key : null,
+      );
+      if (scenario === "recovered") {
+        expect(submitted).toHaveBeenCalledWith(
+          expect.objectContaining({ job_id: REV_ID }),
+        );
+        expect(unavailable).not.toHaveBeenCalled();
+      } else {
+        expect(submitted).not.toHaveBeenCalled();
+        expect(unavailable).toHaveBeenCalledOnce();
+      }
+      expect(open).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["background", "withdrawal"])(
     "reads only verified words without retaining the frame, then clears on %s",
     async (event) => {
@@ -684,6 +1152,7 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
           framing_valid: true,
           matched: true,
           status_code: "MATCHED",
+          exact_image: true,
           review_status: "VERIFIED_LIBRARY_PAGE",
           message: "Unverified server message",
           book_id: BOOK_ID,
@@ -819,6 +1288,7 @@ describe("Mobile Book Scanner & EXIF/Resolution OCR Pre-processing", () => {
           framing_valid: true,
           matched: true,
           status_code: "MATCHED",
+          exact_image: true,
           review_status:
             reason === "old-server" ? undefined : "VERIFIED_LIBRARY_PAGE",
           message: "Unverified match",

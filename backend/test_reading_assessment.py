@@ -35,6 +35,39 @@ def retry(status="CONFIRMED", attempt=1, **overrides):
 
 
 class AssessmentAggregationTests(unittest.TestCase):
+    def test_helped_match_and_unknown_audio_are_not_skips_or_independent_credit(self):
+        report = final_report()
+        snapshot = report.Summary["initial_assessment"]
+        snapshot[0].update(status="UNCERTAIN", assisted=True)
+        snapshot.append({"word_id": "unheard", "word_index": 2, "text": "mẹ", "status": "UNCERTAIN"})
+        result = aggregate_assessment(SESSION_ID, [report], [])
+        self.assertEqual(result["assisted_words"], ["đỏ"])
+        self.assertEqual(result["skipped_words"], [])
+        self.assertEqual(result["assessment"].recognition_uncertain, 1)
+        self.assertEqual(result["assessment"].first_pass_incorrect, 0)
+        self.assertEqual(result["assessment"].first_pass_correct, 1)
+        self.assertEqual(result["practiced_words"], 1)
+        self.assertEqual(result["score"], 100)
+
+    def test_aided_recovery_preserves_the_original_error_once(self):
+        report = final_report()
+        report.Summary["initial_assessment"][0]["assisted"] = True
+        event = retry(Metadata={"retry_attempt": 1, "assisted": True})
+        result = aggregate_assessment(SESSION_ID, [report], [event, event])
+        self.assertEqual(result["assisted_words"], ["đỏ"])
+        self.assertEqual(result["mispronounced_words"], ["đỏ"])
+        self.assertEqual(result["skipped_words"], [])
+        self.assertEqual(result["assessment"].self_corrected_words, 0)
+        self.assertEqual(result["assessment"].retry_attempts, 1)
+
+    def test_invalid_help_flags_cannot_create_independent_or_ambiguous_credit(self):
+        for changes in ({"assisted": "true"}, {"assisted": True, "status": "CORRECT"},
+                        {"assisted": True, "self_corrected": True}):
+            with self.subTest(changes=changes):
+                report = final_report()
+                report.Summary["initial_assessment"][0].update(**changes)
+                self.assertIsNone(aggregate_assessment(SESSION_ID, [report], [])["assessment"])
+
     def test_partial_snapshot_keeps_known_errors_and_reports_uncertainty_separately(self):
         report = final_report()
         report.Summary["initial_assessment"].append({
@@ -218,6 +251,53 @@ class FinalAssessmentTests(unittest.IsolatedAsyncioTestCase):
                         {"word_id": OTHER_WORD_ID, "status": "CORRECT"},
                     ])
         return CompareReadingRequest(**{**data, **changes})
+
+    async def test_unaided_status_and_assisted_outcome_survive_save_and_legacy_replay(self):
+        service = self.service()
+
+        async def persist(row):
+            row.Id = saved_report().Id
+            row.CreatedAt = saved_report().CreatedAt
+            return row
+
+        service.repository.create.side_effect = persist
+        evidence = [{"word_id": WORD_ID, "status": "UNCERTAIN", "assisted": True},
+                    {"word_id": OTHER_WORD_ID, "status": "CORRECT"}]
+        saved = await service.compare(SESSION_ID, ACTOR_ID, self.payload(initial_assessment=evidence))
+        first, second = saved.summary["initial_assessment"]
+        self.assertIs(first.get("assisted"), True)
+        self.assertNotIn("assisted", second)
+        service.repository.finalized_for_page.return_value = service.repository.create.await_args.args[0]
+        del evidence[0]["assisted"]
+        repeated = await service.compare(SESSION_ID, ACTOR_ID, self.payload(initial_assessment=evidence))
+        self.assertIs(repeated.summary["initial_assessment"][0]["assisted"], True)
+        evidence[0]["assisted"] = False
+        with self.assertRaises(HTTPException) as caught:
+            await service.compare(SESSION_ID, ACTOR_ID, self.payload(initial_assessment=evidence))
+        self.assertEqual(caught.exception.status_code, 409)
+        service.repository.create.assert_awaited_once()
+
+    def test_assistance_is_strict_and_cannot_claim_first_pass_credit(self):
+        for status, assisted in (("CORRECT", True), ("UNCERTAIN", "false"), ("OMISSION", 1)):
+            with self.subTest(status=status), self.assertRaises(ValidationError):
+                self.payload(initial_assessment=[{"word_id": WORD_ID, "status": status, "assisted": assisted}])
+
+    async def test_saved_reports_do_not_mark_confirmed_help_as_self_correction(self):
+        service = self.service()
+        service.repository.list_for_session.return_value = [final_report()]
+        service.content.repository.revision_snapshots.return_value = {
+            (PAGE_ID, REVISION_ID): SimpleNamespace(VerifiedText="đỏ đỏ"),
+        }
+        for events in (
+            [retry(Metadata={"retry_attempt": 1, "assisted": True})],
+            [retry(Type="READ_EXAMPLE"), retry()],
+        ):
+            with self.subTest(events=events):
+                service.content.repository.events_for_session.return_value = events
+                result = await service.list_for_session(SESSION_ID, ACTOR_ID)
+                self.assertEqual(result.reports[0].self_corrected_word_ids, [])
+                self.assertEqual(result.reports[0].assisted_word_ids, [WORD_ID])
+                self.assertEqual(result.assessment.self_corrected_words, 0)
 
     async def test_lost_response_replay_returns_same_final_report_even_after_finish(self):
         service = self.service()

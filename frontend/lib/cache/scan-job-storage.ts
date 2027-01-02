@@ -53,6 +53,29 @@ export function writeStoredScanJobId(
   }
 }
 
+// Before the server returns a job ID, keep only the opaque submission ID.
+// The same tab, family, child and book scope applies to both kinds of pointer.
+export function rememberCameraSubmission(
+  userId: string,
+  childId: string,
+  bookId: string | undefined,
+  submissionId: string,
+): () => void {
+  const pointer = "camera:" + submissionId;
+  writeStoredScanJobId(userId, pointer, childId, bookId);
+  return () => {
+    if (readStoredScanJobId(userId, childId, bookId) === pointer)
+      writeStoredScanJobId(userId, null, childId, bookId);
+  };
+}
+
+export function cameraSubmissionFromPointer(pointer: string): string | null {
+  return (
+    /^camera:([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.exec(pointer)?.[1] ??
+    null
+  );
+}
+
 export function clearStoredScanJobIds(preserveUserId?: string | null): void {
   if (typeof window === "undefined") return;
   try {

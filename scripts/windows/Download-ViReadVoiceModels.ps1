@@ -3,7 +3,8 @@
 param(
     [string]$VoiceRuntimeDir = "",
     [string]$BasePython = "python",
-    [string]$TtsPrecision = "fp32"
+    [ValidateSet("hybrid", "fp32", "int8")]
+    [string]$TtsPrecision = "hybrid"
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,6 +51,7 @@ $env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
 Write-Host "[2/4] Ensuring pinned voice runtime packages..."
 & $pyExe -m pip install --upgrade `
     "vieneu==3.8.5" `
+    "tokenizers==0.23.3" `
     "sherpa-onnx==2.0.2" `
     "onnxruntime==1.32.0" `
     "sea-g2p==0.10.0" `
@@ -124,12 +126,17 @@ print(f"  Exported bpe.vocab ({len(lines)} pieces) from bpe.model.")
 
 Write-Host "[4/4] Pre-caching VieNeu-TTS v3 Turbo ($TtsPrecision) ONNX weights..."
 @'
-import os, sys
+import sys
 from vieneu import Vieneu
-prec = sys.argv[1]
-tts = Vieneu(mode="v3turbo", backend="onnx", precision=prec, threads=4)
-_ = tts.infer("Xin chào.", voice="Trúc Ly", temperature=0.22, top_k=15, apply_watermark=False)
-print("VieNeu-TTS v3 Turbo ready:", len(tts.list_preset_voices()), "presets")
+
+# The Windows launcher uses int8, while the standalone worker also needs
+# fp32 for short words. Resolve both before the worker switches to offline.
+precision = sys.argv[1].lower()
+for mode in (("fp32", "int8") if precision == "hybrid" else (precision,)):
+    tts = Vieneu(mode="v3turbo", backend="onnx", precision=mode, threads=4)
+    tts.infer("Xin ch\u00e0o.", voice="Tr\u00fac Ly", temperature=0.22, top_k=15, apply_watermark=False)
+    print("VieNeu-TTS v3 Turbo ready:", mode, len(tts.list_preset_voices()), "presets")
+    del tts
 '@ | & $pyExe - $TtsPrecision
 if ($LASTEXITCODE -ne 0) { throw "Failed to verify VieNeu-TTS v3 Turbo." }
 

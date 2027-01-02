@@ -57,7 +57,9 @@ from app.services.child_progress.metrics import (
     analyze_alignment,
     first_pass_reports,
 )
-from app.services.reading_assessment import initial_snapshot
+from app.services.reading_assessment import (
+    ASSISTED_PRACTICE_VERSION, initial_snapshot, is_assisted_result,
+)
 from app.services.vietnamese_phonics import (
     TONE_CHAR_MAP as _PHONICS_TONE_CHAR_MAP,
     decompose_vietnamese_syllable,
@@ -626,6 +628,48 @@ def classify_practice_transcript(
     return "INCORRECT"
 
 
+def _uncalibrated_word_verdict(
+    target: str,
+    heard: str | None,
+    context: str | None,
+    verdict: PracticeAssessmentStatusLiteral,
+) -> PracticeAssessmentStatusLiteral:
+    """A recognizer without word scores cannot settle a near miss or identify a speaker."""
+    expected = _short_word_tokens(target)
+    actual = _short_word_tokens(heard)
+    if len(expected) != 1 or not actual or verdict not in {"CORRECT", "INCORRECT"}:
+        return verdict
+    word = expected[0]
+    distinct = [t for i, t in enumerate(actual) if i == 0 or actual[i - 1] != t]
+    if distinct == expected or _matches_retry_phonics_spelling(actual, word):
+        return verdict
+    target_parts = decompose_vietnamese_syllable(word)
+    first_parts = decompose_vietnamese_syllable(distinct[0])
+    same_base = bool(
+        target_parts and first_parts and target_parts.untoned_syllable == first_parts.untoned_syllable
+    )
+    if len(distinct) == 1:
+        if same_base or has_confusable_nasal_ending(word, distinct[0]):
+            return "UNCERTAIN"
+        return verdict
+    # Allow an immediate tonal self-correction or a contiguous excerpt from
+    # the supplied sentence. A random phrase containing the word is insufficient.
+    if (len(distinct) == 2 and same_base and distinct[-1] == word) or (
+        context and word in actual and _contains_subslice(actual, _short_word_tokens(context))
+    ):
+        return verdict
+    return "UNCERTAIN"
+
+
+def _has_aligned_word_scores(transcription: Transcription) -> bool:
+    """Language confidence is not evidence for individual syllables."""
+    words = [w for w in transcription.words or [] if w.get("type") in (None, "word")]
+    if not words or any(w.get("logprob") is None for w in words):
+        return False
+    scored_text = " ".join(str(w.get("text") or "") for w in words)
+    return _short_word_tokens(scored_text) == _short_word_tokens(transcription.text)
+
+
 def has_usable_practice_transcript(
     transcription: Transcription,
 ) -> bool:
@@ -649,13 +693,11 @@ def has_usable_practice_transcript(
 
 
 def has_high_confidence_keyterm_result(transcription: Transcription) -> bool:
-    words = [w for w in transcription.words or [] if w.get("type") in (None, "word")]
-    if not words or not any(word.get("logprob") is not None for word in words):
+    if not _has_aligned_word_scores(transcription):
         return False
     return all(
-        word.get("logprob") is None
-        or (math.isfinite(word["logprob"]) and word["logprob"] >= -0.75)
-        for word in words
+        math.isfinite(word["logprob"]) and word["logprob"] >= -0.75
+        for word in transcription.words or [] if word.get("type") in (None, "word")
     )
 
 
@@ -712,7 +754,11 @@ def compute_word_practice_progress(
     )
     started_any = len(attempts) > 0
 
-    correct_count = sum(1 for a in completed if a.AssessmentStatus == "CORRECT")
+    assisted_count = sum(
+        a.AssessmentStatus == "CORRECT" and getattr(a, "AssessmentVersion", 1) == ASSISTED_PRACTICE_VERSION
+        for a in completed
+    )
+    correct_count = sum(a.AssessmentStatus == "CORRECT" for a in completed) - assisted_count
     incorrect_count = sum(1 for a in completed if a.AssessmentStatus == "INCORRECT")
     uncertain_count = sum(
         1
@@ -727,6 +773,8 @@ def compute_word_practice_progress(
     has_isolated_correct_in_streak = False
     for attempt in completed:
         if attempt.AssessmentStatus == "CORRECT":
+            if getattr(attempt, "AssessmentVersion", 1) == ASSISTED_PRACTICE_VERSION:
+                continue
             consecutive_correct += 1
             latest_unambiguous = "CORRECT"
             if int(getattr(attempt, "AssessmentVersion", 1) or 1) == 1:
@@ -785,6 +833,7 @@ def compute_word_practice_progress(
         practice_status=practice_status,
         practice_attempts_count=len(completed),
         practice_correct_count=correct_count,
+        practice_assisted_count=assisted_count,
         practice_incorrect_count=incorrect_count,
         practice_uncertain_count=uncertain_count,
         consecutive_correct_count=consecutive_correct,
@@ -983,6 +1032,7 @@ class _WordAccumulator:
             practice_status=progress.practice_status,
             practice_attempts_count=progress.practice_attempts_count,
             practice_correct_count=progress.practice_correct_count,
+            practice_assisted_count=progress.practice_assisted_count,
             practice_incorrect_count=progress.practice_incorrect_count,
             practice_uncertain_count=progress.practice_uncertain_count,
             consecutive_correct_count=progress.consecutive_correct_count,
@@ -1183,7 +1233,10 @@ class DifficultWordsService:
                     SpokenTranscript=spoken_transcript,
                     Confidence=event.Confidence,
                     AudioDurationMs=audio_dur,
-                    AssessmentVersion=1,
+                    AssessmentVersion=(
+                        ASSISTED_PRACTICE_VERSION
+                        if resolved_status == "CORRECT" and is_assisted_result(meta) else 1
+                    ),
                     EvidenceWordIds=[event.WordId] if event.WordId else [],
                     StartedAt=created_utc,
                     CompletedAt=created_utc,
@@ -1420,6 +1473,7 @@ class DifficultWordsService:
                             "practice_status": progress.practice_status,
                             "practice_attempts_count": progress.practice_attempts_count,
                             "practice_correct_count": progress.practice_correct_count,
+                            "practice_assisted_count": progress.practice_assisted_count,
                             "practice_incorrect_count": progress.practice_incorrect_count,
                             "practice_uncertain_count": progress.practice_uncertain_count,
                             "consecutive_correct_count": progress.consecutive_correct_count,
@@ -1764,14 +1818,16 @@ class DifficultWordsService:
             page_id=getattr(attempt, "PageId", None),
             page_revision_id=getattr(attempt, "PageRevisionId", None),
             word_id=getattr(attempt, "WordId", None),
-            resolved_in_session=resolved_in_session,
+            resolved_in_session=resolved_in_session and attempt.AssessmentVersion != ASSISTED_PRACTICE_VERSION,
             persistence_backend=persistence_backend,
             started_at=_ensure_utc(attempt.StartedAt) or datetime.now(timezone.utc),
             completed_at=_ensure_utc(attempt.CompletedAt),
-            feedback_message=build_child_friendly_feedback(
-                attempt.AssessmentStatus,
-                progress.practice_status,
-                progress.consecutive_correct_count,
+            feedback_message=(
+                "Con đã đọc được rồi. Lần sau con thử tự đọc nhé!"
+                if attempt.AssessmentVersion == ASSISTED_PRACTICE_VERSION
+                else build_child_friendly_feedback(
+                    attempt.AssessmentStatus, progress.practice_status, progress.consecutive_correct_count,
+                )
             ),
             word_progress=progress,
             next_recommended_word=next_recommended_word,
@@ -1790,7 +1846,7 @@ class DifficultWordsService:
         browser_confidence: float | None = None,
         context_phrase: str | None = None,
         policy: VoicePolicyContext | None = None,
-        allow_keyterm_retry: bool = True,
+        ephemeral_game: bool = False,
     ) -> tuple[
         PracticeAssessmentStatusLiteral,
         PracticeRecognitionSourceLiteral,
@@ -1819,6 +1875,16 @@ class DifficultWordsService:
             if browser_usable
             else None
         )
+        trusted_client_stt_status = (audio_quality_status or "").strip().upper() in {
+            "BROWSER_WASM",
+            "BROWSER_WASM_VERIFIED",
+            "WASM_VERIFIED",
+            "ANDROID_NATIVE_STT",
+        }
+        if browser_status is not None and not ephemeral_game and not valid_browser_conf:
+            browser_status = _uncalibrated_word_verdict(
+                display_text, clean_browser_text, context_phrase, browser_status
+            )
         browser_disagrees = (
             browser_status == "INCORRECT"
             and valid_browser_conf is not None
@@ -1876,13 +1942,6 @@ class DifficultWordsService:
             and browser_status == "CORRECT"
             and _short_word_tokens(clean_browser_text) == _short_word_tokens(display_text)
         )
-        trusted_client_stt_status = (audio_quality_status or "").strip().upper() in {
-            "BROWSER_WASM",
-            "BROWSER_WASM_VERIFIED",
-            "WASM_VERIFIED",
-            "ANDROID_NATIVE_STT",
-        }
-        wasm_verified_status = trusted_client_stt_status
         exact_browser_read = exact_browser_tokens_match and (
             (valid_browser_conf is not None and valid_browser_conf >= 0.9)
             or trusted_client_stt_status
@@ -1906,22 +1965,6 @@ class DifficultWordsService:
         if exact_browser_read:
             return ("CORRECT", "BROWSER_SPEECH", clean_browser_text, valid_browser_conf)
 
-        if (
-            wasm_verified_status
-            and browser_usable
-            and browser_status is not None
-            and policy is not None
-            and policy.provider_mode == "local_only"
-        ):
-            local_prov = getattr(self.voice_provider, "local", None)
-            is_conf_fn = getattr(local_prov, "is_configured", None)
-            if local_prov is not None and callable(is_conf_fn) and not is_conf_fn():
-                return (
-                    browser_status,
-                    "BROWSER_SPEECH",
-                    clean_browser_text,
-                    valid_browser_conf,
-                )
 
         resolved_status: PracticeAssessmentStatusLiteral
         resolved_source: PracticeRecognitionSourceLiteral = "SERVER_STT"
@@ -1978,6 +2021,10 @@ class DifficultWordsService:
                 first_status = classify_practice_transcript(
                     display_text, first_text, context_phrase=context_phrase
                 )
+                if not ephemeral_game and not _has_aligned_word_scores(first_pass):
+                    first_status = _uncalibrated_word_verdict(
+                        display_text, first_text, context_phrase, first_status
+                    )
             else:
                 first_status = "UNCERTAIN"
 
@@ -1992,17 +2039,14 @@ class DifficultWordsService:
             ):
                 return ("UNCERTAIN", "SERVER_STT", spoken_transcript, None)
 
-            # Hints can transcribe the requested word even when nothing resembling
-            # it was said. Require independent lexical evidence or SPEECH_DETECTED + high logprob.
-            corroborated = browser_status == "CORRECT"
-            speech_detected = audio_quality_status == "SPEECH_DETECTED"
+            # Voice activity alone does not establish a word. Do not give the
+            # decoder the answer if an unprompted transcript differed or was empty.
+            corroborated = exact_browser_tokens_match and not first_tokens
             should_retry_with_keyterm = (
-                allow_keyterm_retry
+                not ephemeral_game
                 and not has_non_speech_tag_only
-                and (
-                    (first_status == "UNCERTAIN" and (corroborated or primary_matches or speech_detected))
-                    or (first_status == "NO_CLEAR_AUDIO" and (corroborated or speech_detected))
-                )
+                and first_status in {"UNCERTAIN", "NO_CLEAR_AUDIO"}
+                and (primary_matches or corroborated)
             )
             remaining_for_pass2 = stt_deadline - time.monotonic()
             if should_retry_with_keyterm and remaining_for_pass2 >= 1.0:
@@ -2026,14 +2070,14 @@ class DifficultWordsService:
                     )
                     second_text = unicodedata.normalize("NFC", second_pass.text).strip()[:160]
                     high_conf = has_high_confidence_keyterm_result(second_pass)
-                    if has_usable_practice_transcript(second_pass) and (
-                        corroborated or high_conf
+                    if (
+                        has_usable_practice_transcript(second_pass)
+                        and (corroborated or high_conf)
+                        and _short_word_tokens(second_text) == target_tokens
                     ):
-                        resolved_status = classify_practice_transcript(
-                            display_text, second_text, context_phrase=context_phrase
-                        )
+                        resolved_status = "CORRECT"
                         resolved_source = "SERVER_STT_KEYTERM"
-                        spoken_transcript = second_text or spoken_transcript
+                        spoken_transcript = second_text
                 except (VoiceProviderError, TimeoutError):
                     pass
 
@@ -2046,7 +2090,7 @@ class DifficultWordsService:
                 resolved_source = "BROWSER_SPEECH"
                 spoken_transcript = clean_browser_text
                 calibrated_confidence = valid_browser_conf
-            elif wasm_verified_status:
+            elif trusted_client_stt_status:
                 resolved_status = "NO_CLEAR_AUDIO"
                 resolved_source = "BROWSER_SPEECH"
             else:
@@ -2443,6 +2487,10 @@ class DifficultWordsService:
                 resolved_status = classify_practice_transcript(
                     attempt.DisplayText, transcript_clean
                 )
+                if not payload.confidence:
+                    resolved_status = _uncalibrated_word_verdict(
+                        attempt.DisplayText, transcript_clean, None, resolved_status
+                    )
 
         now = datetime.now(timezone.utc)
         attempt.CompletionRequestId = payload.completion_request_id
@@ -2495,6 +2543,7 @@ class DifficultWordsService:
         audio_quality_status: str | None = None,
         browser_transcript: str | None = None,
         browser_confidence: float | None = None,
+        assisted: bool = False,
         policy: VoicePolicyContext | None = None,
     ) -> DifficultWordPracticeAttemptRead:
         await self.access.require_child(child_id, actor_id)
@@ -2575,6 +2624,8 @@ class DifficultWordsService:
         attempt.CompletionRequestId = completion_request_id
         attempt.State = "COMPLETED"
         attempt.AssessmentStatus = resolved_status
+        if assisted and resolved_status == "CORRECT":
+            attempt.AssessmentVersion = ASSISTED_PRACTICE_VERSION
         attempt.RecognitionSource = resolved_source
         attempt.SpokenTranscript = spoken_transcript
         attempt.Confidence = calibrated_confidence
@@ -2587,15 +2638,16 @@ class DifficultWordsService:
             emit_difficult_word_skill_evidence,
         )
 
-        await emit_difficult_word_skill_evidence(
-            self.repository,
-            child_id=child_id,
-            parent_id=actor_id,
-            record_id=getattr(saved, "Id", None),
-            normalized_word=saved.NormalizedWord,
-            assessment_status=saved.AssessmentStatus,
-            confidence=saved.Confidence,
-        )
+        if saved.AssessmentVersion != ASSISTED_PRACTICE_VERSION:
+            await emit_difficult_word_skill_evidence(
+                self.repository,
+                child_id=child_id,
+                parent_id=actor_id,
+                record_id=getattr(saved, "Id", None),
+                normalized_word=saved.NormalizedWord,
+                assessment_status=saved.AssessmentStatus,
+                confidence=saved.Confidence,
+            )
         word_attempts = await self.repository.list_practice_attempts(
             child_id, actor_id, normalized_word=saved.NormalizedWord
         )
@@ -2631,6 +2683,7 @@ class DifficultWordsService:
         word_id: UUID | None = None,
         context_phrase: str | None = None,
         ephemeral_transcript: bool = False,
+        assisted: bool = False,
         policy: VoicePolicyContext | None = None,
         include_next_recommended: bool = True,
     ) -> DifficultWordPracticeAttemptRead:
@@ -2776,7 +2829,7 @@ class DifficultWordsService:
             policy=policy,
             # In a temporary game the child can repeat without losing a turn.
             # Do not turn a partial syllable into a match by supplying the answer.
-            allow_keyterm_retry=not ephemeral_transcript,
+            ephemeral_game=ephemeral_transcript,
         )
 
         # Acquire per-request advisory lock only for the short persistence phase
@@ -2827,6 +2880,8 @@ class DifficultWordsService:
         # Khi nội dung chỉ dùng tạm trong trò chơi, trả phần nghe được cho bé nhưng loại nó
         # khỏi cả hai nơi lưu lịch sử.
         stored_transcript = None if ephemeral_transcript else spoken_transcript
+        assisted_match = assisted and resolved_status == "CORRECT"
+        version = ASSISTED_PRACTICE_VERSION if assisted_match else 1
         now = datetime.now(timezone.utc)
         attempt_obj: DifficultWordPracticeAttempt | None = None
         if storage_ready:
@@ -2845,7 +2900,7 @@ class DifficultWordsService:
                 SpokenTranscript=stored_transcript,
                 Confidence=calibrated_confidence,
                 AudioDurationMs=audio_duration_ms,
-                AssessmentVersion=1,
+                AssessmentVersion=version,
                 EvidenceWordIds=[str(item) for item in (evidence_word_ids or [])],
                 BookId=book_id,
                 SessionId=retry_target[0] if retry_target else session_id,
@@ -2877,7 +2932,7 @@ class DifficultWordsService:
                 else "UNCERTAIN"
             )
             resolution_status = (
-                "SELF_CORRECTED"
+                ("ASSISTED" if assisted_match else "SELF_CORRECTED")
                 if resolved_status == "CORRECT"
                 else "UNRESOLVED"
                 if incorrect_count >= 3
@@ -2894,6 +2949,7 @@ class DifficultWordsService:
                 Confidence=calibrated_confidence,
                 Status=event_status,
                 Metadata={
+                    **({"assisted": True} if assisted_match else {}),
                     "retry_attempt": next_retry_no,
                     "incorrect_retry_count": incorrect_count,
                     "resolution_status": resolution_status,
@@ -2945,15 +3001,16 @@ class DifficultWordsService:
             or getattr(saved_event_row, "Id", None)
             or str(request_id)
         )
-        await emit_difficult_word_skill_evidence(
-            self.repository,
-            child_id=child_id,
-            parent_id=actor_id,
-            record_id=evidence_rec_id,
-            normalized_word=norm,
-            assessment_status=resolved_status,
-            confidence=calibrated_confidence,
-        )
+        if not assisted_match:
+            await emit_difficult_word_skill_evidence(
+                self.repository,
+                child_id=child_id,
+                parent_id=actor_id,
+                record_id=evidence_rec_id,
+                normalized_word=norm,
+                assessment_status=resolved_status,
+                confidence=calibrated_confidence,
+            )
         next_word = (
             await self._next_recommended_word(child_id, actor_id, norm)
             if include_next_recommended
@@ -2981,7 +3038,7 @@ class DifficultWordsService:
                 SpokenTranscript=spoken_transcript,
                 Confidence=calibrated_confidence,
                 AudioDurationMs=audio_duration_ms,
-                AssessmentVersion=1,
+                AssessmentVersion=version,
                 EvidenceWordIds=evidence_word_ids or [],
                 StartedAt=now,
                 CompletedAt=now,

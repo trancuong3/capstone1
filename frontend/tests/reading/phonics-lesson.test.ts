@@ -6,6 +6,121 @@ import {
 } from "@/lib/reading/phonics-lesson";
 
 describe("phonics-lesson — Vietnamese Grade-1 step-by-step phonics & tone integrity", () => {
+  it.each([
+    ["nước", "ước"],
+    ["mướp", "ướp"],
+    ["lướt", "ướt"],
+    ["ước", "ước"],
+    ["quyền", "uyên"],
+    ["quyết", "uyết"],
+    ["quỳnh", "uynh"],
+    ["giếng", "iêng"],
+    ["quýt", "uýt"],
+    ["viết", "iết"],
+  ])(
+    "keeps the checked rhyme and tone in the right place for %s",
+    (word, rhyme) => {
+      const lesson = buildPhonicsLesson(word);
+      expect(lesson.supported).toBe(true);
+      if (!lesson.supported) return;
+      expect(lesson.rhyme.spoken).toBe(rhyme);
+      expect(lesson.steps[0].spokenText).toContain(rhyme + ".");
+      expect(lesson.steps[0].displayText).toContain("→ " + rhyme);
+    },
+  );
+  it.each([
+    "SGK",
+    "ABC",
+    "PDF",
+    "k9",
+    "mốt123",
+    "03B",
+    "trng",
+    "nghh",
+    "gho",
+    "piz",
+    "Q",
+    "đọc SGK",
+    "robot X99",
+    "kq bé",
+    "hòá",
+    "Bé@Lan",
+    "a+b",
+    "x - 2",
+    "01",
+    "-12",
+    "1234567890123456",
+    "pizza",
+    "Washington",
+    "WIFI",
+    "CPU",
+    "Bé đọc trng.",
+    "a/b",
+    "X.Y.",
+  ])("does not offer a guessed whole-word sample for %s", (text) => {
+    expect(buildPhonicsLesson(text)).toMatchObject({
+      supported: false,
+      canPlayWholeWord: false,
+    });
+  });
+
+  it.each(["12", "2026", "0", "robot", "Robot."])(
+    "offers an existing whole reading without fake spelling for %s",
+    (text) => {
+      expect(buildPhonicsLesson(text)).toMatchObject({
+        supported: false,
+        canPlayWholeWord: true,
+      });
+    },
+  );
+
+  it.each([
+    "A.I.",
+    "Bé@Lan",
+    "a/b",
+    "a+b",
+    "hòá",
+    "đi=đi",
+    "bé_xinh",
+    "<bé>",
+    "học→bài",
+    "nắng​xanh",
+  ])(
+    "does not turn notation or a double tone into an invented reading: %s",
+    (text) => {
+      expect(buildPhonicsLesson(text)).toMatchObject({
+        supported: false,
+        canPlayWholeWord: false,
+      });
+    },
+  );
+
+  it.each(["ce", "kà", "nge", "ge", "cê", "ngỉ", "kô"])(
+    "does not teach an invalid onset before this vowel: %s",
+    (text) => {
+      expect(buildPhonicsLesson(text).supported).toBe(false);
+    },
+  );
+
+  it.each([
+    "“Giấy!”",
+    "nghỉ ngơi",
+    "bé, mẹ",
+    "giếng",
+    "gì",
+    "quýt",
+    "kỹ",
+    "ghế",
+    "sô-cô-la",
+    "MẸ",
+    "chuyện",
+    "Bé đi.",
+  ])(
+    "still accepts ordinary Vietnamese book punctuation and spelling: %s",
+    (word) => {
+      expect(buildPhonicsLesson(word.normalize("NFD")).supported).toBe(true);
+    },
+  );
   it("builds the exact canonical 4-step lesson for mandatory case 'mốt'", () => {
     const plan = buildPhonicsLesson("mốt");
     expect(plan.supported).toBe(true);
@@ -239,7 +354,7 @@ describe("phonics-lesson — Vietnamese Grade-1 step-by-step phonics & tone inte
     expect(proper.supported).toBe(false);
     if (!proper.supported) {
       expect(proper.message).toBe("Chưa có mẫu đánh vần");
-      expect(proper.canPlayWholeWord).toBe(true);
+      expect(proper.canPlayWholeWord).toBe(false);
     }
   });
 

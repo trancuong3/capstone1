@@ -251,6 +251,11 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     });
     const wasm = getBrowserWasmTtsClient();
     vi.spyOn(wasm, "isReady").mockReturnValue(false);
+    // The stub Worker has no message loop. Model a real first request that
+    // finishes preparing the selected voice before synthesis can begin.
+    const prepare = vi.spyOn(wasm, "init").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
     const spoken = vi.spyOn(wasm, "synthesize").mockImplementation(async () => {
       await new Promise((resolve) => setTimeout(resolve, 450));
       return {
@@ -315,6 +320,9 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     );
     await checkStart((onPlay) =>
       practice.play("mốt", { onPlay, wordSample: true }),
+    );
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ gender: "male" }),
     );
     expect(spoken.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(phonics).toHaveBeenCalledTimes(1);

@@ -32,6 +32,7 @@ from app.services.catalog_tts_cache import (
 )
 from app.services.word_box_geometry import has_verified_geometry
 from app.services.reviewed_reading_words import require_reviewed_words, words_match_review
+from app.services.reading_assessment import assistance_times, is_assisted_retry
 
 
 class ReadingContentService:
@@ -219,6 +220,7 @@ class ReadingContentService:
 
         # Cùng một chữ có thể xuất hiện nhiều lần. Phải ghép lượt đọc lại theo cả trang,
         # phiên bản và mã từ khi khôi phục phiên.
+        examples = assistance_times(session_id, events)
         retry_events_by_word: dict[tuple[UUID | None, UUID | None, UUID | None], list[ReadingEvent]] = {}
         for event in events:
             if event.SessionId == session_id and event.Type == "WORD_RETRY":
@@ -294,7 +296,7 @@ class ReadingContentService:
                 attempts = []
                 failed = set()
                 unkeyed_failed = 0
-                corrected = skipped = False
+                assisted = corrected = skipped = False
                 for event in matching:
                     event_meta = self._canonical_retry_metadata(event.Metadata)
                     attempt = event_meta.get("retry_attempt")
@@ -304,7 +306,11 @@ class ReadingContentService:
                             failed.add(attempt)
                     elif event.Status == "FAILED":
                         unkeyed_failed += 1
-                    corrected |= event.Status == "CONFIRMED"
+                    if event.Status == "CONFIRMED":
+                        if is_assisted_retry(event, examples):
+                            assisted = True
+                        else:
+                            corrected = True
                     skipped |= (
                         event.Status in {"FAILED", "UNCERTAIN"}
                         and event_meta.get("resolution_status") == "UNRESOLVED"
@@ -313,9 +319,15 @@ class ReadingContentService:
                         and event_meta.get("skip_reason") == "TECHNICAL_OR_MANUAL"
                     )
                 incorrect = min(3, len(failed) + unkeyed_failed)
-                words.append(PracticeWordRead(page_id=report.PageId, page_revision_id=report.PageRevisionId,
-                    word_id=word.word_id, retry_attempt_count=max(attempts, default=0), incorrect_retry_count=incorrect,
-                    resolution_status="SELF_CORRECTED" if corrected else "UNRESOLVED" if skipped or incorrect >= 3 else "RETRYING"))
+                resolution = (
+                    "SELF_CORRECTED" if corrected else "ASSISTED" if assisted
+                    else "UNRESOLVED" if skipped or incorrect >= 3 else "RETRYING"
+                )
+                words.append(PracticeWordRead(
+                    page_id=report.PageId, page_revision_id=report.PageRevisionId,
+                    word_id=word.word_id, retry_attempt_count=max(attempts, default=0),
+                    incorrect_retry_count=incorrect, resolution_status=resolution,
+                ))
         return ReadingPracticeStateRead(session_id=session_id, legacy_evidence_present=legacy, pages=pages, words=words)
 
     async def create_reading_event(

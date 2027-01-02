@@ -764,6 +764,46 @@ class RegionalVoiceSyncAndProsodyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next(iter(synthesized_per_voice.values())), 2)
         self.assertGreater(res["skipped_quota"], 0)
 
+    def test_vieneu_turbo_uses_the_same_compatible_tokenizer_on_both_install_paths(self) -> None:
+        # A successful model constructor is insufficient. The first call to
+        # infer() in VieNeu 3.8.5 needs Tokenizer.encode, removed in 1.x.
+        for installer in (
+            REPO_ROOT / "scripts" / "windows" / "Download-ViReadVoiceModels.ps1",
+            REPO_ROOT / "scripts" / "hf_voice_space" / "Dockerfile",
+        ):
+            with self.subTest(installer=installer.name):
+                instructions = installer.read_text(encoding="utf-8")
+                self.assertIn('"vieneu==3.8.5"', instructions)
+                self.assertIn('"tokenizers==0.23.3"', instructions)
+                self.assertIn(".infer(", instructions)
+
+    def test_windows_voice_installer_warms_the_precisions_needed_offline(self) -> None:
+        installer = REPO_ROOT / "scripts" / "windows" / "Download-ViReadVoiceModels.ps1"
+        source = installer.read_text(encoding="utf-8")
+        self.assertIn('[string]$TtsPrecision = "hybrid"', source)
+        bootstrap = source.split('Write-Host "[4/4]', 1)[1].split("@'", 1)[1].split("'@", 1)[0]
+        for mode, expected in (("hybrid", ["fp32", "int8"]), ("int8", ["int8"]), ("fp32", ["fp32"])):
+            with self.subTest(mode=mode):
+                builds: list[str] = []
+                checks: list[str] = []
+
+                def create(*, mode: str, backend: str, precision: str, threads: int):
+                    self.assertEqual((mode, backend), ("v3turbo", "onnx"))
+                    builds.append(precision)
+                    return SimpleNamespace(
+                        infer=lambda text, **kw: checks.append(precision) if text.strip() else None,
+                        list_preset_voices=lambda: ["Trúc Ly"],
+                    )
+
+                with (
+                    patch.dict(sys.modules, {"vieneu": SimpleNamespace(Vieneu=create)}),
+                    patch.object(sys, "argv", ["-", mode]),
+                    patch("builtins.print"),
+                ):
+                    exec(compile(bootstrap, str(installer), "exec"), {})
+                self.assertEqual(builds, expected)
+                self.assertEqual(checks, expected)
+
     async def test_hf_voice_space_packaging_and_cron_warm_ping_order(self) -> None:
         space_dir = REPO_ROOT / "scripts" / "hf_voice_space"
         dockerfile = (space_dir / "Dockerfile").read_text(encoding="utf-8")

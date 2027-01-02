@@ -39,6 +39,7 @@ from app.services.child_progress.metrics import (
     analyze_first_pass,
     first_pass_reports,
 )
+from app.services.reading_assessment import ASSISTED_PRACTICE_VERSION, is_assisted_result
 from app.services.vietnamese_phonics import (
     decompose_vietnamese_syllable,
     normalize_vietnamese_word,
@@ -279,7 +280,10 @@ async def load_unified_weak_word_attempts(
             res = await db.execute(
                 stmt.order_by(desc(DifficultWordPracticeAttempt.CreatedAt)).limit(300)
             )
-            attempts.extend(res.scalars().all())
+            attempts.extend(
+                row for row in res.scalars().all()
+                if getattr(row, "AssessmentVersion", 1) != ASSISTED_PRACTICE_VERSION
+            )
     except (ProgrammingError, SQLAlchemyError) as exc:
         if not _is_missing_relation_error(exc):
             logger.debug("Skipping difficult_word_practice_attempts lookup: %s", type(exc).__name__)
@@ -309,7 +313,6 @@ async def load_unified_weak_word_attempts(
                             "OMISSION",
                             "REPETITION",
                             "LONG_PAUSE",
-                            "READ_EXAMPLE",
                             "WORD_RETRY",
                         )
                     ),
@@ -324,6 +327,8 @@ async def load_unified_weak_word_attempts(
             ).all()
             for ev_id, ev_type, ev_status, ev_meta, ev_created, word_text in ev_rows:
                 meta = ev_meta if isinstance(ev_meta, dict) else {}
+                if ev_type == "READ_EXAMPLE" or ev_status in ("UNCERTAIN", "DISMISSED", "IGNORED_BY_GATE"):
+                    continue
                 raw_word = (
                     word_text
                     or meta.get("target_word")
@@ -336,7 +341,7 @@ async def load_unified_weak_word_attempts(
                 display = clean_focus_display_text(str(raw_word)) or norm
                 created_utc = _ensure_utc(ev_created)
                 if ev_type == "WORD_RETRY":
-                    if ev_status == "CONFIRMED":
+                    if ev_status == "CONFIRMED" and not is_assisted_result(meta):
                         status_label = "CORRECT"
                     elif ev_status == "FAILED":
                         status_label = "INCORRECT"
@@ -446,6 +451,7 @@ def is_word_mastered_across_contexts(attempts_for_word: list[Any]) -> bool:
             a
             for a in attempts_for_word
             if getattr(a, "AssessmentStatus", None) in ("CORRECT", "INCORRECT")
+            and getattr(a, "AssessmentVersion", 1) != ASSISTED_PRACTICE_VERSION
         ],
         key=lambda a: (
             _ensure_utc(getattr(a, "CompletedAt", None) or getattr(a, "CreatedAt", None)),

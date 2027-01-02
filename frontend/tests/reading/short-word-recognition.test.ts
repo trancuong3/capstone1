@@ -218,7 +218,7 @@ describe("Short-word AudioQualityMonitor preset & capture timing", () => {
     ).toBe(true);
   });
 
-  it("triggers Pass 2 with contrastive keyterms on SPEECH_DETECTED + NOT_RECOGNIZED/UNCERTAIN and accepts logprob >= -0.75", async () => {
+  it("does not ask the recognizer for an answer after speech activity without a word", async () => {
     expect(
       shouldAttemptShortWordKeytermPass2({
         status: "NOT_RECOGNIZED",
@@ -234,7 +234,7 @@ describe("Short-word AudioQualityMonitor preset & capture timing", () => {
           isSpeaking: false,
         },
       }),
-    ).toBe(true);
+    ).toBe(false);
 
     expect(
       shouldAttemptShortWordKeytermPass2({
@@ -291,10 +291,34 @@ describe("Short-word AudioQualityMonitor preset & capture timing", () => {
       },
       speechService: speech,
     });
-    expect(res.status).toBe("CORRECT");
-    expect(res.source).toBe("SERVER_STT_KEYTERM");
-    expect(calls[1]).toEqual(expect.arrayContaining(["có", "cò", "cỏ", "cọ"]));
+    expect(res.status).toBe("UNCERTAIN");
+    expect(res.source).toBe("SERVER_STT");
+    expect(calls).toEqual([undefined]);
   });
+});
+
+describe("uncalibrated isolated-word evidence", () => {
+  it.each([
+    ["giấy", "cưới ông", "UNCERTAIN"],
+    ["giấy", "bản tin giấy", "UNCERTAIN"],
+    ["ngọn", "ngon", "UNCERTAIN"],
+    ["ngọn", "ngon ngon", "UNCERTAIN"],
+    ["ngọn", "ngọn", "CORRECT"],
+    ["giấy", "giấy giấy", "CORRECT"],
+    ["ngọn", "ngon ngọn", "CORRECT"],
+    ["giấy", "máy bay giấy", "CORRECT"],
+    ["giấy", "bút", "INCORRECT"],
+  ])(
+    "holds only the ambiguous case for %s heard as %s",
+    (word, heard, status) => {
+      expect(
+        classifyRetryTranscript(word, heard, {
+          contextPhrase: "Bé gấp máy bay giấy",
+          uncalibrated: true,
+        }),
+      ).toBe(status);
+    },
+  );
 });
 
 describe("12 mandatory recognition test cases for target word 'có'", () => {
@@ -316,6 +340,37 @@ describe("12 mandatory recognition test cases for target word 'có'", () => {
   ): Pick<SpeechService, "transcribe"> => ({
     transcribe: vi.fn(handler),
   });
+
+  it.each([
+    ["mà", null, "UNCERTAIN"],
+    ["mà", "mà", "INCORRECT"],
+    ["mà", "khác", "UNCERTAIN"],
+    ["nhà có má", null, "UNCERTAIN"],
+    ["nhà có má", "má", "UNCERTAIN"],
+    ["mà má", null, "CORRECT"],
+    ["má", null, "CORRECT"],
+    ["bút", null, "INCORRECT"],
+  ] as const)(
+    "uses only word scores aligned to the full utterance %s (%s)",
+    async (heard, scored, expected) => {
+      const speech = makeMockSpeech(async () => ({
+        text: heard,
+        language_code: "vi",
+        language_probability: 0.99,
+        words: scored
+          ? [{ text: scored, start: 0, end: 0.3, logprob: -0.1 }]
+          : [],
+      }));
+      const result = await evaluateRecordedShortWord({
+        expectedWord: "má",
+        audioBlob: dummyBlob,
+        audioQuality: goodQuality,
+        speechService: speech,
+      });
+      expect(result.status).toBe(expected);
+      expect(speech.transcribe).toHaveBeenCalledOnce();
+    },
+  );
 
   it("Case 1: 'có' clear single utterance -> CORRECT in 1 pass", async () => {
     const speech = makeMockSpeech(async () => ({
@@ -412,6 +467,91 @@ describe("12 mandatory recognition test cases for target word 'có'", () => {
     expect(res.status).toBe("CORRECT");
     expect(speech.transcribe).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ["ngọn", "ngon"],
+    ["ngon", "ngọn"],
+    ["ngọn", "bút"],
+  ])(
+    "keeps conflicting unprompted readings %s and %s uncertain",
+    async (server, browser) => {
+      const speech = makeMockSpeech(async () => ({
+        text: server,
+        language_code: "vi",
+        language_probability: 0.99,
+        words: [{ text: server, start: 0, end: 0.3, logprob: -0.08 }],
+      }));
+      const result = await evaluateRecordedShortWord({
+        expectedWord: "ngọn",
+        audioBlob: dummyBlob,
+        audioQuality: goodQuality,
+        speechService: speech,
+        browserTranscript: browser,
+        browserConfidence: 0.95,
+      });
+      expect(result.status).toBe("UNCERTAIN");
+      expect(speech.transcribe).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["ngọn", ["ngon"], "UNCERTAIN"],
+    ["ngọn núi", ["ngọn"], "UNCERTAIN"],
+    ["ngọn núi", ["ngọn", "núi"], "CORRECT"],
+    ["ngọn núi", ["ngọn", null], "UNCERTAIN"],
+  ] as const)(
+    "requires the second-pass scores to cover the actual Vietnamese words %s %j",
+    async (target, scored, expected) => {
+      const speech = makeMockSpeech(async (_blob, opts) => ({
+        text: target,
+        language_code: "vi",
+        language_probability: 0.99,
+        words: opts?.keyterms
+          ? scored.map((value, index) => ({
+              text: value ?? "núi",
+              start: index * 0.3,
+              end: (index + 1) * 0.3,
+              logprob: value === null ? null : -0.04,
+            }))
+          : [{ text: target, start: 0, end: 0.6, logprob: -2 }],
+      }));
+      const result = await evaluateRecordedShortWord({
+        expectedWord: target,
+        audioBlob: dummyBlob,
+        audioQuality: goodQuality,
+        speechService: speech,
+      });
+      expect(result.status).toBe(expected);
+      expect(speech.transcribe).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["ngon", "ngọn"])(
+    "requires independent lexical evidence before prompting for ngọn after %s",
+    async (heard) => {
+      const speech = makeMockSpeech(async (_blob, opts) => ({
+        text: opts?.keyterms ? "ngọn" : heard,
+        language_code: "vi",
+        language_probability: 0.99,
+        words: [
+          {
+            text: opts?.keyterms ? "ngọn" : heard,
+            start: 0,
+            end: 0.3,
+            logprob: opts?.keyterms ? -0.05 : -2.0,
+          },
+        ],
+      }));
+      const result = await evaluateRecordedShortWord({
+        expectedWord: "ngọn",
+        audioBlob: dummyBlob,
+        audioQuality: goodQuality,
+        speechService: speech,
+      });
+      expect(result.status).toBe(heard === "ngọn" ? "CORRECT" : "UNCERTAIN");
+      expect(speech.transcribe).toHaveBeenCalledTimes(heard === "ngọn" ? 2 : 1);
+    },
+  );
 
   it("Case 12: Scribe Pass 1 uncertain without browser speech stays honest UNCERTAIN even with keyterms, while keyterm + high logprob recovers cleanly", async () => {
     const lowConfSpeech = makeMockSpeech(async () => ({

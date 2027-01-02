@@ -158,7 +158,8 @@ export function PhonicsLessonCard({
   // một từ hợp lệ. Không tự lấy cả đoạn OCR, số hoặc mã làm từ tra.
   const canShowGlossary =
     lesson.supported ||
-    (Boolean(glossaryWord?.trim()) &&
+    (lesson.canPlayWholeWord &&
+      Boolean(glossaryWord?.trim()) &&
       targetWord.length <= 80 &&
       targetWord.split(/\s+/u).length <= 6 &&
       /\p{L}/u.test(targetWord) &&
@@ -270,11 +271,13 @@ export function PhonicsLessonCard({
             <p className="text-xs text-amber-900/80">
               {isAnalyzingAi
                 ? `Đang tách vần và dấu cho từ “${lesson.cleanPhrase || lesson.rawText}”...`
-                : isAutoHiding
-                  ? t("phonics.autoHideHint")
-                  : t("phonics.unsupportedNotice", {
-                      word: lesson.cleanPhrase || lesson.rawText,
-                    })}
+                : !lesson.canPlayWholeWord
+                  ? t("tutor.audioUnavailable")
+                  : isAutoHiding
+                    ? t("phonics.autoHideHint")
+                    : t("phonics.unsupportedNotice", {
+                        word: lesson.cleanPhrase || lesson.rawText,
+                      })}
             </p>
           </div>
           <div className="flex items-center gap-1.5">

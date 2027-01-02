@@ -582,14 +582,34 @@ describe("ReadingScreen fencing, EchoGuard onsetAt, audioQuality, self-correctio
     expect(speechPlayerMock.play).not.toHaveBeenCalled();
   });
 
+  it("plays the chosen second target exactly once without forcing a guess from a substring", async () => {
+    const rec = await renderAndStart(makePage(["Mèo", "con", "ngủ."], 19));
+    act(() => rec.sayWithMeta("chó", { segmentId: "first" }));
+    act(() => rec.sayWithMeta("đá", { segmentId: "second" }));
+    act(() => rec.sayWithMeta("chữ này con chưa biết", { segmentId: "ask" }));
+    await act(async () => vi.advanceTimersByTimeAsync(2200));
+    expect(speechPlayerMock.play.mock.calls.map((c) => c[0])).toEqual([
+      "Con hỏi chữ “Mèo” hay chữ “con”?",
+    ]);
+    act(() => lastRec().sayWithMeta("cong", { segmentId: "not-con" }));
+    await act(async () => vi.advanceTimersByTimeAsync(1800));
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(1);
+    act(() => lastRec().sayWithMeta("chữ con", { segmentId: "selected" }));
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(speechPlayerMock.play.mock.calls.map((c) => c[0])).toEqual([
+      "Con hỏi chữ “Mèo” hay chữ “con”?",
+      "con",
+    ]);
+  });
+
   it("asks 1 short clarifying question when 'chữ này con chưa biết' has 2 plausible nearby targets, and stops mic cleanly on 'nghỉ một chút'", async () => {
     const page = makePage(["Mèo", "con", "ngủ."], 19);
     const rec = await renderAndStart(page);
 
-    // Slip "chó" on "Mèo" (SUBSTITUTE), then look-ahead/pending advances or leaves Mèo SUBSTITUTE while cursor reaches "con"
+    // Two distinct, unanchored turns give two plausible targets.
     act(() => rec.sayWithMeta("chó", { segmentId: "m-1" }));
     act(() => rec.sayWithMeta("đá", { segmentId: "m-2" }));
-    // At this point "Mèo" is SUBSTITUTE and cursor is on "con"
+    // The cursor should stay on Mèo until a more definite anchor arrives.
     act(() =>
       lastRec().sayWithMeta("chữ này con chưa biết", { segmentId: "amb-1" }),
     );

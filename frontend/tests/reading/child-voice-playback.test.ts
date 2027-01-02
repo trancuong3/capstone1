@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SpeechService } from "@/lib/api/speech-service";
 import type { VoiceStudioService } from "@/lib/api/voice-studio-service";
 import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
+import { PlaybackEchoReference } from "@/lib/reading/playback-echo-reference";
 import {
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
@@ -80,6 +81,118 @@ afterEach(() => {
 });
 
 describe("child guidance playback", () => {
+  it.each(["sample", "spelling"])(
+    "separates cold fallback setup from the first sound budget for %s",
+    async (kind) => {
+      let ready!: () => void;
+      device.init.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          ready = resolve;
+        });
+        device.isReady.mockReturnValue(true);
+      });
+      const p = player();
+      const onPlay = vi.fn();
+      const pending =
+        kind === "sample"
+          ? p.play("giấy", { deviceOnly: true, wordSample: true, onPlay })
+          : p.playPhonicsLesson(lesson("giấy"), {
+              isPrivateBook: true,
+              onPlay,
+            });
+      void pending.catch(() => {});
+      await vi.advanceTimersByTimeAsync(3200);
+      expect(p.getState()).toBe("loading");
+      expect(device.init).toHaveBeenCalledOnce();
+      expect(onPlay).not.toHaveBeenCalled();
+      expect(device.synthesize).not.toHaveBeenCalled();
+      expect(device.stream).not.toHaveBeenCalled();
+      ready();
+      await vi.advanceTimersByTimeAsync(5000);
+      await pending;
+      expect(onPlay).toHaveBeenCalledOnce();
+      expect(device.browserSpeak).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cancels cold fallback setup when stopped and never plays a late model response", async () => {
+    let ready!: () => void;
+    device.init.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          ready = resolve;
+        }),
+    );
+    const p = player();
+    const pending = p.play("giấy", { deviceOnly: true, wordSample: true });
+    void pending.catch(() => {});
+    await vi.advanceTimersByTimeAsync(100);
+    expect(device.init).toHaveBeenCalledOnce();
+    p.stop();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    device.isReady.mockReturnValue(true);
+    ready();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(device.audio).toHaveLength(0);
+    expect(p.getState()).toBe("idle");
+  });
+
+  it("bounds unavailable cold fallback setup and respects an earlier explicit deadline", async () => {
+    for (const startBy of [undefined, performance.now() + 450].reverse()) {
+      device.init.mockImplementationOnce(() => new Promise<void>(() => {}));
+      const p = player();
+      const pending = p.play("giấy", {
+        deviceOnly: true,
+        wordSample: true,
+        startBy,
+      });
+      const failed = expect(pending).rejects.toMatchObject({
+        name: "TimeoutError",
+      });
+      await vi.advanceTimersByTimeAsync(startBy === undefined ? 12_500 : 460);
+      await failed;
+      expect(device.audio).toHaveLength(0);
+      expect(device.stream).not.toHaveBeenCalled();
+      p.dispose();
+    }
+  });
+
+  it("keeps the word reference through a spoken turn cue but clears both on stop", async () => {
+    const word = Float32Array.from(
+      { length: 8000 },
+      (_, i) => Math.sin(0.088 * i + i * i * 1e-6) * 0.3,
+    );
+    const cue = Float32Array.from(
+      { length: 8000 },
+      (_, i) => Math.sin(0.19 * i + i * i * 2e-6) * 0.2,
+    );
+    const remember = PlaybackEchoReference.prototype.remember;
+    const clips = [word, cue];
+    const save = vi
+      .spyOn(PlaybackEchoReference.prototype, "remember")
+      .mockImplementation(function (this: PlaybackEchoReference, blob: Blob) {
+        return remember.call(this, blob, async () => clips.shift()!);
+      });
+    const p = player();
+    const sample = p.play("giấy", { deviceOnly: true, wordSample: true });
+    await vi.advanceTimersByTimeAsync(200);
+    await sample;
+    expect(save).toHaveBeenCalledOnce();
+    expect(p.matchesRecentPlayback(word)).toBe(true);
+    const prompt = p.play("Đến lượt con đọc nhé.", {
+      deviceOnly: true,
+      coaching: true,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await prompt;
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(p.matchesRecentPlayback(cue)).toBe(true);
+    expect(p.matchesRecentPlayback(word)).toBe(true);
+    p.stop();
+    expect(p.matchesRecentPlayback(word)).toBe(false);
+    expect(p.matchesRecentPlayback(cue)).toBe(false);
+  });
+
   it("offline readers use the selected device voice without any synthesis HTTP call", async () => {
     setCachedVoiceEngineHealth({
       local: { available: true, tts_ready: true },

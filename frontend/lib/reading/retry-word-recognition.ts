@@ -540,6 +540,8 @@ export function hasConfusableNasalEnding(
 }
 
 export interface RetryTranscriptOptions {
+  /** The decoder emitted text without a calibrated word confidence. */
+  readonly uncalibrated?: boolean;
   readonly contextPhrase?: string | null;
   /** Only the short excerpt explicitly requested on this attempt. */
   readonly promptedPhrase?: string | null;
@@ -676,6 +678,31 @@ export function classifyRetryTranscript(
   );
   if (matchesRetryPhonicsSpelling(collapsed, expected)) {
     return "CORRECT";
+  }
+
+  if (options?.uncalibrated) {
+    // Do not turn another voice saying a phrase with one matching token
+    // into a successful retry, or an isolated tone contrast into a penalty.
+    const a = decomposeVietnameseSyllable(expected);
+    const b = decomposeVietnameseSyllable(collapsed[0]);
+    const sameBase = Boolean(a && b && a.untonedSyllable === b.untonedSyllable);
+    if (
+      collapsed.length === 1 &&
+      collapsed[0] !== expected &&
+      (sameBase || hasConfusableShortCoda(expected, collapsed[0]))
+    )
+      return "UNCERTAIN";
+    if (
+      collapsed.length > 1 &&
+      !(sameBase && collapsed.length === 2 && collapsed[1] === expected) &&
+      !matchesExpectedInsideContextPhrase(
+        [expected],
+        tokens,
+        options.contextPhrase,
+      )
+    ) {
+      return "UNCERTAIN";
+    }
   }
 
   const candidateTokens =

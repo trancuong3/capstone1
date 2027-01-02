@@ -374,12 +374,16 @@ class InitialWordAssessment(BaseModel):
     hesitated: bool = False
     word_id: UUID
     status: Literal["CORRECT", "MISPRONUNCIATION", "OMISSION", "UNCERTAIN"]
+    # Independent first-pass evidence stays immutable when a model was needed.
+    assisted: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     self_corrected: bool = Field(
         default=False, strict=True, exclude_if=lambda value: not value,
     )
 
     @model_validator(mode="after")
     def validate_self_correction(self) -> "InitialWordAssessment":
+        if self.assisted and self.status == "CORRECT":
+            raise ValueError("Assisted reading cannot earn independent credit")
         if self.self_corrected and self.status != "CORRECT":
             raise ValueError("A self-corrected word must have CORRECT status")
         return self
@@ -404,7 +408,7 @@ class PracticeWordRead(BaseModel):
     word_id: UUID
     retry_attempt_count: int = Field(ge=0)
     incorrect_retry_count: int = Field(ge=0, le=3)
-    resolution_status: Literal["RETRYING", "SELF_CORRECTED", "UNRESOLVED"]
+    resolution_status: Literal["RETRYING", "SELF_CORRECTED", "ASSISTED", "UNRESOLVED"]
 
 
 # Gửi lại trạng thái từng trang và từ đã luyện để máy khách khôi phục đúng lượt tiếp theo
@@ -442,6 +446,7 @@ class ReadingComparisonReportRead(BaseModel):
     summary: dict[str, Any]
     created_at: datetime
     self_corrected_word_ids: list[UUID] = Field(default_factory=list)
+    assisted_word_ids: list[UUID] = Field(default_factory=list)
 
 
 class ReadingSessionReportsRead(BaseModel):
@@ -492,10 +497,13 @@ class CameraPageMatchRead(BaseModel):
         "FRAME_OK",
         "MATCHED",
         "LOW_CONFIDENCE",
+        "SCAN_SUBMITTED",
     ]
     message: str
     confidence: float = Field(ge=0, le=1)
-    # A visual match only locates a reviewed library page. It does not approve the photo.
+    # A reusable library result and a new scan are mutually exclusive.
+    exact_image: bool = False
+    scan_job: "LocalOcrPageScanJobRead | None" = None
     review_status: Literal["VERIFIED_LIBRARY_PAGE"] | None = None
     matched_page: ReviewedCameraPageRead | None = None
     homography_matrix: list[float] | None = None

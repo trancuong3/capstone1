@@ -12,6 +12,7 @@ from app.repositories.tutor_question_repository import TutorQuestionRepository
 from app.schemas.tutor_question import (
     TutorAnswerResultRead,
     TutorChoiceRead,
+    TutorClueRead,
     TutorNextQuestionRead,
     TutorQuestionRead,
     TutorQuestionSetRead,
@@ -356,6 +357,82 @@ class TutorQuestionService:
             total=total,
             completed=True,
         )
+
+    async def reading_clue(
+        self, session_id: UUID, question_id: UUID, actor_id: UUID,
+    ) -> TutorClueRead:
+        """Return a masked excerpt for the next open question, without recording an answer."""
+        session = await self.repository.owned_session(session_id, actor_id)
+        if session is None:
+            raise self._not_found()
+        questions = await self._tutor_questions(session_id)
+        answers = await self.repository.answers([q.Id for q in questions])
+        completed = {a.QuestionId for a in answers if _completed(a)}
+        question = next((q for q in questions if q.Id not in completed), None)
+        if question is None or question.Id != question_id:
+            raise self._not_found()
+        revision = await self.repository.verified_source_revision(
+            session.BookId, question.PageId, question.PageRevisionId,
+        )
+        if revision is None:
+            raise self._not_found()
+        positions = await self.repository.revision_word_texts(question.PageRevisionId)
+        return TutorClueRead(
+            question_id=question.Id, page_revision_id=question.PageRevisionId,
+            clue=self._masked_clue(question, revision.VerifiedText or "", positions),
+        )
+
+    @staticmethod
+    def _masked_clue(
+        question: ComprehensionQuestion, text: str, positions: list[str],
+    ) -> str | None:
+        # Use only the verified span. Mask *all* choices, including distractors,
+        # so the omissions cannot identify the correct answer by elimination.
+        span = question.SourceSpan if isinstance(question.SourceSpan, dict) else {}
+        start = span.get("start_word_index")
+        end = span.get("end_word_index_exclusive")
+        words = text.split()
+        # The generator counts revision words, which can include punctuation
+        # on its own. Map those positions back to verified text, never to OCR.
+        if positions and tokenize(" ".join(positions)) == tokenize(text):
+            if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(positions):
+                return None
+            first = sum(len(tokenize(word)) for word in positions[:start])
+            last = first + sum(len(tokenize(word)) for word in positions[start:end])
+            offsets = [0]
+            for word in words:
+                offsets.append(offsets[-1] + len(tokenize(word)))
+                if offsets[-1] >= last:
+                    break
+            if first >= last or first not in offsets or last not in offsets:
+                return None
+            start, end = offsets.index(first), offsets.index(last)
+        choices = _stored_choices(question)
+        if (
+            type(start) is not int or type(end) is not int
+            or not 0 <= start < end <= len(words) or end - start > 40
+            or not choices or not isinstance(question.ExpectedAnswer, str)
+            or not _contains_token_sequence(tokenize(" ".join(words[start:end])), tokenize(question.ExpectedAnswer))
+        ):
+            return None
+        variants = question.AcceptedAnswers or []
+        if not isinstance(variants, list) or not all(isinstance(item, str) for item in variants):
+            return None
+        forbidden = {token for item in [*choices, question.ExpectedAnswer, *variants] for token in tokenize(item)}
+        parts: list[str] = []
+        visible = 0
+        for word in words[start:end]:
+            tokens = tokenize(word)
+            if forbidden.intersection(tokens):
+                if not parts or parts[-1] != "…":
+                    parts.append("…")
+            elif tokens:
+                parts.append(word)
+                visible += 1
+        excerpt = " ".join(parts)
+        if visible < 2 or len(excerpt) > 240 or forbidden.intersection(tokenize(excerpt)):
+            return None
+        return excerpt
 
     async def _build_story_hint(self, question: ComprehensionQuestion) -> str | None:
         """Derive a safe, non-spoiling clue from the story around SourceSpan."""

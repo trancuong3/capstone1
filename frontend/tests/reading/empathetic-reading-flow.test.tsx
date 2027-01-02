@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
 import { ReadingScreen } from "@/components/reading/reading-screen";
@@ -49,6 +49,7 @@ const {
     isPlaying: false,
     isPaused: false,
     play: vi.fn(),
+    playPhonicsLesson: vi.fn(),
     playWithWordTimings: vi.fn(),
     pause: vi.fn(),
     resume: vi.fn(),
@@ -232,6 +233,12 @@ class AutoRecognition {
       results: [...this.results],
     });
   }
+  repeatNotification() {
+    this.onresult?.({
+      resultIndex: this.results.length - 1,
+      results: [...this.results],
+    });
+  }
 }
 
 const lastRecognition = () =>
@@ -264,6 +271,7 @@ beforeEach(() => {
   speechRecorderMock.getQuality.mockReset().mockReturnValue(undefined);
   speechPlayerMock.isPlaying = false;
   speechPlayerMock.play.mockReset().mockResolvedValue(undefined);
+  speechPlayerMock.playPhonicsLesson.mockReset().mockResolvedValue(undefined);
   speechPlayerMock.playWithWordTimings.mockReset().mockResolvedValue(undefined);
   speechPlayerMock.stop.mockReset();
   speechServiceMock.transcribe.mockReset().mockRejectedValue(
@@ -374,26 +382,16 @@ describe("Empathetic Grade-1 teacher comfort, mistake classification & phonics m
     }
   });
 
-  it("comforts the child warmly after ~1.5s on a wrong word (eliminating 9s silence) and never repeats consecutive comfort prompts", async () => {
+  it("keeps the word after one difficulty, including a duplicate browser callback", async () => {
     const rec = await startWithFakeClock();
     act(() => rec.say("Bé ghế"));
-
-    // Within 1.0s self-correction window: teacher stays quiet so child can self-fix
-    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    await act(async () => vi.advanceTimersByTimeAsync(1700));
+    act(() => rec.repeatNotification());
+    await act(async () => vi.advanceTimersByTimeAsync(1800));
     expect(speechPlayerMock.play).not.toHaveBeenCalled();
-
-    // At ~1.5s (well before 9s!): teacher immediately speaks multi-sentence warm comfort
-    await act(async () => vi.advanceTimersByTimeAsync(600));
-    expect(speechPlayerMock.play).toHaveBeenCalledTimes(1);
-    const firstComfort = speechPlayerMock.play.mock.calls[0]?.[0] as string;
-    expect(firstComfort).toContain("mèo");
-    expect(
-      firstComfort.split(/[.!?]+/u).filter((s) => s.trim()).length,
-    ).toBeGreaterThanOrEqual(2);
-
-    const bubble = screen.getByTestId("reading-companion-bubble");
-    expect(bubble).toHaveAttribute("data-companion-mood", "comforting");
-    expect(bubble).toHaveTextContent(firstComfort);
+    expect(speechPlayerMock.playPhonicsLesson).not.toHaveBeenCalled();
+    expect(wordEl("mèo")).not.toHaveClass(SUCCESS);
+    expect(compareTranscriptMock).not.toHaveBeenCalled();
   });
 
   it("does NOT interrupt when the child quickly self-corrects within the 1.4s breath window", async () => {
@@ -419,106 +417,97 @@ describe("Empathetic Grade-1 teacher comfort, mistake classification & phonics m
     );
   });
 
-  it("speaks distinct mistake-specific comfort for TONE ('má'<-'ma') vs NEAR_SOUND ('đi'<-'di') mistakes", async () => {
-    const tonePage = makePage(["Má", "đi", "chợ"], 16);
-    services = createServices(tonePage);
+  it("does not diagnose a tone difference from an uncalibrated transcript", async () => {
+    services = createServices(makePage(["Má", "đi", "chợ"], 16));
     servicesHook.mockReturnValue(services);
-
     const rec = await startWithFakeClock();
-    // 1. Tone mistake on "Má": child says "ma"
     act(() => rec.say("ma"));
-    await act(async () => vi.advanceTimersByTimeAsync(1_600));
-    const toneComfort = speechPlayerMock.play.mock.calls.at(-1)?.[0] as string;
-    expect(toneComfort).toMatch(/dấu/iu);
-    expect(screen.getByTestId("reading-companion-bubble")).toHaveTextContent(
-      /dấu thanh/iu,
-    );
-
-    // Wait past echo guard -> child fixes "Má" -> now on "đi", child says near-sound "di"
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
-    speechPlayerMock.play.mockClear();
-    act(() => lastRecognition().say("Má"));
-    await act(async () => vi.advanceTimersByTimeAsync(200));
-    act(() => lastRecognition().say("di"));
-    await act(async () => vi.advanceTimersByTimeAsync(1_600));
-
-    const nearSoundComfort = speechPlayerMock.play.mock.calls.at(
-      -1,
-    )?.[0] as string;
-    expect(nearSoundComfort).toMatch(/âm|vần|nét|chữ/iu);
-    expect(screen.getByTestId("reading-companion-bubble")).toHaveTextContent(
-      /hai âm gần giống/iu,
-    );
+    await act(async () => vi.advanceTimersByTimeAsync(1700));
+    act(() => rec.say("ma"));
+    await act(async () => vi.advanceTimersByTimeAsync(1700));
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(speechPlayerMock.playPhonicsLesson).not.toHaveBeenCalled();
+    expect(screen.queryByText(/sai dấu|thiếu dấu/iu)).toBeNull();
   });
 
-  it("walks the 2-round empathetic ladder including Round-2 SGK phonics spelling guide & phrase, blocks 100% of teacher echo, and marks exhausted words assisted", async () => {
-    const phonicsPage = makePage(["Tê", "ăn", "cỏ."], 17);
-    services = createServices(phonicsPage);
+  it("spells once on two clear turns, then reads just the phrase and waits for the child to choose", async () => {
+    services = createServices(makePage(["Tê", "ăn", "cỏ."], 17));
     servicesHook.mockReturnValue(services);
-
     const rec = await startWithFakeClock();
-
-    // Attempt 1 wrong: "bàn" -> Round 1 multi-sentence comfort
     act(() => rec.say("bàn"));
-    await act(async () => vi.advanceTimersByTimeAsync(1_600));
-    const step1Text = speechPlayerMock.play.mock.calls[0]?.[0] as string;
-    expect(step1Text).toContain("Tê");
-
-    // Immediate echo of teacher's comfort sentence (containing "Tê") MUST be 100% blocked by EchoGuard!
-    act(() => lastRecognition().say(step1Text));
-    expect(wordEl("Tê")).not.toHaveClass(SUCCESS);
-    expect(wordEl("Tê")).not.toHaveClass("underline");
-
-    // Attempt 2 wrong after echo guard expires -> Round 2 speaks `generateSpokenPhonicsGuide("Tê")` + 0.75x slow sample + meaningful phrase!
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
-    speechPlayerMock.play.mockClear();
-    act(() => lastRecognition().say("ghế"));
-    await act(async () => vi.advanceTimersByTimeAsync(1_600));
-
-    const step2Calls = speechPlayerMock.play.mock.calls;
+    await act(async () => vi.advanceTimersByTimeAsync(1_700));
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(speechPlayerMock.playPhonicsLesson).not.toHaveBeenCalled();
+    act(() => rec.say("ghế"));
+    speechRecorderMock.getIsSpeaking.mockReturnValue(true);
+    await act(async () => vi.advanceTimersByTimeAsync(2_600));
+    expect(speechPlayerMock.playPhonicsLesson).not.toHaveBeenCalled();
+    speechRecorderMock.getIsSpeaking.mockReturnValue(false);
+    for (
+      let i = 0;
+      i < 30 && !speechPlayerMock.playPhonicsLesson.mock.calls.length;
+      i++
+    ) {
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+    }
+    // Inject the replay as soon as the mic reopens, well inside the echo tail.
+    await act(async () => vi.advanceTimersByTimeAsync(350));
+    expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledTimes(1);
+    const lesson = speechPlayerMock.playPhonicsLesson.mock.calls[0][0];
+    expect(lesson.focusSyllable).toBe("tê");
     expect(
-      step2Calls.some(
-        ([text]) => typeof text === "string" && text.includes("tờ... ê... tê!"),
-      ),
+      lesson.steps.every((s: { kind: string }) => s.kind !== "context_phrase"),
     ).toBe(true);
-    expect(step2Calls).toContainEqual(["Tê", { wordSample: true }]);
-    expect(step2Calls.map(([t]) => String(t))).toContain("Tê ăn cỏ.");
-    expect(screen.getByTestId("reading-companion-bubble")).toHaveAttribute(
-      "data-companion-mood",
-      "teaching",
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    act(() =>
+      lastRecognition().say(
+        lesson.steps.map((s: { spokenText: string }) => s.spokenText).join(" "),
+      ),
     );
-
-    // Immediate echo of teacher's phonics guide ("tờ ê tê") right after playback MUST be blocked!
-    act(() => lastRecognition().say("tờ ê tê"));
+    expect(wordEl("Tê")).not.toHaveClass(SUCCESS);
     expect(wordEl("Tê")).not.toHaveClass("underline");
-
-    // After the phonics model, an incorrect attempt leads to phrase practice. A further real attempt exhausts the retry budget.
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
-    speechPlayerMock.play.mockClear();
+    await act(async () => vi.advanceTimersByTimeAsync(2_100));
     act(() => lastRecognition().say("bàn"));
-    await act(async () => vi.advanceTimersByTimeAsync(1_600));
-
-    expect(speechPlayerMock.play.mock.calls.map(([text]) => text)).toContain(
+    await act(async () => vi.advanceTimersByTimeAsync(1_900));
+    expect(speechPlayerMock.play.mock.calls.map((c) => c[0])).toEqual([
       "Tê ăn cỏ.",
-    );
+    ]);
+    expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledTimes(1);
+    const choices = within(screen.getByTestId("reading-tutor-choices"));
+    const opens = speechRecorderMock.start.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(45_000));
+    expect(speechRecorderMock.start.mock.calls.length).toBe(opens);
+    expect(speechPlayerMock.play).toHaveBeenCalledTimes(1);
     expect(wordEl("Tê")).not.toHaveClass(SUCCESS);
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
-    speechPlayerMock.play.mockClear();
-    act(() => lastRecognition().say("ghế"));
-    await act(async () => vi.advanceTimersByTimeAsync(1_600));
+    expect(choices.getByRole("button", { name: "Thử lại" })).toBeEnabled();
+    expect(choices.getByRole("button", { name: "Nghe mẫu" })).toBeEnabled();
+    await act(async () =>
+      fireEvent.click(choices.getByRole("button", { name: "Đọc tiếp" })),
+    );
+    expect(screen.queryByTestId("reading-tutor-choices")).toBeNull();
+    expect(wordEl("Tê")).not.toHaveClass(SUCCESS);
+    expect(compareTranscriptMock).not.toHaveBeenCalled();
+  });
 
-    const moveOnCalls = speechPlayerMock.play.mock.calls.map(([t]) =>
-      String(t),
+  it("retains a safe way to try again after failed automatic phonics without recording a grade", async () => {
+    services = createServices(makePage(["Tê", "ăn", "cỏ."], 19));
+    servicesHook.mockReturnValue(services);
+    speechPlayerMock.playPhonicsLesson.mockRejectedValueOnce(
+      new Error("voice temporarily unavailable"),
     );
-    expect(moveOnCalls.join(" | ")).toMatch(
-      /dũng cảm|tự hào|chăm chỉ|ngôi sao|nỗ lực|giỏi lắm|kiên trì/iu,
-    );
-    expect(wordEl("Tê")).not.toHaveClass(SUCCESS);
-    expect(wordEl("Tê")).toHaveClass("underline"); // assisted, never plain green
-    // Do not force full-sentence re-read after giving up a hard word
-    expect(
-      screen.queryByText(/Đọc lại cả câu: “Tê ăn cỏ\.”/),
-    ).not.toBeInTheDocument();
+    const rec = await startWithFakeClock();
+    act(() => rec.say("ghế"));
+    await act(async () => vi.advanceTimersByTimeAsync(1700));
+    act(() => rec.say("bàn"));
+    await act(async () => vi.advanceTimersByTimeAsync(2100));
+    const c = within(screen.getByTestId("reading-tutor-choices"));
+    expect(c.getByRole("button", { name: "Thử lại" })).toBeEnabled();
+    expect(c.queryByRole("button", { name: "Đọc tiếp" })).toBeNull();
+    const count = speechRecorderMock.start.mock.calls.length;
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(speechRecorderMock.start.mock.calls.length).toBe(count);
+    expect(compareTranscriptMock).not.toHaveBeenCalled();
+    expect(wordEl("Tê")).not.toHaveClass("underline");
   });
 
   it("accepts 4 low-confidence (0.34) split phonics events 'ê' -> 'tờ' -> 'ê' -> 'tê' on live ReadingScreen without false uncertainty or interruption (G25, G26)", async () => {
@@ -548,18 +537,12 @@ describe("Empathetic Grade-1 teacher comfort, mistake classification & phonics m
     );
   });
 
-  it("supports concise coaching mode for fluent readers when selected by parents", async () => {
+  it("keeps concise mode quiet on the first attempt as well", async () => {
     setCoachingStyle("concise");
     const rec = await startWithFakeClock();
     act(() => rec.say("Bé ghế"));
-    await act(async () => vi.advanceTimersByTimeAsync(1_600));
-
-    expect(speechPlayerMock.play).toHaveBeenCalledTimes(1);
-    const concisePrompt = speechPlayerMock.play.mock.calls[0]?.[0] as string;
-    expect(
-      INTERACTIVE_PROMPT_BANKS.comfortConciseMistake.some(
-        (tpl) => concisePrompt === tpl.replaceAll("{word}", "mèo"),
-      ),
-    ).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(speechPlayerMock.playPhonicsLesson).not.toHaveBeenCalled();
   });
 });

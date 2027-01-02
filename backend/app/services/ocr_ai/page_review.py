@@ -25,7 +25,9 @@ from app.services.ocr_ai.child_safety import (
 )
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_ai.page_vision import AmbiguousReview, PageVision
-from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, ClippedPrint, UnaccountedPrint
+from app.services.ocr_ai.printed_text import (
+    ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS, ClippedPrint, UnaccountedPrint,
+)
 from app.services.ocr_ai.review_response import ProviderSafetyHold
 from app.services.source_image import require_opaque
 
@@ -102,7 +104,7 @@ def current_review(
     return bool(
         isinstance(receipt, dict) and receipt.get("policy") == POLICY
         and receipt.get("transcription_matches") is True
-        and receipt.get("print_reader") == PRINT_READER
+        and receipt.get("print_reader") in VERIFIED_PRINT_READERS
         and _review_matches(receipt, image_sha256, text, context)
     )
 

@@ -53,6 +53,7 @@ export interface DifficultWordDTO {
   readonly practice_status?: DifficultWordPracticeStatus;
   readonly practice_attempts_count?: number;
   readonly practice_correct_count?: number;
+  readonly practice_assisted_count?: number;
   readonly practice_incorrect_count?: number;
   readonly practice_uncertain_count?: number;
   readonly consecutive_correct_count?: number;
@@ -70,6 +71,7 @@ export interface DifficultWordEvaluateDirectInput {
   readonly filename?: string;
   readonly audio_duration_ms?: number | null;
   readonly audio_quality_status?: string | null;
+  readonly assisted?: boolean;
   readonly browser_transcript?: string | null;
   readonly browser_confidence?: number | null;
   readonly book_id?: UUID | null;
@@ -119,6 +121,7 @@ export interface DifficultWordEvaluateAudioInput {
   readonly filename?: string;
   readonly audio_duration_ms?: number | null;
   readonly audio_quality_status?: string | null;
+  readonly assisted?: boolean;
   readonly browser_transcript?: string | null;
   readonly browser_confidence?: number | null;
 }
@@ -130,6 +133,7 @@ export interface DifficultWordProgressSummaryDTO {
   readonly practice_status: DifficultWordPracticeStatus;
   readonly practice_attempts_count: number;
   readonly practice_correct_count: number;
+  readonly practice_assisted_count?: number;
   readonly practice_incorrect_count: number;
   readonly practice_uncertain_count: number;
   readonly consecutive_correct_count: number;

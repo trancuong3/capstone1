@@ -560,7 +560,7 @@ test("reading aids keep the same phrase, require consent and release camera on A
         construct(target, args) {
           if (
             String(args[0]).endsWith(
-              "/reading-comfort/v1/comfort-vision-worker.mjs?v=17",
+              "/reading-comfort/v1/comfort-vision-worker.mjs?v=18",
             )
           )
             return new fake();

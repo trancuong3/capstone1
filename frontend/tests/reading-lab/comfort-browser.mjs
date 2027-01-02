@@ -52,7 +52,7 @@ async function scenario(mode, width) {
         assert.equal(request.method(), "GET");
         assert.equal(
           url.search,
-          url.pathname.endsWith("comfort-vision-worker.mjs") ? "?v=17" : "",
+          url.pathname.endsWith("comfort-vision-worker.mjs") ? "?v=18" : "",
         );
         assets.add(url.pathname.split("/").at(-1));
       } else if (url.pathname.startsWith("/reading-lab-assets/")) {

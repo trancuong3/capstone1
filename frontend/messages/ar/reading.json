@@ -420,6 +420,8 @@
     "choiceStateWrong": "ليست صحيحة بعد",
     "heardTranscript": "قلت للتو: «{transcript}»",
     "voiceHintChip": "انقر على إجابة، أو قل A أو B أو C، أو اقرأ الخيار بصوت عالٍ",
+    "askClue": "تلميح",
+    "findClue": "ابحث عن كلمة من السؤال في القصة، ثم اختر إجابتك.",
     "skipQuestion": "تخطَّ هذا السؤال",
     "correctAnswerFeedback": "الإجابة الصحيحة هي {answer}."
   },

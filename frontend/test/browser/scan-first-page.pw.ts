@@ -9,7 +9,7 @@ const matchedPage = {
   page_number: 1,
   width: 600,
   height: 800,
-  confidence: 0.98,
+  confidence: 1,
   text: matchedText,
   words: scanWords(matchedText),
 };
@@ -102,6 +102,11 @@ async function prepare(
     expect(route.request().headers()["content-type"]).toContain(
       "multipart/form-data",
     );
+    const submitted = route.request().postDataBuffer()!;
+    expect(submitted.includes(Buffer.from(ids.child))).toBe(true);
+    expect(submitted.includes(Buffer.from('name="idempotency_key"'))).toBe(
+      true,
+    );
     times.push(await elapsed(page));
     if (times.length === 1) {
       await delay;
@@ -114,6 +119,7 @@ async function prepare(
             framing_valid: true,
             matched: true,
             status_code: "MATCHED",
+            exact_image: true,
             review_status: "VERIFIED_LIBRARY_PAGE",
             book_id: ids.book,
             confidence: matchedPage.confidence,
@@ -121,11 +127,13 @@ async function prepare(
             message: "Đã tìm thấy trang 1.",
           }
         : {
-            framing_valid: true,
+            // Only a rejected frame can be retried automatically. A usable
+            // unmatched photo must instead return an owned scan job.
+            framing_valid: false,
             matched: false,
-            status_code: "LOW_CONFIDENCE",
+            status_code: "TOO_BLURRY",
             message: "Unreviewed scanner message",
-            confidence: 0.4,
+            confidence: 0,
             matched_page: null,
           },
     });
@@ -234,7 +242,8 @@ test("stable book text starts the first scan early, then respects backpressure a
     await expect.poll(() => scan.times.length).toBe(1);
     expect(scan.times[0]).toBeGreaterThanOrEqual(840);
     expect(scan.times[0]).toBeLessThan(3500);
-    await expect(page.getByTestId("camera-scan-progress")).toBeVisible();
+    await expect(page.getByTestId("scan-review-wait")).toBeVisible();
+    await expect(page.getByTestId("camera-scan-progress")).toHaveCount(0);
     await expect.poll(() => elapsed(page)).toBeGreaterThan(4200);
     expect(scan.times).toHaveLength(1);
   } finally {

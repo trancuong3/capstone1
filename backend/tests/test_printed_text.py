@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from app.services.ocr_ai import printed_text
 from scripts import prepare_review_ocr
@@ -270,6 +270,115 @@ class PrintedTextTests(unittest.TestCase):
             printed_text._check_print_bounds(
                 self.reader, upright, api, original=original, angle=-7,
             )
+
+    @classmethod
+    def _shadow_on_tilt(cls, **options):
+        page = cls._slanted_sheet(**options)
+        ramp = Image.linear_gradient("L").point(lambda p: 133 + p * 122 / 255)
+        return ImageChops.multiply(page, ramp.resize(page.size).convert("RGB"))
+
+    def test_tilt_under_a_shadow_uses_one_blind_read_and_preserves_unleveled_evidence(self):
+        self.reader.GetIterator.return_value.Confidence.return_value = 92.5
+        self.reader.GetIntVariable.return_value = 2
+        self.reader.GetDoubleVariable.return_value = 0.34
+        for degrees in (-6, 9):
+            with self.subTest(degrees=degrees):
+                self.reader.reset_mock()
+                page = self._shadow_on_tilt(degrees=degrees)
+                self.assertTrue(printed_text._uneven_paper(page))
+                raw = io.BytesIO()
+                page.save(raw, "PNG")
+                with (
+                    patch.object(printed_text, "installed_data", return_value=self.directory),
+                    patch.object(printed_text, "_check_print_bounds") as bounds,
+                    patch.object(printed_text, "_check_tone_strokes") as tones,
+                ):
+                    self.assertEqual(printed_text.read_print(raw.getvalue()), "Nắg đã lên.")
+                self.reader.Recognize.assert_called_once_with(8000)
+                self.reader.SetSourceResolution.assert_called_once_with(300)
+                self.assertAlmostEqual(bounds.call_args.kwargs["angle"], -degrees, delta=0.5)
+                self.assertEqual(bounds.call_args.kwargs["original"].tobytes(), page.tobytes())
+                self.assertIs(bounds.call_args.kwargs["shaded"], True)
+                image = self.reader.SetImage.call_args.args[0]
+                evidence = bounds.call_args.args[1]
+                self.assertGreater(image.width, page.width)
+                self.assertEqual((image.mode, evidence.mode), ("L", "RGB"))
+                self.assertEqual(image.size, evidence.size)
+                self.assertIs(tones.call_args.args[1], evidence)
+                self.assertEqual(evidence.tobytes(), page.rotate(
+                    bounds.call_args.kwargs["angle"], resample=Image.Resampling.BICUBIC,
+                    expand=True, fillcolor="white",
+                ).tobytes())
+
+    def test_shadow_correction_never_creates_a_margin_for_ambiguous_print(self):
+        self.reader.GetIntVariable.return_value = 2
+        self.reader.GetDoubleVariable.return_value = 0.34
+        for case in ("dark edge", "faint edge", "two lines", "mixed", "art", "tiny", "mild tilt"):
+            with self.subTest(case=case):
+                page = self._shadow_on_tilt(
+                    lines=2 if case == "two lines" else 4, mixed=case == "mixed",
+                    marked_edge=case == "dark edge",
+                    degrees=3.75 if case == "mild tilt" else 7,
+                )
+                if case == "faint edge":
+                    ImageDraw.Draw(page).line((0, 615, 4, 615), fill="#bfbfbf")
+                if case == "art":
+                    ImageDraw.Draw(page).rectangle((65, 60, 245, 135), fill="#9a294e")
+                if case == "tiny":
+                    page = page.resize((324, 270))
+                raw = io.BytesIO()
+                page.save(raw, "PNG")
+                self.assertTrue(printed_text._uneven_paper(page))
+                with (
+                    patch.object(printed_text, "installed_data", return_value=self.directory),
+                    patch.object(printed_text, "_check_print_bounds") as bounds,
+                    patch.object(printed_text, "_check_tone_strokes"),
+                ):
+                    printed_text.read_print(raw.getvalue())
+                self.assertEqual(bounds.call_args.kwargs["angle"], 0)
+                self.assertIsNone(bounds.call_args.kwargs["original"])
+                self.assertEqual(self.reader.SetImage.call_args.args[0].size, page.size)
+
+    def test_weak_last_word_holds_before_allocating_a_second_full_size_rotation(self):
+        page = self._shadow_on_tilt()
+        raw = io.BytesIO()
+        page.save(raw, "PNG")
+        self.reader.GetIntVariable.return_value = 2
+        self.reader.GetDoubleVariable.return_value = 0.34
+        first = self.reader.GetIterator.return_value
+        last = MagicMock()
+        last.BoundingBox.return_value = (302, 181, 382, 231)
+        first.Confidence.return_value = 97.3
+        last.Confidence.return_value = 76.14
+        rotated = []
+        rotate = Image.Image.rotate
+
+        def record(image, *args, **kwargs):
+            rotated.append(image.mode)
+            return rotate(image, *args, **kwargs)
+
+        with (
+            patch.object(printed_text, "installed_data", return_value=self.directory),
+            patch.object(sys.modules["tesserocr"], "iterate_level", return_value=[first, last]),
+            patch.object(Image.Image, "rotate", record),
+            self.assertRaises(printed_text.UnaccountedPrint),
+        ):
+            printed_text.read_print(raw.getvalue())
+        self.reader.Recognize.assert_called_once_with(8000)
+        self.assertEqual(rotated, ["L"])
+
+    def test_uncertain_words_veto_a_joint_shadow_and_angle_correction(self):
+        word = self.reader.GetIterator.return_value
+        for score in (76.14, 89.99, -1, None, "90", True, float("nan"), 101, float("inf")):
+            with self.subTest(score=score), self.assertRaises(printed_text.UnaccountedPrint):
+                word.Confidence.return_value = score
+                printed_text._check_shaded_word_scores(self.reader, sys.modules["tesserocr"])
+        word.Confidence.return_value = 90.0
+        printed_text._check_shaded_word_scores(self.reader, sys.modules["tesserocr"])
+        word.Confidence.assert_called_with(sys.modules["tesserocr"].RIL.WORD)
+        with patch.object(sys.modules["tesserocr"], "iterate_level", return_value=[]):
+            with self.assertRaisesRegex(RuntimeError, "NO_PRINT_LAYOUT"):
+                printed_text._check_shaded_word_scores(self.reader, sys.modules["tesserocr"])
 
     def test_sparse_scan_of_artwork_catches_even_one_digit_or_letter(self):
         with patch.object(printed_text, "installed_data", return_value=self.directory):

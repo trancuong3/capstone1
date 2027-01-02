@@ -315,6 +315,7 @@ export interface ReadingPracticeStateDTO {
       readonly text: string;
       readonly status:
         "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN";
+      readonly assisted?: true;
       readonly self_corrected?: true;
     }[];
   }[];
@@ -324,7 +325,8 @@ export interface ReadingPracticeStateDTO {
     readonly word_id: string;
     readonly retry_attempt_count: number;
     readonly incorrect_retry_count: number;
-    readonly resolution_status: "RETRYING" | "SELF_CORRECTED" | "UNRESOLVED";
+    readonly resolution_status:
+      "RETRYING" | "SELF_CORRECTED" | "ASSISTED" | "UNRESOLVED";
   }[];
 }
 

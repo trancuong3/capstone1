@@ -212,20 +212,13 @@ async def emit_difficult_word_skill_evidence(
         or child_id is None
         or parent_id is None
         or record_id is None
-        or assessment_status not in ("CORRECT", "INCORRECT", "UNCERTAIN")
+        or assessment_status not in ("CORRECT", "INCORRECT")
     ):
         return
 
     try:
-        # Lượt chưa chắc chắn là tín hiệu yếu. Hai kỹ năng dùng cùng điểm nhưng phần đánh vần có
-        # độ tin cậy thấp hơn.
-        score = (
-            1.0
-            if assessment_status == "CORRECT"
-            else 0.45
-            if assessment_status == "UNCERTAIN"
-            else 0.15
-        )
+        # Mic failure or uncertain recognition must not lower either skill score.
+        score = 1.0 if assessment_status == "CORRECT" else 0.15
         conf = max(0.55, min(0.95, float(confidence))) if isinstance(confidence, (int, float)) else 0.75
         rec_str = str(record_id)[:64]
         wrote_mastery = await record_skill_evidence_safe(

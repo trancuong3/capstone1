@@ -37,6 +37,12 @@ export const REPORT_WORD_LEGEND = [
     swatchClassName: "border-green-600 bg-green-200 text-green-900",
   },
   {
+    key: "assisted",
+    label: "Đọc được sau hỗ trợ",
+    swatchClassName:
+      "border-sky-400 bg-sky text-primary underline decoration-dotted",
+  },
+  {
     key: "missing",
     label: "Bỏ sót / Đọc nhầm",
     swatchClassName: "border-red-400 bg-red-200 text-red-900",
