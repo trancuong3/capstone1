@@ -14,6 +14,9 @@ Implements:
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import json
 from collections.abc import Awaitable, Sequence
 from datetime import datetime, timedelta, timezone
 import logging
@@ -33,6 +36,7 @@ from app.models import (
     SmartStudioJob,
 )
 from app.policies.book_access import is_book_private
+from app.repositories.admin_book_repository import AdminBookRepository
 from app.repositories.admin_ai_workflow_repository import effective_admin_workflow_max_attempts
 from app.repositories.global_tasks_repository import (
     GlobalTasksRepository,
@@ -40,6 +44,7 @@ from app.repositories.global_tasks_repository import (
 )
 from app.schemas.global_tasks import (
     ActorRole,
+    AdminBookOcrTaskPageResponse,
     CapabilitiesHealthResponse,
     GlobalTaskActionResponse,
     GlobalTaskCreateRequest,
@@ -1062,6 +1067,78 @@ class GlobalTasksService:
                 )
 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="TASK_NOT_FOUND")
+
+    async def list_admin_book_ocr_tasks(
+        self,
+        *,
+        actor_id: UUID,
+        book_id: UUID,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> AdminBookOcrTaskPageResponse:
+        await self.resolve_actor_portal(actor_id, "admin")
+        # Match the existing shared Admin catalog access rule, never a
+        # private/deleted book. Job ownership is still strictly actor scoped.
+        book = await AdminBookRepository(self.db).get(book_id)
+        if book is None:
+            raise HTTPException(status_code=404, detail="BOOK_NOT_FOUND")
+        # Use metadata from this authorized catalog row, not the generic
+        # cross-portal title lookup after the job query.
+        book_titles = {book_id: str(book.Title or book.Name or "")}
+        after: tuple[datetime, UUID] | None = None
+        if cursor is not None:
+            try:
+                if not 1 <= len(cursor) <= 512:
+                    raise ValueError("length")
+                data = json.loads(base64.b64decode(cursor, altchars=b"-_", validate=True))
+                if (
+                    not isinstance(data, list) or len(data) != 4
+                    or data[:2] != [str(actor_id), str(book_id)]
+                    or not all(isinstance(value, str) for value in data)
+                ):
+                    raise ValueError("scope")
+                created = datetime.fromisoformat(data[2])
+                if created.utcoffset() is None:
+                    raise ValueError("timezone")
+                after = created, UUID(data[3])
+            except (ValueError, TypeError, OverflowError, binascii.Error):
+                raise HTTPException(status_code=422, detail="INVALID_TASK_CURSOR") from None
+
+        limit = max(1, min(limit, 50))
+        # Do not initiate remote probes on each discovery page. Exact task
+        # lookups and the canonical feed will refresh worker state as usual.
+        heartbeat_online = await self.repo.is_remote_ocr_worker_online(
+            ttl_seconds=worker_heartbeat_ttl_seconds()
+        )
+        # A missing heartbeat alone does not prove a remote service is
+        # offline (the regular feed may have a successful health probe).
+        worker_online = True if heartbeat_online is True else None
+        rows = await self.repo.list_active_admin_book_ocr_jobs(
+            actor_id=actor_id, book_id=book_id, limit=limit, after=after,
+        )
+        visible = rows[:limit]
+        has_more = len(rows) > limit
+        next_cursor = None
+        if has_more:
+            last = visible[-1]
+            next_cursor = base64.urlsafe_b64encode(json.dumps([
+                str(actor_id), str(book_id), last.CreatedAt.isoformat(), str(last.Id),
+            ], separators=(",", ":")).encode("utf-8")).decode("ascii")
+
+        page_numbers = await self.repo.get_page_numbers({
+            row.PageId for row in visible if row.PageId is not None
+        })
+        tasks = [
+            self._map_ocr_job(
+                row, actor_role="admin", actor_id=actor_id, worker_online=worker_online,
+                book_titles=book_titles, page_numbers=page_numbers,
+            ).model_copy(update={"error_code": None, "error_message_vi": None})
+            for row in visible
+        ]
+        return AdminBookOcrTaskPageResponse(
+            actor_id=actor_id, book_id=book_id, tasks=tasks,
+            has_more=has_more, next_cursor=next_cursor,
+        )
 
     async def list_tasks(
         self,

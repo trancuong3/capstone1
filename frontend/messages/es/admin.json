@@ -668,6 +668,9 @@
       "openCoverStudio": "Abrir Cover Studio"
     },
     "uploader": {
+      "discoveryLoading": "Buscando en el servidor las tareas de OCR de este libro…",
+      "discoveryIncomplete": "La lista de tareas de OCR de este libro está incompleta. No se ha confirmado que las tareas no mostradas hayan terminado.",
+      "discoveryMore": "Cargar más tareas de OCR",
       "heading": "Sube imágenes de páginas o documentos y ejecuta el OCR",
       "instructions": "Compatible con JPEG, PNG, WebP, BMP (máx. 12 MB, normalizado máx. 6000 × 6000 px) y documentos escaneados PDF, DOCX, TIFF (máx. 50 MB, máx. 30 páginas por archivo). Después de hacer clic en subir, el proceso continúa en segundo plano aunque cambies de pantalla en la misma pestaña.",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",

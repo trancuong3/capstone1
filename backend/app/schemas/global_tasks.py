@@ -142,6 +142,21 @@ class GlobalTaskListResponse(BaseModel):
         return data
 
 
+class AdminBookOcrTaskPageResponse(BaseModel):
+    """One query-time page of this Admin's active catalog-book OCR jobs.
+
+    has_more describes the lookahead on this query, not an atomic snapshot.
+    A missing ID is never a terminal observation.
+    """
+    actor_id: UUID
+    actor_role: Literal["admin"] = "admin"
+    portal: Literal["admin"] = "admin"
+    book_id: UUID
+    tasks: list[GlobalTaskItem]
+    has_more: bool
+    next_cursor: str | None = None
+
+
 class GlobalTaskActionResponse(BaseModel):
     task: GlobalTaskItem
     action: str

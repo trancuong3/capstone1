@@ -668,6 +668,9 @@
       "openCoverStudio": "打开封面工作室"
     },
     "uploader": {
+      "discoveryLoading": "正在服务器中查找本书的 OCR 任务…",
+      "discoveryIncomplete": "本书的 OCR 任务列表尚未完整加载。未显示的任务并未确认完成。",
+      "discoveryMore": "加载更多 OCR 任务",
       "heading": "上传页面图像或文档并运行 OCR",
       "instructions": "支持 JPEG、PNG、WebP、BMP（最大 12 MB，归一化最大 6000 × 6000 px）以及扫描的 PDF、DOCX、TIFF（最大 50 MB，每文件最多 30 页）。点击上传后，即使您在同一标签页中切换屏幕，进程也会在后台继续运行。",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",

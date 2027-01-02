@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_parent_id, get_db, require_admin_id
 from app.schemas.global_tasks import (
     ActorRole,
+    AdminBookOcrTaskPageResponse,
     CapabilitiesHealthResponse,
     GlobalTaskActionResponse,
     GlobalTaskCreateRequest,
@@ -73,6 +74,26 @@ async def list_admin_global_tasks(
         limit=_unwrap_limit(limit),
         active_only=_unwrap_bool(active_only),
         portal="admin",
+    )
+
+
+@router.get("/admin/books/{book_id}/ocr-tasks", response_model=AdminBookOcrTaskPageResponse)
+async def list_admin_book_ocr_tasks(
+    book_id: UUID,
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=50),
+    cursor: str | None = Query(default=None, max_length=512),
+    admin_id: UUID = Depends(require_admin_id),
+    db: AsyncSession = Depends(get_db),
+    _rate_limited: None = Depends(
+        rate_limit("studio_tasks_read", default_max=180, default_window=60.0, actor_dependency=require_admin_id)
+    ),
+) -> AdminBookOcrTaskPageResponse:
+    """Discover active owned OCR jobs that may be outside the global feed."""
+    _apply_no_store(response)
+    return await GlobalTasksService(db).list_admin_book_ocr_tasks(
+        actor_id=admin_id, book_id=book_id, limit=min(_unwrap_limit(limit, 50), 50),
+        cursor=cursor if isinstance(cursor, str) else None,
     )
 
 

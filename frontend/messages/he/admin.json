@@ -668,6 +668,9 @@
       "openCoverStudio": "פתח את סטודיו הכריכה"
     },
     "uploader": {
+      "discoveryLoading": "מתבצע חיפוש אחר משימות OCR של ספר זה בשרת…",
+      "discoveryIncomplete": "הרשימה של משימות ה-OCR בספר זה אינה מלאה. לא אושר שמשימות שאינן מוצגות הושלמו.",
+      "discoveryMore": "טעינת משימות OCR נוספות",
       "heading": "העלאת תמונות עמודים או מסמכים והפעלת OCR",
       "instructions": "תמיכה בתמונות JPEG, PNG, WebP, BMP (עד 12 מגה-בייט, נורמליזציה עד 6000 × 6000 פיקסלים) ומסמכי PDF סרוקים, DOCX, TIFF (עד 50 מגה-בייט, עד 30 עמודים לקובץ). לאחר לחיצה על העלאה, התהליך ימשיך ברקע גם אם תעבור למסך אחר באותה לשונית.",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",

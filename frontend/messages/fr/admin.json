@@ -668,6 +668,9 @@
       "openCoverStudio": "Ouvrir Cover Studio"
     },
     "uploader": {
+      "discoveryLoading": "Recherche des tâches OCR de ce livre sur le serveur…",
+      "discoveryIncomplete": "La liste des tâches OCR de ce livre est incomplète. Les tâches non affichées ne sont pas confirmées comme terminées.",
+      "discoveryMore": "Charger d’autres tâches OCR",
       "heading": "Téléverser des images de pages ou des documents et exécuter l'OCR",
       "instructions": "Prend en charge les images JPEG, PNG, WebP, BMP (max. 12 Mo, normalisées à 6000 × 6000 px max.) et les documents numérisés PDF, DOCX, TIFF (max. 50 Mo, max. 30 pages par fichier). Après avoir cliqué sur le téléversement, le processus continue en arrière-plan même si vous changez d'écran dans le même onglet.",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",

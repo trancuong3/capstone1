@@ -668,6 +668,9 @@
       "openCoverStudio": "표지 스튜디오 열기"
     },
     "uploader": {
+      "discoveryLoading": "서버에서 이 책의 OCR 작업을 확인하는 중…",
+      "discoveryIncomplete": "이 책의 OCR 작업 목록이 완전하지 않습니다. 표시되지 않은 작업은 완료가 확인되지 않았습니다.",
+      "discoveryMore": "OCR 작업 더 불러오기",
       "heading": "도서 페이지 이미지나 문서를 업로드하고 OCR을 실행하세요.",
       "instructions": "JPEG, PNG, WebP, BMP(최대 12MB, 정규화 최대 6000 × 6000px) 및 스캔된 PDF, DOCX, TIFF(최대 50MB, 파일당 최대 30페이지)를 지원합니다. 업로드 버튼을 누른 후, 같은 탭 내에서 다른 화면으로 이동해도 프로세스는 백그라운드에서 계속 실행됩니다.",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",

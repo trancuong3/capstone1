@@ -4,6 +4,7 @@ import { apiQuery, requestApi } from "@/lib/api/api-client";
 import { registerCacheResetListener } from "@/lib/api/read-cache";
 import { isServiceError } from "@/lib/api/service-error";
 import type {
+  AdminBookOcrTaskPage,
   CapabilitiesHealthResponse,
   GlobalTaskActionResponse,
   GlobalTaskActorRole,
@@ -88,6 +89,16 @@ const globalTaskListSchema = z.object({
   worker_online: z.boolean().nullable().default(null),
   recommended_poll_ms: z.number().int().nullable().default(null),
   tasks: z.array(globalTaskItemSchema).default([]),
+});
+
+const adminBookOcrTaskPageSchema = z.object({
+  actor_id: z.string(),
+  actor_role: z.literal("admin"),
+  portal: z.literal("admin"),
+  book_id: z.string(),
+  tasks: z.array(globalTaskItemSchema).max(50),
+  has_more: z.boolean(),
+  next_cursor: z.string().min(1).max(512).nullable(),
 });
 
 const globalTaskActionSchema = z.object({
@@ -213,6 +224,13 @@ export interface GlobalTasksActionOptions {
 
 export interface GlobalTasksService {
   listTasks(options?: GlobalTasksListOptions): Promise<GlobalTaskListResponse>;
+  listBookOcrTasks?(
+    bookId: string,
+    options: {
+      readonly cursor?: string | null;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<AdminBookOcrTaskPage>;
   getTask?(
     jobId: string,
     options: {
@@ -284,6 +302,18 @@ export function createGlobalTasksService(): GlobalTasksService {
           method: "GET",
           bypassCache: true,
         },
+      );
+    },
+
+    async listBookOcrTasks(bookId, { cursor, signal }) {
+      return requestApi(
+        `/studio/admin/books/${encodeURIComponent(bookId)}/ocr-tasks${apiQuery({
+          limit: 50,
+          cursor: cursor ?? undefined,
+        })}`,
+        adminBookOcrTaskPageSchema,
+        signal,
+        { method: "GET", bypassCache: true },
       );
     },
 

@@ -30,7 +30,7 @@ from app.models import (
 )
 
 from app.repositories.book_repository import review_history_warning
-from app.repositories.ocr_inference_job_repository import pending_scan_review
+from app.repositories.ocr_inference_job_repository import ACTIVE_JOB_STATUSES, pending_scan_review
 from app.repositories.optional_reads import RowReader, read_optional_sources
 
 logger = logging.getLogger(__name__)
@@ -537,6 +537,46 @@ class GlobalTasksRepository:
     ) -> list[OcrInferenceJob]:
         _op = self._read_ocr_inference_jobs_for_actor(actor_id=actor_id, actor_role=actor_role, limit=limit)
         return await self._with_savepoint_fallback(_op, fallback=[], label="list_ocr_inference_jobs_for_actor")
+
+    async def list_active_admin_book_ocr_jobs(
+        self,
+        *,
+        actor_id: UUID,
+        book_id: UUID,
+        limit: int,
+        after: tuple[datetime, UUID] | None = None,
+    ) -> list[OcrInferenceJob]:
+        """Bounded owner/book discovery; predicates apply before the lookahead.
+
+        The caller checks that the book is an accessible catalog book. Unlike
+        optional global feed sources, a missing table/query failure must not
+        masquerade as a complete empty page.
+        """
+        query = (
+            select(OcrInferenceJob)
+            .options(*_ocr_task_fields("admin"))
+            .where(
+                OcrInferenceJob.OwnerUserId == actor_id,
+                OcrInferenceJob.BookId == book_id,
+                OcrInferenceJob.JobKind.in_(ADMIN_OCR_JOB_KINDS),
+                OcrInferenceJob.Status.in_(ACTIVE_JOB_STATUSES),
+            )
+        )
+        if after is not None:
+            created_at, job_id = after
+            query = query.where(
+                or_(
+                    OcrInferenceJob.CreatedAt > created_at,
+                    and_(
+                        OcrInferenceJob.CreatedAt == created_at,
+                        OcrInferenceJob.Id > job_id,
+                    ),
+                )
+            )
+        query = query.order_by(
+            OcrInferenceJob.CreatedAt.asc(), OcrInferenceJob.Id.asc()
+        ).limit(max(1, min(limit, 50)) + 1)
+        return list((await self.db.scalars(query)).all())
 
     async def get_ocr_inference_job_for_actor(
         self,

@@ -18,6 +18,7 @@ import {
   canRecoverAdminBookUploadTasks,
   clearAdminBookUploadSessionForTests,
   clearAdminBookUploadSessions,
+  discoverAdminBookOcrTaskPage,
   reconcileAdminBookUploadTaskFeed,
   getAdminBookUploadSession,
   rehydrateAdminBookUploadTasks,
@@ -673,6 +674,9 @@ describe("AI Task Center strict Admin/Parent & per-Parent isolation", () => {
 
   it("never caches /studio/tasks endpoints in api read-cache and clears upload sessions on actor switch", async () => {
     expect(isCacheableApiGetPath("/studio/admin/tasks?limit=10")).toBe(false);
+    expect(
+      isCacheableApiGetPath("/studio/admin/books/fixture/ocr-tasks?limit=50"),
+    ).toBe(false);
     expect(isCacheableApiGetPath("/studio/parent/tasks?limit=10")).toBe(false);
     expect(isCacheableApiGetPath("/studio/tasks?limit=10")).toBe(false);
 
@@ -739,6 +743,140 @@ describe("AI Task Center strict Admin/Parent & per-Parent isolation", () => {
       service.getTask!("foreign-detail", { portal: "admin" }),
     ).rejects.toMatchObject({ status: 404 });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("discovers unseen active OCR tasks beyond the global cap and never treats an empty final page as settlement", async () => {
+    const actorId = "admin-a";
+    const bookId = "book-upload";
+    const scope = {
+      actor_id: actorId,
+      actor_role: "admin" as const,
+      portal: "admin" as const,
+      book_id: bookId,
+    };
+    const tasks = Array.from({ length: 58 }, (_, index) =>
+      makeTask({
+        ...scope,
+        id: `discovery-${index}`,
+        source: "ocr_inference_job",
+        job_type: "ADMIN_PAGE_UPLOAD",
+        actor_role: "admin",
+        title_vi: "Synthetic private fixture title",
+      }),
+    );
+    const listBookOcrTasks = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...scope,
+        tasks: tasks.slice(0, 50),
+        has_more: true,
+        next_cursor: "more",
+      })
+      .mockResolvedValueOnce({
+        ...scope,
+        tasks: tasks.slice(50),
+        has_more: false,
+        next_cursor: null,
+      })
+      .mockResolvedValueOnce({
+        ...scope,
+        tasks: [],
+        has_more: false,
+        next_cursor: null,
+      });
+    const service = {
+      ...makeMockService(makeFeed([], scope)),
+      listBookOcrTasks,
+    };
+    expect(
+      getAdminBookUploadSession(bookId, actorId).serverReceipts,
+    ).toHaveLength(0);
+    const next = await discoverAdminBookOcrTaskPage(bookId, actorId, null, {
+      service,
+    });
+    expect(next).toBe("more");
+    expect(
+      await discoverAdminBookOcrTaskPage(bookId, actorId, next, { service }),
+    ).toBeNull();
+    expect(
+      getAdminBookUploadSession(bookId, actorId).serverReceipts,
+    ).toHaveLength(58);
+    expect(
+      canRecoverAdminBookUploadTasks(
+        getAdminBookUploadSession(bookId, actorId),
+      ),
+    ).toBe(true);
+    expect(
+      await discoverAdminBookOcrTaskPage(bookId, actorId, null, { service }),
+    ).toBeNull();
+    expect(
+      getAdminBookUploadSession(bookId, actorId).serverReceipts,
+    ).toHaveLength(58);
+    expect(
+      getAdminBookUploadSession(bookId, actorId).serverSettlementVersion,
+    ).toBe(0);
+    expect(Object.values(window.sessionStorage).join(" ")).not.toContain(
+      "Synthetic private fixture title",
+    );
+    expect(service.createTask).not.toHaveBeenCalled();
+  });
+
+  it("rejects wrong actor/book, mixed task scope, forged cursor, and cancelled discovery without persisting tasks", async () => {
+    const actorId = "admin-a";
+    const bookId = "book-upload";
+    const scope = {
+      actor_id: actorId,
+      actor_role: "admin" as const,
+      portal: "admin" as const,
+      book_id: bookId,
+    };
+    const task = makeTask({
+      ...scope,
+      source: "ocr_inference_job",
+      job_type: "ADMIN_PAGE_UPLOAD",
+      id: "valid-discovery",
+    });
+    const goodPage = {
+      ...scope,
+      tasks: [task],
+      has_more: false,
+      next_cursor: null,
+    };
+    const listBookOcrTasks = vi.fn();
+    const service = {
+      ...makeMockService(makeFeed([], scope)),
+      listBookOcrTasks,
+    };
+    for (const page of [
+      { ...goodPage, actor_id: "foreign" },
+      { ...goodPage, book_id: "other-book" },
+      {
+        ...goodPage,
+        tasks: [task, { ...task, id: "foreign", actor_id: "foreign" }],
+      },
+      { ...goodPage, tasks: [{ ...task, status: "SUCCEEDED" }] },
+      { ...goodPage, has_more: true, next_cursor: "same" },
+    ]) {
+      listBookOcrTasks.mockResolvedValueOnce(page);
+      await expect(
+        discoverAdminBookOcrTaskPage(bookId, actorId, "same", { service }),
+      ).rejects.toThrow();
+    }
+    const controller = new AbortController();
+    listBookOcrTasks.mockImplementationOnce(async () => {
+      controller.abort();
+      return goodPage;
+    });
+    await expect(
+      discoverAdminBookOcrTaskPage(bookId, actorId, null, {
+        service,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow();
+    expect(
+      getAdminBookUploadSession(bookId, actorId).serverReceipts,
+    ).toHaveLength(0);
+    expect(service.createTask).not.toHaveBeenCalled();
   });
 
   it("recovers the exact admin upload receipt beyond a limited feed after F5 and never treats omission as completion", async () => {

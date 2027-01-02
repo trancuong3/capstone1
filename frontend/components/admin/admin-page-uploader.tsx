@@ -25,6 +25,7 @@ import { StatusMessage } from "@/components/common/status-message";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
 import { TaskProgressView } from "@/components/tasks/global-task-center";
 import { useAdminServices } from "@/hooks/use-admin-services";
+import { useAdminBookOcrDiscovery } from "@/hooks/use-admin-book-ocr-discovery";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useTranslations } from "@/hooks/use-i18n";
 import {
@@ -362,6 +363,7 @@ function AdminBookUploadForm({
     () => getAdminBookUploadSession(bookId, actorId),
     () => emptyAdminBookUploadSession,
   );
+  const discovery = useAdminBookOcrDiscovery(bookId, actorId);
   const lastCompletedRunIdRef = useRef(0);
   const lastServerSettlementRef = useRef(session.serverSettlementVersion);
 
@@ -494,8 +496,36 @@ function AdminBookUploadForm({
     session.serverSettlementVersion,
   ]);
 
+  const discoveryNotice =
+    actorId && discovery.status !== "complete" ? (
+      <StatusMessage
+        compact
+        data-testid="book-ocr-discovery-status"
+        tone={discovery.status === "loading" ? "info" : "warning"}
+      >
+        {t(
+          discovery.status === "loading"
+            ? "books.uploader.discoveryLoading"
+            : "books.uploader.discoveryIncomplete",
+        )}
+        {discovery.status !== "loading" ? (
+          <Button
+            className="mt-2"
+            onClick={discovery.continueDiscovery}
+            size="admin"
+            type="button"
+            variant="secondary"
+          >
+            {discovery.status === "partial"
+              ? t("books.uploader.discoveryMore")
+              : tCommon("actions.retry")}
+          </Button>
+        ) : null}
+      </StatusMessage>
+    ) : null;
+
   if (!shouldRender) {
-    return null;
+    return discovery.status === "loading" ? null : discoveryNotice;
   }
 
   // Chuẩn hóa lựa chọn tệp và thông tin trang trước khi chuyển yêu cầu sang phiên tải lên.
@@ -690,6 +720,8 @@ function AdminBookUploadForm({
           variant="admin"
         />
       ) : null}
+
+      {discoveryNotice}
 
       {formError || session.error ? (
         <StatusMessage tone="error">{formError ?? session.error}</StatusMessage>

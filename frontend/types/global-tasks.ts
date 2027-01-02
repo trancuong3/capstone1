@@ -82,6 +82,16 @@ export interface GlobalTaskListResponse {
   readonly tasks: readonly GlobalTaskItem[];
 }
 
+export interface AdminBookOcrTaskPage {
+  readonly actor_id: string;
+  readonly actor_role: "admin";
+  readonly portal: "admin";
+  readonly book_id: string;
+  readonly tasks: readonly GlobalTaskItem[];
+  readonly has_more: boolean;
+  readonly next_cursor: string | null;
+}
+
 export interface StudioTasksChangedDetail {
   readonly source?: string;
   readonly actorId?: string | null;
