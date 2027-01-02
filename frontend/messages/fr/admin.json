@@ -1935,6 +1935,8 @@
       "picture": "Images",
       "pass": "Conforme",
       "check": "À vérifier",
+      "expiredReview": "Le résultat précédent a expiré. Rouvrez la dernière version. Si le texte et l’image sont corrects, créez un brouillon pour une nouvelle vérification.",
+      "quota": "Le quota du service d’IA est atteint. Conservez la page et réessayez quand le quota sera renouvelé.",
       "waitingCheck": "En attente de vérification",
       "autoSave": "Ne modifiez le texte qu’en cas d’erreur. Lorsque vous lancez la vérification, ViRead enregistre vos modifications et contrôle toute la page.",
       "mismatchHelp": "Le nombre de mots ou leur position ne correspond pas à l’image. Ouvrez les zones de texte pour les ajuster avant d’approuver la page.",

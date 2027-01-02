@@ -63,11 +63,24 @@ function makeSilentWavBuffer(durationSec = 0.25): Buffer {
   return buf;
 }
 
+function applyFixtureVoiceLock(
+  locks: Map<string, string>,
+  sessionId: string,
+  requestedVoice: string,
+  allowSwitch: boolean,
+): boolean {
+  const locked = locks.get(sessionId);
+  if (locked && locked !== requestedVoice && !allowSwitch) return false;
+  locks.set(sessionId, requestedVoice);
+  return true;
+}
+
 async function installHostedVercelReadingSession(
   page: Page,
   options: {
     hostedUnconfigured?: boolean;
     forceTts503?: boolean;
+    overlapFirstRelock?: boolean;
   } = {},
 ) {
   await installApiFixture(page);
@@ -78,7 +91,8 @@ async function installHostedVercelReadingSession(
   const corsHeadersFor = (route: Route) => ({
     "access-control-allow-origin":
       route.request().headers().origin || "http://127.0.0.1:3106",
-    "access-control-allow-headers": "authorization,content-type,accept",
+    "access-control-allow-headers":
+      "authorization,content-type,accept,x-voice-lock-update",
     "access-control-allow-methods": "GET,POST,PUT,OPTIONS",
     "access-control-expose-headers":
       "X-TTS-Provider,X-Resolved-Voice-Id,X-TTS-Region,X-TTS-Model-Version,X-TTS-Scope,X-TTS-Cache,X-TTS-Cached-Speed,X-TTS-Fallback-Used",
@@ -104,7 +118,53 @@ async function installHostedVercelReadingSession(
     http409Count: 0,
     timedBodies: [] as Array<Record<string, unknown>>,
     sessionLockVoiceBySession: new Map<string, string>(),
+    lockAttempts: [] as Array<{
+      endpoint: string;
+      previous: string | undefined;
+      requested: string;
+      allowSwitch: boolean;
+      accepted: boolean;
+    }>,
   };
+  // Reproduce the legitimate race where the session was locked to local
+  // and the explicit relock PUT is still in flight when the sample starts.
+  let releaseFirstRelock: (() => void) | undefined;
+  const firstRelockGate = options.overlapFirstRelock
+    ? new Promise<void>((resolve) => {
+        releaseFirstRelock = resolve;
+        metrics.sessionLockVoiceBySession.set(
+          ids.session,
+          "local_north_truc_ly",
+        );
+      })
+    : null;
+  page.once("close", () => releaseFirstRelock?.());
+
+  function acceptSessionRequest(
+    route: Route,
+    endpoint: string,
+    sessionId: string,
+    requestedVoice: string,
+  ) {
+    const previous = metrics.sessionLockVoiceBySession.get(sessionId);
+    const allowSwitch =
+      route.request().headers()["x-voice-lock-update"]?.trim() === "1";
+    const accepted = applyFixtureVoiceLock(
+      metrics.sessionLockVoiceBySession,
+      sessionId,
+      requestedVoice,
+      allowSwitch,
+    );
+    metrics.lockAttempts.push({
+      endpoint,
+      previous,
+      requested: requestedVoice,
+      allowSwitch,
+      accepted,
+    });
+    if (!accepted) metrics.http409Count += 1;
+    return { accepted, previous };
+  }
 
   await page.route("http://127.0.0.1:8000/books/*/pages", (route) => {
     if (route.request().method() === "OPTIONS")
@@ -214,7 +274,7 @@ async function installHostedVercelReadingSession(
     return json(route, { ok: true });
   });
 
-  await page.route("http://127.0.0.1:8000/voice/**", (route) => {
+  await page.route("http://127.0.0.1:8000/voice/**", async (route) => {
     if (route.request().method() === "OPTIONS")
       return route.fulfill({ status: 204, headers: corsHeadersFor(route) });
     const url = new URL(route.request().url());
@@ -301,6 +361,9 @@ async function installHostedVercelReadingSession(
         session_id?: string;
         voice_id?: string;
       };
+      if (firstRelockGate && metrics.relockCalls === 1) {
+        await firstRelockGate;
+      }
       if (body.session_id && body.voice_id) {
         metrics.sessionLockVoiceBySession.set(body.session_id, body.voice_id);
       }
@@ -332,21 +395,28 @@ async function installHostedVercelReadingSession(
       }
       const requestedVoice = body.voice_id || "google_vi_vn_neural2_a";
       if (body.session_id) {
-        const locked = metrics.sessionLockVoiceBySession.get(body.session_id);
-        if (locked && locked !== requestedVoice) {
-          metrics.http409Count += 1;
+        const { accepted, previous } = acceptSessionRequest(
+          route,
+          path,
+          body.session_id,
+          requestedVoice,
+        );
+        // Let the delayed PUT complete only after this request has been checked
+        // against the previous lock, so the overlap is deterministic.
+        releaseFirstRelock?.();
+        releaseFirstRelock = undefined;
+        if (!accepted) {
           return json(
             route,
             {
               detail: {
                 code: "SESSION_VOICE_LOCKED",
-                message: `Locked to ${locked}`,
+                message: `Locked to ${previous}`,
               },
             },
             409,
           );
         }
-        metrics.sessionLockVoiceBySession.set(body.session_id, requestedVoice);
       }
       const reqWords = body.words ?? passage.words.map((w) => w.text);
       const wavBuf = makeSilentWavBuffer(0.35);
@@ -400,12 +470,15 @@ async function installHostedVercelReadingSession(
       }
       const requestedVoice = body.voice_id || "google_vi_vn_neural2_a";
       if (body.session_id) {
-        const locked = metrics.sessionLockVoiceBySession.get(body.session_id);
-        if (locked && locked !== requestedVoice) {
-          metrics.http409Count += 1;
+        const { accepted } = acceptSessionRequest(
+          route,
+          path,
+          body.session_id,
+          requestedVoice,
+        );
+        if (!accepted) {
           return json(route, { detail: { code: "SESSION_VOICE_LOCKED" } }, 409);
         }
-        metrics.sessionLockVoiceBySession.set(body.session_id, requestedVoice);
       }
       return route.fulfill({
         status: 200,
@@ -785,92 +858,134 @@ test.describe("Vercel Reading Flow Overhaul: Zero-Layout-Shift Highlighting & Vo
     expect(maxShift).toBeLessThanOrEqual(0.01);
   });
 
-  test("keeps honest non-flapping badge under hosted LOCAL_VOICE_UNCONFIGURED, IDB hit after reload, and zero 409 on voice preview", async ({
-    page,
-  }) => {
-    const { metrics } = await installHostedVercelReadingSession(page, {
-      hostedUnconfigured: true,
-    });
-
-    // 1. Under LOCAL_VOICE_UNCONFIGURED + default local_only policy:
-    //    Badge resolves deterministically to on-device offline tiers (never cloud) and never flaps over time.
-    const badge = page.getByTestId("voice-engine-status-badge");
-    await expect(badge).toHaveAttribute("data-stt-tier", "browser_wasm");
-    await expect(badge).toHaveAttribute(
-      "data-tts-tier",
-      /^(local_offline|browser_wasm)$/,
-    );
-    const initialTtsTier =
-      (await badge.getAttribute("data-tts-tier")) ?? "local_offline";
-    await page.waitForTimeout(1_600);
-    await expect(badge).toHaveAttribute("data-stt-tier", "browser_wasm");
-    await expect(badge).toHaveAttribute("data-tts-tier", initialTtsTier);
-
-    // 2. Open Voice Settings -> enable Google fallback -> close dialog
-    await page.getByRole("button", { name: "Giọng đọc", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Giọng đọc mẫu" });
-    await expect(dialog).toBeVisible();
-
-    await dialog
-      .getByRole("button", {
-        name: /Tự động linh hoạt|Máy này \+ Google dự phòng/,
-      })
-      .click();
-    await dialog.getByRole("button", { name: "Đóng hộp thoại" }).click();
-    await expect(dialog).toBeHidden();
-    await expect(badge).toHaveAttribute("data-tts-tier", "google_cloud");
-
-    // 3. Play sample ("Nghe đọc mẫu cả trang") #1 -> fetches /voice/text-to-speech/timed and caches in IndexedDB
-    const sampleButton = page.getByRole("button", {
-      name: "Nghe đọc mẫu cả trang",
-    });
-    await sampleButton.click();
-    await expect
-      .poll(() => metrics.timedCalls, { timeout: 10_000 })
-      .toBeGreaterThanOrEqual(1);
-    expect(metrics.http409Count).toBe(0);
-
-    // Wait for short 0.35s sample playback + async IDB write to complete cleanly
-    await page.waitForTimeout(1_000);
-
-    // 4. Reload page to clear all in-memory JS caches and verify IndexedDB cache hit (0 extra timed network calls!)
-    await page.reload();
-    await page.waitForSelector("[data-word-id]", { timeout: 25_000 });
-    await expect(badge).toHaveAttribute("data-tts-tier", "google_cloud");
-    const timedCallsBeforeReloadRepeat = metrics.timedCalls;
-    await page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }).click();
-    await page.waitForTimeout(1_000);
-    expect(metrics.timedCalls).toBe(timedCallsBeforeReloadRepeat);
-    expect(metrics.http409Count).toBe(0);
-
-    // 5. Re-open settings while session voice is locked to North -> click Miền Nam tab (filter only, no relock!)
-    //    -> click Nghe thử (omits session_id) -> select Cô Mai (Google) + click Nghe thử -> ZERO 409!
-    await page.getByRole("button", { name: "Giọng đọc", exact: true }).click();
-    await expect(dialog).toBeVisible();
-    const relocksBeforeTab = metrics.relockCalls;
-    await dialog.getByRole("button", { name: "Miền Nam" }).click();
-    expect(metrics.relockCalls).toBe(relocksBeforeTab);
-
-    const southVoiceRadio = dialog.getByRole("radio", {
-      name: /Cô Mai \(Google\)/,
-    });
-    await expect(southVoiceRadio).toBeVisible();
-    await southVoiceRadio.click();
-    await expect
-      .poll(() => metrics.relockCalls, { timeout: 5_000 })
-      .toBeGreaterThan(relocksBeforeTab);
-
-    const timedCallsBeforePreview = metrics.timedCalls;
-    await dialog.getByRole("button", { name: /Nghe thử/ }).click();
-    await expect
-      .poll(() => metrics.timedCalls, { timeout: 10_000 })
-      .toBeGreaterThan(timedCallsBeforePreview);
-    const previewBody = metrics.timedBodies[metrics.timedBodies.length - 1];
-    expect(previewBody?.session_id).toBeUndefined();
-    expect(metrics.http409Count).toBe(0);
-    await dialog.getByRole("button", { name: "Đóng hộp thoại" }).click();
-    await expect(dialog).toBeHidden();
+  test("voice lock fixture rejects mismatches without an explicit update", () => {
+    const locks = new Map([[ids.session, "local_north_truc_ly"]]);
+    expect(
+      applyFixtureVoiceLock(
+        locks,
+        ids.session,
+        "google_vi_vn_neural2_a",
+        false,
+      ),
+    ).toBe(false);
+    expect(locks.get(ids.session)).toBe("local_north_truc_ly");
+    expect(
+      applyFixtureVoiceLock(locks, ids.session, "google_vi_vn_neural2_a", true),
+    ).toBe(true);
+    expect(
+      applyFixtureVoiceLock(locks, ids.session, "local_north_truc_ly", false),
+    ).toBe(false);
+    expect(locks.get(ids.session)).toBe("google_vi_vn_neural2_a");
   });
+
+  for (const overlapFirstRelock of [false, true]) {
+    test(`keeps honest non-flapping badge under hosted LOCAL_VOICE_UNCONFIGURED, IDB hit after reload, and zero 409 on voice preview${overlapFirstRelock ? " (overlapping explicit relock)" : ""}`, async ({
+      page,
+    }) => {
+      const { metrics } = await installHostedVercelReadingSession(page, {
+        hostedUnconfigured: true,
+        overlapFirstRelock,
+      });
+
+      // 1. Under LOCAL_VOICE_UNCONFIGURED + default local_only policy:
+      //    Badge resolves deterministically to on-device offline tiers (never cloud) and never flaps over time.
+      const badge = page.getByTestId("voice-engine-status-badge");
+      await expect(badge).toHaveAttribute("data-stt-tier", "browser_wasm");
+      await expect(badge).toHaveAttribute(
+        "data-tts-tier",
+        /^(local_offline|browser_wasm)$/,
+      );
+      const initialTtsTier =
+        (await badge.getAttribute("data-tts-tier")) ?? "local_offline";
+      await page.waitForTimeout(1_600);
+      await expect(badge).toHaveAttribute("data-stt-tier", "browser_wasm");
+      await expect(badge).toHaveAttribute("data-tts-tier", initialTtsTier);
+
+      // 2. Open Voice Settings -> enable Google fallback -> close dialog
+      await page
+        .getByRole("button", { name: "Giọng đọc", exact: true })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Giọng đọc mẫu" });
+      await expect(dialog).toBeVisible();
+
+      await dialog
+        .getByRole("button", {
+          name: /Tự động linh hoạt|Máy này \+ Google dự phòng/,
+        })
+        .click();
+      await dialog.getByRole("button", { name: "Đóng hộp thoại" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(badge).toHaveAttribute("data-tts-tier", "google_cloud");
+      if (overlapFirstRelock) {
+        await expect.poll(() => metrics.relockCalls).toBe(1);
+        expect(metrics.sessionLockVoiceBySession.get(ids.session)).toBe(
+          "local_north_truc_ly",
+        );
+      }
+
+      // 3. Play sample ("Nghe đọc mẫu cả trang") #1 -> fetches /voice/text-to-speech/timed and caches in IndexedDB
+      const sampleButton = page.getByRole("button", {
+        name: "Nghe đọc mẫu cả trang",
+      });
+      await sampleButton.click();
+      await expect
+        .poll(() => metrics.timedCalls, { timeout: 10_000 })
+        .toBeGreaterThanOrEqual(1);
+      expect(metrics.http409Count).toBe(0);
+      if (overlapFirstRelock) {
+        expect(metrics.lockAttempts).toContainEqual({
+          endpoint: "/voice/text-to-speech/timed",
+          previous: "local_north_truc_ly",
+          requested: "google_vi_vn_neural2_a",
+          allowSwitch: true,
+          accepted: true,
+        });
+      }
+
+      // Wait for short 0.35s sample playback + async IDB write to complete cleanly
+      await page.waitForTimeout(1_000);
+
+      // 4. Reload page to clear all in-memory JS caches and verify IndexedDB cache hit (0 extra timed network calls!)
+      await page.reload();
+      await page.waitForSelector("[data-word-id]", { timeout: 25_000 });
+      await expect(badge).toHaveAttribute("data-tts-tier", "google_cloud");
+      const timedCallsBeforeReloadRepeat = metrics.timedCalls;
+      await page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }).click();
+      await page.waitForTimeout(1_000);
+      expect(metrics.timedCalls).toBe(timedCallsBeforeReloadRepeat);
+      expect(metrics.http409Count).toBe(0);
+
+      // 5. Re-open settings while session voice is locked to North -> click Miền Nam tab (filter only, no relock!)
+      //    -> click Nghe thử (omits session_id) -> select Cô Mai (Google) + click Nghe thử -> ZERO 409!
+      await page
+        .getByRole("button", { name: "Giọng đọc", exact: true })
+        .click();
+      await expect(dialog).toBeVisible();
+      const relocksBeforeTab = metrics.relockCalls;
+      await dialog.getByRole("button", { name: "Miền Nam" }).click();
+      expect(metrics.relockCalls).toBe(relocksBeforeTab);
+
+      const southVoiceRadio = dialog.getByRole("radio", {
+        name: /Cô Mai \(Google\)/,
+      });
+      await expect(southVoiceRadio).toBeVisible();
+      await southVoiceRadio.click();
+      await expect
+        .poll(() => metrics.relockCalls, { timeout: 5_000 })
+        .toBeGreaterThan(relocksBeforeTab);
+
+      const timedCallsBeforePreview = metrics.timedCalls;
+      await dialog.getByRole("button", { name: /Nghe thử/ }).click();
+      await expect
+        .poll(() => metrics.timedCalls, { timeout: 10_000 })
+        .toBeGreaterThan(timedCallsBeforePreview);
+      const previewBody = metrics.timedBodies[metrics.timedBodies.length - 1];
+      expect(previewBody?.session_id).toBeUndefined();
+      expect(metrics.http409Count).toBe(0);
+      await dialog.getByRole("button", { name: "Đóng hộp thoại" }).click();
+      await expect(dialog).toBeHidden();
+    });
+  }
 
   for (const scenario of [
     {

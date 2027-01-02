@@ -184,6 +184,62 @@ describe("Admin offline OCR API & UI hardening", () => {
     expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
   });
 
+  it("restores spelling and image comparison guidance after reload without masking safety", async () => {
+    const reviews = [
+      { ai_review_conflict: true, ai_review_reason: "CHECK_SPELLING" },
+      { ai_review_conflict: true, ai_review_reason: "READERS_DISAGREE" },
+      {
+        ai_review_conflict: true,
+        ai_review_reason: "CHECK_SPELLING",
+        ai_review_warning: true,
+      },
+      { ai_review_reason: "CHECK_SPELLING" },
+    ];
+    const pages = reviews.map((meta, index) => ({
+      ...existingPageFixture,
+      page_number: index + 1,
+      processing: {
+        ...existingPageFixture.processing,
+        page_id: PAGE_ID.slice(0, -1) + index,
+        page_revision_id: REV_1_ID.slice(0, -1) + index,
+        ocr_preview_metadata: meta,
+      },
+    }));
+    const services = {
+      books: { get: vi.fn().mockResolvedValue(bookFixture) },
+      pages: {
+        list: vi.fn().mockResolvedValue(pages),
+        listOcrJobs: vi.fn().mockResolvedValue([]),
+        getImage: vi.fn(),
+      },
+    } as unknown as AdminServices;
+    render(
+      <AdminServicesContext.Provider value={services}>
+        <AdminBookDetailScreen bookId={BOOK_ID} />
+      </AdminServicesContext.Provider>,
+    );
+    await screen.findByText("Cảnh báo nội dung hoặc hình ảnh");
+    expect(
+      screen.getByText("Chính tả · Cần xem").closest("article"),
+    ).toHaveTextContent("Trang 1");
+    expect(
+      screen.getByText("Đối chiếu ảnh và chữ").closest("article"),
+    ).toHaveTextContent("Trang 2");
+    expect(
+      screen.getByText("Cảnh báo nội dung hoặc hình ảnh").closest("article"),
+    ).toHaveTextContent("Trang 3");
+    expect(
+      screen.getByRole("link", { name: "Xem trang" }).closest("article"),
+    ).toHaveTextContent("Trang 4");
+    expect(
+      screen.getByRole("link", { name: /Cần kiểm tra.*3.*Trang 3/i }),
+    ).toHaveAttribute(
+      "href",
+      "/admin/books/" + BOOK_ID + "/pages/" + pages[2].processing.page_id,
+    );
+    expect(screen.queryByText("Xung đột nội dung")).toBeNull();
+  });
+
   it("only shows a persistent safety warning for a flagged page, not an OCR or AI provenance flag", async () => {
     const pages = [true, false, false].map((warning, index) => ({
       ...existingPageFixture,

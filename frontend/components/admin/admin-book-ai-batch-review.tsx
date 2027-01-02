@@ -26,10 +26,13 @@ import {
   registerCacheResetListener,
 } from "@/lib/api/read-cache";
 import { withRequestDeadline } from "@/lib/api/request-deadline";
+import type { TranslateFn } from "@/lib/i18n/types";
 import {
   awaitPageApproval,
   hasReviewConflict,
   hasApprovedPageReceipt,
+  incompleteReviewHint,
+  isExactReviewCopy,
   pageReviewOutcome,
   receiptMatchesWorkflow,
 } from "@/lib/ocr/await-page-approval";
@@ -53,13 +56,104 @@ type BatchProgress = {
   readonly totalChunks: number;
 };
 
+export type PageReviewIssue =
+  "warning" | "conflict" | "spelling" | "comparison" | "words";
+
+export function reviewIssueForReason(reason: unknown): PageReviewIssue {
+  switch (reason) {
+    case "CHECK_SPELLING":
+      return "spelling";
+    case "READERS_DISAGREE":
+    case "PRINT_DIFFERS":
+    case "CHECK_DETAIL_TEXT":
+    case "CHECK_FRAMING":
+      return "comparison";
+    default:
+      return "conflict";
+  }
+}
+
+export function reviewIssueLabel(
+  kind: PageReviewIssue | "pending",
+  t: TranslateFn,
+) {
+  switch (kind) {
+    case "spelling":
+      return t("ocrReview.quick.spelling") + " · " + t("ocrReview.quick.check");
+    case "comparison":
+      return t("ocrReview.quick.compare");
+    case "words":
+      return t("ocrReview.tabs.words");
+    case "warning":
+      return t("books.aiBatch.warningTitle");
+    case "pending":
+      return t("books.aiBatch.waitingTitle");
+    case "conflict":
+      return t("books.aiBatch.conflictTitle");
+  }
+}
+
+function reviewIssueHint(reason: unknown, t: TranslateFn) {
+  switch (reason) {
+    case "CHECK_SPELLING":
+      return t("ocrReview.draft.reviewSpelling");
+    case "CHECK_FRAMING":
+      return t("ocrReview.draft.reviewFraming");
+    case "READERS_DISAGREE":
+      return t("ocrReview.draft.reviewPhoto");
+    case "PRINT_DIFFERS":
+    case "CHECK_DETAIL_TEXT":
+      return t("ocrReview.draft.reviewPrint");
+    default:
+      return t("books.aiBatch.conflictHint");
+  }
+}
+
 type BatchIssue = {
   pageId: string;
   revisionId: string;
   pageNumber: number;
-  kind: "warning" | "conflict" | "pending";
+  kind: PageReviewIssue | "pending";
   message: string;
+  startedWith: WeakSet<AdminPageListItemUI>;
 };
+
+// Saving a draft can keep the same revision ID. Only a *new* list response
+// may replace advice from the last scan. Never retain page content here.
+export function currentBatchIssue(
+  issue: BatchIssue,
+  item: AdminPageListItemUI,
+  t: TranslateFn,
+): BatchIssue | undefined {
+  const page = item.processing;
+  if (
+    page.page_id !== issue.pageId ||
+    page.page_revision_id !== issue.revisionId
+  )
+    return undefined;
+  const meta = page.ocr_preview_metadata;
+  if (meta.ai_review_warning === true) return { ...issue, kind: "warning" };
+  if (
+    // Word boxes are checked before starting the workflow. A refresh can
+    // still describe a previous AI run on this same revision.
+    issue.kind === "words" ||
+    issue.startedWith.has(item) ||
+    issue.kind === "pending" ||
+    issue.kind === "warning"
+  )
+    return issue;
+  if (
+    meta.ai_review_conflict === true &&
+    typeof meta.ai_review_reason === "string"
+  ) {
+    return {
+      ...issue,
+      kind: reviewIssueForReason(meta.ai_review_reason),
+      message: reviewIssueHint(meta.ai_review_reason, t),
+    };
+  }
+  return meta.ai_review_recheck === true ? undefined : issue;
+}
 
 interface BatchSession {
   readonly phase:
@@ -300,14 +394,13 @@ function BatchReview({
       (item) => item.processing.verification_status === "PROCESSING",
     );
   const outstanding = new Map(
-    pending.map(({ processing }) => [
-      processing.page_id,
-      processing.page_revision_id,
-    ]),
+    pending.map((item) => [item.processing.page_id, item]),
   );
-  const currentIssues = issues.filter(
-    (issue) => outstanding.get(issue.pageId) === issue.revisionId,
-  );
+  const currentIssues = issues.flatMap((issue) => {
+    const item = outstanding.get(issue.pageId);
+    const result = item && currentBatchIssue(issue, item, t);
+    return result ? [result] : [];
+  });
   const manual = currentIssues.filter((issue) => issue.kind !== "pending");
   const waiting = currentIssues.length - manual.length;
   const hasWarning = manual.some((issue) => issue.kind === "warning");
@@ -333,6 +426,7 @@ function BatchReview({
     const controller = new AbortController();
     const isCurrent = () => batchControllers.get(sessionKey) === controller;
     const nextRunId = getBatchSession(sessionKey).completedRunId + 1;
+    const startedWith = new WeakSet(pending);
     batchControllers.set(sessionKey, controller);
     updateBatchSession(sessionKey, {
       ...emptyBatchSession,
@@ -358,6 +452,7 @@ function BatchReview({
       });
       const hold = (message: string, kind: BatchIssue["kind"] = "pending") =>
         problems.push({
+          startedWith,
           pageId,
           revisionId,
           pageNumber: item.page_number,
@@ -419,7 +514,7 @@ function BatchReview({
             cause instanceof Error
               ? cause.message
               : t("books.aiBatch.errors.genericPage"),
-            cause instanceof BatchTextConflict ? "conflict" : "pending",
+            cause instanceof BatchTextConflict ? "words" : "pending",
           );
           continue;
         }
@@ -458,22 +553,7 @@ function BatchReview({
         ) {
           const next = await revisions.createDraft(pageId, revisionId);
           if (!isCurrent() || controller.signal.aborted) break;
-          if (
-            next.page_id !== pageId ||
-            next.page_revision_id === revisionId ||
-            next.revision_no <= detail.revision_no ||
-            next.lifecycle_status !== "ACTIVE" ||
-            next.verification_status !== "NEEDS_REVIEW" ||
-            next.draft_text?.normalize("NFC").trim() !== draft ||
-            next.words.length !== detail.words.length ||
-            next.words.some(
-              (word, i) =>
-                word.word_index !== i ||
-                word.text !== detail.words[i].text ||
-                word.line_index !== detail.words[i].line_index ||
-                word.bbox.some((v, j) => v !== detail.words[i].bbox[j]),
-            )
-          ) {
+          if (!isExactReviewCopy(detail, next)) {
             hold(t("books.aiBatch.errors.revisionChanged"));
             continue;
           }
@@ -498,8 +578,12 @@ function BatchReview({
         }
         if (outcome !== "clean") {
           if (hasReviewConflict(workflow)) {
-            hold(t("books.aiBatch.conflictHint"), "conflict");
-          } else hold(t("books.aiBatch.errors.workflowIncomplete"));
+            const reason =
+              workflow.safety_metadata.page_review_status === "REVIEW_REQUIRED"
+                ? workflow.safety_metadata.page_review_reason
+                : null;
+            hold(reviewIssueHint(reason, t), reviewIssueForReason(reason));
+          } else hold(incompleteReviewHint(workflow, t));
           continue;
         }
         const approved = await awaitPageApproval(
@@ -601,13 +685,11 @@ function BatchReview({
           size="admin"
           variant="outline"
         >
-          {t(
-            hasWarning
-              ? "books.aiBatch.warningTitle"
-              : manual.length
-                ? "books.aiBatch.conflictTitle"
-                : "books.aiBatch.waitingTitle",
-          )}
+          {hasWarning
+            ? reviewIssueLabel("warning", t)
+            : manual.some((issue) => issue.kind !== manual[0]?.kind)
+              ? t("ocrReview.quick.hold")
+              : reviewIssueLabel(manual[0]?.kind ?? "pending", t)}
         </Button>
       ) : null}
       {checkLibrary ? (
@@ -735,12 +817,12 @@ function BatchReview({
                   <p className="mt-1">{retrySummary}</p>
                 ) : null}
               </StatusMessage>
-              {manual.length ? (
+              {currentIssues.length ? (
                 <ul
                   aria-label={t("books.aiBatch.resultsAria")}
                   className="divide-y divide-border rounded-xl border border-border px-4"
                 >
-                  {manual.map((issue) => (
+                  {currentIssues.map((issue) => (
                     <li className="space-y-1.5 py-3 text-sm" key={issue.pageId}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <strong>
@@ -748,17 +830,25 @@ function BatchReview({
                             pageNumber: formatNumber(issue.pageNumber),
                           })}
                         </strong>
-                        <BatchPageLink bookId={bookId} pageId={issue.pageId} />
+                        {issue.kind === "pending" ? (
+                          <Link
+                            className="text-sm font-bold text-primary underline underline-offset-2"
+                            href={`/admin/books/${encodeURIComponent(bookId)}/pages/${encodeURIComponent(issue.pageId)}`}
+                          >
+                            {t("books.detail.viewPage")}
+                          </Link>
+                        ) : (
+                          <BatchPageLink
+                            bookId={bookId}
+                            pageId={issue.pageId}
+                          />
+                        )}
                       </div>
                       <AdminBadge
                         tone={issue.kind === "warning" ? "danger" : "warning"}
                         className="sm:whitespace-normal"
                       >
-                        {t(
-                          issue.kind === "warning"
-                            ? "books.aiBatch.warningTitle"
-                            : "books.aiBatch.conflictTitle",
-                        )}
+                        {reviewIssueLabel(issue.kind, t)}
                       </AdminBadge>
                       <p className="wrap-anywhere text-muted">
                         {issue.kind === "warning"

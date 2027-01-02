@@ -16,6 +16,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   AdminBookAiBatchReview,
+  type PageReviewIssue,
+  currentBatchIssue,
+  reviewIssueForReason,
+  reviewIssueLabel,
   useBookReviewResult,
 } from "@/components/admin/admin-book-ai-batch-review";
 import { AdminPageImagePreview } from "@/components/admin/admin-page-image-preview";
@@ -425,7 +429,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
     let verified = 0;
     let needsReview = 0;
     let processing = 0;
-    const problems = new Map<AdminPageListItemUI, "warning" | "conflict">();
+    const problems = new Map<AdminPageListItemUI, PageReviewIssue>();
     let firstProblem: AdminPageListItemUI | undefined;
     for (const item of list) {
       const p = item.processing;
@@ -433,15 +437,23 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
       const batch = issueByRevision.get(p.page_revision_id);
       const candidate = needsBatchReview(item);
       const issue =
-        batch?.pageId === p.page_id && candidate ? batch.kind : undefined;
+        batch && candidate
+          ? currentBatchIssue(batch, item, t)?.kind
+          : undefined;
       const warning =
         p.ocr_preview_metadata.ai_review_warning === true ||
         issue === "warning";
+      // A reason by itself cannot create a hold. The server supplies the
+      // current flag after a reload. The live batch may finish before that fetch.
       const conflict =
-        p.ocr_preview_metadata.ai_review_conflict === true ||
-        issue === "conflict";
-      if (warning || conflict) {
-        problems.set(item, warning ? "warning" : "conflict");
+        issue && issue !== "pending"
+          ? issue
+          : p.ocr_preview_metadata.ai_review_conflict === true
+            ? reviewIssueForReason(p.ocr_preview_metadata.ai_review_reason)
+            : undefined;
+      const problem = warning ? "warning" : conflict;
+      if (problem) {
+        problems.set(item, problem);
         // A held page needs the administrator, even when the text was
         // verified. Point to a safety warning before a spelling conflict.
         if (
@@ -474,7 +486,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
       problems,
       firstProblem,
     };
-  }, [items, issueByRevision, reviewed]);
+  }, [items, issueByRevision, reviewed, t]);
 
   const activeOcrJobs = useMemo(
     () => ocrJobs.filter((job) => isActiveAdminOcrJobStatus(job.status)),
@@ -1317,7 +1329,6 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                 const active = item.processing.lifecycle_status === "ACTIVE";
                 const problem = pageStats.problems.get(item);
                 const warning = problem === "warning";
-                const conflict = problem === "conflict";
                 const queuedPageJob = activeJobByPageId.get(
                   item.processing.page_id,
                 );
@@ -1338,7 +1349,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {active && (warning || conflict) ? (
+                        {active && problem ? (
                           <AdminBadge
                             tone={warning ? "danger" : "warning"}
                             icon={
@@ -1348,11 +1359,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                               />
                             }
                           >
-                            {t(
-                              warning
-                                ? "books.aiBatch.warningTitle"
-                                : "books.aiBatch.conflictTitle",
-                            )}
+                            {reviewIssueLabel(problem, t)}
                           </AdminBadge>
                         ) : active &&
                           needsBatchReview(item) &&
@@ -1448,7 +1455,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                           >
                             {active
                               ? t(
-                                  warning || conflict
+                                  problem
                                     ? "books.aiBatch.openPageForVerify"
                                     : "books.detail.viewPage",
                                 )

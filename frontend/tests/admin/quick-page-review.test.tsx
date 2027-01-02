@@ -117,6 +117,63 @@ function setup(result: AdminAiWorkflowDTO = clean, initial = draft) {
 const start = () =>
   screen.findByRole("button", { name: "AI rà soát và duyệt trang" });
 describe("One-click page review", () => {
+  it.each([
+    ["STALE", "CHECK_SPELLING", [0]],
+    ["FAILED", "CONTENT_CONFLICT", []],
+    ["PENDING", "CHECK_FRAMING", []],
+  ] as const)(
+    "does not show an old checklist alert for a %s safety result",
+    async (state, reason, indices) => {
+      const services = setup({
+        ...clean,
+        safety_status: state,
+        uncertain_word_indices: [...indices],
+        page_review_complete: false,
+        safety_metadata: {
+          ...clean.safety_metadata,
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: reason,
+        },
+      });
+      await userEvent.setup().click(await start());
+      expect(await screen.findByText("Kiểm tra chưa hoàn tất")).toBeVisible();
+      const checks = screen.getByRole("list", { name: "Các mục AI kiểm tra" });
+      expect(checks).not.toHaveTextContent("Cần xem");
+      expect(checks).toHaveTextContent(/Chính tả\s*· Chờ kiểm tra/);
+      expect(checks).toHaveTextContent(/Nội dung\s*· Chờ kiểm tra/);
+      expect(checks).toHaveTextContent(/Hình ảnh\s*· Chờ kiểm tra/);
+      expect(services.revisions.verify).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["CHECK_SPELLING", "Chính tả"],
+    ["CONTENT_CONFLICT", "Nội dung"],
+    ["CHECK_FRAMING", "Hình ảnh"],
+    ["CHECK_IMAGE", "Hình ảnh"],
+    ["CHECK_CONTENT", "Nội dung"],
+  ] as const)(
+    "keeps the current checklist alert for %s",
+    async (reason, label) => {
+      const services = setup({
+        ...clean,
+        safety_status: "PROVISIONAL",
+        page_review_complete: false,
+        safety_metadata: {
+          ...clean.safety_metadata,
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: reason,
+        },
+      });
+      await userEvent.setup().click(await start());
+      const checks = screen.getByRole("list", { name: "Các mục AI kiểm tra" });
+      await waitFor(() =>
+        expect(checks).toHaveTextContent(label + "· Cần xem"),
+      );
+      expect(services.revisions.verify).not.toHaveBeenCalled();
+    },
+  );
+
   it("shows a queued review until the saved page passes all checks", async () => {
     const services = setup();
     const pending = Promise.withResolvers<AdminAiWorkflowDTO>();
