@@ -7,15 +7,9 @@ import {
   Volume2,
   X,
 } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { WordArtworkDTO } from "@/types/memory-game";
 
@@ -25,13 +19,10 @@ import type { SpeechPlayer } from "@/hooks/use-speech-player";
 import { cn } from "@/lib/utils/cn";
 
 import styles from "./play-learn.module.css";
+import { PracticeArt } from "./practice-art";
+import { useWordIllustration } from "./use-word-illustration";
 
-const PracticeArt = lazy(async () => ({
-  default: (await import("./memory-game/memory-scene-canvas"))
-    .MemoryWordIllustration,
-}));
-
-// Decoys only. Practice targets always come from this child's recommendation.
+// Decoys only. Targets come from the child queue or the labelled local sample.
 const CONTRAST_WORDS = [
   "mây",
   "sách",
@@ -84,15 +75,19 @@ function buildChoices(
 }
 
 interface PracticeProps {
+  childId: string;
   words: readonly string[];
   pictures?: readonly (WordArtworkDTO & { word: string })[];
+  sampleMode?: boolean;
   speech: SpeechPlayer;
   onExit: () => void;
 }
 
 export function WordPractice({
+  childId,
   words,
   pictures,
+  sampleMode = false,
   speech,
   onExit,
 }: PracticeProps) {
@@ -131,6 +126,7 @@ export function WordPractice({
         </Link>
       </div>
       <div className={styles.roundBody}>
+        {sampleMode ? <p className="text-sm font-bold text-primary">{t("hub.samplePracticeLabel")}</p> : null}
         {current ? (
           <>
             <p
@@ -143,14 +139,16 @@ export function WordPractice({
               {t("hub.chooseWord")}
             </h1>
             <WordQuestion
-              key={step}
+              key={JSON.stringify([childId, current, step])}
               target={current}
+              childId={childId}
               picture={pictures?.find(
                 ({ word }) =>
                   word.normalize("NFC").trim().replace(/\s+/gu, " ") ===
                   current,
               )}
               words={words}
+              sampleMode={sampleMode}
               play={play}
               stop={stop}
               audible={calmSound}
@@ -187,6 +185,7 @@ export function WordPractice({
                     void play(word, {
                       wordSample: true,
                       bypassSessionLock: true,
+                      ...(sampleMode ? { deviceOnly: true, ephemeral: true } : {}),
                     }).catch(() => undefined)
                   }
                 >
@@ -225,8 +224,10 @@ export function WordPractice({
 }
 
 interface QuestionProps extends Pick<SpeechPlayer, "play" | "stop"> {
+  childId: string;
   target: string;
   picture?: WordArtworkDTO;
+  sampleMode: boolean;
   words: readonly string[];
   audible: boolean;
   automatic: boolean;
@@ -236,8 +237,10 @@ interface QuestionProps extends Pick<SpeechPlayer, "play" | "stop"> {
 }
 
 function WordQuestion({
+  childId,
   target,
   picture,
+  sampleMode,
   words,
   play,
   stop,
@@ -251,6 +254,8 @@ function WordQuestion({
   const [peek, setPeek] = useState(false);
   const [choice, setChoice] = useState<string | null>(null);
   const [audioError, setAudioError] = useState(false);
+  const [extraLetter, setExtraLetter] = useState(false);
+  const generatedImage = useWordIllustration(childId, target, Boolean(picture) || sampleMode);
   const [options] = useState(() =>
     buildChoices(target, words, Math.floor(Math.random() * 3)),
   );
@@ -258,13 +263,13 @@ function WordQuestion({
   const wrong = !!choice && !correct;
   const listen = useCallback(() => {
     if (!audible) return;
-    void play(target, { wordSample: true, bypassSessionLock: true })
+    void play(target, { wordSample: true, bypassSessionLock: true, ...(sampleMode ? { deviceOnly: true, ephemeral: true } : {}) })
       .then(() => setAudioError(false))
       .catch((error: unknown) => {
         if (!(error instanceof DOMException && error.name === "AbortError"))
           setAudioError(true);
       });
-  }, [audible, play, target]);
+  }, [audible, play, sampleMode, target]);
 
   useEffect(() => {
     if (!audible || !automatic) return;
@@ -277,6 +282,14 @@ function WordQuestion({
   }, [audible, automatic, listen, stop]);
 
   useEffect(() => {
+    if (!automatic || choice || peek || extraLetter) return;
+    // A single silent hint. Never advance, count an error or reveal the
+    // complete answer just because a child needs more time.
+    const timer = window.setTimeout(() => setExtraLetter(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [automatic, choice, peek, extraLetter]);
+
+  useEffect(() => {
     if (!correct || !automatic) return;
     const timer = window.setTimeout(onNext, 1700);
     return () => window.clearTimeout(timer);
@@ -287,12 +300,23 @@ function WordQuestion({
       <p className={styles.cue} dir="ltr" lang="vi" data-testid="practice-cue">
         {picture ? (
           <span className={styles.cluePicture} aria-hidden="true">
-            <Suspense fallback={null}>
-              <PracticeArt object={picture} />
-            </Suspense>
+            <PracticeArt object={picture} />
+          </span>
+        ) : generatedImage ? (
+          <span className={styles.cluePicture} aria-hidden="true">
+            <Image
+              alt=""
+              unoptimized
+              width={128}
+              height={128}
+              className="h-full w-auto max-w-full rounded-2xl object-contain"
+              src={generatedImage}
+            />
           </span>
         ) : null}
-        <span>{peek || correct ? target : cue(target, wrong)}</span>
+        <span>
+          {peek || correct ? target : cue(target, wrong || extraLetter)}
+        </span>
       </p>
       <div className="flex flex-wrap justify-center gap-x-3 gap-y-1">
         {audible ? (

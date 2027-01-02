@@ -70,6 +70,7 @@
     "otherGames": "选其他游戏",
     "backToBooks": "返回书架",
     "emptyPractice": "现在没有要复习的词语。来玩吧！",
+    "samplePracticeLabel": "示例词语",
     "listenWord": "听一听“{word}”",
     "retry": "重试",
     "progress": "词语 {current}/{total}",

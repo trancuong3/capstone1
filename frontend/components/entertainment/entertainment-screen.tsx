@@ -12,15 +12,22 @@ import {
   Play,
   Volume2,
 } from "lucide-react";
-import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
-import { AiProgressBar } from "@/components/common/ai-progress-bar";
+import { ActivityArt } from "@/components/common/activity-art";
 import { Button, ButtonLink } from "@/components/common/button";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
-import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
-import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
@@ -45,9 +52,16 @@ import type { ChildProfileDTO } from "@/types/child";
 
 import styles from "./play-learn.module.css";
 import { uniqueWords, WordPractice } from "./word-practice";
+import { SAMPLE_PRACTICE_PICTURES, SAMPLE_PRACTICE_WORDS } from "./sample-word-practice";
+
+const VocabularyNotebookDrawer = lazy(async () => ({
+  default: (await import("@/components/reading/vocabulary-notebook-drawer"))
+    .VocabularyNotebookDrawer,
+}));
 
 interface Props {
   readonly startPractice?: boolean;
+  readonly requestedChildId?: string;
   readonly initialRecommendations?: EntertainmentRecommendationsDTO | null;
   readonly vocabularyService?: VocabularyNotebookService;
 }
@@ -83,10 +97,10 @@ export function EntertainmentScreen(props: Props = {}) {
     props.initialRecommendations?.child_id === childId
       ? props.initialRecommendations
       : null;
-  if (store && services && childId && !initial) {
-    return (
-      <ValidatedHub {...entry} key={childId} initialRecommendations={null} />
-    );
+  // A link may open in a new tab before the active profile is restored.
+  // Resolve its ID through the existing ownership-checked hook, never the URL alone.
+  if (store && services && (childId || (direct && props.requestedChildId)) && !initial) {
+    return <ValidatedHub {...entry} initialRecommendations={null} />;
   }
   return (
     <PlayHub
@@ -140,9 +154,10 @@ function PlayHub({
   retryProfile,
 }: HubProps) {
   const t = useTranslations("entertainment");
+  const tNavigation = useTranslations("navigation");
   const tDifficultWords = useTranslations("difficultWords");
-  const tGlossary = useWordGlossaryTranslations();
   const tCommon = useTranslations("common");
+  const tGlossary = useWordGlossaryTranslations();
   const teacherPersona = useTeacherPersona();
   const resolvedVocabService = useMemo(
     () => vocabularyService ?? createVocabularyNotebookService(),
@@ -150,8 +165,6 @@ function PlayHub({
   );
   const prefs = useEntertainmentPreferences();
   const { reducedMotion, calmSound, autoPlayFlow, autopilotEnabled } = prefs;
-  const speechPlayer = useSpeechPlayer({ autoWarmup: calmSound });
-  const { stop } = speechPlayer;
   const [practice, setPractice] = useState(startPractice);
   const focusOnExit = useRef(false);
   const playButton = useRef<HTMLButtonElement>(null);
@@ -165,6 +178,13 @@ function PlayHub({
   );
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // Browsing should not download a device voice model. Warm the voice only
+  // for a deliberate audible round after this child's recommendation resolves;
+  // an explicit Listen action still uses the normal on-demand speech path.
+  const speechPlayer = useSpeechPlayer({
+    autoWarmup: Boolean(practice && calmSound && activeChildId && recommendations?.child_id === activeChildId && !failed),
+  });
+  const { stop } = speechPlayer;
 
   useEffect(() => {
     if (!calmSound) stop();
@@ -244,10 +264,6 @@ function PlayHub({
 
   const loading =
     !!checking || Boolean(activeChildId && !recommendations && !failed);
-  const recommendationsProgress = useAiProgress({
-    active: loading,
-    expectedDurationMs: 5_000,
-  });
   const guideId = useId();
   const activeStep = ONBOARDING_STEP_KEYS[onboardingStep];
   const profileBadgeAlias = recommendations?.child_alias ?? child?.alias;
@@ -278,7 +294,6 @@ function PlayHub({
       title: t("hub.memoryTitle"),
       action: t("hub.memoryCta"),
       description: t("hub.memoryDesc"),
-      art: "0% 0%",
     },
     {
       game: "PICTURE_DESCRIPTION",
@@ -286,7 +301,6 @@ function PlayHub({
       title: t("hub.pictureTitle"),
       action: t("hub.pictureCta"),
       description: t("hub.pictureDesc"),
-      art: "100% 0%",
     },
     {
       game: "SENTENCE_SHOOTER",
@@ -294,7 +308,6 @@ function PlayHub({
       title: t("hub.shooterTitle"),
       action: t("hub.shooterCta"),
       description: t("hub.shooterDesc"),
-      art: "0% 100%",
     },
     {
       game: "KARAOKE",
@@ -302,7 +315,6 @@ function PlayHub({
       title: t("hub.karaokeTitle"),
       action: t("hub.karaokeCta"),
       description: t("hub.karaokeDesc"),
-      art: "100% 100%",
     },
   ] as const;
 
@@ -376,6 +388,7 @@ function PlayHub({
     const page = new URL(window.location.href);
     if (page.searchParams.has("practice")) {
       page.searchParams.delete("practice");
+      page.searchParams.delete("childId");
       window.history.replaceState(null, "", page);
     }
     focusOnExit.current = true;
@@ -383,13 +396,19 @@ function PlayHub({
     setPractice(false);
   }
 
-  const roundWords = dueFocusWords;
+  const sampleMode = Boolean(
+    activeChildId && recommendations?.child_id === activeChildId &&
+    !loading && !failed && !dueFocusWords.length,
+  );
+  const roundWords = sampleMode ? SAMPLE_PRACTICE_WORDS : dueFocusWords;
   if (practice && activeChildId && roundWords.length) {
     return (
       <WordPractice
-        key={JSON.stringify(roundWords)}
+        key={JSON.stringify([activeChildId, sampleMode, roundWords])}
+        childId={activeChildId}
         words={roundWords}
-        pictures={recommendations?.practice_pictures}
+        sampleMode={sampleMode}
+        pictures={sampleMode ? SAMPLE_PRACTICE_PICTURES : recommendations?.practice_pictures}
         speech={speechPlayer}
         onExit={exitPractice}
       />
@@ -397,7 +416,7 @@ function PlayHub({
   }
   const suggestedPlay = suggestedHref ? (
     <Link
-      className={dueFocusWords.length ? styles.quiet : styles.primary}
+      className={dueFocusWords.length || sampleMode ? styles.quiet : styles.primary}
       href={suggestedHref}
       data-testid="hub-owl-quick-play"
     >
@@ -423,18 +442,19 @@ function PlayHub({
           width={480}
           height={480}
           src="/images/reading-owl.webp"
+          sizes="(max-width: 639px) 46vw, 272px"
           loading="eager"
         />
       </header>
       <section className={styles.panel} aria-label={t("hub.mascotBadge")}>
         {loading ? (
-          <AiProgressBar
-            active={!reducedMotion}
-            estimated
-            label={tCommon("aiProgress.loadingRecommendations")}
-            percent={recommendationsProgress.percent}
-            testId="entertainment-recommendations-progress"
-          />
+          <div
+            role="status"
+            data-testid="entertainment-recommendations-progress"
+          >
+            <p className={styles.sectionTitle}>{t("hub.defaultGreeting")}</p>
+            <p className="mt-2 text-base font-bold">{t("hub.subtitle")}</p>
+          </div>
         ) : retryProfile || failed ? (
           <>
             <p role="status" className="text-base font-bold">
@@ -485,12 +505,24 @@ function PlayHub({
                 aria-hidden="true"
                 className="size-6 shrink-0 fill-current"
               />
-              {t("hub.startPractice")}
+              {tNavigation("parent.quickPractice")}
             </button>
           </>
         ) : (
           <>
             <h2 className={styles.sectionTitle}>{t("hub.emptyPractice")}</h2>
+            {sampleMode ? (
+              <button
+                ref={playButton}
+                type="button"
+                className={styles.primary}
+                data-testid="hub-start-practice"
+                onClick={() => { stop(); setPractice(true); }}
+              >
+                <Play aria-hidden="true" className="size-6 shrink-0 fill-current" />
+                {tNavigation("parent.quickPractice")}
+              </button>
+            ) : null}
             {suggestedPlay}
           </>
         )}
@@ -515,11 +547,9 @@ function PlayHub({
                 aria-label={activity.title + " · " + activity.action}
                 title={activity.description}
               >
-                <span
-                  aria-hidden="true"
-                  className={styles.art}
-                  style={{ backgroundPosition: activity.art }}
-                />
+                <span aria-hidden="true" className={styles.art}>
+                  <ActivityArt game={activity.game} />
+                </span>
                 <h2>{activity.title}</h2>
               </Link>
             </article>
@@ -746,17 +776,19 @@ function PlayHub({
           })}
         </p>
       ) : null}
-      {activeChildId ? (
-        <VocabularyNotebookDrawer
-          childAlias={profileBadgeAlias}
-          childId={activeChildId}
-          initialNotebook={activeChildNotebook}
-          onClose={() => setNotebookDrawerOpen(false)}
-          onNotebookChange={setNotebookData}
-          open={notebookDrawerOpen}
-          service={resolvedVocabService}
-          speechPlayer={speechPlayer}
-        />
+      {activeChildId && notebookDrawerOpen ? (
+        <Suspense fallback={<p role="status">{tCommon("states.loading")}</p>}>
+          <VocabularyNotebookDrawer
+            childAlias={profileBadgeAlias}
+            childId={activeChildId}
+            initialNotebook={activeChildNotebook}
+            onClose={() => setNotebookDrawerOpen(false)}
+            onNotebookChange={setNotebookData}
+            open={notebookDrawerOpen}
+            service={resolvedVocabService}
+            speechPlayer={speechPlayer}
+          />
+        </Suspense>
       ) : null}
 
       {/* Healthy Natural Break Cue (Anti-Addiction, Zero Dark Patterns) */}

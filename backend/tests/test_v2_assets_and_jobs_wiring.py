@@ -1303,6 +1303,7 @@ class LocalImageGenSidecarContractTests(unittest.TestCase):
 
                 def load_lora_weights(self, src, **kw):
                     calls["lora_src"] = src
+                    calls["lora_kwargs"] = kw
 
                 def fuse_lora(self):
                     calls["fused"] = True
@@ -1397,6 +1398,15 @@ class LocalImageGenSidecarContractTests(unittest.TestCase):
         self.assertEqual(c_force["from_pretrained_kwargs"]["dtype"], "FLOAT32")
         self.assertTrue(c_force["sequential_offload"])
         self.assertEqual(rt_force._offload_mode, "sequential_cpu_offload")
+
+        with tempfile.TemporaryDirectory() as folder:
+            name = "pytorch_lora_weights.safetensors"
+            (Path(folder) / name).touch()
+            _, local = _run_load("NVIDIA GeForce GTX 1650", {
+                "VIREAD_IMAGE_GEN_LCM_LORA": folder, "HF_HUB_OFFLINE": "1",
+            })
+            self.assertEqual(local["lora_kwargs"], {"local_files_only": True, "weight_name": name})
+            self.assertNotIn("weight_name", c_gtx["lora_kwargs"])
 
 
 if __name__ == "__main__":

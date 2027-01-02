@@ -74,6 +74,114 @@ describe("OAuth callback", () => {
     createServerSupabaseClientMock.mockReset();
   });
 
+  it("accepts an explicitly configured local Next build on its own host and port", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VERCEL", "");
+    vi.stubEnv("VERCEL_ENV", "");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", APP_ORIGIN);
+    vi.stubEnv("VIREAD_ALLOWED_CALLBACK_ORIGINS", "");
+    const harness = makeSupabase();
+    createServerSupabaseClientMock.mockResolvedValue(harness.client);
+    try {
+      const headers = {
+        host: "localhost:3000",
+        "x-forwarded-host": "localhost:3000",
+        "x-forwarded-proto": "http",
+      };
+      const response = await GET(
+        new NextRequest(new URL(CALLBACK_PATH, APP_ORIGIN), { headers }),
+      );
+      expect(response.headers.get("location")).toBe(APP_ORIGIN + "/dashboard");
+      expect(harness.exchangeCodeForSession).toHaveBeenCalledOnce();
+      const denied = await GET(
+        requestFor("/auth/callback?error=access_denied&next=//example.com"),
+      );
+      expect(denied.headers.get("location")).toBe(
+        APP_ORIGIN + "/login?oauth_error=oauth_failed",
+      );
+      expect(harness.exchangeCodeForSession).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    [APP_ORIGIN, "localhost:3001", "", ""],
+    [APP_ORIGIN, "localhost:3000", "localhost.example:3000", ""],
+    [APP_ORIGIN, "localhost:3000", "", "production"],
+    ["http://localhost.example:3000", "localhost.example:3000", "", ""],
+    ["http://192.168.1.8:3000", "192.168.1.8:3000", "", ""],
+    ["http://localhost:3001", "localhost:3001", "", ""],
+  ])(
+    "rejects invalid local callback origins and host mismatches (%s, %s, %s, %s)",
+    async (site, host, forwarded, vercel) => {
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("NEXT_PUBLIC_SITE_URL", site);
+      vi.stubEnv("VERCEL", "");
+      vi.stubEnv("VERCEL_ENV", vercel);
+      vi.stubEnv("VIREAD_ALLOWED_CALLBACK_ORIGINS", "");
+      try {
+        const response = await GET(
+          new NextRequest(new URL(CALLBACK_PATH, APP_ORIGIN), {
+            headers: {
+              host,
+              ...(forwarded ? { "x-forwarded-host": forwarded } : {}),
+            },
+          }),
+        );
+        expect(response.status).toBe(503);
+        expect(createServerSupabaseClientMock).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([
+    {
+      url: "http://localhost:3000",
+      headers: new Headers({
+        host: "evil.example",
+        "x-forwarded-host": "localhost:3000",
+      }),
+    },
+    {
+      url: "https://public.example",
+      headers: new Headers({ host: "localhost:3000" }),
+    },
+    {
+      url: "http://localhost:3000",
+      headers: new Headers({ "x-forwarded-proto": "https" }),
+    },
+    {
+      url: "http://localhost:3000",
+      headers: new Headers({
+        "x-forwarded-host": "localhost:3000, evil.example",
+      }),
+    },
+  ])(
+    "fails closed when the explicitly configured local origin is ambiguous: %j",
+    async ({ url, headers }) => {
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("VERCEL", "");
+      vi.stubEnv("VERCEL_ENV", "");
+      vi.stubEnv("NEXT_PUBLIC_SITE_URL", APP_ORIGIN);
+      vi.stubEnv("VIREAD_ALLOWED_CALLBACK_ORIGINS", "");
+      try {
+        const response = await GET(
+          new NextRequest(new URL(CALLBACK_PATH, url), {
+            headers,
+          }),
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get("location")).toBeNull();
+        expect(createServerSupabaseClientMock).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("stops before exchanging a code if production has no trusted callback origin", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("NEXT_PUBLIC_SITE_URL", "");

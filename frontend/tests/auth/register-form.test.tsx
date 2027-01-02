@@ -56,6 +56,84 @@ describe("RegisterForm", () => {
     replaceMock.mockClear();
   });
 
+  it.each(["google", "facebook"] as const)(
+    "starts %s from the empty registration form",
+    async (provider) => {
+      const service = createAuthServiceFixture();
+      renderRegisterForm(service);
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: new RegExp(provider, "i") }));
+      expect(service.signInWithOAuth).toHaveBeenCalledWith(provider);
+      expect(service.registerParent).not.toHaveBeenCalled();
+      expect(screen.queryByText("Ba mẹ vui lòng nhập họ và tên.")).toBeNull();
+    },
+  );
+
+  it("prevents duplicate provider and password submissions and recovers after failure", async () => {
+    const service = createAuthServiceFixture();
+    let rejectLogin!: (reason: Error) => void;
+    vi.mocked(service.signInWithOAuth).mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          rejectLogin = reject;
+        }),
+    );
+    renderRegisterForm(service);
+    const google = screen.getByRole("button", { name: /Google/ });
+    const facebook = screen.getByRole("button", { name: /Facebook/ });
+    fireEvent.click(google);
+    fireEvent.click(facebook);
+    fireEvent.submit(google.closest("form")!);
+    expect(service.signInWithOAuth).toHaveBeenCalledTimes(1);
+    expect(service.registerParent).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Tạo tài khoản" }),
+    ).toBeDisabled();
+    await act(async () => {
+      rejectLogin(new Error("private cause"));
+    });
+    expect(screen.getByText(/Không thể bắt đầu đăng nhập/)).toBeInTheDocument();
+    expect(screen.queryByText("private cause")).toBeNull();
+    expect(facebook).toBeEnabled();
+  });
+
+  it("clears a stale login return path before registering with a social provider", async () => {
+    const service = createAuthServiceFixture();
+    document.cookie = "viread_auth_next=%2Fbooks%2Fbook-2; Path=/";
+    try {
+      renderRegisterForm(service);
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: /Google/ }));
+      expect(service.signInWithOAuth).toHaveBeenCalledOnce();
+      expect(document.cookie).not.toContain("viread_auth_next=");
+    } finally {
+      document.cookie = "viread_auth_next=; Path=/; Max-Age=0";
+    }
+  });
+
+  it("does not begin social sign-in while password registration is pending", async () => {
+    const user = userEvent.setup();
+    const service = createAuthServiceFixture();
+    const registration = Promise.withResolvers<ParentRegistrationResult>();
+    service.registerParent.mockReturnValueOnce(registration.promise);
+    renderRegisterForm(service);
+    await fillValidRegistration(user);
+    await user.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
+    const google = screen.getByRole("button", { name: /Google/ });
+    const facebook = screen.getByRole("button", { name: /Facebook/ });
+    expect(google).toBeDisabled();
+    expect(facebook).toBeDisabled();
+    fireEvent.click(google);
+    expect(service.signInWithOAuth).not.toHaveBeenCalled();
+    await act(async () => {
+      registration.reject(new Error("offline"));
+    });
+    expect(google).toBeEnabled();
+    expect(facebook).toBeEnabled();
+  });
+
   it("shows field-level validation for all three registration fields", async () => {
     const user = userEvent.setup();
     const service = createAuthServiceFixture();

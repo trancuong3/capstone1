@@ -780,6 +780,52 @@ class AiCapabilityRouterContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(called, ["ollama_local"])
         self.assertEqual(res.provider_id, "ollama_local")
 
+    async def test_background_render_extends_only_local_worker_timeout(self):
+        env = {
+            "SMART_AI_IMAGE_GEN_ENABLED": "true",
+            "CLOUDFLARE_ACCOUNT_ID": "qa",
+            "CLOUDFLARE_API_TOKEN": "qa",
+            "LOCAL_IMAGE_GEN_URL": "http://127.0.0.1:8090",
+        }
+        router = AiCapabilityRouter(
+            providers=build_default_provider_registry(env=env), clock=_FakeClock(), env=env,
+        )
+        attempts = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            attempts.append((request.url.host, request.extensions["timeout"]["read"]))
+            if request.url.host == "127.0.0.1":
+                return httpx.Response(200, headers={"content-type": "image/webp"}, content=b"RIFFwebp")
+            return httpx.Response(503)
+
+        transport = httpx.MockTransport(handler)
+        await router.generate_image(
+            ImageGenerationRequest(prompt="stone", total_budget_seconds=150, local_timeout_seconds=120),
+            transport=transport,
+        )
+        self.assertEqual(attempts, [("api.cloudflare.com", 25), ("127.0.0.1", 120)])
+        attempts.clear()
+        await router.generate_image(
+            ImageGenerationRequest(prompt="book", allow_cloud=False), transport=transport,
+        )
+        self.assertEqual(attempts, [("127.0.0.1", 30)])
+
+    async def test_unreviewed_word_art_never_enters_the_provider_cache(self):
+        env = {"SMART_AI_IMAGE_GEN_ENABLED": "true", "LOCAL_IMAGE_GEN_URL": "http://127.0.0.1:8090"}
+        router = AiCapabilityRouter(providers=build_default_provider_registry(env=env), env=env)
+        calls = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request.url.host)
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=b"test-image")
+
+        request = ImageGenerationRequest(prompt="pink lotus", allow_cloud=False, cache_raw_output=False)
+        transport = httpx.MockTransport(handler)
+        for _ in range(2):
+            rendered = await router.generate_image(request, transport=transport)
+            self.assertFalse(rendered.cached)
+        self.assertEqual(calls, ["127.0.0.1", "127.0.0.1"])
+
     async def test_real_image_generation_dispatch_cloudflare_gemini_limit0_and_local_diffusers(self):
         env = {
             "SMART_AI_IMAGE_GEN_ENABLED": "true",

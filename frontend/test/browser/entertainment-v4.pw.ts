@@ -573,7 +573,7 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
 
   const practice = owl.getByTestId("hub-start-practice");
   await expect(practice).toBeInViewport();
-  await expect(practice).toHaveAccessibleName("Chơi với từ của con");
+  await expect(practice).toHaveAccessibleName("Ôn từ nhanh");
   const owlQuickPlay = page.getByTestId("hub-owl-quick-play");
   await expect(owlQuickPlay).toBeHidden();
   await expect(owlQuickPlay).toHaveAttribute(

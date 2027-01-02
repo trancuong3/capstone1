@@ -70,6 +70,7 @@
     "otherGames": "다른 놀이 고르기",
     "backToBooks": "책장으로 돌아가기",
     "emptyPractice": "아직 복습할 낱말이 없어요. 같이 놀아요!",
+    "samplePracticeLabel": "예시 단어",
     "listenWord": "{word} 듣기",
     "retry": "다시 시도하기",
     "progress": "낱말 {current}/{total}",

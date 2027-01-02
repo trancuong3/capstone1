@@ -70,6 +70,7 @@
     "otherGames": "ほかのゲームを選ぶ",
     "backToBooks": "本だなにもどる",
     "emptyPractice": "今は復習することばがないよ。遊ぼう！",
+    "samplePracticeLabel": "例のことば",
     "listenWord": "「{word}」を聞く",
     "retry": "もう一度試す",
     "progress": "ことば {current}/{total}",

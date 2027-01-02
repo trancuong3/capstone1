@@ -70,6 +70,7 @@
     "otherGames": "اختر لعبة أخرى",
     "backToBooks": "العودة إلى كتبي",
     "emptyPractice": "لا توجد كلمات للمراجعة الآن. هيا نلعب!",
+    "samplePracticeLabel": "كلمات نموذجية",
     "listenWord": "استمع إلى {word}",
     "retry": "حاول مجددًا",
     "progress": "الكلمة {current}/{total}",

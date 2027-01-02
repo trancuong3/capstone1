@@ -26,14 +26,15 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function EntertainmentPage({
   searchParams,
 }: {
-  searchParams: Promise<{ practice?: string | string[] }>;
+  searchParams: Promise<{ practice?: string | string[]; childId?: string | string[] }>;
 }) {
-  const { practice } = await searchParams;
+  const { practice, childId } = await searchParams;
   const startPractice = practice === "1";
   return (
     <EntertainmentScreen
       key={String(startPractice)}
       startPractice={startPractice}
+      requestedChildId={startPractice && typeof childId === "string" ? childId.trim() || undefined : undefined}
     />
   );
 }

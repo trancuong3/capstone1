@@ -70,6 +70,7 @@
     "otherGames": "Elegir otro juego",
     "backToBooks": "Volver a mis libros",
     "emptyPractice": "Aún no hay palabras para repasar. ¡Vamos a jugar!",
+    "samplePracticeLabel": "Palabras de ejemplo",
     "listenWord": "Escuchar {word}",
     "retry": "Reintentar",
     "progress": "Palabra {current}/{total}",
