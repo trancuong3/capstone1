@@ -627,8 +627,18 @@ class AdminCatalogService:
                     )
                     if revision_metadata.get("ai_review_warning") is True:
                         review_preview["ai_review_warning"] = True
-                    elif revision_metadata.get("ai_review_conflict") is True:
+                    elif revision_metadata.get("ai_review_hold") == "RECHECK":
+                        review_preview["ai_review_recheck"] = True
+                    elif revision_metadata.get("ai_review_hold"):
+                        # Retain the boolean for clients that only understand a
+                        # generic conflict. A reason never authorizes a page.
                         review_preview["ai_review_conflict"] = True
+                        hold = revision_metadata["ai_review_hold"]
+                        if hold in (
+                            "CHECK_SPELLING", "READERS_DISAGREE", "PRINT_DIFFERS",
+                            "CHECK_DETAIL_TEXT", "CHECK_FRAMING", "CONTENT_CONFLICT", "CHECK_TEXT",
+                        ):
+                            review_preview["ai_review_reason"] = hold
                     elif (
                         verification_status == "VERIFIED"
                         and page.CurrentVerifiedRevisionId == revision_id

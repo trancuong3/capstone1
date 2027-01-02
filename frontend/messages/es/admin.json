@@ -1935,6 +1935,8 @@
       "picture": "Imágenes",
       "pass": "Correcto",
       "check": "Requiere revisión",
+      "expiredReview": "El resultado anterior ha caducado. Abre la página más reciente. Si el texto y la imagen son correctos, crea un borrador para una nueva revisión.",
+      "quota": "Se alcanzó el límite del servicio de IA. Deja la página como está y vuelve a intentarlo cuando se restablezca.",
       "waitingCheck": "Pendiente de revisión",
       "autoSave": "Edita el texto solo si contiene errores. Cuando solicites la aprobación, ViRead guardará los cambios y revisará toda la página.",
       "mismatchHelp": "El número de palabras o su posición no coincide con la imagen. Abre las zonas de texto y ajústalas antes de aprobar la página.",
