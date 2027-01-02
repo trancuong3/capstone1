@@ -377,7 +377,10 @@ class TrainingDatasetHandoffTests(unittest.IsolatedAsyncioTestCase):
         service = VireadOcrTrainingService(SimpleNamespace(execute=AsyncMock()))
         service._admin = AsyncMock()
         service._locked_test_readiness = AsyncMock(return_value=None)
-        service.repo = SimpleNamespace(one=AsyncMock(return_value=None), all=AsyncMock(return_value=[]))
+        service.repo = SimpleNamespace(
+            overview_registry=AsyncMock(return_value=dict(outbox=[], samples=[], runs=[], jobs=[], benchmarks=[], active_model=None)),
+            one=AsyncMock(return_value=None), all=AsyncMock(return_value=[]),
+        )
         with (
             patch("app.services.ocr_inference_job_service.is_remote_ocr_mode", return_value=True),
             patch("app.services.ocr_inference_job_service.worker_heartbeat_ttl_seconds", return_value=75),
@@ -416,7 +419,10 @@ class TrainingDatasetHandoffTests(unittest.IsolatedAsyncioTestCase):
                 return {"train_count": 40, "validation_count": 12}
             return None
 
-        service.repo = SimpleNamespace(one=get_row, all=AsyncMock(return_value=[]))
+        service.repo = SimpleNamespace(
+            overview_registry=AsyncMock(return_value=dict(outbox=[], samples=[], runs=[], jobs=[], benchmarks=[], active_model=None)),
+            one=get_row, all=AsyncMock(return_value=[]),
+        )
         for status, expected in (("NEEDS_DATA", False), ("READY_TO_CREATE", True), ("READY", True)):
             with self.subTest(status=status):
                 service._locked_test_readiness = AsyncMock(return_value={"status": status})

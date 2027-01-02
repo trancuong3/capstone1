@@ -511,6 +511,83 @@ describe("AI Task Center alert acknowledgment after reading & interacting", () =
     ).toHaveTextContent("1");
   });
 
+  it("uses a neutral parent task count and preserves three distinct review next steps", async () => {
+    navigationMock.pathname = "/my-books";
+    const labels = [
+      "Cần Admin duyệt",
+      "Đang chờ Admin duyệt",
+      "Cần kiểm tra lại",
+    ];
+    const stages = [
+      "Mở trang để chỉnh sửa hoặc gửi Admin xem xét",
+      "Yêu cầu đang chờ Admin duyệt",
+      "Mở trang để kiểm tra lại",
+    ];
+    const tasks = labels.map((label, index) =>
+      makeTask({
+        id: "parent-review-" + index,
+        source: "parent_submission",
+        job_type: "PARENT_PAGE_PIPELINE",
+        actor_id: "parent-review",
+        actor_role: "parent",
+        portal: "parent",
+        status: "WAITING_FOR_REVIEW",
+        status_label_vi: label,
+        stage: "WAITING_FOR_REVIEW",
+        stage_label_vi: stages[index],
+        result_href: "/my-books?bookId=book-" + index,
+        book_id: "book-" + index,
+        can_retry: false,
+        can_cancel: false,
+        error_message_vi: null,
+        error_code: null,
+      }),
+    );
+    const service = createMockService(
+      makeFeed(tasks, {
+        actor_id: "parent-review",
+        actor_role: "parent",
+        portal: "parent",
+      }),
+    );
+    render(
+      <I18nProvider initialLocale="vi">
+        <AiTaskCenterProvider
+          actorId="parent-review"
+          actorRole="parent"
+          service={service}
+        >
+          <GlobalTaskCenter variant="drawer-only" />
+          <ParentAccountDropdown
+            appStore={null}
+            availableChildren={[]}
+            avatarUrl={null}
+            displayName="Phụ huynh Test"
+            email="test@example.com"
+            isSigningOut={false}
+            onSignOut={vi.fn(async () => {})}
+            pathname="/my-books"
+            roleLabel="Phụ huynh"
+            selectedChild={null}
+            userId="parent-review"
+          />
+        </AiTaskCenterProvider>
+      </I18nProvider>,
+    );
+    await screen.findByTestId("avatar-notification-dot");
+    fireEvent.click(screen.getByRole("button", { name: "Mở menu tài khoản" }));
+    const trigger = screen.getByTestId("menu-ai-tasks-trigger");
+    expect(trigger).toHaveTextContent("3 tác vụ cần xem");
+    expect(trigger).not.toHaveTextContent("chờ ba mẹ rà soát");
+    fireEvent.click(trigger);
+    for (let i = 0; i < labels.length; i++) {
+      const card = within(
+        await screen.findByTestId("task-card-parent-review-" + i),
+      );
+      expect(card.getByText(labels[i], { exact: true })).toBeVisible();
+    }
+  });
+
   it("clears ParentAccountDropdown red alert dot, menu red dot, badge, and warning subtitle after reading, including async autoSyncOnMount=false loads", async () => {
     navigationMock.pathname = "/dashboard";
     const parentFailed = makeTask({

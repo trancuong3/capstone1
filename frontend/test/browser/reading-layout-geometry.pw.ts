@@ -625,6 +625,14 @@ async function installLongReadingSession(
           activeGainNode = gain;
           const dest = ctx.createMediaStreamDestination();
           osc.frequency.value = 220;
+          // The synthetic voice needs a harmonic: a pure sine pulse is a beep,
+          // deliberately rejected even when the fake recognizer returns a word.
+          osc.setPeriodicWave(
+            ctx.createPeriodicWave(
+              new Float32Array(3),
+              new Float32Array([0, 1, 0.3]),
+            ),
+          );
           gain.gain.value = 0.0005;
           if (!disableAutoMicPulse) {
             setTimeout(() => {
