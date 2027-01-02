@@ -380,6 +380,100 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     ]);
   });
 
+  it("rejects invalid upload metadata locally without a POST or ambiguous receipt, then accepts valid document metadata", async () => {
+    const posted: FormData[] = [];
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (
+        path === `/books/my-books/${BOOK_ID}/submissions` &&
+        init?.method === "POST"
+      ) {
+        posted.push(init.body as FormData);
+        return Response.json(
+          {
+            book_id: BOOK_ID,
+            batch_id: BATCH_ID,
+            source_format: "PDF",
+            total_pages: 1,
+            replayed_idempotency: false,
+            submissions: [],
+          },
+          { status: 202 },
+        );
+      }
+      if (path === `/books/my-books/${BOOK_ID}`)
+        return Response.json({
+          book: makeBookSummary(),
+          pages: [],
+          submissions: [],
+        });
+      if (path === "/health")
+        return Response.json({
+          status: "ok",
+          ocr: {
+            mode: "remote_worker",
+            ready: true,
+            workers: [{ worker_id: "mock", online: true }],
+          },
+        });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    const user = userEvent.setup({ applyAccept: false });
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+        <AppServicesProvider>
+          <ParentPrivateBookManager bookId={BOOK_ID} />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>,
+    );
+    const fileInput = await screen.findByLabelText(
+      /Chọn tệp trang sách hoặc tài liệu/,
+    );
+    const upload = () =>
+      user.click(screen.getByRole("button", { name: /Tải lên & kiểm tra/ }));
+    const tooLarge = new File(["fake"], "large.pdf", {
+      type: "application/pdf",
+    });
+    Object.defineProperty(tooLarge, "size", { value: 50 * 1024 * 1024 + 1 });
+    await user.upload(fileInput, tooLarge);
+    await upload();
+    const sizeError = "Tệp tài liệu vượt quá giới hạn dung lượng 50 MB.";
+    await waitFor(() => {
+      expect(posted.length > 0 || Boolean(screen.queryByText(sizeError))).toBe(
+        true,
+      );
+    });
+    expect(posted).toHaveLength(0);
+    expect(screen.getByText(sizeError)).toBeInTheDocument();
+    expect(readPendingParentUpload("parent-a", BOOK_ID)).toBeNull();
+
+    await user.upload(
+      fileInput,
+      new File(["fake"], "wrong.pdf", { type: "image/png" }),
+    );
+    await upload();
+    expect(
+      await screen.findByText(
+        "Nội dung thực tế của tệp không khớp với định dạng hoặc phần mở rộng.",
+      ),
+    ).toBeInTheDocument();
+    expect(posted).toHaveLength(0);
+    expect(readPendingParentUpload("parent-a", BOOK_ID)).toBeNull();
+
+    // Real format/content validation remains server-side; this test covers multipart metadata.
+    const pdf = new File(["%PDF-1.7 test"], "valid.PDF", { type: "" });
+    await user.upload(fileInput, pdf);
+    await upload();
+    await waitFor(() => expect(posted).toHaveLength(1));
+    const sent = posted[0].get("file") as File;
+    expect(sent.name).toBe(pdf.name);
+    expect(sent.type).toBe(pdf.type);
+    expect(await sent.text()).toBe(await pdf.text());
+    expect(await screen.findByText(/Đã nhận 1 trang/)).toBeInTheDocument();
+    expect(readPendingParentUpload("parent-a", BOOK_ID)).toBeNull();
+  });
+
   it("recovers an interrupted Parent upload via exact GET after remount without resending the image", async () => {
     const user = userEvent.setup();
     let posted = 0;

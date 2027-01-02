@@ -79,7 +79,11 @@ import {
 } from "@/lib/cache/parent-upload-receipt-storage";
 import { isServiceError } from "@/lib/api/service-error";
 import { UnsafeScanSourceError } from "@/lib/reading/scan-image-preprocess";
-import { prepareScanForUpload } from "@/lib/reading/scan-image-upload";
+import {
+  assertPrivateUploadMetadata,
+  preparePrivateBookUpload,
+  PrivateUploadFileError,
+} from "@/lib/books/private-upload-file";
 import { CHILD_GRADES } from "@/types/child";
 import type { BookPresentationAssetDTO } from "@/types/book-assets";
 import type {
@@ -632,6 +636,7 @@ function ParentPrivateBookManagerContent({
 }: ParentPrivateBookManagerProps & { currentUserId: string }) {
   const { formatNumber } = useI18n();
   const t = useTranslations("books");
+  const tErrors = useTranslations("errors");
   const ocr = useTranslations("ocr");
   const tCommon = useTranslations("common");
   const isMobile = useIsMobileViewport();
@@ -1144,6 +1149,16 @@ function ParentPrivateBookManagerContent({
       setActionError(t("privateManager.selectFileRequired"));
       return;
     }
+    try {
+      assertPrivateUploadMetadata(selectedFile);
+    } catch (error) {
+      setActionError(
+        error instanceof PrivateUploadFileError
+          ? tErrors(`backend.${error.key}`)
+          : t("privateManager.uploadFailedFallback"),
+      );
+      return;
+    }
 
     uploadLockRef.current = true;
     const requestKey = uploadIdempotencyKey;
@@ -1153,11 +1168,13 @@ function ParentPrivateBookManagerContent({
     setPendingUploadKey(requestKey);
     setUploading(true);
     try {
-      const prepared = await prepareScanForUpload(selectedFile);
+      const prepared = await preparePrivateBookUpload(selectedFile, {
+        signal: actorSignal,
+      });
       if (actorSignal.aborted) return;
       postAttempted = true;
       const response = await service.submitPages(bookId, {
-        file: prepared.file,
+        file: prepared,
         idempotency_key: requestKey,
         source_type: uploadSourceType,
         source_note: uploadSourceNote.trim() || null,
@@ -1235,13 +1252,15 @@ function ParentPrivateBookManagerContent({
       // A transport error after POST leaves the receipt pending; the read-only
       // lookup resolves it on this route or after F5. Never resend the file here.
       setActionError(
-        error instanceof UnsafeScanSourceError
-          ? ocr("scanner.errorStaticPage")
-          : formatActionError(
-              error,
-              t("privateManager.uploadFailedFallback"),
-              t,
-            ),
+        error instanceof PrivateUploadFileError
+          ? tErrors(`backend.${error.key}`)
+          : error instanceof UnsafeScanSourceError
+            ? ocr("scanner.errorStaticPage")
+            : formatActionError(
+                error,
+                t("privateManager.uploadFailedFallback"),
+                t,
+              ),
       );
     } finally {
       uploadLockRef.current = false;
@@ -1725,10 +1744,16 @@ function ParentPrivateBookManagerContent({
     setActionError(null);
     setActionNotice(null);
     try {
+      const actorSignal = getApiActorSignal();
+      const prepared = await preparePrivateBookUpload(file, {
+        optimizePhotos: false,
+        signal: actorSignal,
+      });
+      if (actorSignal.aborted) return;
       const updated = await service.replaceCommittedPageFile(
         bookId,
         page.page_id,
-        file,
+        prepared,
       );
       setEditingPageId(null);
       setActionNotice(
@@ -1748,11 +1773,13 @@ function ParentPrivateBookManagerContent({
       await loadDetail(true);
     } catch (error) {
       setActionError(
-        formatActionError(
-          error,
-          t("privateManager.replaceImageErrorFallback"),
-          t,
-        ),
+        error instanceof PrivateUploadFileError
+          ? tErrors(`backend.${error.key}`)
+          : formatActionError(
+              error,
+              t("privateManager.replaceImageErrorFallback"),
+              t,
+            ),
       );
     } finally {
       setBusyKey(null);
@@ -1789,11 +1816,15 @@ function ParentPrivateBookManagerContent({
     setActionError(null);
     setActionNotice(null);
     try {
-      const prepared = await prepareScanForUpload(file);
+      const actorSignal = getApiActorSignal();
+      const prepared = await preparePrivateBookUpload(file, {
+        signal: actorSignal,
+      });
+      if (actorSignal.aborted) return;
       await service.replaceSubmissionFile(
         bookId,
         sub.id,
-        prepared.file,
+        prepared,
         sub.source_type,
         sub.source_note,
       );
@@ -1807,13 +1838,15 @@ function ParentPrivateBookManagerContent({
       await loadDetail(true);
     } catch (error) {
       setActionError(
-        error instanceof UnsafeScanSourceError
-          ? ocr("scanner.errorStaticPage")
-          : formatActionError(
-              error,
-              t("privateManager.replaceSubmissionImageErrorFallback"),
-              t,
-            ),
+        error instanceof PrivateUploadFileError
+          ? tErrors(`backend.${error.key}`)
+          : error instanceof UnsafeScanSourceError
+            ? ocr("scanner.errorStaticPage")
+            : formatActionError(
+                error,
+                t("privateManager.replaceSubmissionImageErrorFallback"),
+                t,
+              ),
       );
     } finally {
       setBusyKey(null);
