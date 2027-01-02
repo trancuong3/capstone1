@@ -18,6 +18,7 @@ import {
   parentStoryweaverPreviewSchema,
   parentStoryweaverResponseSchema,
   parentSubmitPagesResponseSchema,
+  parentUploadReceiptSchema,
   saveScanToMyBooksResponseSchema,
   type AdminFlow2CandidateDecisionResponseDTO,
   type AdminFlow2CandidatePageDTO,
@@ -40,6 +41,7 @@ import {
   type ParentStoryweaverPreviewDTO,
   type ParentStoryweaverResponseDTO,
   type ParentSubmitPagesResponseDTO,
+  type ParentUploadReceiptDTO,
   type SaveScanToMyBooksResponseDTO,
   type ScanSaveMode,
   type SourceUsageType,
@@ -187,6 +189,11 @@ export interface ParentPrivateBookService {
     bookId: string,
     input: SubmitPrivateBookPageInput,
   ): Promise<ParentSubmitPagesResponseDTO>;
+  getUploadReceipt(
+    bookId: string,
+    requestKey: string,
+    signal?: AbortSignal,
+  ): Promise<ParentUploadReceiptDTO>;
   getSubmission(
     bookId: string,
     submissionId: string,
@@ -418,6 +425,13 @@ export function createParentPrivateBookService(): ParentPrivateBookService {
         { method: "POST", body: form },
       );
     },
+    getUploadReceipt: (bookId, requestKey, signal) =>
+      requestApi(
+        `/books/my-books/${encodeURIComponent(bookId)}/upload-receipts/${encodeURIComponent(requestKey)}`,
+        parentUploadReceiptSchema,
+        signal,
+        { method: "GET", bypassCache: true },
+      ),
     getSubmission: (bookId, submissionId) =>
       requestApi(
         `/books/my-books/${encodeURIComponent(bookId)}/submissions/${encodeURIComponent(submissionId)}`,

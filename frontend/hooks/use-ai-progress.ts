@@ -18,6 +18,8 @@ export interface UseAiProgressOptions {
   readonly floorPct?: number;
   readonly ceilingPct?: number;
   readonly resetKey?: string | number | null;
+  /** Server acceptance timestamp for elapsed display, never for progress estimation. */
+  readonly elapsedFromMs?: number | null;
 }
 
 export interface UseAiProgressResult {
@@ -143,6 +145,7 @@ export function useAiProgress(
     floorPct = DEFAULT_FLOOR_PCT,
     ceilingPct = DEFAULT_CEILING_PCT,
     resetKey,
+    elapsedFromMs,
   } = options;
 
   const [tick, setTick] = useState<ProgressTickState>(IDLE_TICK_STATE);
@@ -173,6 +176,10 @@ export function useAiProgress(
     }
 
     const startedAt = Date.now();
+    const elapsedOrigin =
+      typeof elapsedFromMs === "number" && Number.isFinite(elapsedFromMs)
+        ? elapsedFromMs
+        : startedAt;
     let milestoneStart = startedAt;
     let lastRealPercent = latestConfigRef.current.realPercent;
 
@@ -183,13 +190,14 @@ export function useAiProgress(
         lastRealPercent = cfg.realPercent;
         milestoneStart = now;
       }
-      const totalElapsed = Math.max(0, now - startedAt);
+      const localElapsed = Math.max(0, now - startedAt);
+      const totalElapsed = Math.max(0, now - elapsedOrigin);
       const hasReal =
         typeof cfg.realPercent === "number" && Number.isFinite(cfg.realPercent);
       const isMeasuredReal = cfg.progressMode === "measured" && hasReal;
       const effectiveElapsed = hasReal
         ? Math.max(0, now - milestoneStart)
-        : totalElapsed;
+        : localElapsed;
       const computed = computeStagedAiProgress(effectiveElapsed, cfg);
 
       setTick((prev) => {
@@ -208,7 +216,7 @@ export function useAiProgress(
       globalThis.clearInterval(timerId);
       setTick(IDLE_TICK_STATE);
     };
-  }, [resetKey, shouldTick]);
+  }, [elapsedFromMs, resetKey, shouldTick]);
 
   const hasMeasuredReal =
     progressMode === "measured" &&

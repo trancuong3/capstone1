@@ -38,6 +38,7 @@ from app.policies.book_access import (
     is_private_storage_path_owned_by,
     private_page_image_url,
     private_page_image_urls_async,
+    private_submission_image_proxy_url,
     private_submission_image_url,
     private_submission_image_urls_async,
 )
@@ -76,6 +77,7 @@ from app.schemas.parent_private_book import (
     ParentSaveFromScanResponse,
     ParentSubmissionEditRequest,
     ParentSubmitPagesResponse,
+    ParentUploadReceiptRead,
     ProofreadSuggestionRead,
     ProviderEventSummaryRead,
     ToolCheckFindingRead,
@@ -1602,7 +1604,8 @@ class ParentPrivateBookService:
             offset=offset,
         )
 
-    # Keep summary_only compatible with older clients polling the same book detail.
+    # A polling response remains complete and owner-scoped; skip the costly
+    # submission-media signing step, not any workflow or safety fields.
     async def get_book(
         self,
         actor_id: UUID,
@@ -1705,7 +1708,19 @@ class ParentPrivateBookService:
                 for dto, url in zip(pages_dto, page_urls)
             ]
         if sub_items:
-            if private_submission_image_url is not _ORIGINAL_PRIVATE_SUBMISSION_IMAGE_URL:
+            if summary_only:
+                # A stable authenticated route avoids minting/refetching bearer
+                # links on every progress poll. Bind its cache identity to the
+                # current submission version, rather than replaying old media.
+                sub_urls = [
+                    private_submission_image_proxy_url(
+                        book_id_val, dto.id,
+                        base_url=base_url,
+                        submission_version=dto.submission_version,
+                    )
+                    for dto in submissions_dto
+                ]
+            elif private_submission_image_url is not _ORIGINAL_PRIVATE_SUBMISSION_IMAGE_URL:
                 sub_urls = [
                     await asyncio.to_thread(
                         private_submission_image_url,
@@ -2823,6 +2838,36 @@ class ParentPrivateBookService:
             total_pages=len(created_rows),
             replayed_idempotency=False,
             submissions=serialized_created,
+        )
+
+    async def get_upload_receipt(
+        self, actor_id: UUID, book_id: UUID, request_key: str,
+    ) -> ParentUploadReceiptRead:
+        """Read an already committed upload acknowledgement without replaying it."""
+        await self._require_parent(actor_id)
+        key = request_key.strip()
+        if not key or len(key) > 128:
+            raise HTTPException(status_code=422, detail="Khóa idempotency không hợp lệ.")
+        book = await self.repo.get_owned_private_book(book_id, actor_id)
+        if book is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        existing = await self.repo.get_submissions_by_idempotency(actor_id, book_id, key)
+        if not existing:
+            # No row may mean a still-in-flight request. It is not permission
+            # to replay a new upload, or proof that nothing was submitted.
+            raise HTTPException(status_code=404, detail="Resource not found")
+        first = existing[0]
+        count = len(existing)
+        if any(
+            row.OwnerParentId != actor_id or row.BookId != book_id
+            or row.IdempotencyKey != key or row.BatchId != first.BatchId
+            or row.BatchTotalPages != count or row.SourceFormat != first.SourceFormat
+            for row in existing
+        ) or len({row.SourcePageNumber for row in existing}) != count:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        return ParentUploadReceiptRead(
+            book_id=book_id, request_key=key, batch_id=first.BatchId,
+            source_format=first.SourceFormat, total_pages=count,
         )
 
     async def get_submission(
@@ -3966,7 +4011,8 @@ class ParentPrivateBookService:
         return data, _safe_media_type(storage_path)
 
     async def read_owner_submission_image(
-        self, actor_id: UUID, book_id: UUID, submission_id: UUID
+        self, actor_id: UUID, book_id: UUID, submission_id: UUID,
+        *, submission_version: int | None = None,
     ) -> tuple[bytes, str]:
         """Verify active owner parent + ACTIVE non-suspended book on EVERY request."""
         await self._require_parent(actor_id)
@@ -3982,10 +4028,33 @@ class ParentPrivateBookService:
         if sub is None or sub.WorkflowStatus == "CANCELLED":
             raise HTTPException(status_code=404, detail="Resource not found")
         storage_path = sub.SourceStoragePath
+        if submission_version is not None and (
+            sub.SubmissionVersion != submission_version
+            or not is_private_storage_path_owned_by(storage_path, actor_id, book_id=book_id)
+        ):
+            raise HTTPException(status_code=404, detail="Resource not found")
         await self.repo.rollback()
         data = await asyncio.to_thread(
             download_object, storage_path, bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET
         )
+        if submission_version is not None:
+            # A stale URL must not expose a replacement or a book withdrawn
+            # while the media request was in flight.
+            latest_book = await self.repo.get_owned_private_book(book_id, actor_id)
+            latest_sub = await self.repo.get_owned_submission(book_id, submission_id, actor_id)
+            current = bool(
+                latest_book is not None
+                and not getattr(latest_book, "IsDeleted", False)
+                and latest_book.ModerationStatus == MODERATION_ACTIVE
+                and latest_book.LifecycleStatus == "ACTIVE"
+                and latest_sub is not None
+                and latest_sub.WorkflowStatus != "CANCELLED"
+                and latest_sub.SubmissionVersion == submission_version
+                and latest_sub.SourceStoragePath == storage_path
+            )
+            await self.repo.rollback()
+            if not current:
+                raise HTTPException(status_code=404, detail="Resource not found")
         return data, _safe_media_type(storage_path)
 
     # ------------------------------------------------------------------

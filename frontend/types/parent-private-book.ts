@@ -474,6 +474,15 @@ export type ParentStoryweaverResponseDTO = z.infer<
   typeof parentStoryweaverResponseSchema
 >;
 
+export const parentUploadReceiptSchema = z.object({
+  book_id: z.guid(),
+  request_key: z.string().min(1).max(128),
+  batch_id: z.guid(),
+  source_format: z.string(),
+  total_pages: z.number().int().positive(),
+});
+export type ParentUploadReceiptDTO = z.infer<typeof parentUploadReceiptSchema>;
+
 export const parentSubmitPagesResponseSchema = z.object({
   book_id: z.guid(),
   batch_id: z.guid(),

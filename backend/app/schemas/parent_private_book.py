@@ -447,6 +447,15 @@ class ParentPrivateBookDetailRead(BaseModel):
     submissions: list[ParentPageSubmissionRead] = Field(default_factory=list)
 
 
+class ParentUploadReceiptRead(BaseModel):
+    """Acknowledgement only; never expose staged images, text or storage paths."""
+    book_id: UUID
+    request_key: str
+    batch_id: UUID
+    source_format: str
+    total_pages: int = Field(ge=1)
+
+
 class ParentSubmitPagesResponse(BaseModel):
     book_id: UUID
     batch_id: UUID

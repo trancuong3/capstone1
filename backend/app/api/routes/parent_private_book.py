@@ -55,6 +55,7 @@ from app.schemas.parent_private_book import (
     ParentStoryweaverResponse,
     ParentSubmissionEditRequest,
     ParentSubmitPagesResponse,
+    ParentUploadReceiptRead,
 )
 from app.services.parent_flow2_contribution_service import ParentFlow2ContributionService
 from app.services.parent_private_book_service import ParentPrivateBookService
@@ -408,6 +409,24 @@ async def submit_my_private_book_pages(
         await file.close()
 
 
+@router.get(
+    "/my-books/{book_id}/upload-receipts/{request_key}",
+    response_model=ParentUploadReceiptRead,
+)
+async def get_my_private_book_upload_receipt(
+    book_id: UUID,
+    request_key: str,
+    response: Response,
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("private_book_upload_receipt", default_max=60, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    _apply_no_store(response)
+    return await ParentPrivateBookService(db).get_upload_receipt(actor_id, book_id, request_key)
+
+
 @router.post(
     "/my-books/{book_id}/submissions/retry-failed",
     response_model=ParentRetryFailedSubmissionsResponse,
@@ -656,9 +675,11 @@ async def get_my_private_submission_image(
     submission_id: UUID,
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
+    submission_version: int | None = Query(default=None, ge=1),
 ):
+    version = submission_version if isinstance(submission_version, int) else None
     data, media_type = await ParentPrivateBookService(db).read_owner_submission_image(
-        actor_id, book_id, submission_id
+        actor_id, book_id, submission_id, submission_version=version,
     )
     return Response(
         content=data,
