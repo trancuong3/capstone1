@@ -213,16 +213,39 @@ test.describe("Tier 2: Geometry, Touch Targets, Zoom & Error Boundaries", () => 
     await expect(
       page.getByRole("heading", { name: "Chuẩn bị đọc sách" }),
     ).toBeVisible();
+    // The primary action changes in place only after microphone consent.
+    const checkMic = page.getByRole("button", {
+      name: "Kiểm tra và cấp quyền microphone",
+      exact: true,
+    });
+    const start = page.getByRole("button", {
+      name: "Bắt đầu đọc",
+      exact: true,
+    });
+    const back = page.getByRole("link", { name: "Quay lại chi tiết sách" });
+    const preview = page.getByRole("button", {
+      name: "Đọc thử không cần micro",
+    });
+    await expect(start).toHaveCount(0);
     await assertTouchTargetsAndNoOverlap(
       page,
-      [
-        page.getByRole("button", { name: /Kiểm tra và cấp quyền microphone/ }),
-        page.getByRole("button", { name: "Bắt đầu đọc" }),
-        page.getByRole("link", { name: "Quay lại chi tiết sách" }),
-      ],
-      `${testInfo.project.name}:/reading-preparation`,
+      [checkMic, back, preview],
+      `${testInfo.project.name}:/reading-preparation:before-consent`,
       touchMinSize,
     );
+    await checkMic.click();
+    await expect(page.getByText("Microphone đã sẵn sàng")).toBeVisible();
+    await expect(checkMic).toHaveCount(0);
+    await expect(start).toBeEnabled();
+    await assertTouchTargetsAndNoOverlap(
+      page,
+      [start, back, preview],
+      `${testInfo.project.name}:/reading-preparation:ready`,
+      touchMinSize,
+    );
+    expect(
+      state.requests.some((r) => r.startsWith("POST /reading/sessions")),
+    ).toBe(false);
 
     assertCleanHarness(state, errors);
   });

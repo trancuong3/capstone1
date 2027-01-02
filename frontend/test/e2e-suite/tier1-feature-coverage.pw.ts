@@ -119,15 +119,22 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     await expect(
       page.getByRole("heading", { name: "Hồ sơ của các bé" }),
     ).toBeVisible();
-    await expect(
-      page.getByText(defaultChildren[0].alias, { exact: true }).first(),
-    ).toBeVisible();
+    const profileLink = page.getByRole("link", {
+      name: `${defaultChildren[0].alias}, lớp ${defaultChildren[0].grade}`,
+      exact: true,
+    });
+    await expect(profileLink).toBeVisible();
+    await expect(profileLink).toHaveAttribute(
+      "href",
+      `/children/${ids.child1}`,
+    );
     await expect(
       page.getByRole("link", { name: "Tạo hồ sơ bé" }),
     ).toBeVisible();
 
     // /children/[childId] view & update
-    await page.goto(`/children/${ids.child1}`);
+    await profileLink.click();
+    await expect(page).toHaveURL(new RegExp(`/children/${ids.child1}$`));
     await expect(
       page.getByRole("heading", { name: "Hồ sơ của Bé An" }),
     ).toBeVisible();
@@ -185,9 +192,12 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
       .getByLabel("Nội dung")
       .fill("Ba mẹ muốn hỏi cách chọn giọng đọc miền Nam cho bé.");
     await page.getByRole("button", { name: "Gửi phản hồi" }).click();
-    await expect(
-      page.getByText(/Máy chủ email đã tiếp nhận phản hồi/),
-    ).toBeVisible();
+    await expect(page.getByRole("status")).toContainText(
+      "Hệ thống đã tiếp nhận phản hồi của ba mẹ.",
+    );
+    expect(
+      state.requests.filter((entry) => entry === "POST /support/feedback"),
+    ).toHaveLength(1);
 
     assertCleanHarness(state, errors);
   });
@@ -271,6 +281,33 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     assertCleanHarness(state, errors);
   });
 
+  test("A withdrawn page image keeps the book out of the reading session", async ({
+    page,
+  }) => {
+    const state = await installE2eSuiteFixture(page, {
+      seedChildId: ids.child1,
+      readingImageMode: "denied",
+    });
+    const errors = attachPageErrorCollector(page);
+    await page.goto(`/books/${ids.book1}`);
+    await expect(
+      page.getByRole("heading", { name: "Sách hiện chưa sẵn sàng" }),
+    ).toBeVisible();
+    expect(state.requests).toContain(
+      `GET /books/catalog/${ids.book1}/pages/${ids.page1}/image?revision_id=${ids.revision1}`,
+    );
+    await expect(
+      page.getByRole("button", { name: "Chuẩn bị đọc" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("link", { name: "Về thư viện sách" }),
+    ).toHaveAttribute("href", "/books");
+    expect(
+      state.requests.some((r) => r.startsWith("POST /reading/sessions")),
+    ).toBe(false);
+    assertCleanHarness(state, errors);
+  });
+
   test("F6, F8, F9: Child Reading Canvas, Voice Settings, Sample TTS, and Comprehension Flow", async ({
     page,
   }) => {
@@ -289,7 +326,19 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     await page.getByRole("button", { name: "Giọng đọc", exact: true }).click();
     const voiceDialog = page.getByRole("dialog", { name: "Giọng đọc mẫu" });
     await expect(voiceDialog).toBeVisible();
-    await voiceDialog.getByRole("button", { name: "Chậm" }).click();
+    const slow = voiceDialog.getByRole("button", { name: "Chậm", exact: true });
+    await slow.click();
+    await expect(slow).toHaveAttribute("aria-pressed", "true");
+    await expect
+      .poll(
+        () => state.children.find((child) => child.id === ids.child1)?.settings,
+      )
+      .toMatchObject({
+        voice_preferences: { speed: 0.85 },
+      });
+    expect(
+      state.children.find((child) => child.id === ids.child2)?.settings,
+    ).not.toHaveProperty("voice_preferences");
     await page.keyboard.press("Escape");
     await expect(voiceDialog).toHaveCount(0);
 
@@ -461,7 +510,7 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     await page.goto("/studio/tasks");
     await expect(page.getByTestId("studio-tasks-page")).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Trung tâm tác vụ AI" }),
+      page.getByRole("heading", { name: "Tác vụ AI của tôi", exact: true }),
     ).toBeVisible();
     await expect(
       page.getByText("Máy xử lý OCR đang trực tuyến."),
@@ -517,7 +566,9 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     await expect(
       page.getByRole("heading", { name: "Bé nhớ được gì?" }),
     ).toBeVisible();
-    await page.getByTestId("start-memory-game-btn").click();
+    const quickPlay = page.getByTestId("memory-quick-play-btn");
+    await expect(quickPlay).toBeVisible();
+    await quickPlay.click();
     await expect(page.getByTestId("observe-stage")).toBeVisible();
     await page.getByTestId("finish-observe-btn").click();
     await expect(page.getByTestId("recall-stage")).toBeVisible();

@@ -7,10 +7,13 @@ verbatim, and wires real FastAPI + local isolated Storage.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -34,19 +37,31 @@ IMAGE_HOLDS_MIGRATION_PATH = (
     REPO_ROOT / "supabase" / "migrations" / "20261217160000_admin_unsafe_image_holds.sql"
 )
 
+def _local_pg_admin_url(candidate: str) -> str | None:
+    """Only allow disposable database creation on a literal loopback host."""
+    sync = candidate.strip().replace("postgresql+asyncpg://", "postgresql://", 1)
+    try:
+        parsed = urlsplit(sync)
+        if (parsed.scheme != "postgresql" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+                or not parsed.path or parsed.path == "/" or parsed.port == 1
+                or parsed.query or parsed.fragment):
+            return None
+    except ValueError:
+        return None
+    return sync
+
+
 def _resolve_local_pg_admin_url() -> str:
     explicit = os.getenv("PARENT_PRIVATE_BOOK_TEST_ADMIN_URL")
     if explicit:
-        return explicit
+        resolved = _local_pg_admin_url(explicit)
+        if resolved is None:
+            raise ValueError("Private-book tests require a disposable loopback PostgreSQL endpoint")
+        return resolved
     for env_name in ("ADMIN_OCR_TEST_DATABASE_URL", "READING_REPORT_TEST_DATABASE_URL", "DATABASE_URL"):
-        candidate = (os.getenv(env_name) or "").strip()
-        if not candidate or ":1/" in candidate:
-            continue
-        if "127.0.0.1" not in candidate and "localhost" not in candidate:
-            continue
-        sync_candidate = candidate.replace("postgresql+asyncpg://", "postgresql://", 1)
-        if "/" in sync_candidate.rsplit("@", 1)[-1]:
-            return sync_candidate
+        resolved = _local_pg_admin_url(os.getenv(env_name) or "")
+        if resolved is not None:
+            return resolved
     return DEFAULT_LOCAL_ADMIN_PG_URL
 
 
@@ -684,7 +699,9 @@ class DisposablePrivateBookDatabase:
         self.sessions = None
         self.previous_storage_env: str | None = None
 
-    def setup(self) -> None:
+    def setup(
+        self, *, render_catalog_page: Callable[[list[str], Path], None] | None = None
+    ) -> None:
         # 1. Create fresh disposable database
         try:
             admin_conn = psycopg2.connect(self.admin_url)
@@ -747,14 +764,24 @@ class DisposablePrivateBookDatabase:
 
                 verified_text = "Chú mèo nhỏ đi học."
                 cand_hash = content_hash(verified_text)
-                image_sha = "3" * 64
+                # Unit tests need only a metadata fixture. Browser tests also
+                # fetch the bytes, so bind the fixture to the file before
+                # computing the workflow and publication snapshot.
+                image_sha, width, height = "3" * 64, 600, 800
+                if render_catalog_page is not None:
+                    source = self.storage_dir / "viread-books" / "catalog" / "cat-p1.png"
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    render_catalog_page([verified_text], source)
+                    with Image.open(source) as page:
+                        width, height = page.size
+                    image_sha = hashlib.sha256(source.read_bytes()).hexdigest()
                 receipt = receipt_for(verified_text, image_sha, "Chú Mèo Nhỏ\nTác giả Hệ thống")
                 cur.execute(
                     """
                     INSERT INTO public.bookpages (id, bookid, pagenumber, imagepath, width, height, lifecyclestatus)
-                    VALUES (%s, %s, 1, 'catalog/cat-p1.png', 600, 800, 'ACTIVE')
+                    VALUES (%s, %s, 1, 'catalog/cat-p1.png', %s, %s, 'ACTIVE')
                     """,
-                    (str(LEGACY_CATALOG_PAGE_ID), str(LEGACY_CATALOG_BOOK_ADMIN_CREATED)),
+                    (str(LEGACY_CATALOG_PAGE_ID), str(LEGACY_CATALOG_BOOK_ADMIN_CREATED), width, height),
                 )
                 cur.execute(
                     """
