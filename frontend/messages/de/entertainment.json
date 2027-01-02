@@ -188,6 +188,7 @@
       "headphonesLabel": "Kopfhörer verwendet · Instrumental aktiviert",
       "headphonesHint": "Bei Verwendung eines Lautsprechers folgen Sie dem laufenden Text, damit das Mikrofon nur Ihre Stimme aufnimmt.",
       "unsupportedScoringHint": "Dieser Browser unterstützt freies Singen. Für die Bewertung öffnen Sie bitte einen Browser mit Spracherkennungsunterstützung.",
+      "preparingLyrics": "Die Textbewertung wird vorbereitet. Das Mikrofon ist noch aus.",
       "micArmingStatus": "Warten auf Mikrofonberechtigung. Bitte wählen Sie Zulassen.",
       "micReadyNotice": "Bitte erlauben Sie den Mikrofonzugriff, um mit dem Singen zu beginnen. Der Browser sendet möglicherweise Audio an unseren Spracherkennungsdienst.",
       "finishedHeading": "{alias} hat das Singen beendet!",
@@ -671,6 +672,7 @@
     "micNetwork": "Die Spracherkennungsverbindung wurde unterbrochen. Das Kind kann weiter singen.",
     "micLanguageUnsupported": "Dieser Browser unterstützt noch keine vietnamesische Spracherkennung. Das Kind kann frei mitsingen.",
     "micFallback": "Mikrofon konnte zur Bewertung nicht verbunden werden. Erneut versuchen oder frei mitsingen.",
+    "lyricsUnavailable": "Die Textbewertung konnte nicht geladen werden. Versuche es noch einmal oder singe frei.",
     "micScoringUnsupported": "Dieser Browser unterstützt keine Spracherkennung zur Bewertung. Das Kind kann frei mitsingen."
   }
 }

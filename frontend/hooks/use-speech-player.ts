@@ -33,7 +33,8 @@ export interface SpeechPlayer {
     pcm: Float32Array | null | undefined,
     coverage?: "complete",
   ) => boolean;
-  matchesRecentRecording?: (blob: Blob) => Promise<boolean>;
+  /** null means the take could not be compared with a recent sample. */
+  matchesRecentRecording?: (blob: Blob) => Promise<boolean | null>;
   stopForListening?(): void;
   play(text: string, options?: SpeechPlayOptions): Promise<void>;
   prefetch?(

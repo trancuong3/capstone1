@@ -96,6 +96,19 @@ describe("time from tapping the microphone to voice readiness", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps countdown and mic readiness local to the injected browser speech fixture", async () => {
+    vi.stubGlobal("SpeechRecognition", class MockSpeechRecognition {});
+    status.setCachedVoiceEngineHealth(healthy);
+    const client = stt.getBrowserWasmSttClient();
+    await preloadReadingVoiceEngines({ warmTts: false });
+    expect(client.init).not.toHaveBeenCalled();
+    expect(await awaitSttReadyBeforeListening(0)).toBe(true);
+    expect((await awaitVoiceEnginesReadyBeforeListening(0)).sttReady).toBe(
+      true,
+    );
+    expect(client.init).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])(
     "device-only warms the browser decoder despite a healthy remote worker, Android %s",
     async (android) => {

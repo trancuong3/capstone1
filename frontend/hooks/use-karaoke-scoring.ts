@@ -69,6 +69,7 @@ type Status =
 
 type Snapshot = {
   status: Status;
+  preparingSpeech: boolean;
   score: LiveSingingScore | null;
   liveScore: LiveSingingScore | null;
   songScore: LiveSingingScore | null;
@@ -123,6 +124,7 @@ const emptyFrames: readonly DspFrame[] = [];
 const emptyPitchRing: readonly LivePitchSample[] = [];
 const idle: Snapshot = {
   status: "idle",
+  preparingSpeech: false,
   score: null,
   liveScore: null,
   songScore: null,
@@ -165,8 +167,11 @@ class KaraokeMicSession {
   private snapshot = idle;
   private listeners = new Set<() => void>();
   private recognition: Recognition | null = null;
-  private dspOnlyActive = false;
+  private modelWait: AbortController | null = null;
+  private dspCapture: symbol | null = null;
   private trackInput = false;
+  private waitForLiveInput = false;
+  private captured = false;
   private stream: MediaStream | null = null;
   private sliceClock: ReturnType<typeof setInterval> | undefined;
   private drainingSlice = false;
@@ -179,6 +184,7 @@ class KaraokeMicSession {
   private savedSong: {
     snapshot: Snapshot;
     attempt: LiveSingingAttempt | null;
+    captured: boolean;
     dspSummary: DspSessionSummary | null;
   } | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -249,6 +255,7 @@ class KaraokeMicSession {
   ) {
     this.snapshot = {
       status,
+      preparingSpeech: this.modelWait !== null,
       error,
       score,
       liveScore: this.snapshot.liveScore,
@@ -441,7 +448,7 @@ class KaraokeMicSession {
   private closeStream() {
     this.stopSignalMonitoring();
     this.stopMusicalMonitor(true);
-    this.dspOnlyActive = false;
+    this.dspCapture = null;
     if (this.companionStream) {
       for (const track of this.companionStream.getTracks()) {
         track.onended = null;
@@ -480,6 +487,8 @@ class KaraokeMicSession {
     this.companionRequest = null;
     const recognition = this.recognition;
     this.recognition = null;
+    this.modelWait?.abort();
+    this.modelWait = null;
     if (!keepStream) this.closeStream();
     this.snapshot = {
       ...this.snapshot,
@@ -515,6 +524,8 @@ class KaraokeMicSession {
     this.disposeVocalRecorder();
     this.acknowledge(false);
     this.attempt = null;
+    this.captured = false;
+    this.waitForLiveInput = false;
     this.activeLyrics = null;
     this.practiceLyrics = null;
     this.savedSong = null;
@@ -554,6 +565,7 @@ class KaraokeMicSession {
         this.savedSong = {
           snapshot,
           attempt: this.attempt,
+          captured: this.captured,
           dspSummary: this.lastDspSummary,
         };
       }
@@ -561,6 +573,8 @@ class KaraokeMicSession {
       this.acknowledge(false);
     } else this.reset();
     this.getTime = clock;
+    this.captured = false;
+    this.waitForLiveInput = false;
     this.practiceLyrics = lineId ? { ...lyrics, lines } : null;
     this.activeLyrics = this.practiceLyrics ?? lyrics;
     this.sessionAnalyzer = null;
@@ -586,6 +600,7 @@ class KaraokeMicSession {
     this.emptyRestarts = 0;
     this.transientNativeErrors = 0;
     this.attempt = saved.attempt;
+    this.captured = saved.captured;
     this.lastDspSummary = saved.dspSummary;
     this.snapshot = saved.snapshot;
     this.update(
@@ -610,6 +625,34 @@ class KaraokeMicSession {
   // The temporary stream is already closed before either branch runs.
   /** Chọn cách cấp âm thanh phù hợp thiết bị: truyền track nếu hỗ trợ, nếu không dùng mic của recognizer. */
   private async startInput(recognition: Recognition, probe: boolean) {
+    if ((probe || this.resolveArm) && recognition.prepare) {
+      const wait = new AbortController();
+      const ready = recognition.prepare(wait.signal);
+      if (ready) {
+        this.modelWait = wait;
+        this.update("arming");
+        try {
+          await ready;
+        } catch {
+          if (this.modelWait === wait && this.recognition === recognition) {
+            this.fail(
+              translateRuntime(
+                "entertainment.karaokeRuntime.lyricsUnavailable",
+              ),
+            );
+          }
+          return;
+        }
+        if (this.modelWait !== wait || this.recognition !== recognition) return;
+        this.modelWait = null;
+        this.update("arming");
+      }
+    }
+    if (this.recognition !== recognition) return;
+    // Loading the shared model does not consume the mic permission window.
+    this.timer = setTimeout(() => {
+      if (this.recognition === recognition) this.fail(microphoneError());
+    }, startWaitMs);
     const devices = navigator.mediaDevices;
     if (
       recognition.managesOwnMicrophone ||
@@ -661,6 +704,7 @@ class KaraokeMicSession {
         }
         if (errorName(error) !== "InvalidStateError") throw error;
         this.trackInput = true;
+        this.waitForLiveInput = Boolean(recognition.prepare);
         this.release(false);
         this.ensureSignalContext();
         this.update("armed");
@@ -713,7 +757,13 @@ class KaraokeMicSession {
       );
       return;
     }
-    this.dspOnlyActive = true;
+    // Permission prompts cannot be cancelled. A late grant or denial belongs
+    // only to the exact capture which asked, even after a pause and resume.
+    const capture = Symbol();
+    this.dspCapture = capture;
+    this.timer = setTimeout(() => {
+      if (this.dspCapture === capture) this.fail(microphoneError());
+    }, startWaitMs);
     const useRawHeadphoneAudio = Boolean(this.options.headphoneMode);
     void devices
       .getUserMedia({
@@ -730,13 +780,17 @@ class KaraokeMicSession {
             },
       })
       .then((stream) => {
-        if (!this.dspOnlyActive || this.snapshot.status === "finishing") {
+        if (
+          this.dspCapture !== capture ||
+          this.snapshot.status === "finishing"
+        ) {
           for (const track of stream.getTracks()) track.stop();
           return;
         }
+        clearTimeout(this.timer);
         if (probe) {
           for (const track of stream.getTracks()) track.stop();
-          this.dspOnlyActive = false;
+          this.dspCapture = null;
           this.update("armed");
           this.acknowledge(true);
           return;
@@ -750,15 +804,17 @@ class KaraokeMicSession {
           return;
         }
         track.onended = () => {
-          if (this.stream === stream && this.dspOnlyActive) {
+          if (this.stream === stream && this.dspCapture === capture) {
             this.fail(microphoneError("audio-capture"));
           }
         };
         this.startVocalMonitorOnStream(stream);
+        this.captured = true;
         this.update("listening");
+        this.acknowledge(true);
       })
       .catch((error: unknown) => {
-        if (this.dspOnlyActive) {
+        if (this.dspCapture === capture) {
           this.fail(microphoneError(errorName(error)));
         }
       });
@@ -802,6 +858,7 @@ class KaraokeMicSession {
           this.acknowledge(true);
         } else {
           capturing = true;
+          this.captured = true;
           windows.started();
           const stream = this.trackInput ? this.stream : this.companionStream;
           const track = stream?.getAudioTracks()[0];
@@ -815,6 +872,7 @@ class KaraokeMicSession {
             this.startVocalMonitorOnStream(stream);
           }
           this.update("listening");
+          this.acknowledge(true);
           if (this.trackInput || this.signalMonitor)
             this.scheduleSlice(recognition, windows);
           else this.ensureCompanionVocalMonitor(recognition, windows);
@@ -929,9 +987,6 @@ class KaraokeMicSession {
           this.open(false);
         }
       };
-      this.timer = setTimeout(() => {
-        if (this.recognition === recognition) this.fail(microphoneError());
-      }, startWaitMs);
       void this.startInput(recognition, probe).catch((error: unknown) => {
         if (this.recognition === recognition)
           this.fail(microphoneError(errorName(error)));
@@ -941,10 +996,23 @@ class KaraokeMicSession {
     }
   }
 
+  // The permission probe closes its track. Wait for a frame on the new track
+  // before playback, so a late denial cannot lose the beginning of the song.
+  startLiveInput = (): Promise<boolean> | undefined => {
+    if (!this.waitForLiveInput) return;
+    if (this.snapshot.status !== "armed" || this.recognition)
+      return Promise.resolve(false);
+    this.update("arming");
+    return new Promise<boolean>((resolve) => {
+      this.resolveArm = resolve;
+      this.open(false);
+    });
+  };
+
   resume = () => {
     if (
       this.recognition ||
-      this.dspOnlyActive ||
+      this.dspCapture ||
       !["armed", "paused"].includes(this.snapshot.status)
     )
       return;
@@ -957,7 +1025,7 @@ class KaraokeMicSession {
     if (
       status !== "listening" &&
       !(
-        (this.recognition || this.dspOnlyActive || this.signalMonitor) &&
+        (this.recognition || this.dspCapture || this.signalMonitor) &&
         (status === "armed" || status === "paused")
       )
     )
@@ -979,7 +1047,7 @@ class KaraokeMicSession {
   /** Ngắt nhóm nhận diện ở điểm tua hoặc lặp câu để kết quả đến trễ không ghi đè đoạn khác. */
   seekBoundary = (repeatPractice = false) => {
     if (
-      (!this.recognition && !this.dspOnlyActive) ||
+      (!this.recognition && !this.dspCapture) ||
       this.snapshot.status === "arming" ||
       this.snapshot.status === "finishing"
     )
@@ -1020,7 +1088,7 @@ class KaraokeMicSession {
    * Chỉ kết luận bỏ qua từ bằng chứng đã được thu và chốt hợp lệ.
    */
   private complete(error = this.snapshot.error) {
-    const sttWasActive = this.provider.supported() && !this.dspOnlyActive;
+    const sttWasActive = this.provider.supported() && !this.dspCapture;
     this.stopVocalRecorderForReplay();
     this.release(true);
     this.attempt?.flushPlayedOmissions(this.getTime());
@@ -1079,6 +1147,7 @@ class KaraokeMicSession {
 
   /** Yêu cầu dừng nhận diện và chờ kết quả cuối trong thời gian giới hạn trước khi hoàn tất lượt. */
   finish = () => {
+    if (!this.captured && this.snapshot.status === "unavailable") return;
     if (
       !["listening", "paused", "armed", "unavailable"].includes(
         this.snapshot.status,
@@ -1185,6 +1254,7 @@ export function useKaraokeScoring(
     supported: available,
     listening: state.status === "listening",
     arm,
+    startLiveInput: session.startLiveInput,
     getPitchRing: session.getPitchRing,
     getLatestPitchSample: session.getLatestPitchSample,
     observePlayback: session.observePlayback,

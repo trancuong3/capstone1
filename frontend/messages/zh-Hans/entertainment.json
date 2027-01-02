@@ -188,6 +188,7 @@
       "headphonesLabel": "正在使用耳机 · 已开启伴奏",
       "headphonesHint": "使用扬声器时，请跟随滚动歌词演唱，以便麦克风仅拾取您的声音。",
       "unsupportedScoringHint": "当前浏览器支持自由演唱。如需评分，请使用支持语音识别的浏览器打开。",
+      "preparingLyrics": "正在准备歌词评分，麦克风仍然关闭。",
       "micArmingStatus": "正在等待麦克风权限。请帮助孩子选择“允许”。",
       "micReadyNotice": "开始演唱时，请允许使用麦克风。浏览器可能会将音频发送至我们的语音识别服务。",
       "finishedHeading": "{alias} 唱完啦！",
@@ -671,6 +672,7 @@
     "micNetwork": "语音识别连接中断。宝贝仍可继续歌唱。",
     "micLanguageUnsupported": "当前浏览器暂不支持越南语语音识别。宝贝可以自由跟着唱。",
     "micFallback": "暂无法连接麦克风评分。宝贝可以重试或自由歌唱。",
+    "lyricsUnavailable": "歌词评分加载失败。可以再试一次，也可以自由欢唱。",
     "micScoringUnsupported": "当前浏览器暂不支持歌声识别评分。宝贝可以自由歌唱。"
   }
 }

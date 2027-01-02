@@ -188,6 +188,7 @@
       "headphonesLabel": "Utilisation d'un casque · Instrumental activé",
       "headphonesHint": "Avec des haut-parleurs, suivez les paroles qui défilent pour que le micro ne capte que la voix de l'enfant.",
       "unsupportedScoringHint": "Ce navigateur prend en charge le chant libre. Pour la notation, veuillez utiliser un navigateur avec reconnaissance vocale.",
+      "preparingLyrics": "Préparation de l’évaluation des paroles. Le micro reste éteint.",
       "micArmingStatus": "En attente de l'autorisation du micro. Veuillez sélectionner Autoriser.",
       "micReadyNotice": "Veuillez autoriser l'accès au micro pour commencer à chanter. Le navigateur peut envoyer l'audio à notre service de reconnaissance vocale.",
       "finishedHeading": "{alias} a fini de chanter !",
@@ -671,6 +672,7 @@
     "micNetwork": "La connexion de reconnaissance vocale a été interrompue. L'enfant peut continuer à chanter.",
     "micLanguageUnsupported": "Ce navigateur ne prend pas encore en charge la reconnaissance du vietnamien. L'enfant peut chanter librement.",
     "micFallback": "Impossible de connecter le micro pour l'évaluation. L'enfant peut réessayer ou chanter librement.",
+    "lyricsUnavailable": "L’évaluation des paroles n’a pas pu se charger. Réessaie ou chante librement.",
     "micScoringUnsupported": "Ce navigateur ne prend pas encore en charge la reconnaissance pour noter le chant. L'enfant peut chanter librement."
   }
 }

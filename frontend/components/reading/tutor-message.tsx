@@ -13,6 +13,7 @@ import { useTranslations } from "@/hooks/use-i18n";
 interface TutorMessageProps {
   action: TutorAction | null;
   errorMessage?: string | null;
+  interrupted?: boolean;
   isPlaying?: boolean;
   isRetrying: boolean;
   nonBlocking?: boolean;
@@ -25,6 +26,7 @@ interface TutorMessageProps {
 export function TutorMessage({
   action,
   errorMessage = null,
+  interrupted = false,
   isPlaying = false,
   isRetrying,
   nonBlocking = false,
@@ -34,6 +36,13 @@ export function TutorMessage({
   word,
 }: TutorMessageProps) {
   const t = useTranslations("reading");
+  const speech = useTranslations("speech");
+  const failedMessage = interrupted
+    ? speech("playback.partialPlayback")
+    : (errorMessage ?? t("tutor.audioUnavailable"));
+  const retryLabel = interrupted
+    ? t("comprehension.replayAudio")
+    : t("tutor.retryListenAction");
   const tCommon = useTranslations("common");
   const normalizedWord = word?.trim() ?? "";
   const voiceSynthProgress = useAiProgress({
@@ -56,6 +65,34 @@ export function TutorMessage({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [nonBlocking, onClose]);
+
+  if (nonBlocking && interrupted) {
+    return (
+      <div
+        aria-live="polite"
+        className="mx-auto flex w-full max-w-[1008px] flex-col items-stretch gap-2 rounded-card border border-primary/25 bg-paper p-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-4"
+        data-testid="tts-error-banner"
+        role="status"
+      >
+        <p className="text-base font-medium leading-snug text-ink">
+          {failedMessage}
+        </p>
+        <div className="grid grid-cols-2 gap-2 sm:shrink-0">
+          <Button
+            disabled={isPlaying}
+            isLoading={isRetrying}
+            onClick={onRetry}
+            size="touch"
+          >
+            {retryLabel}
+          </Button>
+          <Button onClick={onClose} size="touch" variant="quiet">
+            {t("tutor.continueReading")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (nonBlocking) {
     return (
@@ -83,7 +120,7 @@ export function TutorMessage({
             </div>
             <p className="text-sm text-muted">
               {ttsFailed
-                ? (errorMessage ?? t("tutor.audioUnavailable"))
+                ? failedMessage
                 : isPlaying
                   ? t("tutor.playingSample")
                   : t("tutor.listenHint")}
@@ -118,7 +155,7 @@ export function TutorMessage({
               {isPlaying
                 ? t("tutor.playingAction")
                 : ttsFailed
-                  ? t("tutor.retryListenAction")
+                  ? retryLabel
                   : t("tutor.listenAction")}
             </Button>
             <Button
@@ -150,7 +187,7 @@ export function TutorMessage({
           ) : null}
           <p>
             {ttsFailed
-              ? (errorMessage ?? t("tutor.audioUnavailable"))
+              ? failedMessage
               : isPlaying
                 ? t("tutor.playingSample")
                 : t("tutor.listenHint")}
@@ -182,7 +219,7 @@ export function TutorMessage({
         label: isPlaying
           ? t("tutor.playingAction")
           : ttsFailed
-            ? t("tutor.retryListenAction")
+            ? retryLabel
             : t("tutor.listenAction"),
         onClick: onRetry,
         variant: "secondary",

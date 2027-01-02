@@ -804,7 +804,7 @@ export class PlaybackEchoReference {
     blob: Blob,
     references: readonly PlaybackEchoReference[],
     decode = decodePlayback,
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     // A completed live turn may otherwise be submitted a second time as
     // a recording. Only decode once, and only for an unexpired reference.
     const current = references
@@ -814,9 +814,20 @@ export class PlaybackEchoReference {
       )
       .map((ref) => ({ ref, generation: ref.generation }));
     if (!current.length) return false;
+    // A codec error while a real sample is still relevant leaves this
+    // recording unverified. Neither call it an echo nor score it as speech.
+    const unreadable = () =>
+      current.some(
+        ({ ref, generation }) =>
+          ref.generation === generation &&
+          (ref.reference !== null || ref.decoding !== null) &&
+          performance.now() < ref.expiresAt,
+      )
+        ? null
+        : false;
     try {
       const pcm = await decode(blob);
-      if (!pcm?.length) return false;
+      if (!pcm?.length) return unreadable();
       // A stopped take may finish decoding before the model sound. Give
       // that specific generation a bounded head start, even on a slow device.
       const pending = current.flatMap(({ ref, generation }) =>
@@ -840,7 +851,7 @@ export class PlaybackEchoReference {
           ref.generation === generation && ref.matches(pcm),
       );
     } catch {
-      return false;
+      return unreadable();
     }
   }
 }

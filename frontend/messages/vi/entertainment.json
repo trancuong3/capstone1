@@ -188,6 +188,7 @@
       "headphonesLabel": "Mình đang đeo tai nghe · Bật nhạc đệm",
       "headphonesHint": "Khi dùng loa, bé hát theo lời chạy để micro chỉ nghe tiếng của bé.",
       "unsupportedScoringHint": "Trình duyệt này hỗ trợ hát tự do. Để chấm điểm, ba mẹ hãy mở bằng trình duyệt có nhận dạng giọng nói.",
+      "preparingLyrics": "Đang chuẩn bị chấm lời. Mic vẫn tắt.",
       "micArmingStatus": "Đang chờ quyền micro. Ba mẹ giúp bé chọn Cho phép nhé.",
       "micReadyNotice": "Khi bé bắt đầu hát, hãy cho phép dùng micro. Trình duyệt có thể gửi âm thanh đến dịch vụ nhận dạng giọng nói.",
       "finishedHeading": "{alias} đã hát xong rồi!",
@@ -671,6 +672,7 @@
     "micNetwork": "Kết nối nhận dạng bị gián đoạn. Bé vẫn có thể hát tiếp.",
     "micLanguageUnsupported": "Trình duyệt này chưa nhận dạng được tiếng Việt. Bé có thể hát tự do.",
     "micFallback": "Chưa kết nối được micro để chấm điểm. Bé có thể thử lại hoặc hát tự do.",
+    "lyricsUnavailable": "Chưa tải được phần chấm lời. Bé có thể thử lại hoặc hát tự do.",
     "micScoringUnsupported": "Trình duyệt này chưa hỗ trợ nhận dạng để chấm điểm. Bé có thể hát tự do."
   }
 }

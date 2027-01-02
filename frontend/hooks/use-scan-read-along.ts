@@ -9,6 +9,7 @@ import type { SpeechService } from "@/lib/api/speech-service";
 import { hasUnusableAudio } from "@/lib/reading/audio-quality";
 import { canSendSpeech } from "@/lib/reading/device-stt-policy";
 import {
+  LocalSegmentSpeechRecognition,
   resolveLocalFirstSpeechRecognitionConstructor,
   type SegmentSpeechRecognitionLike,
   type SegmentSpeechResultItem,
@@ -37,6 +38,7 @@ interface Turn {
   recorder: SpeechRecorder;
   recognition?: SegmentSpeechRecognitionLike;
   sawFinal: boolean;
+  handledLive: boolean;
   ending: boolean;
 }
 
@@ -45,11 +47,21 @@ type RecognitionWindow = Parameters<
   typeof resolveLocalFirstSpeechRecognitionConstructor
 >[0];
 
-function detach(turn: Turn) {
+// A live source can finish without producing any text, including when
+// a playback copy was discarded. Preserve that decision through pause.
+function releaseRecognition(turn: Turn) {
   const rec = turn.recognition;
   if (!rec) return;
+  if (rec instanceof LocalSegmentSpeechRecognition)
+    turn.handledLive ||= rec.hasHandledLiveAudio();
   turn.recognition = undefined;
   rec.onresult = rec.onerror = rec.onend = null;
+  return rec;
+}
+
+function detach(turn: Turn) {
+  const rec = releaseRecognition(turn);
+  if (!rec) return;
   try {
     if (rec.abort) rec.abort();
     else rec.stop();
@@ -63,13 +75,15 @@ function detach(turn: Turn) {
 function flushSpeech(turn: Turn) {
   const rec = turn.recognition;
   if (!rec) return Promise.resolve();
+  // A browser recognizer can clear its active provider inside stop().
+  if (rec instanceof LocalSegmentSpeechRecognition)
+    turn.handledLive ||= rec.hasHandledLiveAudio();
   return new Promise<void>((resolve) => {
     const { signal } = turn.controller;
     const done = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", done);
-      rec.onend = rec.onresult = rec.onerror = null;
-      turn.recognition = undefined;
+      releaseRecognition(turn);
       resolve();
     };
     const timer = setTimeout(() => {
@@ -208,6 +222,7 @@ export function useScanReadAlong(
       controller: new AbortController(),
       recorder,
       sawFinal: false,
+      handledLive: false,
       ending: false,
     };
     turnRef.current = turn;
@@ -258,7 +273,7 @@ export function useScanReadAlong(
       rec.lang = "vi-VN";
       rec.continuous = rec.interimResults = true;
       rec.onend = () => {
-        if (turn.recognition === rec) turn.recognition = undefined;
+        if (turn.recognition === rec) releaseRecognition(turn);
       };
       rec.onresult = (event) => {
         if (!active() || turn.recognition !== rec) return;
@@ -319,12 +334,13 @@ export function useScanReadAlong(
       // Pause is not the end of the page. finish() would mark every unread
       // word as skipped and lose the child's place in the next turn.
       if (turn.sawFinal) return display(engine.getSnapshot());
+      if (turn.handledLive) return unclear();
       if (!audio?.size || hasUnusableAudio(quality)) return unclear();
       // A live segment rejected as echo can still reach the stopped recorder.
       if (playback?.matchesRecentRecording) {
         const copy = await playback.matchesRecentRecording(audio);
         signal.throwIfAborted();
-        if (copy) return unclear();
+        if (copy !== false) return unclear();
       }
       const local = await tryTranscribeWithWarmWasm(audio, { signal });
       signal.throwIfAborted();
