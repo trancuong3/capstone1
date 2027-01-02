@@ -23,6 +23,7 @@ from app.services.ocr_ai.page_review import (
 )
 from app.services.ocr_ai.peer_safety import SQL_PATTERN as PEER_HARM_INSTRUCTIONS
 from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER, VERIFIED_PRINT_READERS
+from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED, final_text_only
 
 from app.database.config import APP_ENVIRONMENT, SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.diagnostic_logging import log_diagnostic
@@ -170,6 +171,13 @@ def has_current_page_review():
         review["views"].as_string().regexp_match("^[1-9][0-9]{0,3}$"),
         func.length(func.btrim(review["vision_model"].as_string())) > 0,
     )
+    text_evidence = and_(
+        func.jsonb_contains(review, func.jsonb_build_object(
+            "policy", FINAL_TEXT_POLICY, "image_safety", IMAGE_NOT_CHECKED,
+        )),
+        func.jsonb_typeof(review["text_model"]) == "string",
+        func.length(func.btrim(review["text_model"].as_string())) > 0,
+    ) if final_text_only() else False
     return and_(
         PageRevision.VerifiedText.is_not(None),
         func.length(func.btrim(PageRevision.VerifiedText)) > 0,
@@ -192,6 +200,7 @@ def has_current_page_review():
                 review["context_sha256"].as_string() == digest(context),
                 ~urges_harm(context),
                 or_(
+                    text_evidence,
                     and_(
                         full_evidence,
                         func.jsonb_contains(review, func.jsonb_build_object(

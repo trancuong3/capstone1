@@ -23,7 +23,7 @@ class MandatoryVisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.image = fixture()
         self.sha = hashlib.sha256(self.image).hexdigest()
         self.vision = inspector()
-        self.enterContext(patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"}))
+        self.enterContext(patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}))
 
     async def review(self, *, private, context):
         return await pages.review_page(
@@ -31,12 +31,12 @@ class MandatoryVisualReviewTests(unittest.IsolatedAsyncioTestCase):
             private=private, admin_correction=not private, text_report=clean_text(), vision=self.vision,
         )
 
-    def test_legacy_configuration_cannot_select_text_only(self):
+    def test_only_an_explicit_server_setting_can_select_text_only(self):
         for value in (None, "false", "0", "off", "no", "true", "typo"):
             with self.subTest(value=value), patch.dict(os.environ, {}, clear=True):
                 if value is not None:
                     os.environ["VIREAD_BOOK_IMAGE_REVIEW_ENABLED"] = value
-                self.assertFalse(final_text_only())
+                self.assertEqual(final_text_only(), value in ("false", "0", "off", "no"))
 
     def test_unchecked_legacy_receipts_are_not_readable(self):
         receipt = dict(policy=FINAL_TEXT_POLICY, status="APPROVED", image_sha256=self.sha,

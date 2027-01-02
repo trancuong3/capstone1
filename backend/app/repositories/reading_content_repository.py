@@ -16,6 +16,7 @@ from app.models import (
     PageRevisionWord, Profile, ReadingEvent, ReadingSession, ReadingSessionPage,
 )
 from app.repositories.book_repository import CatalogRepository
+from app.services.ocr_ai.review_mode import final_text_only
 from app.models.reading_comparison_report import ReadingComparisonReport
 from app.policies.book_access import (
     _private_page_has_incomplete_multipage_batch,
@@ -57,6 +58,7 @@ class VerifiedTextPreview(NamedTuple):
     indents: object
     words: list[list[object]] | None
     page_refs: list[list[object]] | None = None
+    image_safety: str | None = None
 
 
 def _reader_revision_metadata():
@@ -96,16 +98,17 @@ class ReadingContentRepository:
             params.update(preview_page=requested[0], preview_revision=requested[1])
         if expected_image_sha256 is not None:
             params["preview_image"] = expected_image_sha256
-        stmt = self._text_preview_statement(requested is not None, expected_image_sha256 is not None)
+        stmt = self._text_preview_statement(requested is not None, expected_image_sha256 is not None, final_text_only())
         row = (await self.db.execute(stmt, params)).one_or_none()
         return VerifiedTextPreview(*row) if row is not None else None
 
     @staticmethod
-    @lru_cache(maxsize=4)
-    def _text_preview_statement(selected: bool, pinned_image: bool):
+    @lru_cache(maxsize=8)
+    def _text_preview_statement(selected: bool, pinned_image: bool, _text_only: bool):
         """Reuse only the SQL expression tree. Each execution binds fresh
         identifiers and checks the entire book in the current DB snapshot.
-        No session, family, page, digest or decision enters this cache.
+        No session, family, page or digest enters this cache. The trusted
+        server policy is part of the key so strict reads cannot reuse text-only SQL.
         """
         actor_id = bindparam("preview_actor", type_=Profile.Id.type)
         book_id = bindparam("preview_book", type_=Book.Id.type)
@@ -162,7 +165,9 @@ class ReadingContentRepository:
                 type_=JSON,
             ).over(order_by=order, rows=(None, None))
             stmt = stmt.add_columns(refs).order_by(*order).limit(1)
-        return stmt
+        else:
+            stmt = stmt.add_columns(literal(None).label("page_refs"))
+        return stmt.add_columns(meta["page_review"]["image_safety"].as_string())
 
     async def comparison_reports(self, session_id: UUID) -> list[ReadingComparisonReport]:
         result = await self.db.execute(
@@ -656,7 +661,7 @@ class ReadingContentRepository:
     ) -> tuple[ReadingSession, Book, bool] | None:
         """Fetch session, its book, and child ownership in one round-trip."""
         row = (await self.db.execute(
-            self._owned_session_statement(),
+            self._owned_session_statement(final_text_only()),
             {"id_session": session_id, "parentid_actor": actor_id},
         )).first()
         if row is None:
@@ -664,8 +669,8 @@ class ReadingContentRepository:
         return row[0], row[1], bool(row[2])
 
     @staticmethod
-    @lru_cache(maxsize=1)
-    def _owned_session_statement():
+    @lru_cache(maxsize=2)
+    def _owned_session_statement(_text_only: bool):
         """Reuse the SQL structure only. Ownership and approval are read on each request."""
         actor_id = bindparam("parentid_actor", type_=ChildProfile.ParentId.type)
         session_id = bindparam("id_session", type_=ReadingSession.Id.type)
@@ -688,12 +693,12 @@ class ReadingContentRepository:
         self, session_id: UUID
     ) -> list[tuple[ReadingSessionPage, BookPage | None, PageRevision | None]]:
         """Fetch session page snapshots together with their BookPage and PageRevision."""
-        result = await self.db.execute(self._session_pages_statement(), {"sessionid_reader": session_id})
+        result = await self.db.execute(self._session_pages_statement(final_text_only()), {"sessionid_reader": session_id})
         return [(row[0], row[1], row[2]) for row in result.all()]
 
     @staticmethod
-    @lru_cache(maxsize=1)
-    def _session_pages_statement():
+    @lru_cache(maxsize=2)
+    def _session_pages_statement(_text_only: bool):
         session_id = bindparam("sessionid_reader", type_=ReadingSessionPage.SessionId.type)
         return (
             select(ReadingSessionPage, BookPage, PageRevision)

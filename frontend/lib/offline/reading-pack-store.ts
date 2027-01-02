@@ -32,6 +32,8 @@ import {
 } from "@/lib/offline/review-proof";
 import {
   OFFLINE_REVIEW_VERSION,
+  OFFLINE_TEXT_REVIEW_VERSION,
+  validOfflineReview,
   currentEdition,
   forgetEditions,
   hasCurrentEdition,
@@ -102,6 +104,7 @@ export interface OfflinePackPageManifest {
 
 export interface OfflineReadingPackManifestDTO {
   readonly manifest_version: number;
+  readonly review_scope?: "TEXT_ONLY" | null;
   readonly context_sha256: string;
   readonly parent_account_id: string;
   readonly child_profile_id: string;
@@ -131,6 +134,7 @@ export interface StoredOfflineBookPackSummary {
   readonly minGrade: number;
   readonly maxGrade: number;
   readonly visibilityScope: BookVisibilityScope;
+  readonly reviewScope?: "TEXT_ONLY" | null;
   readonly pageCount: number;
   readonly storedBytes: number;
   readonly hasCachedTts: boolean;
@@ -448,6 +452,7 @@ function toSummary(record: StoredPackRecord): StoredOfflineBookPackSummary {
     minGrade: record.manifest.min_grade,
     maxGrade: record.manifest.max_grade,
     visibilityScope: record.visibilityScope,
+    reviewScope: record.manifest.review_scope,
     pageCount: record.manifest.pages.length,
     storedBytes: record.storedBytes,
     hasCachedTts: record.hasCachedTts,
@@ -471,7 +476,7 @@ async function reviewedManifest(
   const revisions = new Set<string>();
   const numbers = new Set<number>();
   const valid =
-    manifest?.manifest_version === OFFLINE_REVIEW_VERSION &&
+    validOfflineReview(manifest?.manifest_version, manifest?.review_scope) &&
     manifest.book_id === bookId &&
     manifest.parent_account_id === parentId &&
     manifest.child_profile_id === childId &&
@@ -524,6 +529,8 @@ async function reviewedManifest(
         manifest.context_sha256,
         manifest.visibility_scope,
         manifest.pages,
+        manifest.manifest_version,
+        manifest.review_scope,
       ),
     matchesReviewedBook(
       manifest.title,
@@ -703,6 +710,8 @@ async function writeOfflineBookPack(
       manifest.visibility_scope,
       manifest.pages,
       () => bookWrites.get(partitionBookKey) === ticket,
+      manifest.manifest_version,
+      manifest.review_scope,
     ));
   function requireAccess() {
     requireCurrentWrite(partitionBookKey, ticket);
@@ -1376,7 +1385,11 @@ export async function getOfflineSessionDescriptor(
 
 export const offlineReadingPackManifestSchema = z
   .object({
-    manifest_version: z.literal(OFFLINE_REVIEW_VERSION),
+    manifest_version: z.union([
+      z.literal(OFFLINE_REVIEW_VERSION),
+      z.literal(OFFLINE_TEXT_REVIEW_VERSION),
+    ]),
+    review_scope: z.literal("TEXT_ONLY").nullish(),
     context_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     parent_account_id: z.string(),
     child_profile_id: z.string(),
@@ -1394,7 +1407,12 @@ export const offlineReadingPackManifestSchema = z
     generated_at: z.string(),
     pages: z.array(z.record(z.string(), z.unknown())),
   })
-  .passthrough() as unknown as ZodType<OfflineReadingPackManifestDTO>;
+  .passthrough()
+  .refine(
+    (manifest) =>
+      validOfflineReview(manifest.manifest_version, manifest.review_scope),
+    "Invalid offline review scope",
+  ) as unknown as ZodType<OfflineReadingPackManifestDTO>;
 
 async function defaultFetchManifest(
   childId: string,
@@ -1477,6 +1495,8 @@ function sameReviewedEdition(
   right: OfflineReadingPackManifestDTO,
 ) {
   return (
+    left.manifest_version === right.manifest_version &&
+    (left.review_scope ?? null) === (right.review_scope ?? null) &&
     left.visibility_scope === right.visibility_scope &&
     left.title === right.title &&
     left.author === right.author &&
@@ -1553,6 +1573,8 @@ export async function downloadAndSaveOfflineBookPack(
     manifest.visibility_scope,
     manifest.pages,
     () => bookWrites.get(key) === ticket && !options.signal?.aborted,
+    manifest.manifest_version,
+    manifest.review_scope,
   );
   const isPrivate = manifest.visibility_scope === "PARENT_PRIVATE";
 

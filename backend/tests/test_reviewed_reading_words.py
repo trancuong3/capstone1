@@ -186,13 +186,20 @@ class ReviewedReadingWordsTests(unittest.IsolatedAsyncioTestCase):
             # even the same revision, text and pixels cannot authorize the old order.
             db.execute.side_effect = [
                 _rows([(self.page, self.rev)]),
-                _rows([(self.page.Id, self.page.PageNumber + 1, self.rev.Id, self.rev.VerifiedText, sha)]),
+                _rows([(self.page.Id, self.page.PageNumber + 1, self.rev.Id, self.rev.VerifiedText, sha, "SAFE")]),
                 _rows([(self.page, self.rev)]),
-                _rows([(self.page.Id, self.page.PageNumber, self.rev.Id, self.rev.VerifiedText, sha)]),
+                _rows([(self.page.Id, self.page.PageNumber, self.rev.Id, self.rev.VerifiedText, sha, "NOT_CHECKED")]),
+                _rows([(self.page, self.rev)]),
+                _rows([(self.page.Id, self.page.PageNumber, self.rev.Id, self.rev.VerifiedText, sha, "SAFE")]),
             ]
             with self.assertRaises(HTTPException) as changed:
                 await service.build_pack_manifest(**args)
             self.assertEqual(changed.exception.status_code, 409)
+            # A changed review scope at the same source must not retain a
+            # full-image v3 grant collected before the text-only review.
+            with self.assertRaises(HTTPException) as changed_scope:
+                await service.build_pack_manifest(**args)
+            self.assertEqual(changed_scope.exception.status_code, 409)
             pack = await service.build_pack_manifest(**args)
         self.assertEqual(pack.pages[0].image_sha256, sha)
         self.assertEqual(pack.context_sha256, evidence["page_review"]["context_sha256"])

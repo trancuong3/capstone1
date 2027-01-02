@@ -1909,7 +1909,7 @@
     "quick": {
       "textReview": "Review the text again",
       "awaitTextServer": "Waiting for the server update",
-      "awaitTextServerHint": "The server did not check the image. This page is on hold. No new upload is needed. Once the server is updated, return to the book and run the bulk AI review.",
+      "awaitTextServerHint": "The server did not return complete evidence of the text checks. Refresh the page status first; there is no need to upload an unchanged image again.",
       "textCheck": "Check and approve text",
       "textHint": "AI will check the current text for spelling and child safety. Pages that pass are approved automatically. Images have not been reviewed.",
       "textNotice": "Images have not been reviewed.",
@@ -1937,6 +1937,7 @@
       "check": "Needs review",
       "expiredReview": "The previous result has expired. Reopen the latest page. If the text and image are correct, create a draft for a fresh review.",
       "quota": "The AI service reached its limit. Keep the page as it is and retry when the limit resets.",
+      "notChecked": "Not checked",
       "waitingCheck": "Awaiting check",
       "autoSave": "Only edit the text if you find an error. When you select Review and approve, ViRead will save your changes and check the entire page.",
       "mismatchHelp": "The word count or text positions don’t match. Open the text regions and adjust them before approving the page.",

@@ -525,7 +525,10 @@ class OfflineReadingPackBookRead(BaseModel):
 
 
 class OfflineReadingPackResponse(BaseModel):
-    pack_version: Literal[3] = 3
+    pack_version: Literal[3, 4] = 3
+    # Version 3 proves full page/image review. Version 4 explicitly identifies
+    # at least one page reviewed under the configured text-only policy.
+    review_scope: Literal["TEXT_ONLY"] | None = None
     # Persistent copies need the owner and the digests of the accepted review.
     # One-page online previews have no permission to be stored as a book.
     parent_account_id: UUID | None = None
@@ -535,6 +538,12 @@ class OfflineReadingPackResponse(BaseModel):
     generated_at: datetime
     book: OfflineReadingPackBookRead
     pages: list[ReadingPageDTO]
+
+    @model_validator(mode="after")
+    def validate_review_version(self):
+        if (self.pack_version == 4) != (self.review_scope == "TEXT_ONLY"):
+            raise ValueError("Invalid offline review version/scope")
+        return self
 
 
 class QuietPageReferenceRead(BaseModel):

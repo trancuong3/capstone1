@@ -1909,7 +1909,7 @@
     "quick": {
       "textReview": "Revisar el texto de nuevo",
       "awaitTextServer": "Actualización del servidor pendiente",
-      "awaitTextServerHint": "El servidor no revisó la imagen. La página sigue bloqueada. Tras actualizar el servidor, vuelve al libro e inicia la revisión por lotes con IA. No hace falta volver a subir la imagen.",
+      "awaitTextServerHint": "El servidor no devolvió pruebas completas de la revisión del texto. Actualiza primero el estado de la página; no vuelvas a subir una imagen que no ha cambiado.",
       "textCheck": "Verificar y aprobar el texto",
       "textHint": "La IA comprueba la ortografía y si el texto es apto para menores. Las páginas que pasan la revisión se aprueban automáticamente. Las imágenes no se han revisado.",
       "textNotice": "Las imágenes no se han revisado.",
@@ -1937,6 +1937,7 @@
       "check": "Requiere revisión",
       "expiredReview": "El resultado anterior ha caducado. Abre la página más reciente. Si el texto y la imagen son correctos, crea un borrador para una nueva revisión.",
       "quota": "Se alcanzó el límite del servicio de IA. Deja la página como está y vuelve a intentarlo cuando se restablezca.",
+      "notChecked": "Sin revisar",
       "waitingCheck": "Pendiente de revisión",
       "autoSave": "Edita el texto solo si contiene errores. Cuando solicites la aprobación, ViRead guardará los cambios y revisará toda la página.",
       "mismatchHelp": "El número de palabras o su posición no coincide con la imagen. Abre las zonas de texto y ajústalas antes de aprobar la página.",

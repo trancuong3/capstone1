@@ -5,6 +5,7 @@ import asyncio
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
+from itertools import product
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -47,16 +48,19 @@ class _Repository:
 
 
 class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
-    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"})
     async def test_clean_final_text_and_unsafe_text_are_never_regenerated(self):
         from app.services.ocr_ai.page_review import POLICY
+        from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY
         from tests.test_page_review import fixture, inspector
         from hashlib import sha256
 
         data = fixture()
         image_hash = sha256(data).hexdigest()
-        for unsafe, retry in ((False, False), (False, True), (True, False), (True, True)):
-            with self.subTest(unsafe=unsafe, retry=retry):
+        for text_only, unsafe, retry in product((False, True), repeat=3):
+            with (
+                self.subTest(text_only=text_only, unsafe=unsafe, retry=retry),
+                patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false" if text_only else "true"}),
+            ):
                 text = "Bé An cầm chiếc đèn giấy."
                 workflow_id = uuid4()
                 row = SimpleNamespace(
@@ -112,10 +116,16 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
                     publish.assert_not_awaited()
                 else:
                     vision.proofread.assert_awaited_once_with(text, "Đêm trăng")
-                    vision.inspect.assert_awaited()
-                    vision.read_print.assert_awaited()
-                    self.assertEqual(row.SafetyMetadata["page_review"]["policy"], POLICY)
-                    self.assertEqual(row.SafetyMetadata["page_review"]["image_safety"], "SAFE")
+                    if text_only:
+                        vision.inspect.assert_not_awaited()
+                        vision.read_print.assert_not_awaited()
+                        self.assertEqual(row.SafetyMetadata["page_review"]["policy"], FINAL_TEXT_POLICY)
+                        self.assertEqual(row.SafetyMetadata["page_review"]["image_safety"], "NOT_CHECKED")
+                    else:
+                        vision.inspect.assert_awaited()
+                        vision.read_print.assert_awaited()
+                        self.assertEqual(row.SafetyMetadata["page_review"]["policy"], POLICY)
+                        self.assertEqual(row.SafetyMetadata["page_review"]["image_safety"], "SAFE")
                     self.assertEqual(row.ProofreadOutputHash, worker.content_hash(text))
                     publish.assert_awaited_once_with(snapshot)
 

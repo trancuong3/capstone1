@@ -430,6 +430,7 @@ def _build_scope(raw: dict[str, Any] | None) -> ToolCheckScopeRead:
         chunks_checked=checked if valid_counts else 0,
         total_chunks=total if valid_counts else 0,
         image_visual_safety_checked=data.get("image_visual_safety_checked") is True,
+        image_review_required=not final_text_only(),
         requires_admin_visual_review=data.get("requires_admin_visual_review", False) is not False,
         copyright_scanner_status=str(data.get("copyright_scanner_status") or "NOT_CONFIGURED"),
         local_ai_enforced=local_enforced,

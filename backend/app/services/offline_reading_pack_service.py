@@ -369,6 +369,7 @@ class OfflineReadingPackService:
         self, *, actor_id: UUID, child_id: UUID, book_id: UUID, visibility_scope: str,
         expected: dict[UUID, tuple[UUID, str, str]], title: str, author: str | None,
         page_numbers: dict[UUID, int] | None = None,
+        image_safety_by_page: dict[UUID, str] | None = None,
     ) -> None:
         """Re-check the whole snapshot in one statement after external media I/O."""
         try:
@@ -376,6 +377,7 @@ class OfflineReadingPackService:
                 select(
                     BookPage.Id, BookPage.PageNumber, PageRevision.Id, PageRevision.VerifiedText,
                     PageRevision.ProcessingMeta["source_image_sha256"].as_string(),
+                    PageRevision.ProcessingMeta["page_review"]["image_safety"].as_string(),
                 )
                 .select_from(BookPage)
                 .join(Book, Book.Id == BookPage.BookId)
@@ -398,10 +400,11 @@ class OfflineReadingPackService:
             )).all()
             current = {
                 pid: (rid, unicodedata.normalize("NFC", str(text or "")).strip(), sha)
-                for pid, _, rid, text, sha in rows
+                for pid, _, rid, text, sha, _image_scope in rows
             }
             if (not expected or len(rows) != len(expected) or current != expected or
-                    (page_numbers is not None and {pid: n for pid, n, *_ in rows} != page_numbers)):
+                    (page_numbers is not None and {pid: n for pid, n, *_ in rows} != page_numbers) or
+                    (image_safety_by_page is not None and {pid: scope for pid, _, _, _, _, scope in rows} != image_safety_by_page)):
                 raise HTTPException(status_code=409, detail={"code": "CONTENT_NOT_READY"})
         finally:
             await _release_db(self.db)
@@ -794,15 +797,21 @@ class OfflineReadingPackService:
                 )
             )
 
+        image_safety_by_page = {
+            p.page_id: p.processing_meta["page_review"]["image_safety"] for p in page_snapshots
+        }
         await self._assert_pack_current(
             actor_id=actor_id, child_id=child_id, book_id=resolved_book_id,
             visibility_scope=visibility_scope, title=book_title, author=book_author,
             expected={p.page_id: (p.page_revision_id, p.verified_text, p.image_sha256) for p in page_snapshots},
             page_numbers={p.page_id: p.page_number for p in page_snapshots},
+            image_safety_by_page=image_safety_by_page,
         )
         effective_grade = max(min_grade, min(max_grade, child_grade))
+        contains_unchecked_image = "NOT_CHECKED" in image_safety_by_page.values()
         return OfflineReadingPackManifestResponse(
-            manifest_version=3,
+            manifest_version=4 if contains_unchecked_image else 3,
+            review_scope="TEXT_ONLY" if contains_unchecked_image else None,
             context_sha256=page_snapshots[0].processing_meta["page_review"]["context_sha256"],
             parent_account_id=actor_id,
             child_profile_id=child_id,

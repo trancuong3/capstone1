@@ -547,7 +547,10 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ready.CandidateText, saved)
                 self.assertEqual(ready.UncertainWordIndicesJson, [])
                 self.assertEqual(ready.WorkflowStatus, "PASSED_READY_TO_ADD")
-                self.assertEqual(ready.ToolCheckScopeJson["page_review"]["image_safety"], "SAFE")
+                self.assertEqual(ready.ToolCheckScopeJson["modality"], "TEXT_ONLY")
+                self.assertIs(ready.ToolCheckScopeJson["image_visual_safety_checked"], False)
+                self.assertEqual(ready.ToolCheckScopeJson["page_review"]["image_safety"], "NOT_CHECKED")
+                self.assertNotIn("print_reader", ready.ToolCheckScopeJson["page_review"])
 
     @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_provider_errors_last_chunk_failure_stage_retry_and_temp_ttl_cleanup(self) -> None:
@@ -781,10 +784,11 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(processed.ToolCheckSuitability, "SUITABLE")
                 self.assertEqual(processed.WorkflowStatus, "PASSED_READY_TO_ADD")
                 self.assertEqual(processed.ToolCheckFindingsJson, [])
-                self.assertEqual(processed.ToolCheckScopeJson["modality"], "TEXT_AND_FULL_PAGE_IMAGE")
-                self.assertIs(processed.ToolCheckScopeJson["image_visual_safety_checked"], True)
+                self.assertEqual(processed.ToolCheckScopeJson["modality"], "TEXT_ONLY")
+                self.assertIs(processed.ToolCheckScopeJson["image_visual_safety_checked"], False)
                 self.assertIs(processed.ToolCheckScopeJson["requires_admin_visual_review"], False)
-                self.assertEqual(processed.ToolCheckScopeJson["page_review"]["image_safety"], "SAFE")
+                self.assertEqual(processed.ToolCheckScopeJson["page_review"]["image_safety"], "NOT_CHECKED")
+                self.assertNotIn("vision_model", processed.ToolCheckScopeJson["page_review"])
                 print(
                     f"[{'REAL_OLLAMA_PROOF' if live_ollama_available else 'OLLAMA_MOCK_CONTRACT'}] "
                     f"workflow_id={processed.ToolCheckWorkflowId} "

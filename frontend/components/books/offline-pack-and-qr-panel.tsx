@@ -32,7 +32,7 @@ import {
   type OfflineSyncPageEntry,
   type StoredOfflineReadingPack,
 } from "@/lib/offline/offline-reading-pack";
-import { OFFLINE_REVIEW_VERSION } from "@/lib/offline/reviewed-edition";
+import { validOfflineReview } from "@/lib/offline/reviewed-edition";
 import { reviewedWordsMatch } from "@/lib/reading/scan-verdict";
 import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
@@ -73,7 +73,10 @@ export function OfflinePackAndQrPanel({
       child.parent_id !== userId ||
       localCopy.userId !== userId ||
       localCopy.bookId !== book.id ||
-      localCopy.pack.pack_version !== OFFLINE_REVIEW_VERSION ||
+      !validOfflineReview(
+        localCopy.pack.pack_version,
+        localCopy.pack.review_scope,
+      ) ||
       localCopy.pack.book.book_id !== book.id ||
       localCopy.pack.book.visibility_scope !==
         (book.visibility_scope ?? "CATALOG") ||
@@ -357,6 +360,11 @@ export function OfflinePackAndQrPanel({
           <p className="mt-1 text-xs leading-relaxed text-muted sm:text-sm">
             {tRoot("offlinePack.controls.quietDescription")}
           </p>
+          {storedPack?.pack.review_scope === "TEXT_ONLY" ? (
+            <p className="mt-1 text-xs text-muted">
+              {tRoot("offlinePack.controls.textReviewNotice")}
+            </p>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

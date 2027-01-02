@@ -570,21 +570,24 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 receipt = saved["ocr_metadata"]["page_review"]
                 self.assertEqual(receipt["text_sha256"], result["candidate_hash"])
                 if final_text:
-                    self.assertEqual(receipt["image_safety"], "SAFE")
-                    self.assertEqual(saved["ocr_metadata"]["admin_ai_workflow"]["image_safety_status"], "AI_CONFIRMED_SAFE")
-                    self.assertEqual(result["safety_metadata"]["image_safety_status"], "AI_CONFIRMED_SAFE")
-                    self.assertIs(receipt["transcription_matches"], True)
-                    vision.inspect.assert_awaited()
-                    vision.read_print.assert_awaited()
+                    self.assertEqual(receipt["image_safety"], "NOT_CHECKED")
+                    self.assertEqual(saved["ocr_metadata"]["admin_ai_workflow"]["image_safety_status"], "NOT_CHECKED")
+                    self.assertEqual(result["safety_metadata"]["image_safety_status"], "NOT_CHECKED")
+                    self.assertNotIn("transcription_matches", receipt)
+                    vision.inspect.assert_not_awaited()
+                    vision.read_print.assert_not_awaited()
+                    self.assertIs(result["image_review_required"], False)
                     with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED":"true"}):
                         async with self.sessions() as session:
-                            self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
+                            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+                    async with self.sessions() as session:
+                        self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
                 else:
                     self.assertEqual(receipt["transcription_matches"], verified)
                 self.assertEqual(saved["ocr_metadata"]["admin_ai_workflow"]["workflow_id"], post.json()["workflow_id"])
                 vision.proofread.assert_awaited_once_with(corrected, "Test book")
 
-    async def test_http_worker_requires_full_image_review_even_with_the_legacy_switch_off(self):
+    async def test_http_worker_text_only_receipt_is_not_valid_under_strict_mode(self):
         await self._run_http_worker(final_text=True)
 
     async def test_catalog_rechecks_instructions_to_harm_even_if_a_previous_model_signed_the_text(self):
@@ -1014,8 +1017,8 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 patch.dict(os.environ, {"ADMIN_AI_WORKFLOW_WORKER_ENABLED": "true"}),
             ):
                 previous = (await client.get(f"{path}/{workflow_id}")).json()
-                self.assertIs(previous["text_recheck_available"], False)
-                self.assertIs(previous["image_review_required"], True)
+                self.assertIs(previous["text_recheck_available"], True)
+                self.assertIs(previous["image_review_required"], False)
                 if edit:
                     queued = await client.patch(f"{path}/{workflow_id}/candidate", json={
                         "candidate_text": expected, "expected_candidate_version": 1,
@@ -1051,16 +1054,16 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["safety_status"], "AUTO_CONFIRMED")
                 self.assertEqual(result["uncertain_word_indices"], [])
                 self.assertEqual(result["final_approved_text_hash"], safety_content_hash(expected))
-                self.assertEqual(result["safety_metadata"]["image_safety_status"], "AI_CONFIRMED_SAFE")
+                self.assertEqual(result["safety_metadata"]["image_safety_status"], "NOT_CHECKED")
                 safety.analyze.assert_awaited_once_with(expected)
                 self.assertEqual(vision.proofread.await_args.args[0], expected)
-                vision.read_print.assert_awaited()
-                vision.inspect.assert_awaited()
+                vision.read_print.assert_not_awaited()
+                vision.inspect.assert_not_awaited()
                 async with self.sessions() as session:
                     self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
                     self.assertEqual((await session.get(PageRevision, R1_ID)).VerifiedText, expected)
 
-    async def test_repeated_image_disagreement_can_be_resolved_with_a_full_review(self):
+    async def test_legacy_print_disagreement_can_be_resolved_in_configured_text_mode(self):
         await self._resolve_old_print_disagreement(edit=False)
 
     async def test_edited_text_replaces_the_old_print_disagreement_after_fresh_review(self):

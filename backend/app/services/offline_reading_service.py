@@ -54,6 +54,7 @@ from app.services.catalog_tts_cache import (
 )
 from app.services.duet_reading import build_duet_segments_for_page
 from app.services.ocr_ai.page_review import book_context
+from app.services.ocr_ai.review_mode import IMAGE_NOT_CHECKED
 from app.services.reviewed_reading_words import require_reviewed_source, require_reviewed_words
 from app.services.reading_content_service import ReadingContentService
 from app.services.text_alignment import align_text, summarize_alignment
@@ -175,8 +176,11 @@ class OfflineReadingService:
     def _text_pack(cls, preview: VerifiedTextPreview) -> OfflineReadingPackResponse:
         page = cls._reviewed_page(preview)
         grade = max(1, min(5, int(preview.min_grade or 1)))
+        unchecked = preview.image_safety == IMAGE_NOT_CHECKED
         return OfflineReadingPackResponse(
-            pack_version=3, generated_at=datetime.now(timezone.utc),
+            pack_version=4 if unchecked else 3,
+            review_scope="TEXT_ONLY" if unchecked else None,
+            generated_at=datetime.now(timezone.utc),
             book=OfflineReadingPackBookRead(
                 book_id=preview.book_id, title=str(preview.title or preview.name or "Sách ViRead").strip(),
                 author=preview.author, min_grade=grade,
@@ -306,11 +310,13 @@ class OfflineReadingService:
         reviewed: dict[UUID, str] = {}
         reviewed_images: dict[UUID, str] = {}
         text_pages: list[ReadingPageDTO] = []
+        contains_unchecked_image = False
         for page, rev in page_pairs:
             text = unicodedata.normalize("NFC", str(rev.VerifiedText or "")).strip()
             words = words_by_rev.get(rev.Id, [])
             require_reviewed_words(text, ((word.word_index, word.text) for word in words))
             receipt = require_reviewed_source(page, rev, text=text, context=context, private=book_is_priv)
+            contains_unchecked_image |= receipt["image_safety"] == IMAGE_NOT_CHECKED
             reviewed[rev.Id] = receipt["text_sha256"]
             # Quiet reading downloads no picture. Its edition must still
             # retire an older picture held by a sibling's audio reader.
@@ -327,7 +333,8 @@ class OfflineReadingService:
 
         def pack_response(pages: list[ReadingPageDTO]) -> OfflineReadingPackResponse:
             return OfflineReadingPackResponse(
-                pack_version=3,
+                pack_version=4 if contains_unchecked_image else 3,
+                review_scope="TEXT_ONLY" if contains_unchecked_image else None,
                 parent_account_id=actor_id, context_sha256=context_sha, reviewed_text_sha256=reviewed,
                 reviewed_image_sha256=reviewed_images,
                 generated_at=datetime.now(timezone.utc),

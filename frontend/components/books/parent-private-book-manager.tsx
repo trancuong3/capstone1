@@ -380,7 +380,10 @@ function lockReasonForSubmission(
       const action = sub.can_retry
         ? t("privateManager.retryCheckAction")
         : t("privateManager.refreshStatus");
-      if (!reviewedFullImage(sub.tool_check_scope))
+      if (
+        sub.tool_check_scope.image_review_required !== false &&
+        !reviewedFullImage(sub.tool_check_scope)
+      )
         return t("privateManager.reasonImageIncomplete", { action });
       if (!reviewedAllText(sub.tool_check_scope))
         return t("privateManager.reasonTextIncomplete", { action });

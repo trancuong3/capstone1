@@ -1909,7 +1909,7 @@
     "quick": {
       "textReview": "Text erneut prüfen",
       "awaitTextServer": "Serveraktualisierung steht aus",
-      "awaitTextServerHint": "Der Server hat das Bild nicht geprüft. Die Seite bleibt gesperrt. Nach der Aktualisierung des Servers die KI-Prüfung für das ganze Buch starten. Kein neuer Upload nötig.",
+      "awaitTextServerHint": "Der Server hat keinen vollständigen Nachweis der Textprüfung geliefert. Aktualisiere zuerst den Seitenstatus; lade das unveränderte Bild nicht erneut hoch.",
       "textCheck": "Text prüfen und freigeben",
       "textHint": "Die KI prüft Rechtschreibung und Eignung des aktuellen Textes für Kinder. Geeignete Seiten werden automatisch freigegeben. Bilder wurden nicht geprüft.",
       "textNotice": "Bilder wurden nicht geprüft.",
@@ -1937,6 +1937,7 @@
       "check": "Prüfung nötig",
       "expiredReview": "Das Ergebnis ist abgelaufen. Öffnen Sie die aktuelle Seite erneut. Stimmen Text und Bild, erstellen Sie einen Entwurf zur erneuten Prüfung.",
       "quota": "Das KI-Limit wurde erreicht. Lassen Sie die Seite unverändert und versuchen Sie es nach der Rücksetzung erneut.",
+      "notChecked": "Nicht geprüft",
       "waitingCheck": "Prüfung ausstehend",
       "autoSave": "Ändern Sie den Text nur bei Fehlern. Wenn Sie die Freigabe anfordern, speichert ViRead Ihre Änderungen und prüft die gesamte Seite.",
       "mismatchHelp": "Die Wortanzahl oder die Textpositionen stimmen nicht überein. Öffnen und korrigieren Sie die Textbereiche vor der Freigabe.",

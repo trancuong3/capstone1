@@ -833,6 +833,64 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
                 )
                 lookup.assert_not_awaited()
 
+    def test_explicit_text_only_grant_has_distinct_pack_version_and_cannot_pass_strict_mode(self) -> None:
+        from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY
+
+        for book_id, revision_id in (
+            (self.catalog_book_id, self.catalog_rev_v1),
+            (self.private_book_id, self.private_rev_v1),
+        ):
+            with self.subTest(book=book_id):
+                paths = (
+                    (f"/offline/children/{self.child_a}/books/{book_id}/pack-manifest", "manifest_version"),
+                    (f"/reading/books/{book_id}/offline-pack?include_media=false", "pack_version"),
+                )
+                rev = self.sync_db.get(PageRevision, revision_id)
+                full_meta = dict(rev.ProcessingMeta)
+                full = full_meta["page_review"]
+                workflow = self.sync_db.scalar(select(AdminAiWorkflow).where(AdminAiWorkflow.BookId == book_id))
+                full_wf = dict(workflow.SafetyMetadata) if workflow else None
+                with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+                    for path, version in paths:
+                        response = self.client.get(path)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(response.json()[version], 3)
+                        self.assertIsNone(response.json().get("review_scope"))
+                receipt = {k: full[k] for k in ("status", "image_sha256", "text_sha256", "context_sha256",
+                                               "spelling", "text_safety", "text_chunks")}
+                receipt.update(policy=FINAL_TEXT_POLICY, image_safety="NOT_CHECKED", text_model="fixture")
+                rev.ProcessingMeta = {**full_meta, "page_review": receipt}
+                if workflow:
+                    workflow.SafetyMetadata = {**full_wf, "page_review": receipt, "image_safety_status": "NOT_CHECKED"}
+                self.sync_db.commit()
+                with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"}):
+                    for path, version in paths:
+                        response = self.client.get(path)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(response.json()[version], 4)
+                        self.assertEqual(response.json()["review_scope"], "TEXT_ONLY")
+                    # A changed title/text/source may not inherit the positive text grant.
+                    rev = self.sync_db.get(PageRevision, revision_id)
+                    old = rev.VerifiedText
+                    rev.VerifiedText = "Different fixture text"
+                    self.sync_db.commit()
+                    for path, _ in paths:
+                        self.assertIn(self.client.get(path).status_code, (404, 409))
+                    rev.VerifiedText = old
+                    self.sync_db.commit()
+                with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+                    for path, _ in paths:
+                        self.assertIn(self.client.get(path).status_code, (404, 409))
+                rev.ProcessingMeta = full_meta
+                if workflow:
+                    workflow.SafetyMetadata = full_wf
+                self.sync_db.commit()
+                with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+                    for path, version in paths:
+                        response = self.client.get(path)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(response.json()[version], 3)
+
     def test_stale_reviews_block_the_manifest_and_previously_cached_audio(self) -> None:
         for book_id, page_id, revision_id in (
             (self.catalog_book_id, self.catalog_page_id, self.catalog_rev_v1),

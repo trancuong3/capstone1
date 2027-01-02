@@ -59,6 +59,30 @@ class TextPreviewTests(unittest.IsolatedAsyncioTestCase):
             book_id=self.book_id, response=self.response, actor_id=self.parent, db=self.db,
         )
 
+    async def test_preview_scope_and_cached_queries_follow_configured_policy(self):
+        from app.repositories.reading_comparison_repository import ReadingComparisonRepository
+        from app.services.ocr_ai.review_mode import FINAL_TEXT_POLICY
+        builders = (
+            lambda only: ReadingContentRepository._text_preview_statement(True, False, only),
+            ReadingContentRepository._owned_session_statement,
+            ReadingContentRepository._session_pages_statement,
+            lambda only: ReadingComparisonRepository._lock_statement(True, only),
+        )
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "false"}):
+            self.db.execute.return_value = result(self.row._replace(image_safety="NOT_CHECKED"))
+            pack = await self.preview()
+            self.assertEqual((pack.pack_version, pack.review_scope), (4, "TEXT_ONLY"))
+            text_stmts = [builder(True) for builder in builders]
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+            strict_stmts = [builder(False) for builder in builders]
+            self.db.execute.return_value = result(self.row._replace(image_safety="SAFE"))
+            pack = await self.preview()
+            self.assertEqual((pack.pack_version, pack.review_scope), (3, None))
+        for text, strict in zip(text_stmts, strict_stmts):
+            self.assertIsNot(text, strict)
+            self.assertIn(FINAL_TEXT_POLICY, text.compile(dialect=postgresql.dialect()).params.values())
+            self.assertNotIn(FINAL_TEXT_POLICY, strict.compile(dialect=postgresql.dialect()).params.values())
+
     async def test_cover_reads_just_the_first_page_and_an_ordered_index_in_one_query(self):
         following = [str(uuid4()), 124, str(uuid4())]
         refs = [[str(self.page_id), 123, str(self.revision_id)], following]

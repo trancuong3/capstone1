@@ -220,6 +220,7 @@ class ToolCheckScopeRead(BaseModel):
     chunks_checked: int = 0
     total_chunks: int = 0
     image_visual_safety_checked: bool = False
+    image_review_required: bool = True
     requires_admin_visual_review: bool = False
     copyright_scanner_status: str = "NOT_CONFIGURED"
     local_ai_enforced: bool = True

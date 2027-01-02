@@ -466,6 +466,64 @@ describe("quiet offline copies", () => {
     await expect(download).rejects.toThrow();
     expect(await listStoredOfflinePacksForUser(owner)).toEqual([]);
   });
+  it("requires v4 explicit text review without accepting contradictory proof", async () => {
+    const full = example();
+    const text = {
+      ...full,
+      pack_version: 4 as const,
+      review_scope: "TEXT_ONLY" as const,
+    };
+    const fullManifest = mediaCopy().manifest;
+    const textManifest = {
+      ...fullManifest,
+      manifest_version: 4,
+      review_scope: "TEXT_ONLY" as const,
+    };
+    expect(offlineReadingPackResponseSchema.safeParse(text).success).toBe(true);
+    expect(
+      offlineReadingPackResponseSchema.safeParse({
+        ...text,
+        review_scope: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      offlineReadingPackResponseSchema.safeParse({ ...text, pack_version: 3 })
+        .success,
+    ).toBe(false);
+    expect(
+      offlineReadingPackManifestSchema.safeParse(textManifest).success,
+    ).toBe(true);
+    expect(
+      offlineReadingPackManifestSchema.safeParse({
+        ...textManifest,
+        review_scope: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      offlineReadingPackManifestSchema.safeParse({
+        ...textManifest,
+        manifest_version: 3,
+      }).success,
+    ).toBe(false);
+
+    const request = vi.spyOn(api, "requestApi").mockResolvedValueOnce(full);
+    await fetchAndSaveOfflineReadingPack(owner, book);
+    const fullStamp = currentEdition(owner, book);
+    await saveOfflineBookPack({ ...mediaCopy(), manifest: textManifest });
+    expect(currentEdition(owner, book)).not.toBe(fullStamp);
+    expect(await getStoredOfflineReadingPack(owner, book)).toBeNull();
+    expect(await getOfflineBookPack(owner, child, book)).toBeTruthy();
+    const textStamp = currentEdition(owner, book);
+    request.mockResolvedValueOnce(text);
+    await fetchAndSaveOfflineReadingPack(owner, book);
+    expect(currentEdition(owner, book)).toBe(textStamp);
+    expect(await getStoredOfflineReadingPack(owner, book)).toBeTruthy();
+    await saveOfflineBookPack(mediaCopy());
+    expect(currentEdition(owner, book)).not.toBe(textStamp);
+    expect(await getStoredOfflineReadingPack(owner, book)).toBeNull();
+    expect(await getOfflineBookPack(owner, child, book)).toBeTruthy();
+  });
+
   it("rejects version 2 on download before fetching any page or recording", async () => {
     const quiet = { ...example(), pack_version: 2 };
     const copy = mediaCopy();
