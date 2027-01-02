@@ -86,30 +86,30 @@ describe("M1.1 shared headers, footers, and common primitives", () => {
     );
   });
 
-  it("hides redundant current auth link below sm on SiteHeader without cn() class collisions", () => {
+  it("offers only the other account action on login and signup", () => {
     navigationState.pathname = "/login";
     const { rerender } = render(<SiteHeader variant="auth" />);
-
-    const loginLink = screen.getByRole("link", { name: "Đăng nhập" });
+    expect(screen.queryByRole("link", { name: "Đăng nhập" })).toBeNull();
     const registerLink = screen.getByRole("link", { name: "Đăng ký" });
-
-    expect(loginLink.parentElement?.className).toContain("hidden");
-    expect(loginLink.parentElement?.className).toContain("sm:inline-flex");
-    const loginClasses = loginLink.className.split(/\s+/);
-    expect(loginClasses).toContain("min-h-11");
-    expect(loginClasses).not.toContain("px-4");
-    expect(loginClasses).not.toContain("text-label");
-    expect(loginClasses).not.toContain("w-full");
-    expect(registerLink.parentElement?.className).not.toContain("hidden");
-
+    expect(registerLink).toHaveAttribute("href", "/register");
+    expect(registerLink).toHaveClass("min-h-11");
+    expect(registerLink).not.toHaveClass("w-full");
     navigationState.pathname = "/register";
     rerender(<SiteHeader variant="auth" />);
-    const registerLinkOnRegister = screen.getByRole("link", {
-      name: "Đăng ký",
-    });
-    expect(registerLinkOnRegister.parentElement?.className).toContain("hidden");
-    expect(registerLinkOnRegister.parentElement?.className).toContain(
-      "sm:inline-flex",
+    expect(screen.queryByRole("link", { name: "Đăng ký" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Đăng nhập" })).toHaveAttribute(
+      "href",
+      "/login",
+    );
+    navigationState.pathname = "/forgot-password";
+    rerender(<SiteHeader variant="auth" />);
+    expect(screen.getByRole("link", { name: "Đăng nhập" })).toHaveAttribute(
+      "href",
+      "/login",
+    );
+    expect(screen.getByRole("link", { name: "Đăng ký" })).toHaveAttribute(
+      "href",
+      "/register",
     );
   });
 

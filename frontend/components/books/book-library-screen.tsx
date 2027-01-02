@@ -1,8 +1,10 @@
 "use client";
 
+import Image from "next/image";
 import {
   BookMarked,
-  BookOpenText,
+  Gamepad2,
+  ScanLine,
   Bot,
   RefreshCw,
   Search,
@@ -24,6 +26,7 @@ import { openViReadAssistant } from "@/components/assistant/viread-assistant-wid
 import { BookCard, QuietBookOpenContext } from "@/components/books/book-card";
 import { BookChildHeader } from "@/components/books/book-child-header";
 import { QuietBookDialog } from "@/components/books/quiet-book-dialog";
+import styles from "./shelf.module.css";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -117,6 +120,7 @@ function QuietBookShelf({
 // dụng trên kết quả đã tải.
 export function BookLibraryScreen() {
   const t = useTranslations("books");
+  const tHome = useTranslations("parent");
   const tc = useTranslations("child");
   const tCommon = useTranslations("common");
   const isMobile = useIsMobileViewport();
@@ -419,6 +423,7 @@ export function BookLibraryScreen() {
   return (
     <section
       className={cn(
+        styles.shelf,
         "mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col",
         isMobile ? "gap-4 px-3.5 pt-0 pb-28" : "gap-6 px-8 pt-8 pb-28 xl:py-8",
       )}
@@ -543,7 +548,7 @@ export function BookLibraryScreen() {
           </div>
         )}
 
-        <fieldset className="min-w-0">
+        <fieldset className={styles.grades}>
           <legend className="sr-only">{t("catalog.gradeFilterLegend")}</legend>
           <div
             className={cn(
@@ -634,16 +639,42 @@ export function BookLibraryScreen() {
         {catalogState.status === "ready" &&
         filteredBooks.length === 0 &&
         !catalogState.hasCatalog ? (
-          <EmptyState
-            description={t("catalog.updatingDescription")}
-            icon={
-              <BookOpenText
-                aria-hidden="true"
-                className="size-10 text-primary"
-              />
-            }
-            title={t("catalog.updatingTitle")}
-          />
+          <div className={styles.waiting}>
+            <Image
+              src="/images/reading-owl.webp"
+              alt=""
+              width={184}
+              height={184}
+              unoptimized
+            />
+            <div>
+              <h2 className="book-title text-balance text-2xl font-extrabold sm:text-3xl">
+                {t("catalog.updatingTitle")}
+              </h2>
+              <p className="mt-1.5 text-base">
+                {t("catalog.updatingDescription")}
+              </p>
+              <div className={styles.actions}>
+                <ButtonLink
+                  data-testid="empty-library-play"
+                  href="/entertainment"
+                  fullWidth={false}
+                >
+                  <Gamepad2 className="size-6" aria-hidden="true" />
+                  {tHome("dashboard.entertainmentTitle")}
+                </ButtonLink>
+                <ButtonLink
+                  data-testid="empty-library-scan"
+                  href="/book-scanner"
+                  fullWidth={false}
+                  variant="secondary"
+                >
+                  <ScanLine className="size-5" aria-hidden="true" />
+                  {tHome("dashboard.scanBookTitle")}
+                </ButtonLink>
+              </div>
+            </div>
+          </div>
         ) : null}
 
         {catalogState.status === "ready" &&

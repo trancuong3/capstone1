@@ -14,18 +14,15 @@ import {
   setApiReadCacheEnabled,
 } from "@/lib/api/read-cache";
 
+import { deferService } from "@/components/providers/deferred-service";
 import type { BookService } from "@/lib/api/book-service";
 import type { BookContentReportService } from "@/lib/api/book-content-report-service";
 import type { ChildService } from "@/lib/api/child-service";
 import type { ComprehensionService } from "@/lib/api/comprehension-service";
-import { createComprehensionService } from "@/lib/api/tutor-question-service";
 import type { DevicePermissionService } from "@/lib/api/device-permission-service";
 import type { DifficultWordService } from "@/lib/api/difficult-word-service";
 import type { PageMatchService } from "@/lib/api/page-match-service";
-import {
-  createParentPrivateBookService,
-  type ParentPrivateBookService,
-} from "@/lib/api/parent-private-book-service";
+import type { ParentPrivateBookService } from "@/lib/api/parent-private-book-service";
 import type { PictureDescriptionService } from "@/lib/api/picture-description-service";
 import type { ProfileService } from "@/lib/api/profile-service";
 import type { ReportService } from "@/lib/api/report-service";
@@ -39,24 +36,13 @@ import type { TutorService } from "@/lib/api/tutor-service";
 
 import { createChildService } from "@/lib/api/child-service";
 import { createBookService } from "@/lib/api/book-service";
-import { createBookContentReportService } from "@/lib/api/book-content-report-service";
 import { createSessionService } from "@/lib/api/session-service";
-import { createSentenceShooterService } from "@/lib/api/sentence-shooter-service";
-import { createPictureDescriptionService } from "@/lib/api/picture-description-service";
-import { createReportService } from "@/lib/api/report-service";
-import { createDifficultWordService } from "@/lib/api/difficult-word-service";
 import { createProfileService } from "@/lib/api/profile-service";
 import { createReadingService } from "@/lib/api/reading-service";
-import { createReadingManagementService } from "@/lib/api/reading-management-service";
-import { createPageMatchService } from "@/lib/api/page-match-service";
 import { createDevicePermissionService } from "@/lib/api/device-permission-service";
 import { createReadingSocketAdapter } from "@/lib/api/reading-socket-adapter";
-import { createReadingPresenceService } from "@/lib/api/reading-presence-service";
 import { createTutorService } from "@/lib/api/tutor-service";
-import {
-  createChildProgressService,
-  type ChildProgressService,
-} from "@/lib/api/child-progress-service";
+import type { ChildProgressService } from "@/lib/api/child-progress-service";
 
 import type { AppMockScenario } from "@/types/ui-state";
 import type { Group5DemoState } from "@/types/reports";
@@ -137,20 +123,119 @@ export function AppServicesProvider({
     () => ({
       childService: createChildService(),
       childProgressService: isReadingEnabled
-        ? createChildProgressService()
+        ? deferService(
+            async () =>
+              (
+                await import("@/lib/api/child-progress-service")
+              ).createChildProgressService(),
+            ["get", "generate"],
+          )
         : undefined,
       profileService: createProfileService(),
       bookService: createBookService(),
-      bookContentReportService: createBookContentReportService(),
-      parentPrivateBookService: createParentPrivateBookService(),
-      difficultWordService: createDifficultWordService(),
-      reportService: createReportService(),
+      bookContentReportService: deferService(
+        async () =>
+          (
+            await import("@/lib/api/book-content-report-service")
+          ).createBookContentReportService(),
+        ["create", "listMine", "getMine"],
+      ),
+      parentPrivateBookService: deferService(
+        async () =>
+          (
+            await import("@/lib/api/parent-private-book-service")
+          ).createParentPrivateBookService(),
+        [
+          "list",
+          "listPage",
+          "get",
+          "create",
+          "update",
+          "delete",
+          "editCommittedPage",
+          "replaceCommittedPageFile",
+          "deleteCommittedPage",
+          "submitPages",
+          "getSubmission",
+          "acceptSpelling",
+          "editSubmission",
+          "replaceSubmissionFile",
+          "retrySubmission",
+          "retryAllFailedSubmissions",
+          "cancelSubmission",
+          "requestAdminReview",
+          "addPage",
+          "saveFromScan",
+          "previewStoryweaverBook",
+          "createStoryweaverBook",
+          "getOcrContribution",
+          "updateOcrContribution",
+        ],
+      ),
+      difficultWordService: deferService(
+        async () =>
+          (
+            await import("@/lib/api/difficult-word-service")
+          ).createDifficultWordService(),
+        [
+          "list",
+          "practice",
+          "startPractice",
+          "evaluateAudio",
+          "evaluatePracticeWord",
+          "completePractice",
+          "getPracticeHistory",
+        ],
+      ),
+      reportService: deferService(
+        async () =>
+          (await import("@/lib/api/report-service")).createReportService(),
+        ["syncLatest", "get", "listPeriods"],
+      ),
       sessionService: createSessionService(),
-      sentenceShooterService: createSentenceShooterService(),
-      pictureDescriptionService: createPictureDescriptionService(),
+      sentenceShooterService: deferService(
+        async () =>
+          (
+            await import("@/lib/api/sentence-shooter-service")
+          ).createSentenceShooterService(),
+        [
+          "listBooks",
+          "createSession",
+          "shoot",
+          "hint",
+          "nextRound",
+          "result",
+          "abandon",
+        ],
+      ),
+      pictureDescriptionService: deferService(
+        async () =>
+          (
+            await import("@/lib/api/picture-description-service")
+          ).createPictureDescriptionService(),
+        [
+          "getCatalog",
+          "listSessions",
+          "getSession",
+          "createSession",
+          "evaluate",
+        ],
+      ),
 
       comprehensionService: isReadingEnabled
-        ? createComprehensionService()
+        ? deferService(
+            async () =>
+              (
+                await import("@/lib/api/tutor-question-service")
+              ).createComprehensionService(),
+            [
+              "prepareQuestions",
+              "skipQuestion",
+              "skipRemaining",
+              "getQuestion",
+              "submitAnswer",
+            ],
+          )
         : createUnavailableService<ComprehensionService>(
             "ComprehensionService",
           ),
@@ -159,13 +244,60 @@ export function AppServicesProvider({
         ? createReadingService()
         : createUnavailableService<ReadingService>("ReadingService"),
 
-      readingManagementService: createReadingManagementService(),
+      readingManagementService: deferService(
+        async () =>
+          (
+            await import("@/lib/api/reading-management-service")
+          ).createReadingManagementService(),
+        [
+          "listGoals",
+          "createGoal",
+          "updateGoal",
+          "transitionGoal",
+          "listPlans",
+          "createPlan",
+          "updatePlan",
+          "transitionPlan",
+          "listCollections",
+          "addCollection",
+          "removeCollection",
+          "listReminders",
+          "createReminder",
+          "updateReminder",
+          "deleteReminder",
+          "dueReminders",
+          "acknowledgeOccurrence",
+        ],
+      ),
       readingPresenceService: isReadingEnabled
-        ? createReadingPresenceService()
+        ? deferService(
+            async () =>
+              (
+                await import("@/lib/api/reading-presence-service")
+              ).createReadingPresenceService(),
+            [
+              "getSettings",
+              "setEmailEnabled",
+              "armAlert",
+              "confirmAlert",
+              "cancelAlert",
+            ],
+          )
         : undefined,
 
       pageMatchService: isReadingEnabled
-        ? createPageMatchService()
+        ? deferService(
+            async () =>
+              (
+                await import("@/lib/api/page-match-service")
+              ).createPageMatchService(),
+            [
+              "retryCurrentPage",
+              "selectPage",
+              "prefetchPage",
+              "selectPageWithProgress",
+            ],
+          )
         : createUnavailableService<PageMatchService>("PageMatchService"),
 
       devicePermissionService: isReadingEnabled

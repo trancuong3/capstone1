@@ -13,6 +13,8 @@ import {
 } from "react";
 
 import { BookCover } from "@/components/books/book-cover";
+import { ReadingOwl } from "@/components/common/reading-owl";
+import styles from "./preparation.module.css";
 import { Button, ButtonLink } from "@/components/common/button";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
@@ -703,16 +705,26 @@ export function ReadingPreparationScreen({
   const verifyFirst = validSelection && !microphoneVerified && !isStarting;
 
   return (
-    <section className="mx-auto flex w-full max-w-[800px] flex-col gap-4 sm:gap-5">
-      <header className="flex flex-col gap-1 sm:gap-2">
-        <h1 className="text-xl font-extrabold leading-tight text-ink sm:text-heading">
-          {t("preparation.heading")}
-        </h1>
-        <p className="max-w-[760px] text-sm leading-relaxed text-muted sm:text-body sm:leading-7">
-          {canReadQuietly
-            ? t("preparation.quietChoice")
-            : t("preparation.subtitle")}
-        </p>
+    <section
+      className={
+        styles.prepare +
+        " mx-auto flex w-full max-w-[800px] flex-col gap-4 sm:gap-5"
+      }
+    >
+      <header className={styles.guide}>
+        <div aria-hidden="true" className={styles.mascot}>
+          <ReadingOwl />
+        </div>
+        <div>
+          <h1 className="text-xl font-extrabold leading-tight text-ink sm:text-heading">
+            {t("preparation.heading")}
+          </h1>
+          <p className="max-w-[760px] text-sm leading-relaxed text-muted sm:text-body sm:leading-7">
+            {canReadQuietly
+              ? t("preparation.quietChoice")
+              : t("preparation.subtitle")}
+          </p>
+        </div>
       </header>
 
       <article className="flex flex-wrap items-start gap-3 rounded-2xl border border-border bg-white p-3.5 shadow-xs sm:items-center sm:gap-4 sm:rounded-card sm:p-4 sm:shadow-none">
@@ -798,13 +810,16 @@ export function ReadingPreparationScreen({
       {validSelection ? (
         <section
           aria-labelledby="microphone-check-title"
+          data-verified={microphoneVerified}
           className="rounded-2xl border border-border bg-white p-4 shadow-xs sm:rounded-card sm:p-5 sm:shadow-none"
         >
           <h2
             className="flex items-center gap-2 text-base font-extrabold text-ink sm:text-lg"
             id="microphone-check-title"
           >
-            <Mic aria-hidden="true" className="size-5 text-primary" />{" "}
+            <span className={styles.mic}>
+              <Mic aria-hidden="true" className="size-5" />
+            </span>{" "}
             {t("preparation.micCheckSectionTitle")}
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-muted sm:mt-3 sm:text-body">

@@ -1,8 +1,63 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { createFixtureSession } from "../../test/browser/real-data-fixture";
+import {
+  createFixtureSession,
+  installApiFixture,
+  PLAYWRIGHT_ORIGIN,
+} from "../../test/browser/real-data-fixture";
 
 const registerHeading = "Tạo tài khoản phụ huynh";
+
+async function recoveryFixture(page: Page) {
+  await installApiFixture(page, { signedIn: false });
+  const session = createFixtureSession();
+  const calls = { emails: 0, exchanges: 0, changes: 0, logins: 0 };
+  await page.route("https://example.supabase.co/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const headers = {
+      "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+      "access-control-allow-credentials": "true",
+      "access-control-allow-methods": "GET,POST,PUT,OPTIONS",
+      "access-control-allow-headers":
+        request.headers()["access-control-request-headers"] ?? "content-type",
+      "x-supabase-api-version": "2024-01-01",
+    };
+    if (request.method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    if (url.pathname === "/auth/v1/recover" && request.method() === "POST") {
+      expect(url.searchParams.get("redirect_to")).toBe(
+        PLAYWRIGHT_ORIGIN + "/reset-password",
+      );
+      expect(request.postDataJSON().code_challenge_method).toBe("s256");
+      calls.emails++;
+      return route.fulfill({ headers, json: {} });
+    }
+    if (url.pathname === "/auth/v1/token") {
+      const grant = url.searchParams.get("grant_type");
+      if (grant === "pkce") {
+        expect(request.postDataJSON().auth_code).toBe("recovery-fixture");
+        expect(Boolean(request.postDataJSON().code_verifier)).toBe(true);
+        calls.exchanges++;
+      } else if (grant === "password") calls.logins++;
+      else return route.abort();
+      return route.fulfill({ headers, json: session });
+    }
+    if (url.pathname === "/auth/v1/user") {
+      if (request.method() === "PUT") {
+        expect(calls.exchanges).toBe(1);
+        calls.changes++;
+      }
+      return route.fulfill({ headers, json: session.user });
+    }
+    if (url.pathname === "/auth/v1/logout")
+      return route.fulfill({ headers, status: 204 });
+    if (url.pathname === "/rest/v1/profiles")
+      return route.fulfill({ headers, json: [{ role: "parent", active: 1 }] });
+    return route.abort();
+  });
+  return calls;
+}
 
 async function submitRegistration(page: Page, confirmEmail: boolean) {
   const session = createFixtureSession();
@@ -71,6 +126,16 @@ test.describe("Group 1 authentication UI", () => {
       await expect(
         page.getByRole("heading", { name: route.heading }),
       ).toBeVisible();
+      const assistant = page
+        .getByRole("banner")
+        .getByTestId("viread-assistant-launcher");
+      await expect(assistant).toBeVisible();
+      await expect(page.getByTestId("viread-assistant-launcher")).toHaveCount(
+        1,
+      );
+      expect((await assistant.boundingBox())!.height).toBeGreaterThanOrEqual(
+        44,
+      );
       const widths = await page.evaluate(() => ({
         clientWidth: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth,
@@ -142,6 +207,7 @@ test.describe("Group 1 authentication UI", () => {
   test("forgot-password completes without account enumeration", async ({
     page,
   }) => {
+    const calls = await recoveryFixture(page);
     await page.goto("/forgot-password?state=default");
     await page.getByLabel("Email của ba mẹ").fill("minhanh@example.com");
     await page.getByRole("button", { name: "Gửi hướng dẫn" }).click();
@@ -150,6 +216,7 @@ test.describe("Group 1 authentication UI", () => {
       page.getByRole("heading", { name: "Kiểm tra email nhé" }),
     ).toBeVisible();
     await expect(page.getByText(/Nếu email này đã được đăng ký/)).toBeVisible();
+    expect(calls.emails).toBe(1);
     await expect(page.locator('a[href^="mailto:"]')).toHaveCount(0);
     await expect(
       page.getByRole("link", { name: "Về đăng nhập" }),
@@ -159,6 +226,7 @@ test.describe("Group 1 authentication UI", () => {
   test("forgot-password continues through reset success and login", async ({
     page,
   }) => {
+    const calls = await recoveryFixture(page);
     await page.goto("/login?state=default");
     await page.getByRole("link", { name: "Quên mật khẩu?" }).click();
     await expect(page).toHaveURL(/\/forgot-password$/);
@@ -170,7 +238,7 @@ test.describe("Group 1 authentication UI", () => {
     ).toBeVisible();
 
     // The mock represents opening the provider-owned link from the email.
-    await page.goto("/reset-password?state=default");
+    await page.goto("/reset-password?code=recovery-fixture");
     await page
       .getByRole("textbox", { name: "Mật khẩu mới", exact: true })
       .fill("matkhaumoi123");
@@ -186,15 +254,16 @@ test.describe("Group 1 authentication UI", () => {
       .click();
     await expect(page).toHaveURL(/\/login$/);
     await page.getByLabel("Email của ba mẹ").fill("minhanh@example.com");
-    await page.getByLabel("Mật khẩu").fill("matkhaumoi123");
+    await page.getByLabel("Mật khẩu", { exact: true }).fill("matkhaumoi123");
     await page.getByRole("button", { name: "Đăng nhập" }).click();
 
     await expect(page).toHaveURL(/\/dashboard$/);
     await expect(
       page.getByRole("heading", {
-        name: /Chào Nguyễn Minh Anh|Hôm nay mình cùng đọc nhé/,
+        name: "Góc đọc gia đình",
       }),
     ).toBeVisible();
+    expect(calls).toEqual({ emails: 1, exchanges: 1, changes: 1, logins: 1 });
   });
 
   test("reset-password exposes invalid and expired recovery states", async ({

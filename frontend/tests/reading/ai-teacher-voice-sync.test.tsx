@@ -262,9 +262,9 @@ function renderDashboard() {
 }
 
 describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => {
-  it("renders Cô giáo AI / Thầy giáo AI in the middle of Dashboard, preserves region on gender switch, preserves gender on region switch, previews personalized greeting, and hydrates per child", async () => {
+  it("keeps Cô giáo AI / Thầy giáo AI in parent tools after the reading desk, preserves region on gender switch, preserves gender on region switch, previews personalized greeting, and hydrates per child", async () => {
     const user = userEvent.setup();
-    const { container } = renderDashboard();
+    renderDashboard();
 
     await screen.findByText("Bé An");
     expect(screen.queryByTestId("ai-teacher-voice-section")).toBeNull();
@@ -272,17 +272,13 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     const voiceSection = await screen.findByTestId("ai-teacher-voice-section");
     expect(voiceSection).toBeInTheDocument();
 
-    // Verify placement in middle of Dashboard: below .family-spread and above .family-tools
-    const spread = container.querySelector(".family-spread")!;
-    const tools = container.querySelector(".family-tools")!;
-    expect(spread).not.toBeNull();
-    expect(tools).not.toBeNull();
+    const desk = screen.getByTestId("family-reading-desk");
+    const familyTools = screen.getByRole("region", {
+      name: "Công cụ cho ba mẹ",
+    });
+    expect(familyTools).toContainElement(voiceSection);
     expect(
-      spread.compareDocumentPosition(voiceSection) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      voiceSection.compareDocumentPosition(tools) &
+      desk.compareDocumentPosition(familyTools) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 

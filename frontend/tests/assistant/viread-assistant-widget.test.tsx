@@ -14,6 +14,7 @@ import {
   ViReadAssistantWidget,
 } from "@/components/assistant/viread-assistant-widget";
 import { I18nProvider } from "@/components/i18n/i18n-provider";
+import { AssistantHeaderSlot } from "@/components/layout/assistant-header-slot";
 import { AssistantRateLimitError } from "@/lib/api/assistant-service";
 import { SELECTED_CHILD_LOCAL_EVENT } from "@/lib/cache/selected-child-storage";
 import { viMessages } from "@/messages/vi";
@@ -188,6 +189,22 @@ describe("ViReadAssistantWidget", () => {
       .SpeechRecognition;
     delete (window as Window & { webkitSpeechRecognition?: unknown })
       .webkitSpeechRecognition;
+  });
+
+  it("keeps the launcher off the learning activity on wide screens and restores it when the header goes away", async () => {
+    const widget = renderWidget();
+    const header = render(
+      <header>
+        <AssistantHeaderSlot />
+      </header>,
+    );
+    expect(
+      within(header.container).getByTestId("viread-assistant-launcher"),
+    ).toBeVisible();
+    expect(screen.getAllByTestId("viread-assistant-launcher")).toHaveLength(1);
+    header.unmount();
+    expect(screen.getByTestId("viread-assistant-launcher")).toBeVisible();
+    widget.unmount();
   });
 
   it("renders a compact minimized launcher by default and opens a non-modal complementary panel with page guides", async () => {

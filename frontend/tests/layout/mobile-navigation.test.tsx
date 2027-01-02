@@ -89,6 +89,38 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
     window.localStorage.clear();
   });
 
+  it("keeps four child destinations visible and returns focus after closing family tools", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      withAuthFixture(
+        <AppStoreProvider>
+          <AppShell>
+            <div>Bàn đọc</div>
+          </AppShell>
+        </AppStoreProvider>,
+        createAuthServiceFixture(),
+        { session: authSessionFixture },
+      ),
+    );
+    const primary = within(
+      view.container.querySelector<HTMLElement>(".parent-nav-links")!,
+    );
+    expect(
+      primary.getAllByRole("link").map((link) => link.getAttribute("href")),
+    ).toEqual(["/dashboard", "/books", "/book-scanner", "/entertainment"]);
+    const trigger = primary.getByRole("button", { name: "Công cụ cho ba mẹ" });
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(primary.getByRole("link", { name: "Từ cần luyện" })).toHaveAttribute(
+      "href",
+      "/reports/difficult-words",
+    );
+    await user.tab();
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("renders 5 primary mobile tabs with >=48dp touch targets and opens the slide-up More sheet", async () => {
     const user = userEvent.setup();
     render(<MobileBottomNav pathname="/dashboard" />);

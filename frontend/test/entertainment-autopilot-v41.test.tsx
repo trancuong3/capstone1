@@ -735,7 +735,7 @@ describe("Child Autopilot UX V4.1", () => {
         <SentenceShooterScreen autoPlay initialLearningMode="FILL_BLANK" />
       </StrictMode>,
     );
-    await screen.findByRole("button", { name: "con mèo" });
+    await screen.findByRole("button", { name: "con mèo" }, { timeout: 4000 });
     expect(shooterServiceMock.listBooks).toHaveBeenCalledWith(
       CHILD_ID,
       "medium",

@@ -267,6 +267,14 @@ describe("BookLibraryScreen with real API adapters", () => {
         name: "Không tìm thấy cuốn sách phù hợp",
       }),
     ).not.toBeInTheDocument();
+    expect(screen.getByTestId("empty-library-play")).toHaveAttribute(
+      "href",
+      "/entertainment",
+    );
+    expect(screen.getByTestId("empty-library-scan")).toHaveAttribute(
+      "href",
+      "/book-scanner",
+    );
   });
 
   it("keeps catalog failures generic after child loading succeeds", async () => {

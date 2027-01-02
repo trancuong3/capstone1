@@ -9,6 +9,7 @@ import {
   ChevronDown,
   Gamepad2,
   LayoutDashboard,
+  Users,
   Lock,
   ShieldCheck,
   UsersRound,
@@ -173,6 +174,91 @@ export function isAppShellNavItemActive(
   );
 }
 
+function FamilyNavigation({ pathname }: { pathname: string }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const tools = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const familyLinks = navigationItemsConfig.slice(4);
+  const selected = familyLinks.find(({ href }) =>
+    isAppShellNavItemActive(pathname, href),
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    function closeOutside(event: PointerEvent) {
+      if (!tools.current?.contains(event.target as Node)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [open]);
+
+  function link({
+    href,
+    icon: Icon,
+    labelKey,
+  }: (typeof navigationItemsConfig)[number]) {
+    const active = isAppShellNavItemActive(pathname, href);
+    return (
+      <Link
+        aria-current={active ? "page" : undefined}
+        className="family-destination"
+        href={href}
+        key={href}
+        onClick={() => setOpen(false)}
+        prefetch={false}
+      >
+        <span className="family-destination-icon" aria-hidden="true">
+          <Icon className="size-5 shrink-0" strokeWidth={2.2} />
+        </span>
+        <span className="[overflow-wrap:anywhere]">{t(labelKey)}</span>
+      </Link>
+    );
+  }
+
+  return (
+    <div className="parent-nav-links hidden min-w-0 flex-1 flex-wrap items-center justify-center gap-1 py-1 xl:flex 2xl:gap-2">
+      {navigationItemsConfig.slice(0, 4).map(link)}
+      <div
+        className="relative min-w-0"
+        ref={tools}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget))
+            setOpen(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && open) {
+            event.preventDefault();
+            setOpen(false);
+            toggle.current?.focus();
+          }
+        }}
+      >
+        <button
+          ref={toggle}
+          aria-expanded={open}
+          aria-controls={open ? "family-tools-menu" : undefined}
+          className="family-destination family-tools-toggle"
+          data-current={Boolean(selected)}
+          type="button"
+          onClick={() => setOpen((wasOpen) => !wasOpen)}
+        >
+          <Users aria-hidden="true" className="size-5 shrink-0" />
+          <span>
+            {selected ? t(selected.labelKey) : t("parent.dashboard.toolsTitle")}
+          </span>
+          <ChevronDown aria-hidden="true" className="size-4 shrink-0" />
+        </button>
+        {open ? (
+          <div id="family-tools-menu" className="family-tools-panel">
+            {familyLinks.map(link)}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Khung phụ huynh quản lý điều hướng, trẻ đang chọn và trạng thái phiên của các tính năng, gồm karaoke.
  * Việc khóa chế độ trẻ bảo vệ thao tác trên UI; quyền tài khoản vẫn do layout server và API kiểm tra.
@@ -265,6 +351,7 @@ export function AppShell({ children }: AppShellProps) {
   const isManagingChildren = routeIsActive(normalizedPathname, "/children");
   const useHeaderAssistant =
     normalizedPathname === "/dashboard" ||
+    normalizedPathname === "/karaoke" ||
     routeIsActive(normalizedPathname, "/entertainment");
   const isBookCatalogRoute = normalizedPathname === "/books";
   const isBookRoute =
@@ -738,39 +825,7 @@ export function AppShell({ children }: AppShellProps) {
             <div className="flex min-w-0 flex-1 items-center justify-end gap-[5px] sm:gap-2 2xl:gap-3">
               {!isChildOnboarding ? (
                 <>
-                  <div className="parent-nav-links hidden min-w-0 flex-1 flex-wrap items-center justify-center gap-x-1 py-1 xl:flex 2xl:gap-x-1.5">
-                    {navigationItemsConfig.map(
-                      ({ href, icon: Icon, labelKey }) => {
-                        const isActive = isAppShellNavItemActive(
-                          pathname,
-                          href,
-                        );
-
-                        return (
-                          <Link
-                            aria-current={isActive ? "page" : undefined}
-                            className={cn(
-                              "flex min-h-11 min-w-0 max-w-full items-center justify-center gap-1.5 rounded-control px-2 text-center text-sm font-semibold text-ink transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary 2xl:px-2.5",
-                              isActive
-                                ? "bg-sky text-primary-hover xl:underline xl:decoration-2 xl:underline-offset-8"
-                                : "bg-white hover:bg-canvas",
-                            )}
-                            href={href}
-                            key={href}
-                          >
-                            <Icon
-                              aria-hidden="true"
-                              className="size-4 shrink-0 sm:size-[18px]"
-                              strokeWidth={1.8}
-                            />
-                            <span className="[overflow-wrap:anywhere]">
-                              {t(labelKey)}
-                            </span>
-                          </Link>
-                        );
-                      },
-                    )}
-                  </div>
+                  <FamilyNavigation key={pathname} pathname={pathname} />
                   <div
                     className="flex min-w-[44px] items-center sm:relative xl:shrink-0"
                     onKeyDown={handleChildSwitcherKeys}
@@ -1117,7 +1172,9 @@ export function AppShell({ children }: AppShellProps) {
           }}
         />
 
-        <SiteFooter className="hidden lg:block" variant="parent" />
+        {!inActivity && !isReadingPrepRoute && !isChildModeLocked ? (
+          <SiteFooter className="hidden lg:block" variant="parent" />
+        ) : null}
 
         {!isChildOnboarding && !isMobileImmersive ? (
           isReadingPrepRoute ? (
