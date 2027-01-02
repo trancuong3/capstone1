@@ -15,7 +15,7 @@ const OFFLINE_PACK_CACHE_PREFIX = "viread-offline-pack:";
 const PRECACHE_SHELL_URLS = [
   "/icon.svg",
   "/favicon.ico",
-  "/workers/sherpa-stt-worker.js?v=4",
+  "/workers/sherpa-stt-worker.js?v=5",
   "/workers/sherpa-tts-worker.js?v=5",
 ];
 
@@ -80,40 +80,45 @@ function canServeStaticAsset(response, pathname) {
   );
 }
 
+async function prepareShell() {
+  try {
+    const cache = await caches.open(SHELL_CACHE_NAME);
+    await Promise.allSettled(
+      PRECACHE_SHELL_URLS.map(async (url) => {
+        const response = await fetch(url, { credentials: "same-origin" });
+        if (canCacheShellResponse(response)) await cache.put(url, response);
+      }),
+    );
+  } catch {
+    // A browser can deny CacheStorage even when the network is available.
+    // The new worker must still replace a version without a network fallback.
+  }
+  await self.skipWaiting();
+}
+
+async function activateShell() {
+  try {
+    const keys = await caches.keys();
+    await Promise.allSettled(
+      keys
+        .filter(
+          (key) =>
+            key.startsWith("viread-app-shell-") && key !== SHELL_CACHE_NAME,
+        )
+        .map(async (key) => caches.delete(key)),
+    );
+  } catch {
+    // Only public shell cleanup is optional. Account purges are separate.
+  }
+  await self.clients.claim();
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches
-      .open(SHELL_CACHE_NAME)
-      .then((cache) =>
-        Promise.allSettled(
-          PRECACHE_SHELL_URLS.map((url) =>
-            fetch(url, { credentials: "same-origin" }).then((res) => {
-              if (canCacheShellResponse(res)) return cache.put(url, res);
-              return undefined;
-            }),
-          ),
-        ),
-      )
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil(prepareShell());
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter(
-              (key) =>
-                key.startsWith("viread-app-shell-") && key !== SHELL_CACHE_NAME,
-            )
-            .map((key) => caches.delete(key)),
-        ),
-      )
-      .then(() => self.clients.claim()),
-  );
+  event.waitUntil(activateShell());
 });
 
 self.addEventListener("message", (event) => {
@@ -141,6 +146,37 @@ self.addEventListener("message", (event) => {
   }
 });
 
+// Clone before the first await. The browser can consume the live response as
+// soon as respondWith resolves, without waiting for a disk write.
+async function rememberShellResponse(key, response, cache) {
+  try {
+    const copy = response.clone();
+    const target = cache ?? (await caches.open(SHELL_CACHE_NAME));
+    await target.put(key, copy);
+  } catch {
+    // A failed cache write must never turn a successful fetch into an error.
+  }
+}
+
+// Storage can be denied, temporarily unavailable or full. Login still
+// needs its stylesheet and scripts. Never retry a failed network request.
+async function servePublicAsset(event, pathname) {
+  const { request } = event;
+  let cache;
+  try {
+    cache = await caches.open(SHELL_CACHE_NAME);
+    const cached = await cache.match(request);
+    if (canServeStaticAsset(cached, pathname)) return cached;
+  } catch {
+    return fetch(request);
+  }
+  const response = await fetch(request);
+  if (canServeStaticAsset(response, pathname)) {
+    event.waitUntil(rememberShellResponse(request, response, cache));
+  }
+  return response;
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
@@ -160,27 +196,18 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isPublicStaticAsset(url.pathname)) {
-    event.respondWith(
-      caches.open(SHELL_CACHE_NAME).then(async (cache) => {
-        const cached = await cache.match(request);
-        if (canServeStaticAsset(cached, url.pathname)) return cached;
-        const networkResponse = await fetch(request);
-        if (canServeStaticAsset(networkResponse, url.pathname)) {
-          void cache.put(request, networkResponse.clone());
-        }
-        return networkResponse;
-      }),
-    );
+    event.respondWith(servePublicAsset(event, url.pathname));
     return;
   }
 
   if (isSafeAppShellNavigation(request, url)) {
     event.respondWith(
       fetch(request)
-        .then(async (networkResponse) => {
+        .then((networkResponse) => {
           if (canCacheShellResponse(networkResponse)) {
-            const cache = await caches.open(SHELL_CACHE_NAME);
-            void cache.put(url.pathname, networkResponse.clone());
+            event.waitUntil(
+              rememberShellResponse(url.pathname, networkResponse),
+            );
           }
           return networkResponse;
         })

@@ -7,6 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
+from sqlalchemy import create_engine
+
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@127.0.0.1:1/test")
 os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
@@ -162,6 +164,99 @@ class ReviewedAudioBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(entry.DurationSeconds)
         self.assertIsNone(entry.WordTimingsJson)
         self.assertEqual(stale, [old_object])
+
+    async def test_repeated_storage_writes_never_reuse_a_path_or_overwrite_a_rollback(self):
+        self.service._enforce_lru_quota = AsyncMock(return_value=[])
+        self.repo.has_active_entry_for_storage_path = AsyncMock(return_value=False)
+        self.repo.get_active_entry = AsyncMock(return_value=None)
+        self.repo.upsert_active_entry = AsyncMock(side_effect=[
+            (SimpleNamespace(Id=uuid4()), []),
+            RuntimeError("rollback"),
+            (SimpleNamespace(Id=uuid4()), []),
+        ])
+        target = self.target(True)
+        with (
+            patch.object(cache, "transcode_to_mp3_64k", side_effect=lambda content, mime: (content, mime)),
+            patch.object(cache, "upload_object") as upload,
+            patch.object(cache, "delete_object") as delete,
+        ):
+            for value, expected in ((1, True), (2, False), (1, True)):
+                self.assertIs(await self.service.store_cached_audio(
+                    target=target, normalized_text="giấy", voice_id=DEFAULT_LOCAL_VOICE_ID,
+                    model_version=LOCAL_TTS_MODEL_VERSION, speed=1.,
+                    audio_bytes=b"RIFF" + bytes([value]) * 512, source_content_type="audio/wav",
+                ), expected)
+            self.assertEqual(len({call.args[0] for call in upload.call_args_list}), 3)
+            self.assertTrue(all(call.kwargs["upsert"] is False for call in upload.call_args_list))
+            failed = upload.call_args_list[1]
+            delete.assert_called_once_with(failed.args[0], bucket_name=failed.kwargs["bucket_name"])
+
+    async def test_failed_ownership_recheck_does_not_delete_a_possibly_committed_object(self):
+        self.service._enforce_lru_quota = AsyncMock(return_value=[])
+        self.repo.has_active_entry_for_storage_path = AsyncMock(side_effect=RuntimeError("fixture check failed"))
+        self.repo.upsert_active_entry = AsyncMock(side_effect=RuntimeError("fixture rollback"))
+        with (
+            patch.object(cache, "transcode_to_mp3_64k", side_effect=lambda content, mime: (content, mime)),
+            patch.object(cache, "upload_object") as upload,
+            patch.object(cache, "delete_object") as delete,
+        ):
+            self.assertFalse(await self.service.store_cached_audio(
+                target=self.target(True), normalized_text="giấy", voice_id=DEFAULT_LOCAL_VOICE_ID,
+                model_version=LOCAL_TTS_MODEL_VERSION, speed=1.,
+                audio_bytes=b"RIFF"+bytes(512), source_content_type="audio/wav",
+            ))
+            upload.assert_called_once()
+            self.assertFalse(upload.call_args.kwargs["upsert"])
+            delete.assert_not_called()
+
+    async def test_delayed_hit_and_404_are_conditional_on_the_object_that_was_read(self):
+        # The active-key upsert can reuse a row ID. Run the real UPDATE against
+        # a local table so even a late callback for the same ID has to match.
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        entry_id = uuid4()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "CREATE TABLE tts_audio_cache_entries (id TEXT PRIMARY KEY, status TEXT,"
+                "storage_bucket TEXT, storage_path TEXT, hit_count INTEGER,"
+                "last_accessed_at DATETIME, updated_at DATETIME)"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO tts_audio_cache_entries VALUES (?, 'ACTIVE', 'books', 'new', 0, NULL, NULL)",
+                (entry_id.hex,),
+            )
+            repo = TtsAudioCacheRepository(SimpleNamespace(execute=AsyncMock(side_effect=conn.execute)))
+            repo._increment_daily_usage = AsyncMock()
+            for obj in (("books", "old"), ("other", "new"), ("books", "new")):
+                await repo.record_hit(entry_id, byte_size=123, expected_object=obj)
+                await repo.mark_entries_status([entry_id], status="STALE", expected_object=obj)
+                row = conn.exec_driver_sql("SELECT status, hit_count FROM tts_audio_cache_entries").one()
+                self.assertEqual(tuple(row), ("STALE", 1) if obj == ("books", "new") else ("ACTIVE", 0))
+            self.assertEqual(repo._increment_daily_usage.await_count, 3)
+
+    async def test_foreground_and_background_callbacks_retain_the_downloaded_object(self):
+        from fastapi import BackgroundTasks
+
+        target = self.target(True)
+        row = self.entry(target, "giấy")
+        self.repo.get_best_active_entries.return_value = [row]
+        self.repo.mark_entries_status = AsyncMock()
+        expected = (row.StorageBucket, row.StoragePath)
+        for missing in (False, True):
+            self.download.side_effect = FileNotFoundError() if missing else None
+            for background in (False, True):
+                tasks = BackgroundTasks() if background else None
+                result = await self.service.lookup_cached_audio(
+                    target=target, normalized_text="giấy", voice_id=DEFAULT_LOCAL_VOICE_ID,
+                    model_version=LOCAL_TTS_MODEL_VERSION, speed=1., background_tasks=tasks,
+                )
+                self.assertEqual(result is None, missing)
+                if tasks:
+                    self.assertEqual(len(tasks.tasks), 1)
+                    self.assertEqual(tasks.tasks[0].kwargs["expected_object"], expected)
+                else:
+                    callback = self.repo.mark_entries_status if missing else self.repo.record_hit
+                    self.assertEqual(callback.await_args.kwargs["expected_object"], expected)
 
     async def test_full_lesson_must_match_current_revision_before_preferred_entry_is_chosen(self):
         text = 'phonics:[{"id":"word","spoken_text":"giấy.","pause_after_ms":240}]'

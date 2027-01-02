@@ -71,7 +71,7 @@
     "quickChildTitle": "Aktives Kinderprofil",
     "languageLabel": "Oberflächensprache",
     "taskStatusRunning": "{count} Aufgabe(n) im Hintergrund",
-    "taskStatusReview": "{count} Aufgabe(n) warten auf Prüfung",
+    "taskStatusReview": "{count} Aufgabe(n) erfordern Aufmerksamkeit",
     "taskStatusFailed": "{count} Aufgabe(n) fehlerhaft",
     "taskStatusNewDone": "{count} Aufgabe(n) neu abgeschlossen",
     "taskStatusIdle": "Keine neuen Aufgaben",
