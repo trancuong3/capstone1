@@ -725,6 +725,7 @@ class ParentAndRemoteOcrWiringTests(unittest.IsolatedAsyncioTestCase):
         fake_repo.get_submission = AsyncMock(return_value=sub)
         fake_repo.get_owned_private_book = AsyncMock(return_value=SimpleNamespace(Title="Bài đọc", Author=None))
         fake_repo.list_committed_page_texts = AsyncMock(return_value=[])
+        fake_repo.list_staged_duplicate_texts = AsyncMock(return_value=[])
 
         with (
             patch.dict(

@@ -310,6 +310,66 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
                 409,
             )
 
+    async def test_duplicate_upload_pauses_before_ocr_and_confirmed_clean_page_passes(self) -> None:
+        book_id = await self._create_book("Sách thử trang trùng")
+        source = make_synthetic_png("Be Lan trong dau")
+        url = f"/books/my-books/{book_id}/submissions"
+        async with self.fixture.client(self.app, "token-parent-a") as owner:
+            first = await owner.post(url, files={"file": ("a.png", source, "image/png")},
+                                     data={"idempotency_key": "dup-first", "source_type": "SELF_AUTHORED"})
+            second = await owner.post(url, files={"file": ("b.png", source, "image/png")},
+                                      data={"idempotency_key": "dup-second", "source_type": "SELF_AUTHORED"})
+            self.assertEqual(first.status_code, 202, first.text)
+            self.assertEqual(second.status_code, 202, second.text)
+            other = second.json()["submissions"][0]
+            self.assertEqual(first.json()["submissions"][0]["workflow_status"], "CHECKING")
+            self.assertEqual(other["workflow_status"], "NEEDS_RECHECK")
+            self.assertEqual(other["ocr_status"], "PENDING")
+            self.assertFalse(other["can_retry"])
+            self.assertFalse(other["can_request_admin_review"])
+            self.assertFalse(other["can_add_to_book"])
+            warning = other["duplicate_warning"]
+            self.assertEqual(warning["kind"], "SOURCE_IMAGE")
+            path = f"{url}/{other['id']}/confirm-duplicate"
+            payload = {"expected_submission_version": other["submission_version"], "warning_id": warning["warning_id"]}
+            self.assertEqual((await owner.post(f"{url}/{other['id']}/retry", json={"stage": "AUTO"})).status_code, 409)
+            self.assertEqual((await owner.post(path, json={**payload, "expected_submission_version": 99})).status_code, 409)
+            async with self.fixture.client(self.app, "token-parent-b") as non_owner:
+                self.assertEqual((await non_owner.post(path, json=payload)).status_code, 404)
+            calls = []
+            text_value = "Bé Lan trồng đậu."
+            def ocr(_):
+                calls.append("ocr")
+                return text_value, [
+                    {"text": token, "line_index": 0, "bounding_box": [0.1 + i * 0.15, 0.1, 0.12, 0.05]}
+                    for i, token in enumerate(text_value.split())
+                ], {}
+            hooks = PipelineHooks(ocr_fn=ocr, proofread_orchestrator_factory=lambda: type(
+                "P", (), {"correct": lambda self, value, *a, **kw: _async_return(value)}
+            )(), safety_orchestrator_factory=_CleanSafety, vision=FixtureVision(text_value))
+            async with self.fixture.sessions() as db:
+                held = await process_submission_stages(db, UUID(other["id"]), hooks=hooks)
+                self.assertEqual(held.WorkflowStatus, "NEEDS_RECHECK")
+                self.assertEqual(calls, [])
+            resumed = await owner.post(path, json=payload)
+            self.assertEqual(resumed.status_code, 200, resumed.text)
+            self.assertEqual(resumed.json()["workflow_status"], "CHECKING")
+            self.assertIsNone(resumed.json()["duplicate_warning"])
+            replay = await owner.post(path, json=payload)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json()["optimistic_lock_version"], resumed.json()["optimistic_lock_version"])
+            async with self.fixture.sessions() as db:
+                processed = await process_submission_stages(db, UUID(other["id"]), hooks=hooks)
+                self.assertEqual(calls, ["ocr"])
+                self.assertEqual(processed.WorkflowStatus, "PASSED_READY_TO_ADD")
+                self.assertEqual(processed.ToolCheckStatus, "PASSED")
+                self.assertEqual(processed.ToolCheckFindingsJson, [])
+                digest = processed.CandidateHash
+            added = await owner.post(f"{url}/{other['id']}/add-page", json={
+                "expected_submission_version": other["submission_version"], "expected_candidate_hash": digest,
+            })
+            self.assertEqual(added.status_code, 201, added.text)
+
     async def test_blank_or_image_only_page_never_marked_safe_routes_to_admin(self) -> None:
         book_id = await self._create_book("Trang Chỉ Có Hình")
         async with self.fixture.client(self.app, "token-parent-a") as client_a:

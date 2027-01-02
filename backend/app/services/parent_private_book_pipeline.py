@@ -31,10 +31,9 @@ from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.diagnostic_logging import log_diagnostic
 from app.models import ParentBookPageSubmission
 from app.repositories.parent_private_book_repository import ParentPrivateBookRepository
-from app.services.book_quality_analyzer import (
-    analyse_verified_text,
-    content_fingerprint,
-    duplicate_page_finding,
+from app.services.book_quality_analyzer import analyse_verified_text
+from app.services.private_duplicate_consent import (
+    find_staged_text_duplicate, find_text_duplicate, merge_ocr_metadata, pause_for_text_duplicate,
 )
 from app.services.ocr_ai.review_mode import complete_review_scope, final_text_only, preserve_draft_text
 from app.services.ocr_ai.page_review import (
@@ -70,7 +69,6 @@ from app.services.parent_private_book_post_ocr import (
     build_image_only_findings,
     build_proofread_suggestions as _shared_build_proofread_suggestions,
     build_rights_declaration_finding,
-    build_rule_and_duplicate_findings,
     build_tool_check_scope,
     compact_provider_events as _compact_provider_events,
     compute_candidate_hash,
@@ -382,6 +380,7 @@ async def process_submission_stages(
     owner_id = row.OwnerParentId
     candidate_page_num = int(row.TargetPageNumber or row.SourcePageNumber or 1)
     committed_texts = await repo.list_committed_page_texts(book_id)
+    own_page_number = getattr(row, "TargetPageNumber", None) if getattr(row, "CommittedPageId", None) else None
     local_ai_enforced = not OcrCorrectionConfig.private_book_allow_cloud_ai()
 
     await db.rollback()
@@ -513,7 +512,7 @@ async def process_submission_stages(
             locked.OcrStatus = "NO_TEXT_DETECTED"
             locked.OcrText = ""
             locked.OcrWordsJson = []
-            locked.OcrMetaJson = extracted_meta
+            locked.OcrMetaJson = merge_ocr_metadata(locked, extracted_meta)
             locked.OcrHash = hashlib.sha256(b"").hexdigest()
             locked.OcrErrorCode = None
             locked.IsImageOnly = True
@@ -578,7 +577,7 @@ async def process_submission_stages(
         locked.OcrStatus = "COMPLETED"
         locked.OcrText = extracted_text
         locked.OcrWordsJson = extracted_words
-        locked.OcrMetaJson = extracted_meta
+        locked.OcrMetaJson = merge_ocr_metadata(locked, extracted_meta)
         locked.OcrHash = safety_content_hash(extracted_text)
         locked.OcrErrorCode = None
         locked.IsImageOnly = False
@@ -822,26 +821,26 @@ async def process_submission_stages(
                 "recommendation": "Kiểm tra lại văn bản hoặc gửi Admin xem xét.",
             })
 
-        cand_fp = content_fingerprint(text_to_check)
-        if cand_fp:
-            for existing_page_num, existing_text in committed_texts:
-                if content_fingerprint(existing_text) == cand_fp:
-                    dup = duplicate_page_finding(
-                        text_to_check, candidate_page_num, existing_page_num
-                    )
-                    combined_findings.append({
-                        "finding_id": hashlib.sha256(
-                            f"DUP:{existing_page_num}:{cand_fp}".encode("utf-8")
-                        ).hexdigest()[:32],
-                        "source": "RULE",
-                        "category": dup.issue_type,
-                        "severity": dup.severity,
-                        "content_type": "DESCRIPTION",
-                        "excerpt": dup.original_excerpt,
-                        "explanation": dup.explanation,
-                        "recommendation": "Kiểm tra xem trang này có bị tải trùng với trang đã có trong sách không.",
-                    })
-                    break
+        duplicate_page = find_text_duplicate(text_to_check, committed_texts, own_page_number=own_page_number)
+        has_duplicate = duplicate_page is not None
+        if not has_duplicate:
+            has_duplicate, duplicate_page = find_staged_text_duplicate(
+                text_to_check, await repo.list_staged_duplicate_texts(book_id, owner_id, submission_id),
+            )
+            await db.rollback()
+        if has_duplicate:
+            locked = await repo.get_submission(submission_id, lock=True)
+            if locked is None or _is_stale(
+                locked, captured_version, captured_sha, expected_candidate_hash,
+                expected_worker_id=worker_id,
+            ):
+                await db.rollback()
+                return locked
+            if pause_for_text_duplicate(locked, duplicate_page, datetime.now(timezone.utc)):
+                await db.commit()
+                await db.refresh(locked)
+                return locked
+            await db.rollback()
 
         # Sub-check 3b: Child Safety (ALL chunks, fail-closed, local Ollama default)
         safety_events: list[dict[str, Any]] = []

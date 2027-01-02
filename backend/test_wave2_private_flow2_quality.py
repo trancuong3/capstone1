@@ -300,6 +300,7 @@ class Group2PipelineAndWorkerTests(unittest.IsolatedAsyncioTestCase):
             repo = SimpleNamespace(
                 get_submission=AsyncMock(return_value=sub),
                 list_committed_page_texts=AsyncMock(return_value=[]),
+                list_staged_duplicate_texts=AsyncMock(return_value=[]),
             )
             repo_cls.return_value = repo
             # Wrong worker_id -> stale write is discarded (NOT marked CHECK_FAILED!)
@@ -352,6 +353,7 @@ class Group2PipelineAndWorkerTests(unittest.IsolatedAsyncioTestCase):
             repo_cls.return_value = SimpleNamespace(
                 get_submission=AsyncMock(return_value=sub2),
                 list_committed_page_texts=AsyncMock(return_value=[]),
+                list_staged_duplicate_texts=AsyncMock(return_value=[]),
             )
             await process_submission_stages(
                 db2,
@@ -378,6 +380,7 @@ class Group2PipelineAndWorkerTests(unittest.IsolatedAsyncioTestCase):
             repo_cls.return_value = SimpleNamespace(
                 get_submission=AsyncMock(return_value=sub),
                 list_committed_page_texts=AsyncMock(return_value=[]),
+                list_staged_duplicate_texts=AsyncMock(return_value=[]),
             )
             await process_submission_stages(db, SUB_ID, worker_id="worker-img")
         self.assertEqual(sub.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
@@ -532,6 +535,8 @@ class Group2ServiceAndRouteHardeningTests(unittest.IsolatedAsyncioTestCase):
         svc.repo = SimpleNamespace(
             get_owned_private_book=AsyncMock(return_value=book),
             get_owned_submission=AsyncMock(return_value=sub),
+            list_committed_pages=AsyncMock(return_value=[]),
+            list_submissions_for_book=AsyncMock(return_value=[sub]),
             supersede_open_moderation_requests=AsyncMock(),
             commit=AsyncMock(),
             rollback=AsyncMock(),

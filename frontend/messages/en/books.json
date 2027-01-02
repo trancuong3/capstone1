@@ -340,6 +340,11 @@
     }
   },
   "privateManager": {
+    "duplicateWarning": "Duplicate page detected",
+    "duplicateMatchedPage": "Matches page {page} in this book.",
+    "duplicateExplanation": "Replace or cancel this page, or confirm that you want to keep both and continue text and safety checks. The page has not been added to the book.",
+    "confirmDuplicateAction": "Keep both and continue scanning",
+    "duplicateConfirmed": "Duplicate confirmed. Remaining checks will continue.",
     "backToMyBooks": "Back to My Books",
     "backLink": "Back to My Books",
     "notFoundTitle": "Custom book not found",

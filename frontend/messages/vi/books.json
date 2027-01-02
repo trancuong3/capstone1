@@ -340,6 +340,11 @@
     }
   },
   "privateManager": {
+    "duplicateWarning": "Phát hiện trang trùng lặp",
+    "duplicateMatchedPage": "Trùng với trang {page} trong sách.",
+    "duplicateExplanation": "Bạn có thể thay ảnh hoặc hủy trang. Nếu muốn giữ cả hai, hãy xác nhận để tiếp tục kiểm tra chữ và an toàn nội dung. Trang chưa được thêm vào sách.",
+    "confirmDuplicateAction": "Vẫn giữ và tiếp tục quét",
+    "duplicateConfirmed": "Đã xác nhận giữ trang trùng. Hệ thống tiếp tục các bước kiểm tra còn lại.",
     "backToMyBooks": "Về Sách của tôi",
     "backLink": "Quay lại Sách của tôi",
     "notFoundTitle": "Không tìm thấy sách riêng",

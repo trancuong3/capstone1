@@ -340,6 +340,11 @@
     }
   },
   "privateManager": {
+    "duplicateWarning": "检测到重复页面",
+    "duplicateMatchedPage": "与本书第 {page} 页匹配。",
+    "duplicateExplanation": "你可以替换或取消该页，也可确认保留两页并继续文本和安全检查。该页尚未添加到书中。",
+    "confirmDuplicateAction": "保留两页并继续扫描",
+    "duplicateConfirmed": "已确认重复。将继续剩余检查。",
     "backToMyBooks": "返回我的图书",
     "backLink": "返回我的图书",
     "notFoundTitle": "未找到自定义图书",

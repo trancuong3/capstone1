@@ -340,6 +340,11 @@
     }
   },
   "privateManager": {
+    "duplicateWarning": "Doppelte Seite erkannt",
+    "duplicateMatchedPage": "Entspricht Seite {page} in diesem Buch.",
+    "duplicateExplanation": "Ersetze oder storniere die Seite oder bestätige, dass beide erhalten bleiben und Text- und Sicherheitsprüfungen fortgesetzt werden. Die Seite wurde noch nicht zum Buch hinzugefügt.",
+    "confirmDuplicateAction": "Beide behalten und Scan fortsetzen",
+    "duplicateConfirmed": "Duplikat bestätigt. Verbleibende Prüfungen werden fortgesetzt.",
     "backToMyBooks": "Zurück zu Meine Bücher",
     "backLink": "Zurück zu Meine Bücher",
     "notFoundTitle": "Eigenes Buch nicht gefunden",

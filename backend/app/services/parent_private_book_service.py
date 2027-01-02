@@ -71,6 +71,8 @@ from app.schemas.parent_private_book import (
     ParentPrivatePageRead,
     ParentRequestAdminReviewRequest,
     ParentRetrySubmissionRequest,
+    ParentConfirmDuplicateRequest,
+    ParentDuplicateWarningRead,
     ParentSaveFromScanResponse,
     ParentSubmissionEditRequest,
     ParentSubmitPagesResponse,
@@ -94,6 +96,9 @@ from app.services.ocr_ai.review_mode import (
 )
 from app.services.ocr_ai.page_review import (
     UNAVAILABLE, book_context, current_private_review, current_review, review_page, reviewed_scope,
+)
+from app.services.private_duplicate_consent import (
+    accept_duplicate, duplicate_marker, pending_duplicate, stage_source_duplicates,
 )
 from app.services.parent_private_book_post_ocr import (
     build_tool_check_scope,
@@ -566,6 +571,7 @@ class ParentPrivateBookService:
     ) -> ParentPageSubmissionRead:
         workflow = _display_workflow(book, sub)
         held = workflow != sub.WorkflowStatus
+        duplicate = pending_duplicate(sub)
         can_add = not held and _can_add_submission(book, sub)
         can_req = (
             book.LifecycleStatus == "ACTIVE"
@@ -576,6 +582,7 @@ class ParentPrivateBookService:
         can_retry = (
             book.LifecycleStatus == "ACTIVE"
             and book.ModerationStatus == MODERATION_ACTIVE
+            and duplicate is None
             and not _requires_parent_edit(sub)
             and (sub.WorkflowStatus in ("CHECK_FAILED", "NEEDS_RECHECK")
                  or (held and _can_recheck_legacy_image(book, sub)))
@@ -618,7 +625,7 @@ class ParentPrivateBookService:
             submission_version=int(sub.SubmissionVersion),
             optimistic_lock_version=int(sub.OptimisticLockVersion),
             workflow_status=workflow,  # type: ignore[arg-type]
-            workflow_status_label=WORKFLOW_STATUS_LABELS.get(workflow, workflow),
+            workflow_status_label="Cần xác nhận trang trùng" if duplicate else WORKFLOW_STATUS_LABELS.get(workflow, workflow),
             progress_pct=progress_pct,
             ocr_status=sub.OcrStatus,
             ocr_text=sub.OcrText,
@@ -637,7 +644,8 @@ class ParentPrivateBookService:
             tool_check_scope=_build_scope(sub.ToolCheckScopeJson),
             tool_check_findings_count=len(sub.ToolCheckFindingsJson or []),
             tool_check_parent_notice=(
-                "Chưa có đủ kết quả kiểm tra cho bản trang hiện tại." if held else _parent_safe_notice(sub)
+                "Phát hiện trang trùng lặp. Hãy xác nhận giữ trang hoặc thay ảnh." if duplicate
+                else ("Chưa có đủ kết quả kiểm tra cho bản trang hiện tại." if held else _parent_safe_notice(sub))
             ),
             tool_check_review_reasons=_parent_review_reasons(sub),
             tool_check_policy_blocked=bool(sub.ToolCheckPolicyBlocked),
@@ -647,6 +655,7 @@ class ParentPrivateBookService:
             can_add_to_book=can_add,
             can_request_admin_review=can_req,
             can_retry=can_retry,
+            duplicate_warning=ParentDuplicateWarningRead(**duplicate) if duplicate else None,
             admin_decision=sub.AdminDecision,
             admin_decision_reason=sub.AdminDecisionReason,
             approved_snapshot_hash=sub.ApprovedSnapshotHash,
@@ -2292,6 +2301,7 @@ class ParentPrivateBookService:
                     )
                     # Proofreading (Stage 2) and Tool Check (Stage 3) stay PENDING to re-check from scratch!
 
+            await stage_source_duplicates(self.repo, book_id, [sub], now)
             await self.repo.supersede_open_moderation_requests(sub.Id, now)
             await self._sync_remote_ocr_for_submissions(
                 [sub], reason="SUPERSEDED_BY_PARENT_COMMITTED_EDIT"
@@ -2499,6 +2509,7 @@ class ParentPrivateBookService:
                     sub, now=now, reset_ocr=True, auto_recheck=True
                 )
 
+            await stage_source_duplicates(self.repo, book_id, [sub], now)
             await self.repo.supersede_open_moderation_requests(sub.Id, now)
             post_ocr_ready = await self._sync_remote_ocr_for_submissions(
                 [sub], reason="SUPERSEDED_BY_PARENT_COMMITTED_REPLACE"
@@ -2753,6 +2764,7 @@ class ParentPrivateBookService:
                     status_code=409,
                     detail="Sách riêng đang bị đình chỉ hoặc ngừng hoạt động.",
                 )
+            await stage_source_duplicates(self.repo, book_id, created_rows, now)
             await self.repo.add_submissions(created_rows)
             post_ocr_ready = await self._sync_remote_ocr_for_submissions(
                 created_rows, reason="INITIAL_SUBMIT"
@@ -2898,6 +2910,8 @@ class ParentPrivateBookService:
             raise HTTPException(status_code=404, detail="Resource not found")
         if sub.WorkflowStatus in ("ADDED_TO_BOOK", "CANCELLED"):
             raise HTTPException(status_code=409, detail="Không thể chỉnh sửa bản nộp đã hoàn tất hoặc đã hủy.")
+        if pending_duplicate(sub):
+            raise HTTPException(status_code=409, detail="Hãy xác nhận cảnh báo trùng trang hoặc thay ảnh trước khi chỉnh sửa.")
         if (
             payload.expected_lock_version is not None
             and int(sub.OptimisticLockVersion) != payload.expected_lock_version
@@ -2955,6 +2969,7 @@ class ParentPrivateBookService:
                 sub, now=now, reset_ocr=True, auto_recheck=payload.auto_recheck
             )
 
+        await stage_source_duplicates(self.repo, book_id, [sub], now)
         await self.repo.supersede_open_moderation_requests(sub.Id, now)
         await self._sync_remote_ocr_for_submissions([sub], reason="SUPERSEDED_BY_PARENT_EDIT")
         await self.repo.commit()
@@ -3084,6 +3099,7 @@ class ParentPrivateBookService:
             sub.WorkflowStatus = "CHECKING"
             sub.TempExpiresAt = now + timedelta(days=STAGING_TTL_DAYS)
             sub.UpdatedAt = now
+            await stage_source_duplicates(self.repo, book_id, [sub], now)
             await self.repo.supersede_open_moderation_requests(sub.Id, now)
             post_ocr_ready = await self._sync_remote_ocr_for_submissions(
                 [sub], reason="SUPERSEDED_BY_PARENT_REPLACE"
@@ -3181,6 +3197,47 @@ class ParentPrivateBookService:
         sub.OptimisticLockVersion = int(sub.OptimisticLockVersion or 1) + 1
         sub.UpdatedAt = now
 
+    async def confirm_duplicate(
+        self,
+        actor_id: UUID,
+        book_id: UUID,
+        submission_id: UUID,
+        payload: ParentConfirmDuplicateRequest,
+        *,
+        base_url: str | None = None,
+    ) -> ParentPageSubmissionRead:
+        """Owner-only consent; stage resume and remote enqueue share the transaction."""
+        await self._require_parent(actor_id)
+        book = await self.repo.get_owned_private_book(book_id, actor_id, lock=True)
+        if book is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        if book.ModerationStatus != MODERATION_ACTIVE or book.LifecycleStatus != "ACTIVE":
+            raise HTTPException(status_code=409, detail="Sách riêng đang bị đình chỉ hoặc ngừng hoạt động.")
+        sub = await self.repo.get_owned_submission(book_id, submission_id, actor_id, lock=True)
+        if sub is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        marker = duplicate_marker(sub)
+        if (
+            int(sub.SubmissionVersion) != payload.expected_submission_version
+            or marker is None or marker["warning_id"] != payload.warning_id
+        ):
+            raise HTTPException(status_code=409, detail="Cảnh báo trùng trang đã thay đổi. Hãy tải lại trang.")
+        if marker["accepted"]:
+            # Idempotent replay: never enqueue twice or reset finished safety work.
+            dto = await self._serialize_submission_async(book, sub, base_url=base_url)
+            await self.repo.rollback()
+            return dto
+        if not pending_duplicate(sub):
+            raise HTTPException(status_code=409, detail="Trang không còn chờ xác nhận trùng lặp.")
+        now = datetime.now(timezone.utc)
+        accept_duplicate(sub, now)
+        sub.TempExpiresAt = now + timedelta(days=STAGING_TTL_DAYS)
+        post_ocr_ready = await self._sync_remote_ocr_for_submissions([sub], reason="PARENT_DUPLICATE_CONFIRMED")
+        await self.repo.commit()
+        await self.db.refresh(sub)
+        self._dispatch_post_ocr_if_ready(post_ocr_ready or [sub])
+        return await self._serialize_submission_async(book, sub, base_url=base_url)
+
     async def retry_submission(
         self,
         actor_id: UUID,
@@ -3201,6 +3258,8 @@ class ParentPrivateBookService:
         sub = await self.repo.get_owned_submission(book_id, submission_id, actor_id, lock=True)
         if sub is None:
             raise HTTPException(status_code=404, detail="Resource not found")
+        if pending_duplicate(sub):
+            raise HTTPException(status_code=409, detail="Hãy xác nhận cảnh báo trùng trang trước khi kiểm tra tiếp.")
         if _requires_parent_edit(sub):
             raise HTTPException(status_code=409, detail="Hãy sửa trang theo góp ý của quản trị viên trước khi kiểm tra lại.")
         legacy_image = _can_recheck_legacy_image(book, sub)

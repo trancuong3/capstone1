@@ -340,6 +340,11 @@
     }
   },
   "privateManager": {
+    "duplicateWarning": "重複ページを検出しました",
+    "duplicateMatchedPage": "この本の {page} ページと一致します。",
+    "duplicateExplanation": "ページを差し替えるか取り消すことができます。両方を残す場合は確認して、テキストと安全性のチェックを続けてください。まだ本には追加されていません。",
+    "confirmDuplicateAction": "両方を残してスキャンを続ける",
+    "duplicateConfirmed": "重複を確認しました。残りのチェックを続けます。",
     "backToMyBooks": "マイブックに戻る",
     "backLink": "マイブックに戻る",
     "notFoundTitle": "カスタムブックが見つかりません",

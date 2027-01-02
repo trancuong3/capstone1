@@ -35,13 +35,16 @@ from app.services.ocr_text_utils import (  # noqa: F401
     normalize_word,
 )
 from app.services.ocr_ai.review_mode import final_text_only, preserve_draft_text
+from app.services.private_duplicate_consent import (
+    find_staged_text_duplicate, find_text_duplicate, merge_ocr_metadata, pause_for_text_duplicate,
+)
 from app.services.parent_private_book_post_ocr import (
     align_edited_text_to_words as _shared_align_edited_text_to_words,
     build_empty_text_findings,
     build_image_only_findings,
     build_proofread_suggestions as _shared_build_proofread_suggestions,
     build_rights_declaration_finding,
-    build_rule_and_duplicate_findings,
+    build_rule_findings,
     build_tool_check_scope,
     compact_provider_events,
     compute_candidate_hash as _shared_compute_candidate_hash,
@@ -1144,11 +1147,45 @@ async def run_parent_submission_post_ocr(
                 tool_check_status = "NEEDS_MANUAL_REVIEW"
                 is_clean = False
             else:
-                findings_payload = build_rule_and_duplicate_findings(
-                    text_to_check,
-                    candidate_page_num=snapshot_page_num,
-                    committed_texts=committed_texts,
+                duplicate_page = find_text_duplicate(
+                    text_to_check, committed_texts,
+                    own_page_number=snapshot_page_num if snapshot_committed_page_id else None,
                 )
+                has_duplicate = duplicate_page is not None
+                if not has_duplicate:
+                    async with AsyncSessionLocal() as db:
+                        if hasattr(db, "execute"):
+                            has_duplicate, duplicate_page = find_staged_text_duplicate(
+                                text_to_check, await ParentPrivateBookRepository(db).list_staged_duplicate_texts(
+                                    snapshot_book_id, snapshot_owner_parent_id, submission_id,
+                                ),
+                            )
+                        await db.rollback()
+                if has_duplicate:
+                    async with AsyncSessionLocal() as db:
+                        locked = await db.scalar(
+                            select(ParentBookPageSubmission)
+                            .where(ParentBookPageSubmission.Id == submission_id)
+                            .with_for_update()
+                        )
+                        if (
+                            locked is None or locked.WorkflowStatus != "CHECKING"
+                            or int(locked.SubmissionVersion) != snapshot_version
+                            or locked.CandidateHash != snapshot_candidate_hash
+                            or locked.SourceSha256 != snapshot_source_sha256
+                            or locked.SourceStoragePath != snapshot_storage_path
+                            or locked.BookId != snapshot_book_id or locked.OwnerParentId != snapshot_owner_parent_id
+                            or locked.WorkerId != lease_worker_id
+                            or not locked.LeaseExpiresAt or locked.LeaseExpiresAt <= datetime.now(timezone.utc)
+                        ):
+                            await db.rollback()
+                            return {"status": "STALE_DISCARDED", "submission_id": str(submission_id)}
+                        if pause_for_text_duplicate(locked, duplicate_page, datetime.now(timezone.utc)):
+                            await db.commit()
+                            lease_cleared = True
+                            return {"status": "NEEDS_RECHECK", "submission_id": str(submission_id)}
+                        await db.rollback()
+                findings_payload = build_rule_findings(text_to_check)
                 try:
                     safety_runner = safety_orchestrator or build_private_book_child_safety_orchestrator()
                     safety_result = await _run_with_transient_retry(
@@ -1745,7 +1782,7 @@ class OcrInferenceJobService:
                 detail={"code": "STALE_SUBMISSION_MODIFIED", "reason": stale_reason},
             )
 
-        merged_meta = dict(ocr_meta or {})
+        merged_meta = merge_ocr_metadata(sub, ocr_meta)
         merged_meta["remote_worker_id"] = worker_id
         if model_profile:
             merged_meta["vietocr_profile"] = model_profile

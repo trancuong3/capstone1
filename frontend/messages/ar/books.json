@@ -340,6 +340,11 @@
     }
   },
   "privateManager": {
+    "duplicateWarning": "تم اكتشاف صفحة مكررة",
+    "duplicateMatchedPage": "تطابق الصفحة {page} في هذا الكتاب.",
+    "duplicateExplanation": "استبدل الصفحة أو ألغها، أو أكّد الاحتفاظ بالصفحتين لمتابعة فحص النص والسلامة. لم تُضف الصفحة إلى الكتاب.",
+    "confirmDuplicateAction": "الاحتفاظ بالصفحتين ومتابعة الفحص",
+    "duplicateConfirmed": "تم تأكيد التكرار. ستستمر الفحوص المتبقية.",
     "backToMyBooks": "العودة إلى كتبي",
     "backLink": "العودة إلى كتبي",
     "notFoundTitle": "لم يتم العثور على كتاب مخصص",
