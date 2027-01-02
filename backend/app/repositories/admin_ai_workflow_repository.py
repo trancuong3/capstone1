@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
@@ -11,6 +12,10 @@ from app.models import AdminAiWorkflow, Book, BookPage, PageRevision
 from app.policies.book_access import unsafe_image_flag
 
 
+from app.services.ocr_ai.admin_review_timing import elapsed_since, record_admin_review_timing
+
+
+logger = logging.getLogger(__name__)
 MAX_WORKFLOW_ATTEMPTS = 6
 DEFAULT_ADMIN_WORKFLOW_MAX_ATTEMPTS = 5
 MAX_ADMIN_WORKFLOW_QUOTA_ATTEMPTS = max(6, MAX_WORKFLOW_ATTEMPTS)
@@ -319,6 +324,15 @@ class AdminAiWorkflowRepository:
             row.WorkerId = None
             await self.db.commit()
             return None
+        # Capture due time before resetting RetryAfter and UpdatedAt. Log only
+        # after the exact lease has committed; total age is a distinct metric.
+        was_queued = row.Status == "QUEUED"
+        age_ms = elapsed_since(now, getattr(row, "CreatedAt", None))
+        ready_wait_ms = (
+            elapsed_since(now, getattr(row, "CreatedAt", None),
+                          getattr(row, "UpdatedAt", None), getattr(row, "RetryAfter", None))
+            if was_queued else elapsed_since(now, getattr(row, "LeaseExpiresAt", None))
+        )
         row.Status = row.Stage
         row.WorkerId = worker_id
         row.LeaseExpiresAt = now + timedelta(seconds=lease_seconds)
@@ -326,8 +340,18 @@ class AdminAiWorkflowRepository:
         row.ErrorCode = None
         row.Attempts = int(row.Attempts or 0) + 1
         row.UpdatedAt = now
+        workflow_id, attempt = row.Id, row.Attempts
         await self.db.commit()
-        return row.Id
+        if ready_wait_ms is not None:
+            record_admin_review_timing(
+                logger, "claim_queue_wait" if was_queued else "claim_expired_lease_wait",
+                ready_wait_ms, workflow_id=workflow_id, attempt=attempt,
+            )
+        if age_ms is not None:
+            record_admin_review_timing(
+                logger, "workflow_age_at_claim", age_ms, workflow_id=workflow_id, attempt=attempt,
+            )
+        return workflow_id
 
     async def update_progress(
         self, workflow_id: UUID, worker_id: str, completed: int, total: int,

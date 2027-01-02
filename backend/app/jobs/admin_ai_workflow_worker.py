@@ -40,6 +40,14 @@ from app.services.ocr_ai.child_safety import (
     normalize_safety_text,
 )
 from app.services.ocr_ai.config import OcrCorrectionConfig
+from app.services.ocr_ai.admin_review_timing import (
+    measure_admin_review_stage, record_admin_review_timing,
+)
+from app.services.ocr_ai.admin_review_retry import (
+    CHECKPOINT_KEY, SOURCE_OUTAGE, can_attach_checkpoint, discard_checkpoint_history, event_history_digest,
+    make_checkpoint, provider_evidence_present, public_review_history, recover_checkpoint,
+    row_binding as retry_row_binding,
+)
 from app.services.ocr_ai.exceptions import OcrConfigurationError, OcrOrchestrationError
 from app.services.worker_telemetry import (
     persist_worker_heartbeat_with_factory,
@@ -53,6 +61,14 @@ POLL_SECONDS = 2
 LEASE_SECONDS = 1200
 DEFAULT_MAX_CONCURRENT_JOBS = 2
 CHILD_SAFETY_PROMPT_VERSION = "viread-child-safety-v2"
+
+
+def _timing_fields(snapshot: dict[str, object]) -> dict[str, object]:
+    return {
+        "workflow_id": snapshot.get("id"),
+        "attempt": snapshot.get("attempts"),
+        "mode": "TEXT_ONLY" if final_text_only() else "FULL_IMAGE",
+    }
 
 
 def _compute_retry_delay_seconds(attempts: int) -> float:
@@ -118,7 +134,7 @@ async def _load(workflow_id: UUID) -> dict[str, object] | None:
         book = await session.get(Book, row.BookId)
         if book is None or book.IsDeleted or book.VisibilityScope != "CATALOG":
             return None
-        return {
+        snapshot = {
             "image_sha256": row.SourceImageSha256,
             "book_context": book_context(book.Title, book.Author),
             "image_flagged": row.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE",
@@ -143,6 +159,25 @@ async def _load(workflow_id: UUID) -> dict[str, object] | None:
             "review_events": list(row.ReviewEvents or []),
             "legacy_review_reason": (row.SafetyMetadata or {}).get("page_review_reason"),
         }
+        if row.Stage == "CHILD_SAFETY_SCANNING":
+            binding = retry_row_binding(row)
+            events = snapshot["review_events"]
+            if (binding is not None and events and isinstance(events[-1], dict)
+                    and CHECKPOINT_KEY in events[-1]):
+                # A sibling workflow may have flagged this source since the
+                # previous attempt. Do not reuse evidence if the flag cannot
+                # be checked; existing publication gates remain independent.
+                try:
+                    held = await AdminAiWorkflowRepository(session).image_is_held(
+                        row.PageRevisionId, row.SourceImageSha256,
+                    )
+                    if held is not False:
+                        binding = None
+                except Exception:
+                    binding = None
+            snapshot["retry_row_binding"] = binding
+            snapshot["retry_events_sha256"] = event_history_digest(events)
+        return snapshot
 
 
 async def _review_snapshot(
@@ -160,18 +195,26 @@ async def _review_snapshot(
     )
     if not path or not sha or not context:
         return PageDecision("REVIEW_REQUIRED", "MISSING_SOURCE")
+    timing = _timing_fields(snapshot)
     try:
-        image = await asyncio.to_thread(download_object, str(path))
+        with measure_admin_review_stage(logger, "source_download", **timing):
+            image = await asyncio.to_thread(download_object, str(path))
     except Exception as exc:
         raise ChildSafetyError("PAGE_IMAGE_UNAVAILABLE", []) from exc
     request = dict(image_bytes=image, expected_sha256=str(sha), text=text, context=str(context),
                    text_report=report, private=False, admin_correction=True)
-    decision = await review_page(**request)
+    with measure_admin_review_stage(logger, "final_review", **timing) as measured:
+        decision = await review_page(**request)
+        measured.outcome = ("passed" if decision.approved else
+                            "unavailable" if decision.status == "UNAVAILABLE" else "held")
     # Re-read only an unresolved OCR disagreement, never an unsafe judgement
     # or a substantive difference. The image and all checks stay identical.
     if (decision.status == "REVIEW_REQUIRED" and decision.reason == "READERS_DISAGREE"
             and not snapshot.get("legacy_review_reason")):
-        repeated = await review_page(**request)
+        with measure_admin_review_stage(logger, "final_review_repeat", **timing) as measured:
+            repeated = await review_page(**request)
+            measured.outcome = ("passed" if repeated.approved else
+                                "unavailable" if repeated.status == "UNAVAILABLE" else "held")
         if repeated.status != "UNAVAILABLE":
             decision = repeated
     if decision.status == "UNAVAILABLE":
@@ -220,11 +263,13 @@ async def _promote_reviewed(snapshot: dict[str, object]) -> None:
     from app.services.admin_ocr_batch_service import AdminOcrBatchService
 
     try:
-        async with AsyncSessionLocal() as session:
-            await AdminOcrBatchService(session).verify_reviewed_page(
-                book_id=snapshot["book_id"], page_id=snapshot["page_id"],
-                revision_id=snapshot["revision_id"], workflow_id=snapshot["id"],
-            )
+        with measure_admin_review_stage(logger, "promotion", **_timing_fields(snapshot)) as measured:
+            async with AsyncSessionLocal() as session:
+                promoted = await AdminOcrBatchService(session).verify_reviewed_page(
+                    book_id=snapshot["book_id"], page_id=snapshot["page_id"],
+                    revision_id=snapshot["revision_id"], workflow_id=snapshot["id"],
+                )
+                measured.outcome = "passed" if promoted is True else "held"
     except Exception as exc:
         log_diagnostic(
             logger, logging.WARNING, event="admin_page_promotion_held",
@@ -324,7 +369,10 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
     async def scan_original_text() -> tuple[dict[str, object] | None, Exception | None]:
         safety_started_at = time.perf_counter()
         try:
-            value = await build_child_safety_orchestrator().analyze(safety_snapshot)
+            # Completion means the provider returned; evidence is evaluated by
+            # the existing gate below rather than inferred by telemetry.
+            with measure_admin_review_stage(logger, "text_safety", **_timing_fields(snapshot)):
+                value = await build_child_safety_orchestrator().analyze(safety_snapshot)
             value["_processing_time_ms"] = max(
                 0, int((time.perf_counter() - safety_started_at) * 1000)
             )
@@ -351,14 +399,18 @@ async def _run_proofreading(snapshot: dict[str, object], worker_id: str) -> None
     try:
         if check_final_text:
             corrected = safety_snapshot
+            record_admin_review_timing(
+                logger, "proofread_model", 0, outcome="skipped", **_timing_fields(snapshot),
+            )
         else:
             try:
-                corrected = normalize_safety_text(await AdminOcrService.run_prepared_ai_correction(
-                    prepared,
-                    on_progress=on_progress,
-                    on_provider_event=on_provider_event,
-                    on_uncertain_tokens=on_uncertain_tokens,
-                ))
+                with measure_admin_review_stage(logger, "proofread_model", **_timing_fields(snapshot)):
+                    corrected = normalize_safety_text(await AdminOcrService.run_prepared_ai_correction(
+                        prepared,
+                        on_progress=on_progress,
+                        on_provider_event=on_provider_event,
+                        on_uncertain_tokens=on_uncertain_tokens,
+                    ))
             except Exception as exc:
                 proofread_error = exc
         proofread_duration_ms = max(
@@ -578,21 +630,83 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
     heartbeat = asyncio.create_task(
         _progress_loop(workflow_id, worker_id, progress_queue)
     )
+    checkpoint = None
+    source_error = None
+    reused = False
     try:
         try:
-            result = await build_child_safety_orchestrator().analyze(candidate)
-            decision = await _review_snapshot(snapshot, candidate, result)
+            orchestrator = build_child_safety_orchestrator()
+            result = recover_checkpoint(
+                snapshot, candidate, orchestrator, now=datetime.now(timezone.utc),
+                prompt_version=CHILD_SAFETY_PROMPT_VERSION,
+            )
+            reused = result is not None
+            if reused:
+                record_admin_review_timing(
+                    logger, "text_safety", 0, outcome="reused", **_timing_fields(snapshot),
+                )
+            else:
+                with measure_admin_review_stage(logger, "text_safety", **_timing_fields(snapshot)):
+                    result = await orchestrator.analyze(candidate)
+            checked_at = datetime.now(timezone.utc)
+            try:
+                decision = await _review_snapshot(snapshot, candidate, result)
+            except ChildSafetyError as exc:
+                # Only a source-download failure before any final review may
+                # carry the exact completed independent text stage forward.
+                # An already reused checkpoint is never renewed.
+                if not reused and exc.code == SOURCE_OUTAGE and exc.provider_events == []:
+                    checkpoint = make_checkpoint(
+                        snapshot, candidate, orchestrator, result, checked_at=checked_at,
+                        prompt_version=CHILD_SAFETY_PROMPT_VERSION,
+                    )
+                if checkpoint is None:
+                    raise
+                source_error = exc
         except OcrConfigurationError as exc:
             raise ChildSafetyError("INVALID_AI_CONFIGURATION", []) from exc
     finally:
         progress_queue.put_nowait((-1, -1))
         await asyncio.gather(heartbeat, return_exceptions=True)
+    if source_error is not None:
+        await _fail(workflow_id, worker_id, "CHILD_SAFETY_SCANNING", source_error.code,
+                    source_error.provider_events, reviewed_hash=expected_hash, retry_checkpoint=checkpoint)
+        return
     async with AsyncSessionLocal() as session:
         row = await AdminAiWorkflowRepository(session).get(workflow_id, lock=True)
         now = datetime.now(timezone.utc)
         if row is None or not _owns_active_claim(row, worker_id, now):
             await session.rollback()
             return
+        if reused:
+            # An exact cached stage must remain bound until this transaction.
+            # The normal publication transaction still independently checks
+            # the latest edition and all sibling safety objections.
+            current_book = await session.get(Book, row.BookId)
+            source_held = await AdminAiWorkflowRepository(session).image_is_held(
+                row.PageRevisionId, row.SourceImageSha256,
+            )
+            if (source_held is not False or retry_row_binding(row) != snapshot.get("retry_row_binding")
+                    or event_history_digest(row.ReviewEvents) != snapshot.get("retry_events_sha256")
+                    or not provider_evidence_present(row.ProviderEvents, result)
+                    or recover_checkpoint(
+                        snapshot, candidate, orchestrator, now=now,
+                        prompt_version=CHILD_SAFETY_PROMPT_VERSION,
+                    ) is None
+                    or current_book is None or current_book.IsDeleted
+                    or current_book.VisibilityScope != "CATALOG"
+                    or book_context(current_book.Title, current_book.Author) != snapshot.get("book_context")):
+                row.Status = "QUEUED"
+                row.Stage = "CHILD_SAFETY_SCANNING"
+                row.WorkerId = None
+                row.LeaseExpiresAt = None
+                row.ReviewEvents = public_review_history(row.ReviewEvents) + [{
+                    "event": "WORKFLOW_RETRY_EVIDENCE_INVALIDATED", "actor_id": "SYSTEM",
+                    "created_at": now.isoformat(),
+                }]
+                row.UpdatedAt = now
+                await session.commit()
+                return
         if row.CandidateHash != expected_hash:
             # Candidate changed during inference. Discard this scan completely;
             # the editor update has already queued a scan for the new hash.
@@ -601,6 +715,7 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
             row.Stage = "CHILD_SAFETY_SCANNING"
             row.WorkerId = None
             row.LeaseExpiresAt = None
+            discard_checkpoint_history(row)
             row.UpdatedAt = datetime.now(timezone.utc)
             await session.commit()
             return
@@ -653,7 +768,11 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
             ),
             **_review_metadata(row, snapshot, decision),
         }
-        row.ProviderEvents = list(row.ProviderEvents or []) + list(result["provider_events"])
+        if not reused:
+            row.ProviderEvents = list(row.ProviderEvents or []) + list(result["provider_events"])
+        # The provider evidence and original failure event are durable. The
+        # internal reusable copy is no longer needed once the attempt resolves.
+        discard_checkpoint_history(row)
         row.Status = "READY_FOR_ADMIN_REVIEW"
         row.Stage = "READY_FOR_ADMIN_REVIEW"
         row.CompletedChunks = chunks_completed
@@ -672,7 +791,7 @@ async def _run_safety(snapshot: dict[str, object], worker_id: str) -> None:
 async def _fail(
     workflow_id: UUID, worker_id: str, stage: str, error_code: str,
     provider_events: list[dict[str, object]] | None = None,
-    *, reviewed_hash: str | None = None,
+    *, reviewed_hash: str | None = None, retry_checkpoint: dict[str, object] | None = None,
 ) -> None:
     effective_max_attempts = _effective_max_attempts(error_code)
     retry_delay_seconds: float | None = None
@@ -684,20 +803,30 @@ async def _fail(
             return
         attempts = int(row.Attempts or 1)
         row.ProviderEvents = list(row.ProviderEvents or []) + list(provider_events or [])
-        row.ReviewEvents = list(row.ReviewEvents or []) + [{
+        previous_events = list(row.ReviewEvents or [])
+        audit_events = public_review_history(previous_events)
+        failure_event = {
             "event": "WORKFLOW_STAGE_FAILED",
             "actor_id": "SYSTEM",
             "stage": stage,
             "error_code": error_code[:80],
             "attempt": attempts,
             "created_at": now.isoformat(),
-        }]
+        }
         row.ErrorCode = error_code[:80]
         review_held = stage == "CHILD_SAFETY_SCANNING" and error_code in NON_RETRYABLE_SAFETY_ERRORS
         if not review_held and attempts < effective_max_attempts:
             retry_delay_seconds = _compute_retry_delay_seconds(attempts)
             row.Status = "QUEUED"
             row.RetryAfter = now + timedelta(seconds=retry_delay_seconds)
+            audit_digest = event_history_digest(audit_events) if retry_checkpoint is not None else None
+            if (stage == "CHILD_SAFETY_SCANNING" and error_code == SOURCE_OUTAGE and audit_digest
+                    and can_attach_checkpoint(retry_checkpoint, row, previous_events,
+                                              due_at=row.RetryAfter, attempt=attempts)):
+                failure_event[CHECKPOINT_KEY] = {**retry_checkpoint, "prior_events_sha256": audit_digest}
+                # Audit the actual independent provider calls once. A later
+                # reuse verifies this exact suffix and cannot duplicate it.
+                row.ProviderEvents = list(row.ProviderEvents or []) + list(retry_checkpoint["report"]["provider_events"])
         else:
             row.Status = "FAILED"
             row.RetryAfter = None
@@ -711,12 +840,20 @@ async def _fail(
                         "content_hash": reviewed_hash, "page_review_status": "REVIEW_REQUIRED",
                         "page_review_reason": "CHECK_CONTENT",
                     }
+        # A failure supersedes all earlier internal checkpoints; retain the
+        # ordinary failure history and provider events without duplicate proof.
+        row.ReviewEvents = audit_events + [failure_event]
         row.Stage = stage
         row.WorkerId = None
         row.LeaseExpiresAt = None
         row.UpdatedAt = now
         await session.commit()
     if retry_delay_seconds is not None:
+        record_admin_review_timing(
+            logger, "retry_delay_scheduled", retry_delay_seconds * 1000,
+            workflow_id=workflow_id, attempt=attempts, outcome="scheduled",
+            mode="TEXT_ONLY" if final_text_only() else "FULL_IMAGE",
+        )
         _schedule_delayed_admin_ai_wakeup(retry_delay_seconds)
     log_diagnostic(
         logger,

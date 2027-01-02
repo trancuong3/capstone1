@@ -21,6 +21,7 @@ from app.schemas.admin_ai_workflow import (
     AdminAiWorkflowRead,
 )
 from app.services.admin_ocr_service import AdminOcrService
+from app.services.ocr_ai.admin_review_retry import public_review_history
 from app.services.ocr_ai.page_review import admin_page_review, book_context, original_ocr_warning
 from app.services.ocr_ai.review_mode import (
     FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED, PROOFREAD_PROMPT_VERSION, final_text_only,
@@ -364,7 +365,7 @@ class AdminAiWorkflowService:
             safety_metadata=safety_metadata,
             candidate_history=list(row.CandidateHistory or []),
             safety_history=safety_history,
-            review_history=list(row.ReviewEvents or []),
+            review_history=public_review_history(row.ReviewEvents),
             candidate_text=row.CandidateText,
             candidate_hash=candidate_hash,
             candidate_version=row.CandidateVersion,
