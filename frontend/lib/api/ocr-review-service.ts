@@ -139,6 +139,7 @@ export const adminAiWorkflowSchema = z.object({
   all_chunks_completed: z.boolean().optional(),
   page_review_complete: z.boolean().optional(),
   image_review_required: z.boolean().optional(),
+  handles_legacy_review_upgrade: z.boolean().optional(),
   text_recheck_available: z.boolean().optional(),
   findings: z.array(z.record(z.string(), z.unknown())),
   provider_events: z.array(z.record(z.string(), z.unknown())),
