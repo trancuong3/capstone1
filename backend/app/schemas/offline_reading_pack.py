@@ -87,7 +87,8 @@ class OfflinePackPageManifestDTO(BaseModel):
 class OfflineReadingPackManifestResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    manifest_version: Literal[3] = 3
+    manifest_version: Literal[3, 4] = 3
+    review_scope: Literal["TEXT_ONLY"] | None = None
     context_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     parent_account_id: UUID
     child_profile_id: UUID
@@ -104,6 +105,12 @@ class OfflineReadingPackManifestResponse(BaseModel):
     tts_budget_bytes: int = Field(ge=0)
     generated_at: datetime
     pages: list[OfflinePackPageManifestDTO]
+
+    @model_validator(mode="after")
+    def validate_review_version(self):
+        if (self.manifest_version == 4) != (self.review_scope == "TEXT_ONLY"):
+            raise ValueError("Invalid offline review version/scope")
+        return self
 
 
 # Phân biệt mã sự kiện với mã phiên. Mỗi lần đọc hay chuyển trang có mã riêng, còn nhiều sự

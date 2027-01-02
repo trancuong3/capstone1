@@ -1,4 +1,4 @@
-"""Legacy settings must preserve draft spelling and require a complete visual decision."""
+"""Both review modes bind their evidence to exact text, sources and policy."""
 from __future__ import annotations
 
 import asyncio
@@ -119,6 +119,7 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(selected.gemini_api_key)
                 self.assertIsNone(selected.groq_api_key)
 
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_complete_admin_parent_and_scan_text_requires_visual_evidence(self):
         for private, correction, title in [(False, True, "Đêm trăng"), (True, False, "Truyện"), (True, False, "")]:
             with self.subTest(private=private, title=title):
@@ -159,6 +160,33 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(page.current_review(receipt, **args))
                         self.assertTrue(page.current_admin_review(receipt, **args))
 
+    async def test_explicit_text_only_mode_checks_text_without_inventing_a_visual_verdict(self):
+        from app.services.ocr_ai.review_mode import complete_review_scope
+        for private, context in ((True, "Truyen"), (False, "Sach"), (True, "")):
+            self.vision.reset_mock()
+            decision = await self.check(private=private, context=context)
+            self.assertTrue(decision.approved, decision.reason)
+            receipt = decision.receipt
+            scope = page.reviewed_scope(receipt, local_ai_enforced=True)
+            self.assertEqual(receipt["policy"], "viread-final-text-1")
+            self.assertEqual(receipt["image_safety"], "NOT_CHECKED")
+            self.assertEqual(scope["modality"], "TEXT_ONLY")
+            self.assertIs(scope["image_visual_safety_checked"], False)
+            self.assertTrue(complete_review_scope(scope))
+            self.vision.inspect.assert_not_awaited()
+            self.vision.read_print.assert_not_awaited()
+            self.vision.proofread.assert_awaited_once_with(TEXT, context)
+            args = dict(image_sha256=self.sha, text=TEXT, context=context)
+            self.assertTrue(page.current_admin_review(receipt, **args))
+            for changes in ({"text_sha256":"f"*64}, {"context_sha256":"f"*64},
+                            {"image_sha256":"f"*64}, {"spelling":"ERROR"},
+                            {"text_safety":"UNSAFE"}, {"image_safety":"SAFE"},
+                            {"findings":[{"category":"FIXTURE"}]}, {"text_chunks":True}):
+                self.assertFalse(page.current_review({**receipt, **changes}, **args))
+            with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+                self.assertFalse(page.current_review(receipt, **args))
+                self.assertFalse(complete_review_scope(scope))
+
     async def test_missing_or_partial_report_unsafe_text_and_changed_file_never_pass(self):
         for change in ({"chunks_completed":1}, {"provider_events":[]}, {"all_chunks_completed":False},
                        {"content_hash":"b"*64}, {"findings":[{"type":"UNSAFE"}]}, {"suitability":"REVIEW_REQUIRED"}):
@@ -176,6 +204,7 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
         self.vision.proofread.side_effect = asyncio.TimeoutError
         self.assertFalse((await self.check()).approved)
 
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_parent_and_scan_release_only_the_same_reviewed_versions(self):
         from app.jobs import scan_page_review as scans
         from app.services.parent_private_book_service import _reviewed_submission, compute_candidate_hash
@@ -300,10 +329,11 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(Service.can_recheck_legacy_print(row))
         self.assertFalse(Service.has_review_hold(row, candidate_hash=page.content_hash(TEXT + " Đã sửa.")))
         # A current, full inspection is not another legacy dispute to retry.
-        fresh = _review_metadata(
-            row, {"image_sha256": self.sha, "image_path": "fixture.png"},
-            page.PageDecision("REVIEW_REQUIRED", "READERS_DISAGREE"),
-        )
+        with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"}):
+            fresh = _review_metadata(
+                row, {"image_sha256": self.sha, "image_path": "fixture.png"},
+                page.PageDecision("REVIEW_REQUIRED", "READERS_DISAGREE"),
+            )
         row.SafetyMetadata = {**fresh, "content_hash": digest}
         self.assertFalse(Service.can_recheck_legacy_print(row))
         self.assertTrue(Service.has_review_hold(row, candidate_hash=digest))
@@ -327,7 +357,8 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
         decision = await self.check(private=False, admin_correction=True)
         snap = {"image_sha256":self.sha, "image_path":"fixture.png"}
         metadata = _review_metadata(row, snap, decision)
-        self.assertEqual(metadata["image_safety_status"], "AI_CONFIRMED_SAFE")
+        self.assertEqual(metadata["image_safety_status"], "NOT_CHECKED")
+        self.assertNotIn("full_page_review_attempted", metadata)
         self.assertEqual(metadata["page_review_status"], "APPROVED")
         now = datetime.now(timezone.utc)
         Service._archive_safety_result(row, now)

@@ -1909,7 +1909,7 @@
     "quick": {
       "textReview": "Duyệt lại phần chữ",
       "awaitTextServer": "Chờ máy chủ cập nhật",
-      "awaitTextServerHint": "Máy chủ chưa kiểm tra ảnh nên trang vẫn bị giữ lại. Không cần tải lại ảnh. Sau khi máy chủ được cập nhật, về trang sách và bấm “AI rà soát hàng loạt”.",
+      "awaitTextServerHint": "Máy chủ chưa trả đủ bằng chứng kiểm tra chính tả và nội dung. Hãy tải lại trạng thái trang trước, không cần tải lại ảnh nếu ảnh không thay đổi.",
       "textCheck": "Kiểm tra và duyệt chữ",
       "textHint": "AI sẽ kiểm tra chính tả và nội dung bản chữ hiện tại. Trang đạt sẽ được duyệt tự động. Ảnh chưa được kiểm duyệt.",
       "textNotice": "Ảnh chưa được kiểm duyệt.",
@@ -1937,6 +1937,7 @@
       "check": "Cần xem",
       "expiredReview": "Kết quả cũ đã hết hiệu lực. Mở lại trang để xem bản mới nhất. Nếu chữ và ảnh đã đúng, hãy tạo bản nháp từ trang này để AI kiểm tra lại.",
       "quota": "Dịch vụ AI đã chạm hạn mức. Giữ nguyên trang và thử lại khi hạn mức được cấp lại.",
+      "notChecked": "Chưa kiểm tra",
       "waitingCheck": "Chờ kiểm tra",
       "autoSave": "Bạn chỉ cần sửa chữ nếu có lỗi. Khi bấm duyệt, ViRead sẽ lưu bản sửa và kiểm tra cả trang.",
       "mismatchHelp": "Kiểm tra xem có thiếu hoặc thừa từ trong ô nội dung không. Nếu chữ đã đúng, chọn “Sửa vùng chữ” để chỉnh vị trí trên ảnh.",

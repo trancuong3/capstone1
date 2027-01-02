@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.reading_comparison_report import ReadingComparisonReport
 from app.models import Book, ReadingSession
 from app.repositories.book_repository import CatalogRepository
+from app.services.ocr_ai.review_mode import final_text_only
 
 
 class ReadingComparisonRepository:
@@ -26,11 +27,11 @@ class ReadingComparisonRepository:
         params = {"id_session": session_id}
         if actor_id is not None:
             params["parentid_actor"] = actor_id
-        return await self.db.scalar(self._lock_statement(actor_id is not None), params)
+        return await self.db.scalar(self._lock_statement(actor_id is not None, final_text_only()), params)
 
     @staticmethod
-    @lru_cache(maxsize=2)
-    def _lock_statement(with_actor: bool):
+    @lru_cache(maxsize=4)
+    def _lock_statement(with_actor: bool, _text_only: bool):
         """Lock against current data even when the same SQL template was used before."""
         session_id = bindparam("id_session", type_=ReadingSession.Id.type)
         actor_id = bindparam("parentid_actor", type_=Book.OwnerParentId.type) if with_actor else None

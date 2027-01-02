@@ -10,6 +10,8 @@ export const offlinePackEn = {
     quietHeading: "Offline text reading",
     quietDescription:
       "Save the reviewed text of this book for the parent account, without pictures or audio. The child records reading progress manually.",
+    textReviewNotice:
+      "Text reviewed; image safety was not checked by AI for this edition.",
     quietDownload: "Download offline text",
     quietDownloadingText: "Downloading reviewed text…",
     downloadSingle: "Download for offline reading",

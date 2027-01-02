@@ -13,6 +13,8 @@ import {
 } from "@/lib/offline/review-proof";
 import {
   OFFLINE_REVIEW_VERSION,
+  OFFLINE_TEXT_REVIEW_VERSION,
+  validOfflineReview,
   currentEdition,
   hasCurrentEdition,
   matchesEditionContents,
@@ -44,16 +46,25 @@ export const offlinePackBookSchema = z.object({
   page_count: z.number().int().min(1),
 });
 
-export const offlineReadingPackResponseSchema = z.object({
-  pack_version: z.literal(OFFLINE_REVIEW_VERSION),
-  parent_account_id: z.string().nullish(),
-  context_sha256: z.string().nullish(),
-  reviewed_text_sha256: z.record(z.string(), z.string()).nullish(),
-  reviewed_image_sha256: z.record(z.string(), z.string()).nullish(),
-  generated_at: z.string(),
-  book: offlinePackBookSchema,
-  pages: z.array(readingPageDtoSchema).min(1),
-});
+export const offlineReadingPackResponseSchema = z
+  .object({
+    pack_version: z.union([
+      z.literal(OFFLINE_REVIEW_VERSION),
+      z.literal(OFFLINE_TEXT_REVIEW_VERSION),
+    ]),
+    review_scope: z.literal("TEXT_ONLY").nullish(),
+    parent_account_id: z.string().nullish(),
+    context_sha256: z.string().nullish(),
+    reviewed_text_sha256: z.record(z.string(), z.string()).nullish(),
+    reviewed_image_sha256: z.record(z.string(), z.string()).nullish(),
+    generated_at: z.string(),
+    book: offlinePackBookSchema,
+    pages: z.array(readingPageDtoSchema).min(1),
+  })
+  .refine(
+    (pack) => validOfflineReview(pack.pack_version, pack.review_scope),
+    "Invalid offline review scope",
+  );
 
 export const offlineReadingSyncResponseSchema = z.object({
   session_id: z.string(),
@@ -258,7 +269,7 @@ async function completeOfflineBook(
   const proof = pack?.reviewed_text_sha256;
   const images = pack?.reviewed_image_sha256;
   const complete =
-    pack?.pack_version === OFFLINE_REVIEW_VERSION &&
+    validOfflineReview(pack?.pack_version, pack?.review_scope) &&
     pack.parent_account_id === userId &&
     !!proof &&
     !!images &&
@@ -326,6 +337,8 @@ async function reviewedCopy(
         parsed.data.context_sha256,
         parsed.data.book.visibility_scope,
         editionPages(parsed.data),
+        parsed.data.pack_version,
+        parsed.data.review_scope,
       ))) ||
     (!fresh &&
       (blockedCopies.has(record.key) ||
@@ -516,6 +529,8 @@ export async function fetchAndSaveOfflineReadingPack(
       stored.pack.book.visibility_scope,
       editionPages(stored.pack),
       stillActive,
+      stored.pack.pack_version,
+      stored.pack.review_scope,
     );
   } catch (error) {
     if (error instanceof ReviewedEditionStorageError)

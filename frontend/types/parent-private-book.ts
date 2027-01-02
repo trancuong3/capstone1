@@ -126,6 +126,7 @@ export const toolCheckScopeSchema = z.object({
   chunks_checked: z.number().int(),
   total_chunks: z.number().int(),
   image_visual_safety_checked: z.boolean(),
+  image_review_required: z.boolean().optional(),
   requires_admin_visual_review: z.boolean(),
   copyright_scanner_status: z.string(),
   local_ai_enforced: z.boolean(),

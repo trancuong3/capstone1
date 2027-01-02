@@ -18,7 +18,10 @@ import {
   workflowFixture,
 } from "@/test/fixtures/admin-service-fixture";
 
-const textHash = workflowFixture.candidate_hash;
+const fixtureHash = workflowFixture.candidate_hash;
+if (typeof fixtureHash !== "string" || !/^[a-f0-9]{64}$/.test(fixtureHash))
+  throw new Error("fixture must have a verified candidate hash");
+const textHash = fixtureHash;
 const imageHash = "d".repeat(64);
 const draft = {
   ...adminR2Fixture,
@@ -196,11 +199,32 @@ describe("One-click page review", () => {
     expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
   });
 
-  it("rejects an old text-only approval and a contradictory image decision", async () => {
+  it("accepts exact complete text-only proof only in explicit policy, not contradictory image evidence", async () => {
     const { textOnly, saved } = textOnlyApproval();
-    expect(pageReviewOutcome(textOnly)).toBe("attention");
-    expect(hasApprovedPageReceipt(saved)).toBe(false);
-    expect(receiptMatchesWorkflow(saved, textOnly)).toBe(false);
+    expect(pageReviewOutcome(textOnly)).toBe("clean");
+    expect(hasApprovedPageReceipt(saved)).toBe(true);
+    expect(receiptMatchesWorkflow(saved, textOnly)).toBe(true);
+    expect(
+      pageReviewOutcome({ ...textOnly, image_review_required: true }),
+    ).toBe("attention");
+    expect(
+      hasApprovedPageReceipt({
+        ...saved,
+        ocr_metadata: { ...saved.ocr_metadata, image_review_required: true },
+      }),
+    ).toBe(false);
+    expect(
+      pageReviewOutcome({
+        ...textOnly,
+        image_safety_status: "ADMIN_FLAGGED_UNSAFE",
+      }),
+    ).toBe("warning");
+    expect(
+      receiptMatchesWorkflow(saved, {
+        ...textOnly,
+        image_review_required: true,
+      }),
+    ).toBe(false);
     const getRevision = vi.fn().mockResolvedValue(saved);
     expect(
       await awaitPageApproval(
@@ -208,8 +232,8 @@ describe("One-click page review", () => {
         textOnly,
         new AbortController().signal,
       ),
-    ).toBeNull();
-    expect(getRevision).not.toHaveBeenCalled();
+    ).toEqual(saved);
+    expect(getRevision).toHaveBeenCalledOnce();
     const receipt = {
       ...approved.ocr_metadata.page_review,
       reason: "CHECK_IMAGE",
@@ -296,7 +320,7 @@ describe("One-click page review", () => {
     expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
     expect(services.revisions.verify).not.toHaveBeenCalled();
   });
-  it("keeps a saved text-only result on hold when a full retry still lacks image review", async () => {
+  it("displays a confirmed text-only page without claiming image verification", async () => {
     const { textOnly, saved } = textOnlyApproval();
     const services = createAdminServiceFixture();
     services.ocr.getRevision.mockResolvedValue(saved);
@@ -308,21 +332,12 @@ describe("One-click page review", () => {
         services,
       ),
     );
-    await userEvent
-      .setup()
-      .click(
-        await screen.findByRole("button", { name: "Kiểm tra lại và duyệt" }),
-      );
-    expect(await screen.findByText(/Máy chủ chưa kiểm tra ảnh/)).toBeVisible();
-    expect(screen.getByRole("link", { name: "Về trang sách" })).toHaveAttribute(
-      "href",
-      "/admin/books/" + ADMIN_BOOK_ID,
-    );
-    expect(screen.queryByText("Đã duyệt trang")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Kiểm tra lại và duyệt" }),
-    ).toBeNull();
-    expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+    expect(await screen.findByText("Đã duyệt trang")).toBeVisible();
+    const checks = screen.getByRole("list", { name: "Các mục AI kiểm tra" });
+    expect(checks).toHaveTextContent(/Chính tả\s*· Đạt/);
+    expect(checks).toHaveTextContent(/Nội dung\s*· Đạt/);
+    expect(checks).toHaveTextContent(/Hình ảnh\s*· Chưa kiểm tra/);
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
     expect(services.revisions.verify).not.toHaveBeenCalled();
   });
   it("recognizes the current correction only with matching server evidence", () => {

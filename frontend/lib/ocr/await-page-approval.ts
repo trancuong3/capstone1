@@ -42,6 +42,29 @@ function noReviewObjection(report: Record<string, unknown>) {
   );
 }
 
+function finalTextProof(proof: Record<string, unknown> | undefined) {
+  return Boolean(
+    proof?.policy === "viread-final-text-1" &&
+    proof.status === "APPROVED" &&
+    proof.image_safety === "NOT_CHECKED" &&
+    proof.spelling === "CORRECT" &&
+    proof.text_safety === "SUITABLE" &&
+    typeof proof.text_model === "string" &&
+    proof.text_model.trim().length > 0 &&
+    typeof proof.context_sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(proof.context_sha256) &&
+    typeof proof.text_sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(proof.text_sha256) &&
+    typeof proof.image_sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(proof.image_sha256) &&
+    typeof proof.text_chunks === "number" &&
+    Number.isInteger(proof.text_chunks) &&
+    proof.text_chunks > 0 &&
+    proof.text_chunks < 10000 &&
+    noReviewObjection(proof),
+  );
+}
+
 type ReviewOutcome = "warning" | "attention" | "failed" | "pending" | "clean";
 
 // A service outage or a discrepancy with the printed page is not an
@@ -49,6 +72,13 @@ type ReviewOutcome = "warning" | "attention" | "failed" | "pending" | "clean";
 export function pageReviewOutcome(w: AdminAiWorkflowDTO): ReviewOutcome {
   const meta = w.safety_metadata;
   const proof = record(meta.page_review);
+  const textOnly =
+    w.image_review_required === false &&
+    meta.image_safety_status === "NOT_CHECKED" &&
+    finalTextProof(proof) &&
+    proof?.text_sha256 === w.candidate_hash &&
+    proof?.image_sha256 === w.source_image_sha256 &&
+    proof?.text_chunks === meta.chunks_total;
   if (
     w.image_safety_status === "ADMIN_FLAGGED_UNSAFE" ||
     w.error_code === "PROVIDER_SAFETY_HOLD"
@@ -93,14 +123,13 @@ export function pageReviewOutcome(w: AdminAiWorkflowDTO): ReviewOutcome {
     w.progress.total_chunks < 1 ||
     w.progress.completed_chunks !== w.progress.total_chunks ||
     meta.page_review_status !== "APPROVED" ||
-    w.image_review_required === false ||
-    meta.image_safety_status !== "AI_CONFIRMED_SAFE" ||
+    (!textOnly && meta.image_safety_status !== "AI_CONFIRMED_SAFE") ||
     !noReviewObjection(meta) ||
     (meta.page_review !== undefined &&
       (!proof ||
-        !hasCurrentReviewEvidence(proof) ||
+        (!textOnly && !hasCurrentReviewEvidence(proof)) ||
         proof.status !== "APPROVED" ||
-        proof.image_safety !== "SAFE" ||
+        proof.image_safety !== (textOnly ? "NOT_CHECKED" : "SAFE") ||
         proof.spelling !== "CORRECT" ||
         proof.text_safety !== "SUITABLE" ||
         proof.text_sha256 !== w.candidate_hash ||
@@ -221,15 +250,19 @@ export function incompleteReviewHint(w: AdminAiWorkflowDTO, t: TranslateFn) {
 export function hasApprovedPageReceipt(detail: AdminPageRevisionDetailDTO) {
   const receipt = record(detail.ocr_metadata.page_review);
   const audit = record(detail.ocr_metadata.admin_ai_workflow);
+  const textOnly =
+    detail.ocr_metadata.image_review_required === false &&
+    audit?.image_safety_status === "NOT_CHECKED" &&
+    finalTextProof(receipt);
   return (
     detail.verification_status === "VERIFIED" &&
     detail.lifecycle_status === "ACTIVE" &&
     receipt?.status === "APPROVED" &&
     receipt.spelling === "CORRECT" &&
-    detail.ocr_metadata.image_review_required !== false &&
-    receipt.image_safety === "SAFE" &&
-    hasCurrentReviewEvidence(receipt) &&
-    audit?.image_safety_status === "AI_CONFIRMED_SAFE" &&
+    (textOnly ||
+      (receipt.image_safety === "SAFE" &&
+        hasCurrentReviewEvidence(receipt) &&
+        audit?.image_safety_status === "AI_CONFIRMED_SAFE")) &&
     noReviewObjection(receipt) &&
     noReviewObjection(audit) &&
     receipt.text_safety === "SUITABLE" &&
@@ -276,7 +309,12 @@ function storedReceiptState(
   // A rescan can keep the same ID and hashes while the book context or
   // moderation policy changes. Match all fields of the worker's flat JSON
   // receipt, independently of the order in which PostgreSQL returns them.
-  if (workflow.image_review_required === false) return "conflict";
+  if (
+    stored.policy === "viread-final-text-1" &&
+    (workflow.image_review_required !== false ||
+      !finalTextProof(record(workflow.safety_metadata.page_review)))
+  )
+    return "conflict";
   if (workflow.safety_metadata.page_review === undefined) return "approved";
   const expected = record(workflow.safety_metadata.page_review);
   if (

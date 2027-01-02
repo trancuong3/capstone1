@@ -2397,9 +2397,13 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
           workflow.safety_metadata.page_review_reason &&
         hasReviewConflict(workflow);
       setRepeatedReview(repeat ? workflow.workflow_id : null);
-      // An older API can finish the text pass without ever reviewing the image.
-      // Offer one full retry, then explain the missing check rather than looping.
-      if (outcome === "attention" && workflow.image_review_required === false) {
+      // A contradictory "complete" response still needs a server refresh.
+      // An incomplete text-only check can be retried like any other check.
+      if (
+        outcome === "attention" &&
+        workflow.image_review_required === false &&
+        workflow.page_review_complete === true
+      ) {
         setUnsupportedWorkflow(workflow.workflow_id);
         return;
       }
@@ -4710,7 +4714,8 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
     },
     {
       label: t("ocrReview.quick.picture"),
-      issue: imageProblem || printConflict || awaitingImageReview,
+      picture: true,
+      issue: imageProblem || printConflict,
     },
   ];
 
@@ -4966,28 +4971,42 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
               className="mt-3 flex flex-wrap gap-x-5 gap-y-2 border-t border-current/10 pt-3 text-xs font-bold"
               aria-label={t("ocrReview.quick.checkList")}
             >
-              {guideChecks.map(({ label, issue }) => (
-                <li key={label} className="flex items-center gap-1.5">
-                  {pageApproved ? (
-                    <CheckCircle2 aria-hidden className="size-4" />
-                  ) : issue ? (
-                    <CircleAlert aria-hidden className="size-4" />
-                  ) : (
-                    <Clock3 aria-hidden className="size-3.5 opacity-65" />
-                  )}
-                  <span>{label}</span>
-                  <span className="font-normal opacity-85">
-                    ·{" "}
-                    {t(
-                      pageApproved
-                        ? "ocrReview.quick.pass"
-                        : issue
-                          ? "ocrReview.quick.check"
-                          : "ocrReview.quick.waitingCheck",
+              {guideChecks.map(({ label, issue, picture }) => {
+                const unchecked =
+                  picture &&
+                  textOnlyReview &&
+                  !issue &&
+                  aiWorkflow?.safety_metadata.image_safety_status !==
+                    "AI_CONFIRMED_SAFE" &&
+                  (
+                    detail?.ocr_metadata.page_review as
+                      Record<string, unknown> | undefined
+                  )?.image_safety !== "SAFE";
+                return (
+                  <li key={label} className="flex items-center gap-1.5">
+                    {pageApproved && !unchecked ? (
+                      <CheckCircle2 aria-hidden className="size-4" />
+                    ) : issue ? (
+                      <CircleAlert aria-hidden className="size-4" />
+                    ) : (
+                      <Clock3 aria-hidden className="size-3.5 opacity-65" />
                     )}
-                  </span>
-                </li>
-              ))}
+                    <span>{label}</span>
+                    <span className="font-normal opacity-85">
+                      ·{" "}
+                      {t(
+                        unchecked
+                          ? "ocrReview.quick.notChecked"
+                          : pageApproved
+                            ? "ocrReview.quick.pass"
+                            : issue
+                              ? "ocrReview.quick.check"
+                              : "ocrReview.quick.waitingCheck",
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>

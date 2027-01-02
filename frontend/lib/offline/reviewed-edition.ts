@@ -6,6 +6,19 @@
 // Versions 1 and 2 could predate a full image review. Never reuse their
 // edition markers, including when both the text and image bytes are identical.
 export const OFFLINE_REVIEW_VERSION = 3;
+export const OFFLINE_TEXT_REVIEW_VERSION = 4;
+
+// A v4 grant expressly lacks a complete image review. Keeping the version
+// in the edition digest prevents an older client from treating it as v3.
+export function validOfflineReview(
+  version: number | undefined,
+  scope?: string | null,
+) {
+  return (
+    (version === OFFLINE_REVIEW_VERSION && scope == null) ||
+    (version === OFFLINE_TEXT_REVIEW_VERSION && scope === "TEXT_ONLY")
+  );
+}
 const prefix = "viread:offline-edition:";
 const changed = "viread:offline-edition-changed";
 // A blocked or full storage area must still retire an in-flight response
@@ -199,9 +212,14 @@ async function editionDigest(
   context: string | null | undefined,
   scope: string,
   pages: readonly EditionPage[],
+  version = OFFLINE_REVIEW_VERSION,
+  reviewScope?: string | null,
 ) {
+  if (!validOfflineReview(version, reviewScope))
+    throw new Error("Invalid offline review scope.");
   const edition = JSON.stringify([
-    OFFLINE_REVIEW_VERSION,
+    version,
+    ...(version === OFFLINE_TEXT_REVIEW_VERSION ? [reviewScope] : []),
     context,
     scope,
     [...pages]
@@ -228,10 +246,14 @@ export async function matchesEditionContents(
   context: string | null | undefined,
   scope: string,
   pages: readonly EditionPage[],
+  version = OFFLINE_REVIEW_VERSION,
+  reviewScope?: string | null,
 ) {
   if (typeof stamp !== "string" || !stamp.startsWith("checked:")) return false;
   try {
-    return stamp.endsWith(":" + (await editionDigest(context, scope, pages)));
+    return stamp.endsWith(
+      ":" + (await editionDigest(context, scope, pages, version, reviewScope)),
+    );
   } catch {
     return false;
   }
@@ -252,8 +274,16 @@ export async function recordReviewedEdition(
   scope: string,
   pages: readonly EditionPage[],
   stillActive: () => boolean,
+  version = OFFLINE_REVIEW_VERSION,
+  reviewScope?: string | null,
 ) {
-  const digest = await editionDigest(context, scope, pages);
+  const digest = await editionDigest(
+    context,
+    scope,
+    pages,
+    version,
+    reviewScope,
+  );
   if (!stillActive() || currentEdition(owner, book) !== previous)
     throw new Error("This book download is no longer current.");
   if (previous?.startsWith("checked:") && previous.endsWith(":" + digest))

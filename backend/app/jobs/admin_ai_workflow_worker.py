@@ -16,7 +16,7 @@ from app.database.session import AsyncSessionLocal
 from app.diagnostic_logging import log_diagnostic
 from app.models import AdminAiWorkflow, Book, BookPage
 from app.services.ocr_ai.review_mode import (
-    PROOFREAD_PROMPT_VERSION, image_status, preserve_draft_text,
+    PROOFREAD_PROMPT_VERSION, final_text_only, image_status, preserve_draft_text,
 )
 from app.services.ocr_ai.page_review import (
     PageDecision, book_context, complete_text_report, current_admin_review, original_ocr_warning, review_page,
@@ -202,7 +202,7 @@ def _review_metadata(
         held = {
             "page_review_status": decision.status,
             "page_review_reason": decision.reason,
-            "full_page_review_attempted": True,
+            **({} if final_text_only() else {"full_page_review_attempted": True}),
         }
         if decision.reason in {"READERS_DISAGREE", "PRINT_DIFFERS", "CHECK_DETAIL_TEXT"}:
             held["readers_rechecked"] = True

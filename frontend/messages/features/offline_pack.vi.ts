@@ -9,6 +9,8 @@ export const offlinePackVi = {
     quietHeading: "Đọc văn bản ngoại tuyến",
     quietDescription:
       "Lưu văn bản đã duyệt của cuốn sách theo tài khoản phụ huynh, không tải ảnh hay âm thanh. Bé đánh dấu tiến độ đọc thủ công.",
+    textReviewNotice:
+      "Văn bản đã được duyệt; ảnh của phiên bản này chưa được AI kiểm tra an toàn.",
     quietDownload: "Tải bản chữ ngoại tuyến",
     quietDownloadingText: "Đang tải văn bản đã duyệt…",
     downloadSingle: "Tải đọc ngoại tuyến",

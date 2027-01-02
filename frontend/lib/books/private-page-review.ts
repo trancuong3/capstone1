@@ -23,6 +23,16 @@ export function reviewedFullImage(scope: ToolCheckScopeDTO) {
   );
 }
 
+export function reviewedConfiguredScope(scope: ToolCheckScopeDTO) {
+  return (
+    reviewedFullImage(scope) ||
+    (scope.image_review_required === false &&
+      scope.modality === "TEXT_ONLY" &&
+      scope.image_visual_safety_checked === false &&
+      scope.requires_admin_visual_review === false)
+  );
+}
+
 export function requiresParentEdit(page: { admin_decision: string | null }) {
   return ["REQUEST_CHANGES", "REJECT", "SUSPEND"].includes(
     page.admin_decision ?? "",
@@ -51,7 +61,7 @@ export function completePrivatePageChecks(
     page.tool_check_suitability === "SUITABLE" &&
     findings === 0 &&
     reviewedAllText(page.tool_check_scope) &&
-    reviewedFullImage(page.tool_check_scope)
+    reviewedConfiguredScope(page.tool_check_scope)
   );
 }
 

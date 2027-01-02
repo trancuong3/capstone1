@@ -31,7 +31,9 @@ from app.policies.book_access import (
     unsafe_image_flag,
 )
 from app.database.role_cache import get_cached_profile_role
-from app.services.ocr_ai.review_mode import IMAGE_CHECKED, preserve_draft_text
+from app.services.ocr_ai.review_mode import (
+    FINAL_TEXT_POLICY, IMAGE_CHECKED, IMAGE_NOT_CHECKED, final_text_only, preserve_draft_text,
+)
 
 
 # Vietnamese vowels (all tone/shape combinations) and đ. Keep both cases
@@ -234,7 +236,18 @@ class CatalogRepository:
             # hold or a partial live report. Match the same fields as
             # admin_page_review() in the query that grants access to any page.
             safety["page_review"] == review,
-            safety["image_safety_status"].as_string() == IMAGE_CHECKED,
+            or_(
+                and_(
+                    review["image_safety"].as_string() == "SAFE",
+                    safety["image_safety_status"].as_string() == IMAGE_CHECKED,
+                ),
+                and_(
+                    final_text_only(),
+                    review["policy"].as_string() == FINAL_TEXT_POLICY,
+                    review["image_safety"].as_string() == IMAGE_NOT_CHECKED,
+                    safety["image_safety_status"].as_string() == IMAGE_NOT_CHECKED,
+                ),
+            ),
             no_review_objection_sql(safety),
             func.jsonb_contains(safety, func.jsonb_build_object(
                 "page_review_status", "APPROVED",

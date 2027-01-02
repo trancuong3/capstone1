@@ -433,6 +433,13 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
           </span>
         </div>
 
+        {downloadedWeeklyPacks.some(
+          (pack) => pack.reviewScope === "TEXT_ONLY",
+        ) ? (
+          <p className="text-xs text-muted">
+            {t("offlinePack.controls.textReviewNotice")}
+          </p>
+        ) : null}
         {errorText ? (
           <p role="alert" className="text-xs font-semibold text-danger">
             {errorText}
@@ -595,6 +602,11 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
               {t("offlinePack.controls.downloadedBadge")} (
               {formatMegabytes(currentPack.storedBytes)} MB)
             </span>
+            {currentPack.reviewScope === "TEXT_ONLY" ? (
+              <p className="text-xs text-muted">
+                {t("offlinePack.controls.textReviewNotice")}
+              </p>
+            ) : null}
             <button
               type="button"
               data-testid="offline-pack-delete-btn"
@@ -683,6 +695,11 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       <p className="text-xs leading-relaxed text-muted">
         {t("offlinePack.controls.fullReaderDescription")}
       </p>
+      {currentPack?.reviewScope === "TEXT_ONLY" ? (
+        <p className="text-xs text-muted">
+          {t("offlinePack.controls.textReviewNotice")}
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-canvas/70 px-3 py-2 text-xs text-muted">
         <span
           data-testid="offline-wasm-stt-status"
