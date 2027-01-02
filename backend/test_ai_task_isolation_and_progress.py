@@ -643,6 +643,14 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
 
         # Admin A detail GET works for own job & returns 404 for Admin B and Parent A!
         self.assertEqual(client.get(f"/studio/admin/tasks/{self.job_admin_a.Id}").status_code, 200)
+        # The uploader's hard-reload receipt uses the exact OCR detail, not a
+        # broad list limit or a cross-portal fallback.
+        own_ocr = client.get(f"/studio/admin/tasks/{self.ocr_admin_a.Id}")
+        self.assertEqual(own_ocr.status_code, 200)
+        self.assertEqual(own_ocr.json()["source"], "ocr_inference_job")
+        self.assertEqual(own_ocr.json()["actor_id"], str(self.admin_a))
+        self.assertEqual(client.get(f"/studio/admin/tasks/{self.ocr_admin_b.Id}").status_code, 404)
+        self.assertEqual(client.get(f"/studio/admin/tasks/{self.scan_parent_a.Id}").status_code, 404)
         self.assertEqual(client.get(f"/studio/admin/tasks/{self.wf_admin_a.Id}").status_code, 200)
         self.assertEqual(client.get(f"/studio/admin/tasks/{self.job_admin_b.Id}").status_code, 404)
         self.assertEqual(client.get(f"/studio/admin/tasks/{self.wf_admin_b.Id}").status_code, 404)

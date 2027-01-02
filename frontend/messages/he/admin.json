@@ -671,6 +671,7 @@
       "heading": "העלאת תמונות עמודים או מסמכים והפעלת OCR",
       "instructions": "תמיכה בתמונות JPEG, PNG, WebP, BMP (עד 12 מגה-בייט, נורמליזציה עד 6000 × 6000 פיקסלים) ומסמכי PDF סרוקים, DOCX, TIFF (עד 50 מגה-בייט, עד 30 עמודים לקובץ). לאחר לחיצה על העלאה, התהליך ימשיך ברקע גם אם תעבור למסך אחר באותה לשונית.",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",
+      "interruptedUploadNotice": "העלאה קודמת לא אושרה. יש לבדוק את רשימות הדפים והמשימות לפני בחירה חוזרת בקובץ. ViRead לא ישלח מחדש תמונות או מסמכים באופן אוטומטי.",
       "selectFilesLabel": "בחר תמונה אחת או יותר של עמודי ספר או מסמכים (PDF, DOCX, TIFF, JPEG, PNG, WebP, BMP)",
       "filesSelected": "{count, plural, =0 {לא נבחרו קבצים} other {נבחרו # קבצים}}",
       "noFilesHint": "Files will be split into pages and verified by the system",

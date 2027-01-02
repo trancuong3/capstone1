@@ -671,6 +671,7 @@
       "heading": "上传页面图像或文档并运行 OCR",
       "instructions": "支持 JPEG、PNG、WebP、BMP（最大 12 MB，归一化最大 6000 × 6000 px）以及扫描的 PDF、DOCX、TIFF（最大 50 MB，每文件最多 30 页）。点击上传后，即使您在同一标签页中切换屏幕，进程也会在后台继续运行。",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",
+      "interruptedUploadNotice": "上一次上传尚未确认。重新选择文件前，请先查看页面和任务列表。ViRead 不会自动重新发送图片或文档。",
       "selectFilesLabel": "选择一个或多个页面图像或文档 (PDF, DOCX, TIFF, JPEG, PNG, WebP, BMP)",
       "filesSelected": "{count, plural, =0 {未选择文件} other {# 个文件已选择}}",
       "noFilesHint": "Files will be split into pages and verified by the system",

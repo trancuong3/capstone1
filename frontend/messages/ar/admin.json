@@ -671,6 +671,7 @@
       "heading": "تحميل صور صفحات الكتاب أو المستندات وتشغيل OCR",
       "instructions": "يدعم صور JPEG وPNG وWebP وBMP (بحد أقصى 12 ميغابايت، وتطبيع بحد أقصى 6000 × 6000 بكسل) ومستندات المسح الضوئي PDF وDOCX وTIFF (بحد أقصى 50 ميغابايت، وبحد أقصى 30 صفحة لكل ملف). بعد النقر على التحميل، تستمر العملية في الخلفية حتى إذا انتقلت إلى شاشة أخرى في نفس علامة التبويب.",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",
+      "interruptedUploadNotice": "لم يتم تأكيد عملية تحميل سابقة. تحقّق من قائمة الصفحات والمهام قبل اختيار الملف مجددًا. لن يعيد ViRead إرسال الصور أو المستندات تلقائيًا.",
       "selectFilesLabel": "اختر صورة واحدة أو عدة صور لصفحات الكتب أو المستندات (PDF, DOCX, TIFF, JPEG, PNG, WebP, BMP)",
       "filesSelected": "{count, plural, =0 {لم يتم اختيار أي ملف} other {# ملفات مختارة}}",
       "noFilesHint": "Files will be split into pages and verified by the system",

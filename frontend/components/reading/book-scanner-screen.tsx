@@ -540,7 +540,9 @@ function ScannerForChild({
         upsertQueuedJob(currentJob);
         if (currentJob.status === "SUCCEEDED" && currentJob.result) {
           activeJobIdRef.current = null;
-          rememberJob(null);
+          // The server job is the durable receipt for the selected result.
+          // Keep only its scoped ID across reloads; the restore path asks the
+          // server to revalidate the current result before showing any text.
           if (
             typeof document === "undefined" ||
             document.visibilityState !== "hidden"
@@ -1310,6 +1312,16 @@ function ScannerForChild({
       if (!file) {
         return;
       }
+      // A selected file abandons the previous watcher, even if validation
+      // fails. A late restore must not replace the new selection, and the
+      // previous server-side job remains intact in history.
+      ocrGenerationRef.current += 1;
+      ocrAbortRef.current?.abort();
+      ocrAbortRef.current = null;
+      pollWakeRef.current = null;
+      activeJobIdRef.current = null;
+      setCheckingQueueNow(false);
+      rememberJob(null);
       const mime = (file.type || "").toLowerCase();
       const lowerName = file.name.toLowerCase();
       const validExt =
@@ -1346,7 +1358,7 @@ function ScannerForChild({
       }
       void runLocalOcrUpload(file, createIdempotencyKey(), childId);
     },
-    [runLocalOcrUpload, t],
+    [rememberJob, runLocalOcrUpload, t],
   );
 
   // Queue position and worker availability are not evidence of OCR progress.
@@ -1888,12 +1900,14 @@ function ScannerForChild({
           scanAgain={() => fileInputRef.current?.click()}
           retakePage={() => nativeCameraInputRef.current?.click()}
           retry={() => {
-            if (ocrState.file)
+            if (ocrState.file) {
+              rememberJob(null);
               void runLocalOcrUpload(
                 ocrState.file,
                 createIdempotencyKey(),
                 child.id,
               );
+            }
           }}
         />
       ) : null}
@@ -1948,6 +1962,7 @@ function ScannerForChild({
               variant="outline"
               onClick={() => {
                 previewChosen.current = true;
+                if (ocrState.status === "succeeded") rememberJob(null);
                 // Stop watching the previous card, leaving its job intact in
                 // the queue. Its late review cannot unmount the new preview.
                 if (isScanQueued) {

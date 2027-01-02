@@ -671,6 +671,7 @@
       "heading": "Sube imágenes de páginas o documentos y ejecuta el OCR",
       "instructions": "Compatible con JPEG, PNG, WebP, BMP (máx. 12 MB, normalizado máx. 6000 × 6000 px) y documentos escaneados PDF, DOCX, TIFF (máx. 50 MB, máx. 30 páginas por archivo). Después de hacer clic en subir, el proceso continúa en segundo plano aunque cambies de pantalla en la misma pestaña.",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",
+      "interruptedUploadNotice": "No se ha confirmado una carga anterior. Comprueba las listas de páginas y tareas antes de volver a seleccionar el archivo. ViRead no reenviará imágenes ni documentos automáticamente.",
       "selectFilesLabel": "Selecciona una o más imágenes de páginas o documentos (PDF, DOCX, TIFF, JPEG, PNG, WebP, BMP)",
       "filesSelected": "{count, plural, =0 {Ningún archivo seleccionado} one {# archivo seleccionado} other {# archivos seleccionados}}",
       "noFilesHint": "Files will be split into pages and verified by the system",
