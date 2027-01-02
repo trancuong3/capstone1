@@ -1651,7 +1651,10 @@ function ReadingSessionScreen({
     onNotice: () => setLatestTranscript(t("session.presencePausedNotice")),
   });
 
-  useEffect(() => {
+  // Install the engine in the same commit as the page controls. A mic
+  // click after the page is visible must not capture the previous (or null)
+  // engine while a passive effect is still pending.
+  useLayoutEffect(() => {
     // Trailing mismatch sequence numbers start over with each page engine.
     lastTrailingMismatchRef.current = null;
     lastCoachedMismatchSeqRef.current = 0;
