@@ -192,7 +192,7 @@ test("Admin uploads two real PNGs, keeps page images distinct and replaces only 
   ).toBeVisible();
   await expect(
     page.getByText(
-      "ViRead đang kiểm tra chính tả, nội dung và hình ảnh của trang mới. Bản cũ vẫn có trong lịch sử.",
+      "ViRead kiểm tra chính tả và nội dung trước khi bé đọc bản mới. Bản cũ vẫn có trong lịch sử.",
       { exact: true },
     ),
   ).toBeVisible();

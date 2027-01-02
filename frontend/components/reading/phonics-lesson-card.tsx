@@ -13,7 +13,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/common/button";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
@@ -21,18 +21,15 @@ import { PhonicsUnavailableNotice } from "@/components/reading/phonics-unavailab
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
 import { useTranslations } from "@/hooks/use-i18n";
 import type { SpeechPlayer } from "@/hooks/use-speech-player";
+import { useGlossaryPlayback } from "@/hooks/use-glossary-playback";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
-import { createSpeechService } from "@/lib/api/speech-service";
 import {
   buildLocalPreviewExplanation,
   createVocabularyNotebookService,
   type VocabularyNotebookService,
   type WordExplainDTO,
 } from "@/lib/api/vocabulary-notebook-service";
-import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
 import type { PhonicsLessonPlan } from "@/lib/reading/phonics-lesson";
-import { TtsPlayback } from "@/lib/reading/tts-playback";
-import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { cn } from "@/lib/utils/cn";
 import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
@@ -135,14 +132,17 @@ export function PhonicsLessonCard({
   }
 
   const tGlossary = useWordGlossaryTranslations();
+  const tSpeech = useTranslations("speech");
   const teacherPersona = useTeacherPersona();
   const appStore = useContext(AppStoreContext);
 
+  // An explicit preview must not silently borrow another child's notebook.
   const effectiveChildId =
-    childId ??
-    appStore?.selectedChildId ??
-    appStore?.validatedSelectedChild?.id ??
-    null;
+    childId === undefined
+      ? (appStore?.selectedChildId ??
+        appStore?.validatedSelectedChild?.id ??
+        null)
+      : childId;
   // Khi mở bài từ báo cáo, hồ sơ trên màn hình có thể khác hồ sơ đang chọn ở trang chủ.
   const matchingChild =
     appStore?.validatedSelectedChild?.id === effectiveChildId
@@ -155,7 +155,6 @@ export function PhonicsLessonCard({
     () => glossaryService ?? createVocabularyNotebookService(),
     [glossaryService],
   );
-  const lazyPlayerRef = useRef<TtsPlayback | null>(null);
 
   const [activeTab, setActiveTab] = useState<LessonTab>("PHONICS");
   const [explanationState, setExplanationState] = useState<{
@@ -167,8 +166,6 @@ export function PhonicsLessonCard({
   const [isSavingWord, setIsSavingWord] = useState(false);
   const [savedOverrideKey, setSavedOverrideKey] = useState<string | null>(null);
   const [saveErrorKey, setSaveErrorKey] = useState<string | null>(null);
-  const [isPlayingMeaning, setIsPlayingMeaning] = useState(false);
-  const meaningPlaybackId = useRef(0);
   const [notebookDrawerOpen, setNotebookDrawerOpen] = useState(false);
 
   // Ưu tiên từ được chọn trên thẻ luyện khi tra nghĩa. Cụm trong bài đánh vần chỉ giúp bé
@@ -194,22 +191,19 @@ export function PhonicsLessonCard({
       !/\p{Nd}/u.test(targetWord));
   const requestKey = `${effectiveChildId ?? "preview"}:${effectiveChildGrade ?? "auto"}:${targetWord.toLowerCase()}:${privateSource ? "private" : "public"}:${contextSentence ?? ""}:${reloadNonce}`;
 
-  const stopMeaningAudio = () => {
-    meaningPlaybackId.current += 1;
-    setIsPlayingMeaning(false);
-    if (glossarySpeechPlayer) {
-      glossarySpeechPlayer.stop();
-    } else {
-      lazyPlayerRef.current?.stop();
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      lazyPlayerRef.current?.dispose();
-      lazyPlayerRef.current = null;
-    };
-  }, []);
+  const {
+    playingId: meaningPlayingId,
+    interruptedId: meaningInterruptedId,
+    toggle: toggleMeaningAudio,
+    stop: stopMeaningAudio,
+  } = useGlossaryPlayback(
+    requestKey,
+    glossarySpeechPlayer,
+    onStopAudio,
+    audioActionsDisabled,
+  );
+  const isPlayingMeaning = meaningPlayingId === requestKey;
+  const isInterruptedMeaning = meaningInterruptedId === requestKey;
 
   const localPreviewExplanation = useMemo(
     () =>
@@ -425,50 +419,14 @@ export function PhonicsLessonCard({
     savedOverrideKey === savedKeyForWord;
 
   const handleListenExplanation = async () => {
-    if (!currentExplanation) return;
-    if (isPlayingMeaning) {
-      stopMeaningAudio();
-      return;
-    }
-    onStopAudio?.();
-    stopMeaningAudio();
-    const playback = meaningPlaybackId.current;
-    setIsPlayingMeaning(true);
-    const spokenExplanation = adaptTextToTeacherPersona(
-      currentExplanation.spoken_tts_text,
-      teacherPersona.gender,
+    if (!currentExplanation || audioActionsDisabled) return;
+    await toggleMeaningAudio(
+      requestKey,
+      adaptTextToTeacherPersona(
+        currentExplanation.spoken_tts_text,
+        teacherPersona.gender,
+      ),
     );
-    try {
-      if (glossarySpeechPlayer) {
-        await glossarySpeechPlayer.play(spokenExplanation, {
-          coaching: true,
-          bypassSessionLock: true,
-          ...(privateSource
-            ? { isPrivateBook: true, cacheScope: "PRIVATE" as const }
-            : {}),
-        });
-      } else {
-        if (!lazyPlayerRef.current) {
-          lazyPlayerRef.current = new TtsPlayback(
-            createSpeechService(),
-            createVoiceStudioService(),
-            requiresDeviceTeacherVoice,
-          );
-        }
-        await lazyPlayerRef.current.play(spokenExplanation, {
-          coaching: true,
-          bypassSessionLock: true,
-          ...(privateSource
-            ? { isPrivateBook: true, cacheScope: "PRIVATE" as const }
-            : {}),
-        });
-      }
-    } catch {
-      // Calm silent recovery when audio output is unavailable.
-    } finally {
-      // The previous play may settle after a quick stop and replay.
-      if (playback === meaningPlaybackId.current) setIsPlayingMeaning(false);
-    }
   };
 
   // Chỉ đánh dấu đã lưu sau khi sổ từ của đúng bé nhận được từ, lời giải và nguồn sách nếu
@@ -1060,6 +1018,11 @@ export function PhonicsLessonCard({
                 </p>
               </div>
 
+              {isInterruptedMeaning ? (
+                <p role="status" className="text-sm font-semibold text-ink">
+                  {tSpeech("playback.partialPlayback")}
+                </p>
+              ) : null}
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <Button
                   className="min-h-11 w-auto!"
@@ -1078,7 +1041,9 @@ export function PhonicsLessonCard({
                   ) : (
                     <>
                       <Volume2 aria-hidden="true" className="size-4" />
-                      {tGlossary("listenExplanation")}
+                      {isInterruptedMeaning
+                        ? t("comprehension.replayAudio")
+                        : tGlossary("listenExplanation")}
                     </>
                   )}
                 </Button>
@@ -1122,6 +1087,7 @@ export function PhonicsLessonCard({
                       data-testid="glossary-open-notebook-btn"
                       onClick={() => {
                         onUserInteract?.();
+                        stopMeaningAudio();
                         setNotebookDrawerOpen(true);
                       }}
                       size="compact"
@@ -1182,6 +1148,8 @@ export function PhonicsLessonCard({
             }
           }}
           open={notebookDrawerOpen}
+          disableAudio={audioActionsDisabled}
+          onBeforePlay={onStopAudio}
           service={resolvedGlossaryService}
           speechPlayer={glossarySpeechPlayer}
         />
