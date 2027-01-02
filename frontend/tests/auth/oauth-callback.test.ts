@@ -326,6 +326,28 @@ describe("OAuth callback", () => {
     expect(response.headers.get("location")).toBe(`${APP_ORIGIN}/admin/books`);
   });
 
+  it.each(["unavailable", "missing"] as const)(
+    "does not diagnose an email permission issue when identity is %s",
+    async (state) => {
+      const harness = makeSupabase();
+      harness.getUser.mockResolvedValue({
+        data: {
+          user: state === "missing" ? null : { email: "valid@example.com" },
+        },
+        error:
+          state === "missing" ? null : new Error("private provider detail"),
+      });
+      createServerSupabaseClientMock.mockResolvedValue(harness.client);
+
+      const result = await GET(requestFor(CALLBACK_PATH + "&next=%2Fbooks"));
+      expect(result.headers.get("location")).toBe(
+        APP_ORIGIN + "/login?oauth_error=oauth_failed&next=%2Fbooks",
+      );
+      expect(harness.signOut).toHaveBeenCalledWith({ scope: "local" });
+      expect(harness.from).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects users without an email", async () => {
     const harness = makeSupabase({ email: null });
     createServerSupabaseClientMock.mockResolvedValue(harness.client);

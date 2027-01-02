@@ -792,10 +792,23 @@ test("a slow preparation shows the next step and starts only one session", async
           opening.boundingBox(),
           back.boundingBox(),
         ]);
-        expect(startBox!.x + startBox!.width).toBeLessThanOrEqual(
-          assistantBox!.x,
-        );
-        expect(backBox!.width).toBeGreaterThanOrEqual(44);
+        // The assistant can be in the header or docked beside the actions.
+        // A shared x-coordinate alone does not mean that one covers another.
+        for (const action of [startBox!, backBox!]) {
+          expect(action.width).toBeGreaterThanOrEqual(44);
+          expect(action.height).toBeGreaterThanOrEqual(44);
+          expect(action.x).toBeGreaterThanOrEqual(0);
+          expect(action.x + action.width).toBeLessThanOrEqual(width);
+          expect(action.y).toBeGreaterThanOrEqual(0);
+          expect(action.y + action.height).toBeLessThanOrEqual(844);
+          expect(
+            action.x + action.width <= assistantBox!.x ||
+              assistantBox!.x + assistantBox!.width <= action.x ||
+              action.y + action.height <= assistantBox!.y ||
+              assistantBox!.y + assistantBox!.height <= action.y,
+            `Assistant obscures a reading action at ${width}px`,
+          ).toBe(true);
+        }
         expect(
           await opening.evaluate(
             (button) => button.scrollWidth <= button.clientWidth,

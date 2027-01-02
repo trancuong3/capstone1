@@ -586,6 +586,37 @@ test("Admin book creation requires separate name and title and sends normalized 
   expect(api.unexpected).toEqual([]);
 });
 
+test("A missing dashboard script leaves a working reload link that preserves the selection request", async ({
+  page,
+}) => {
+  const api = await installApiFixture(page);
+  await setRole(page, "parent");
+  const path = "/dashboard?focus=child-selection";
+  let lost = 0;
+  let block = true;
+  await page.route("**/_next/static/**", (route) => {
+    if (block && route.request().resourceType() === "script") {
+      lost++;
+      return route.abort("failed");
+    }
+    return route.fallback();
+  });
+
+  await page.goto(path);
+  expect(lost).toBeGreaterThan(0);
+  const retry = page.getByRole("link", { name: "Tải lại", exact: true });
+  await expect(retry).toBeVisible({ timeout: 12_000 });
+  await expect(page.getByTestId("header-child-switcher")).toHaveCount(0);
+
+  block = false;
+  await Promise.all([page.waitForEvent("load"), retry.click()]);
+  const location = new URL(page.url());
+  expect(location.pathname + location.search).toBe(path);
+  await expect(page.getByTestId("header-child-switcher")).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(api.unexpected).toEqual([]);
+});
+
 test("Visual QA: book, scanner and reading preparation at requested widths", async ({
   page,
 }, testInfo) => {

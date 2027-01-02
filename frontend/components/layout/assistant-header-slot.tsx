@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react";
 
 // The assistant lives above the authenticated layout so drafts survive navigation.
-// Only its small launcher moves into the child header while that header is mounted.
+// Only its small launcher moves into the current header while it is mounted.
 let headerSlot: HTMLSpanElement | null = null;
 const listeners = new Set<() => void>();
 
