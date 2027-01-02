@@ -2479,7 +2479,10 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     expect(initialPrompt.mediaPlays + initialPrompt.spoken).toBeGreaterThan(0);
 
     const ttsBeforeReminders = harness.ttsRequests.length;
-    await page.clock.runFor(10_200);
+    // Jump to the silence deadline atomically. Running every intervening
+    // virtual tick can advance the reminder's new native audio before its
+    // real HTTP response or media playback arrives on a slower browser.
+    await page.clock.fastForward(10_200);
     await expect
       .poll(() => harness.ttsRequests.length, { timeout: 10_000 })
       .toBeGreaterThan(ttsBeforeReminders);
@@ -2491,7 +2494,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
           ).__autopilotSpeech.count(),
         ),
       )
-      .toBeGreaterThanOrEqual(2);
+      .toBeGreaterThanOrEqual(initialPrompt.recognitionStarts + 1);
 
     await expect(
       page.getByText("Đang nghe bé nói", { exact: true }),
