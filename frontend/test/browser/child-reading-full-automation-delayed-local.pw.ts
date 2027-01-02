@@ -6,6 +6,7 @@ import {
   PLAYWRIGHT_ORIGIN,
   readyVoiceStatus,
 } from "./real-data-fixture";
+import { allowSyntheticSpeechUpload } from "./synthetic-speech-consent";
 
 const PAGE_1_ID = ids.page;
 const PAGE_1_REV = ids.revision;
@@ -47,6 +48,9 @@ function wav(): Buffer {
 }
 
 async function installFullGoldenPathFixture(page: Page) {
+  // This fixture explicitly exercises the fallback path with invented audio and
+  // an intercepted local provider. The production default/no-grant tests stay unchanged.
+  await allowSyntheticSpeechUpload(page);
   await installApiFixture(page);
 
   const now = "2026-11-26T10:00:00Z";
@@ -54,6 +58,11 @@ async function installFullGoldenPathFixture(page: Page) {
   let currentIndex = 0;
   const completedPages = [false, false];
   let quizIndex = 0;
+  const completeCalls: string[] = [];
+  const retryEvents: Record<string, unknown>[] = [];
+  let finishCalls = 0;
+  let generationCalls = 0;
+  const quizSubmissions: Array<{ questionId: string; answer: string }> = [];
   const quizQuestions = [
     {
       id: "81000000-0000-4000-8000-000000000001",
@@ -237,7 +246,10 @@ async function installFullGoldenPathFixture(page: Page) {
     if (path.startsWith(base + "/pages/") && path.endsWith("/complete")) {
       const pageId = path.split("/")[5] ?? "";
       const idx = pages.findIndex((p) => p.page_id === pageId);
-      if (idx >= 0) completedPages[idx] = true;
+      if (idx >= 0) {
+        completeCalls.push(pageId);
+        completedPages[idx] = true;
+      }
       return json(route, progress());
     }
     if (path === base + "/navigate") {
@@ -258,6 +270,7 @@ async function installFullGoldenPathFixture(page: Page) {
     }
     if (path === "/reading/events") {
       const body = route.request().postDataJSON() as Record<string, unknown>;
+      if (body.Type === "WORD_RETRY") retryEvents.push(body);
       return json(route, {
         Id: "99999999-0000-4000-8000-000000000001",
         SessionId: body.SessionId ?? ids.session,
@@ -298,6 +311,7 @@ async function installFullGoldenPathFixture(page: Page) {
       });
     }
     if (path === base + "/finish") {
+      finishCalls += 1;
       return json(route, {
         id: ids.session,
         child_id: ids.child,
@@ -354,6 +368,7 @@ async function installFullGoldenPathFixture(page: Page) {
       return route.fulfill({ status: 204, headers: corsHeaders });
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/questions/generate")) {
+      generationCalls += 1;
       return json(route, {
         session_id: ids.session,
         total: quizQuestions.length,
@@ -398,6 +413,7 @@ async function installFullGoldenPathFixture(page: Page) {
       const body = route.request().postDataJSON() as { answer?: string };
       const answer = body?.answer ?? "";
       const q = quizQuestions[quizIndex] ?? quizQuestions[0];
+      quizSubmissions.push({ questionId: q.id, answer });
       const isCorrect = answer === q.correct;
       if (isCorrect) quizIndex += 1;
       return json(route, {
@@ -429,6 +445,20 @@ async function installFullGoldenPathFixture(page: Page) {
         route.request().method() === "POST"
       ) {
         const w = difficultWordsQueue[0];
+        const form = route.request().postData() ?? "";
+        const readField = (name: string) =>
+          form
+            .match(new RegExp(`name="${name}"\\r\\n\\r\\n([^\\r\\n]+)`))?.[1]
+            ?.trim() ?? "";
+        const hasAudio = /name="file"; filename="/.test(form);
+        if (
+          readField("normalized_word") !== w.normalized_word ||
+          !readField("request_id") ||
+          (!hasAudio && readField("browser_transcript") !== w.normalized_word)
+        ) {
+          // Do not create a perfect practice result for an empty/wrong-word request.
+          return json(route, { detail: "Missing fixture word evidence" }, 422);
+        }
         w.practice_status = "COMPLETED";
         w.practice_attempts_count = 1;
         w.practice_correct_count = 1;
@@ -577,7 +607,15 @@ async function installFullGoldenPathFixture(page: Page) {
         activeGainNode = gain;
         const dest = ctx.createMediaStreamDestination();
         osc.frequency.value = 240;
-        gain.gain.value = 0;
+        // Same voiced positive control as the existing AUTO-RETRY-04 fixture.
+        // A pure 240 Hz tone is correctly rejected by the short-word noise gate.
+        osc.setPeriodicWave(
+          ctx.createPeriodicWave(
+            new Float32Array(3),
+            new Float32Array([0, 1, 0.3]),
+          ),
+        );
+        gain.gain.value = 0.0005;
         osc.connect(gain);
         gain.connect(dest);
         osc.start();
@@ -585,10 +623,10 @@ async function installFullGoldenPathFixture(page: Page) {
         bursts.set(stream, () => {
           const start = ctx.currentTime;
           gain.gain.cancelScheduledValues(start);
-          gain.gain.setValueAtTime(0, start);
-          gain.gain.setValueAtTime(0.1, start + 0.1);
+          gain.gain.setValueAtTime(0.0005, start);
+          gain.gain.setValueAtTime(0.12, start + 0.1);
           gain.gain.setValueAtTime(0.08, start + 0.25);
-          gain.gain.setValueAtTime(0, start + 0.45);
+          gain.gain.setValueAtTime(0.0005, start + 0.45);
         });
         for (const track of stream.getTracks()) {
           const origStop = track.stop.bind(track);
@@ -613,9 +651,9 @@ async function installFullGoldenPathFixture(page: Page) {
           const active = instances[instances.length - 1];
           if (!active) throw new Error("No active GoldenSpeechRecognition");
           if (activeGainNode) {
-            activeGainNode.gain.value = 0.1;
+            activeGainNode.gain.value = 0.12;
             setTimeout(() => {
-              if (activeGainNode) activeGainNode.gain.value = 0;
+              if (activeGainNode) activeGainNode.gain.value = 0.0005;
             }, 220);
           }
           active.say(transcript, confidence);
@@ -623,6 +661,14 @@ async function installFullGoldenPathFixture(page: Page) {
       },
     });
   });
+  return {
+    completeCalls,
+    retryEvents,
+    finishCalls: () => finishCalls,
+    generationCalls: () => generationCalls,
+    quizSubmissions,
+    dwAttempts,
+  };
 }
 
 test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () => {
@@ -634,19 +680,26 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
       page,
     }) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await installFullGoldenPathFixture(page);
-      const delayedSource = vp.name.startsWith("desktop") ? "tutor-question-service_ts.js" : "comprehension-question_tsx.js";
-      await page.route(url => url.pathname.endsWith(delayedSource), async (route) => {
-        console.log("PR340_LOCAL_DELAY_START", delayedSource, Date.now());
-        await new Promise(resolve => setTimeout(resolve, 17_000));
-        console.log("PR340_LOCAL_DELAY_RELEASE", delayedSource, Date.now());
-        await route.continue();
+      const harness = await installFullGoldenPathFixture(page);
+      const delayedSource = vp.name.startsWith("desktop")
+        ? "tutor-question-service_ts.js"
+        : "comprehension-question_tsx.js";
+      await page.route(
+        (url) => url.pathname.endsWith(delayedSource),
+        async (route) => {
+          console.log("PR340_LOCAL_DELAY_START", delayedSource, Date.now());
+          await new Promise((resolve) => setTimeout(resolve, 17_000));
+          console.log("PR340_LOCAL_DELAY_RELEASE", delayedSource, Date.now());
+          await route.continue();
+        },
+      );
+      page.on("request", (req) => {
+        if (/\/tutor\/.*\/questions\/(generate|next)$/.test(req.url()))
+          console.log("PR340_LOCAL_REQ", req.url(), Date.now());
       });
-      page.on("request", req => {
-        if (/\/tutor\/.*\/questions\/(generate|next)$/.test(req.url())) console.log("PR340_LOCAL_REQ", req.url(), Date.now());
-      });
-      page.on("response", res => {
-        if (/\/tutor\/.*\/questions\/(generate|next)$/.test(res.url())) console.log("PR340_LOCAL_RES", res.url(), res.status(), Date.now());
+      page.on("response", (res) => {
+        if (/\/tutor\/.*\/questions\/(generate|next)$/.test(res.url()))
+          console.log("PR340_LOCAL_RES", res.url(), res.status(), Date.now());
       });
 
       await page.goto(`/reading/${ids.session}?state=ready`);
@@ -748,6 +801,9 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
           { timeout: 15_000 },
         )
         .toBeGreaterThan(recCountBeforeRetryWord);
+      await expect(
+        page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+      ).toBeVisible();
 
       await page.waitForTimeout(1700);
       const q1RecCount = await page.evaluate(() =>
@@ -852,6 +908,19 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
       // Flow 4: SessionComplete CTA -> /reports/difficult-words -> finish queue -> reload 100%
       const cta = page.getByTestId("practice-difficult-words-cta");
       await expect(cta).toBeVisible({ timeout: 15_000 });
+      expect(harness.completeCalls).toEqual([PAGE_1_ID, PAGE_2_ID]);
+      expect(harness.retryEvents).toHaveLength(1);
+      expect(harness.retryEvents[0]).toMatchObject({
+        WordId: pageOneWords[1].word_id,
+        Status: "CONFIRMED",
+      });
+      expect(harness.finishCalls()).toBe(1);
+      expect(harness.generationCalls()).toBe(1);
+      expect(harness.quizSubmissions.map((item) => item.answer)).toEqual([
+        "Con mèo",
+        "Đi học",
+        "Mẹ của bé",
+      ]);
       const overflowBeforeNav = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,
       );
@@ -867,6 +936,7 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
         timeout: 12_000,
       });
 
+      expect(harness.dwAttempts).toHaveLength(1);
       await page.getByRole("button", { name: "Quay về danh sách" }).click();
       await expect(
         page.getByText(/1\/1 từ đã đọc đúng \(100%\)/),
