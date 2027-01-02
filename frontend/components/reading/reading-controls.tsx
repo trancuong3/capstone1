@@ -22,7 +22,7 @@ interface ReadingControlsProps {
   onSpellWord?: () => void;
   onToggleListening?: () => void;
   retryMode?: boolean;
-  retryCompleted?: boolean;
+  hideListenToggle?: boolean;
   onChoosePage?: () => void;
   voiceSettings?: ReactNode;
 }
@@ -47,7 +47,7 @@ export function ReadingControls({
   onReadSample,
   onToggleListening,
   retryMode = false,
-  retryCompleted = false,
+  hideListenToggle = false,
   onChoosePage,
   voiceSettings,
 }: ReadingControlsProps) {
@@ -68,15 +68,19 @@ export function ReadingControls({
         data-reading-controls
         className={cn(
           "grid grid-cols-3 gap-1.5 sm:gap-2 lg:gap-3",
-          focused
-            ? "grid-cols-4"
-            : retryMode || !onChoosePage
-              ? voiceSettings
-                ? "grid-cols-3 @min-[17rem]:grid-cols-5 @xs:grid-cols-5 @xl:grid-cols-5"
-                : "grid-cols-2 @min-[14rem]:grid-cols-4 @xs:grid-cols-4 @xl:grid-cols-4"
-              : voiceSettings
-                ? "grid-cols-3 @min-[17rem]:grid-cols-5 @xs:grid-cols-5 @xl:grid-cols-6"
-                : "grid-cols-3 @min-[17rem]:grid-cols-5 @xs:grid-cols-5 @xl:grid-cols-5",
+          hideListenToggle
+            ? !focused && voiceSettings
+              ? "grid-cols-4"
+              : "grid-cols-3"
+            : focused
+              ? "grid-cols-4"
+              : retryMode || !onChoosePage
+                ? voiceSettings
+                  ? "grid-cols-3 @min-[17rem]:grid-cols-5 @xs:grid-cols-5 @xl:grid-cols-5"
+                  : "grid-cols-2 @min-[14rem]:grid-cols-4 @xs:grid-cols-4 @xl:grid-cols-4"
+                : voiceSettings
+                  ? "grid-cols-3 @min-[17rem]:grid-cols-5 @xs:grid-cols-5 @xl:grid-cols-6"
+                  : "grid-cols-3 @min-[17rem]:grid-cols-5 @xs:grid-cols-5 @xl:grid-cols-5",
         )}
       >
         <Button
@@ -137,7 +141,7 @@ export function ReadingControls({
           </div>
         ) : null}
 
-        {!retryCompleted ? (
+        {!hideListenToggle ? (
           <Button
             aria-label={
               isListening

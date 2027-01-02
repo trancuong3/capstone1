@@ -777,6 +777,148 @@ describe("InstantScanReadAlongPanel", () => {
     expect(play).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["passage", "word", "phonics"] as const)(
+    "offers the interrupted private %s from the start without enabling the microphone",
+    async (mode) => {
+      const user = userEvent.setup();
+      const { recorder, player, transcribe } = session();
+      const play = vi.mocked(
+        mode === "passage"
+          ? player.playWithWordTimings
+          : mode === "word"
+            ? player.play
+            : player.playPhonicsLesson,
+      );
+      play.mockRejectedValueOnce(
+        Object.assign(new Error("interrupted"), {
+          name: "PartialPlaybackError",
+        }),
+      );
+      if (mode === "passage")
+        await user.click(screen.getByTestId("instant-scan-listen-ai-btn"));
+      else {
+        await user.click(screen.getByTestId("instant-scan-word-3"));
+        await user.click(
+          await screen.findByRole("button", {
+            name: mode === "word" ? /Nghe từ/i : /Nghe đánh vần/i,
+          }),
+        );
+      }
+      const replay = await screen.findByRole("button", { name: "Nghe lại" });
+      expect(screen.getByText(/Âm thanh bị gián đoạn/)).toBeVisible();
+      expect(play).toHaveBeenCalledOnce();
+      expect(recorder.start).not.toHaveBeenCalled();
+      await user.click(replay);
+      await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+      expect(play.mock.calls[1][0]).toEqual(play.mock.calls[0][0]);
+      expect(play.mock.calls[1][1]).toMatchObject({
+        isPrivateBook: true,
+        cacheScope: "PRIVATE",
+      });
+      expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+      expect(recorder.start).not.toHaveBeenCalled();
+      expect(transcribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["word", "background", "source"] as const)(
+    "forgets a pending private audio replay on %s change",
+    async (mode) => {
+      const user = userEvent.setup();
+      const { recorder, player, transcribe, rerender } = session();
+      vi.mocked(player.playWithWordTimings).mockRejectedValueOnce(
+        Object.assign(new Error("interrupted"), {
+          name: "PartialPlaybackError",
+        }),
+      );
+      await user.click(screen.getByTestId("instant-scan-listen-ai-btn"));
+      expect(
+        await screen.findByRole("button", { name: "Nghe lại" }),
+      ).toBeVisible();
+      if (mode === "word")
+        await user.click(screen.getByTestId("instant-scan-word-0"));
+      else if (mode === "source")
+        rerender(
+          <InstantScanReadAlongPanel
+            child={childFixture}
+            ownerId="parent-a"
+            ocrText="Bé đi học."
+            speechPlayerOverride={player}
+            speechRecorderOverride={recorder}
+            speechServiceOverride={{ synthesize: vi.fn(), transcribe }}
+          />,
+        );
+      else fireEvent(document, new Event("viread:android-background"));
+      expect(screen.queryByRole("button", { name: "Nghe lại" })).toBeNull();
+      expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+      expect(player.playWithWordTimings).toHaveBeenCalledOnce();
+      expect(recorder.start).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["child", "family", "page"] as const)(
+    "restores an idle scan when the %s changes during listening",
+    async (kind) => {
+      const user = userEvent.setup();
+      const { recorder, player, transcribe, rerender } = session();
+      await user.click(mic());
+      expect(
+        await screen.findByTestId("instant-scan-mic-stop-btn"),
+      ).toBeEnabled();
+      rerender(
+        <InstantScanReadAlongPanel
+          ownerId={kind === "family" ? "parent-b" : "parent-a"}
+          child={
+            kind === "child"
+              ? { ...childFixture, id: "62000000-0000-4000-8000-000000000088" }
+              : childFixture
+          }
+          ocrText={kind === "page" ? "Bé đi học." : "Mèo con đi học."}
+          speechPlayerOverride={player}
+          speechRecorderOverride={recorder}
+          speechServiceOverride={{ synthesize: vi.fn(), transcribe }}
+        />,
+      );
+      expect(recorder.cancel).toHaveBeenCalledWith({ retainStream: false });
+      expect(mic()).toBeEnabled();
+      expect(recorder.start).toHaveBeenCalledOnce();
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("instant-scan-alignment-summary")).toBeNull();
+    },
+  );
+
+  it("discards a private recognition waiting on the echo check when the child changes", async () => {
+    const user = userEvent.setup();
+    const gate = Promise.withResolvers<boolean>();
+    const matchesRecentRecording = vi.fn(() => gate.promise);
+    const local = vi
+      .spyOn(preloader, "tryTranscribeWithWarmWasm")
+      .mockResolvedValue({ handled: true, text: "Mèo con đi học" });
+    const { recorder, player, transcribe, rerender } = session({
+      matchesRecentRecording,
+    });
+    await user.click(mic());
+    await user.click(pause());
+    await waitFor(() => expect(matchesRecentRecording).toHaveBeenCalledOnce());
+    rerender(
+      <InstantScanReadAlongPanel
+        ocrText="Mèo con đi học."
+        ownerId="parent-a"
+        child={{ ...childFixture, id: "62000000-0000-4000-8000-000000000087" }}
+        speechPlayerOverride={player}
+        speechRecorderOverride={recorder}
+        speechServiceOverride={{ synthesize: vi.fn(), transcribe }}
+      />,
+    );
+    await act(async () => {
+      gate.resolve(false);
+    });
+    expect(mic()).toBeEnabled();
+    expect(local).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("instant-scan-alignment-summary")).toBeNull();
+  });
+
   it("clears the highlighted scanned word when a passage aborts without a replacement", async () => {
     const user = userEvent.setup();
     session({

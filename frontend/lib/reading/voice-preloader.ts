@@ -43,6 +43,7 @@ import {
   getVoicePolicyPreferences,
   registerVoiceCacheInvalidator,
 } from "@/lib/reading/session-voice-lock";
+import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
 import { getSpeechPreferences } from "@/lib/reading/speech-preferences";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
 import {
@@ -606,14 +607,19 @@ async function warmInitialTtsCues(
   const cues: Array<{ text: string; wordSample: boolean }> = [
     { text: "Đến lượt con đọc nhé.", wordSample: false },
   ];
-  const sampleWords = Array.from(
-    new Set(
-      // Private words are produced only for an explicit playback request.
-      (options.isPrivateBook ? [] : (options.previewWords ?? []))
-        .map((w) => normalizeVietnameseWord(w))
-        .filter(Boolean),
-    ),
-  ).slice(0, 3);
+  // Check the original spelling before dropping case and punctuation. A
+  // preview must never request a recording that a direct tap would refuse.
+  const playable = new Set<string>();
+  if (!options.isPrivateBook) {
+    for (const raw of options.previewWords ?? []) {
+      const lesson = buildPhonicsLesson(raw);
+      if (!lesson.supported && !lesson.canPlayWholeWord) continue;
+      const word = normalizeVietnameseWord(raw);
+      if (word) playable.add(word);
+      if (playable.size === 3) break;
+    }
+  }
+  const sampleWords = Array.from(playable);
   for (const word of sampleWords) {
     cues.push({ text: word, wordSample: true });
   }
@@ -990,7 +996,10 @@ function probeAndroidWithin(
 export async function awaitSttReadyBeforeListening(
   maxWaitMs = 1_500,
 ): Promise<boolean> {
-  if (typeof window === "undefined") return true;
+  // The browser fixture supplies the recognizer used during countdown and
+  // recording. Keep the same gate as preload, including the localhost check.
+  if (typeof window === "undefined" || isLocalMockedSpeechHarness())
+    return true;
   // Trên Android có cầu nối giọng nói, hỏi khả năng của thiết bị rồi kết thúc bước chờ, không
   // chặn mic để nạp thêm mô hình trình duyệt.
   const deviceOnly = !canSendSpeech();

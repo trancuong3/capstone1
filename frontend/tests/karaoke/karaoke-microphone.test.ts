@@ -1,6 +1,6 @@
-import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 
 import { useKaraokeScoring } from "@/hooks/use-karaoke-scoring";
 import type { BrowserRecognitionEventLike } from "@/lib/reading/browser-transcript-collector";
@@ -95,9 +95,8 @@ async function startSinging({ result }: ReturnType<typeof mount>) {
 
 describe("the child's singing microphone", () => {
   beforeEach(() => {
+    // This suite drives a simulated Web Speech recognizer, including permission errors.
     allowFixtureSpeechUpload();
-  });
-  beforeEach(() => {
     vi.useFakeTimers();
     mediaMs = 0;
     FakeRecognizer.instances = [];

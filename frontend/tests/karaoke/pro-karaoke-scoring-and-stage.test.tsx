@@ -1,4 +1,3 @@
-import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import {
   act,
   fireEvent,
@@ -7,6 +6,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
 import { KaraokeScoreCard } from "@/components/karaoke/karaoke-score-card";
 import { PitchHighwayCanvas } from "@/components/karaoke/pitch-highway-canvas";
 import { KaraokePlayer } from "@/components/karaoke/karaoke-player";

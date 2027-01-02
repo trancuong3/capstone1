@@ -8,12 +8,14 @@ import {
   RefreshCw,
   SkipForward,
   Sparkles,
+  Square,
   Volume2,
   XCircle,
 } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -21,6 +23,7 @@ import {
 } from "react";
 
 import { BookChildHeader } from "@/components/books/book-child-header";
+import styles from "./comprehension-question.module.css";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { Button } from "@/components/common/button";
 import { Skeleton } from "@/components/common/skeleton";
@@ -32,6 +35,7 @@ import { useTranslations } from "@/hooks/use-i18n";
 import { useReadingServices } from "@/hooks/use-reading-services";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
+import { wasPlaybackCancelled } from "@/lib/reading/playback-interruption";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { delayWithSignal } from "@/lib/api/cold-start-retry";
 import { invalidateApiReadCacheByPrefix } from "@/lib/api/read-cache";
@@ -96,7 +100,15 @@ type QuestionLoadState =
   | { status: "error" };
 
 type VoicePhase = "idle" | "reading" | "listening" | "paused";
-type MicPause = "manual" | "silence" | null;
+// In quiet mode, replay is speaker-only until listening is explicitly enabled.
+type MicPause = "manual" | "quiet" | "interrupted" | null;
+
+interface InterruptedQuizClip {
+  readonly question: ComprehensionQuestionViewModelUI;
+  readonly text: string;
+  readonly choiceId?: string;
+  readonly generation: number;
+}
 
 export type ComprehensionChoiceVisualState =
   "default" | "checking" | "correct" | "wrong";
@@ -448,7 +460,17 @@ function isSkipQuestionVoiceCommand(transcript: string): boolean {
   );
 }
 
-export function ComprehensionQuestion({
+export function ComprehensionQuestion(props: ComprehensionQuestionProps) {
+  // Never carry a pending clip, answer or microphone into another child's turn.
+  return (
+    <QuizTurn
+      key={JSON.stringify([props.child.id, props.sessionId])}
+      {...props}
+    />
+  );
+}
+
+function QuizTurn({
   child,
   initialLoading,
   onComplete,
@@ -457,6 +479,8 @@ export function ComprehensionQuestion({
 }: ComprehensionQuestionProps) {
   const t = useTranslations("reading");
   const tCommon = useTranslations("common");
+  const tSpeech = useTranslations("speech");
+  const replayDescriptionId = useId();
   const { comprehensionService } = useReadingServices();
   const teacherPersona = useTeacherPersona();
   const speechService = useMemo(() => createSpeechService(), []);
@@ -485,6 +509,12 @@ export function ComprehensionQuestion({
   );
   const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
   const [micPaused, setMicPaused] = useState(false);
+  const [interruptedClip, setInterruptedClip] =
+    useState<InterruptedQuizClip | null>(null);
+  const [showInterruption, setShowInterruption] = useState(false);
+  const [speakingFeedback, setSpeakingFeedback] = useState(false);
+  const replayingClipRef = useRef<InterruptedQuizClip | null>(null);
+  const activeClipRef = useRef<InterruptedQuizClip | null>(null);
   const [feedbackNote, setFeedbackNote] = useState<string | null>(null);
   const [cluePending, setCluePending] = useState(false);
   const [skipping, setSkipping] = useState(false);
@@ -577,19 +607,55 @@ export function ComprehensionQuestion({
     }
   }, [clearRemindTimer, clearRestartTimer, clearVoiceSettleTimer]);
 
-  const stopAllVoice = useCallback(() => {
-    flowGenRef.current += 1;
-    clueAbortRef.current?.abort();
-    clueAbortRef.current = null;
-    setCluePending(false);
-    prefetchAbortRef.current?.abort();
-    prefetchAbortRef.current = null;
-    stopVoiceRecognition();
-    speechPlayerRef.current.stop();
-    setReadingChoiceId(null);
-    setPreviewChoiceId(null);
-    setSettlingChoiceId(null);
-  }, [stopVoiceRecognition]);
+  const stopAllVoice = useCallback(
+    (reason?: "suspend" | "keepReplay") => {
+      const previous = flowGenRef.current;
+      const generation = previous + 1;
+      flowGenRef.current = generation;
+      replayingClipRef.current = null;
+      const active = activeClipRef.current;
+      const question = activeQuestionRef.current;
+      activeClipRef.current = null;
+      if (
+        reason === "suspend" &&
+        active?.question === question &&
+        active.generation === previous &&
+        !turnLockedRef.current
+      ) {
+        // Page lifecycle events can beat the media error. Capture the current
+        // utterance before stopping it, even while its audio is still loading.
+        setMicPause("interrupted");
+        setInterruptedClip({ ...active, generation });
+        setShowInterruption(true);
+        setLastHeardTranscript(null);
+        setVoicePhase("paused");
+      } else if (reason && voicePausedRef.current === "interrupted") {
+        // Repeated lifecycle events, silent hints and voice settings must not
+        // discard replay or carry it past a change of question.
+        setInterruptedClip((clip) =>
+          clip?.question === question && clip.generation === previous
+            ? { ...clip, generation }
+            : null,
+        );
+      } else {
+        if (voicePausedRef.current === "interrupted") setMicPause("quiet");
+        setInterruptedClip(null);
+        setShowInterruption(false);
+      }
+      setSpeakingFeedback(false);
+      clueAbortRef.current?.abort();
+      clueAbortRef.current = null;
+      setCluePending(false);
+      prefetchAbortRef.current?.abort();
+      prefetchAbortRef.current = null;
+      stopVoiceRecognition();
+      speechPlayerRef.current.stop();
+      setReadingChoiceId(null);
+      setPreviewChoiceId(null);
+      setSettlingChoiceId(null);
+    },
+    [setMicPause, stopVoiceRecognition],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -597,6 +663,7 @@ export function ComprehensionQuestion({
     void preloadReadingVoiceEngines({ warmWasmStt: false });
     const cleanupVoice = () => {
       flowGenRef.current += 1;
+      activeClipRef.current = null;
       clueAbortRef.current?.abort();
       clueAbortRef.current = null;
       prefetchAbortRef.current?.abort();
@@ -634,7 +701,7 @@ export function ComprehensionQuestion({
     async (
       text: string,
       gen: number,
-      options?: { readonly adaptPersona?: boolean },
+      options?: { readonly adaptPersona?: boolean; readonly choiceId?: string },
     ): Promise<boolean> => {
       if (!mountedRef.current || gen !== flowGenRef.current || isAway())
         return false;
@@ -646,6 +713,15 @@ export function ComprehensionQuestion({
               getEffectiveTeacherPersona().gender,
             );
       const id = `quiz-tts-${(playbackSeqRef.current += 1)}`;
+      const question = activeQuestionRef.current;
+      if (!question) return false;
+      const clip = {
+        question,
+        text: spokenText,
+        choiceId: options?.choiceId,
+        generation: gen,
+      };
+      activeClipRef.current = clip;
       echoGuard.playbackStarted(id, spokenText, performance.now());
       try {
         // Prompts, clues and feedback can quote family books. They must stay
@@ -655,14 +731,65 @@ export function ComprehensionQuestion({
           ephemeral: true,
         });
         return mountedRef.current && gen === flowGenRef.current;
-      } catch {
-        return mountedRef.current && gen === flowGenRef.current;
+      } catch (error) {
+        if (
+          !mountedRef.current ||
+          gen !== flowGenRef.current ||
+          isAway() ||
+          activeQuestionRef.current !== question
+        )
+          return false;
+        // An unavailable clip (including a timeout before its first sound)
+        // must not count as delivered or let the next turn arm the mic.
+        const stopped = wasPlaybackCancelled(error);
+        revealRef.current?.timer?.abort();
+        stopAllVoice();
+        setMicPause(stopped ? "manual" : "interrupted");
+        setVoicePhase("paused");
+        setLastHeardTranscript(null);
+        if (!stopped) {
+          setInterruptedClip({ ...clip, generation: flowGenRef.current });
+          setShowInterruption(true);
+        }
+        return false;
       } finally {
+        if (activeClipRef.current === clip) activeClipRef.current = null;
         echoGuard.playbackEnded(id, performance.now());
       }
     },
-    [echoGuard, isAway],
+    [echoGuard, isAway, setMicPause, stopAllVoice],
   );
+
+  const replayInterruptedClip = async (clip: InterruptedQuizClip) => {
+    if (
+      !mountedRef.current ||
+      isAway() ||
+      activeQuestionRef.current !== clip.question ||
+      clip.generation !== flowGenRef.current ||
+      replayingClipRef.current
+    )
+      return;
+    replayingClipRef.current = clip;
+    setShowInterruption(false);
+    setVoicePhase("reading");
+    setReadingChoiceId(clip.choiceId ?? null);
+    try {
+      await speakGuarded(clip.text, clip.generation, {
+        adaptPersona: false,
+        choiceId: clip.choiceId,
+      });
+    } finally {
+      if (
+        replayingClipRef.current === clip &&
+        clip.generation === flowGenRef.current &&
+        mountedRef.current
+      ) {
+        replayingClipRef.current = null;
+        setReadingChoiceId(null);
+        setVoicePhase("paused");
+      }
+    }
+  };
 
   // Remembered across reloads so the progress bar does not jump while loading.
   const questionPosition = progress.position;
@@ -708,7 +835,7 @@ export function ComprehensionQuestion({
     const active = activeQuestionRef.current;
     if (!active || turnLockedRef.current || isAway() || clueAbortRef.current)
       return;
-    stopAllVoice();
+    stopAllVoice("keepReplay");
     const gen = flowGenRef.current;
     const controller = new AbortController();
     clueAbortRef.current = controller;
@@ -758,8 +885,8 @@ export function ComprehensionQuestion({
     }
     const spokenClue =
       excerpt ?? "Con tìm một từ trong câu hỏi ở bài vừa đọc rồi thử chọn nhé.";
-    await speakGuarded(spokenClue, gen, { adaptPersona: false });
-    if (stillCurrent() && !voicePausedRef.current)
+    const heard = await speakGuarded(spokenClue, gen, { adaptPersona: false });
+    if (heard && stillCurrent() && !voicePausedRef.current)
       startVoiceListenRef.current(active, gen);
   }, [comprehensionService, isAway, sessionId, speakGuarded, stopAllVoice, t]);
 
@@ -787,11 +914,21 @@ export function ComprehensionQuestion({
       const timer = new AbortController();
       reveal.timer = timer;
       const { signal } = timer;
+      const gen = flowGenRef.current;
+      const speakExplanation = async () => {
+        setSpeakingFeedback(true);
+        try {
+          return await speakGuarded(reveal.feedback, gen, {
+            adaptPersona: false,
+          });
+        } finally {
+          if (mountedRef.current && gen === flowGenRef.current)
+            setSpeakingFeedback(false);
+        }
+      };
       const speech =
         withAudio && hasQuizVoiceCapabilities() && !voicePausedRef.current
-          ? speakGuarded(reveal.feedback, flowGenRef.current, {
-              adaptPersona: false,
-            })
+          ? speakExplanation()
           : undefined;
       try {
         await Promise.race([
@@ -1105,7 +1242,7 @@ export function ComprehensionQuestion({
               return;
             }
             if (silenceReminderCountRef.current > 0) {
-              setMicPause("silence");
+              setMicPause("quiet");
               setVoicePhase("paused");
               setLastHeardTranscript(null);
               stopAllVoice();
@@ -1455,6 +1592,7 @@ export function ComprehensionQuestion({
       if (
         !replayOnly &&
         (!canSendSpeech() || !isAndroidNativeSpeechAvailable()) &&
+        !isInjectedTestSpeechRecognition(getSpeechRecognitionCtor()) &&
         detectBrowserWasmSttSupport().supported &&
         !getBrowserWasmSttClient().isReady()
       ) {
@@ -1576,7 +1714,7 @@ export function ComprehensionQuestion({
         const ok = await speakGuarded(
           `Đáp án ${letter}: ${choice.label}`,
           gen,
-          { adaptPersona: false },
+          { adaptPersona: false, choiceId: choice.id },
         );
         if (!ok) {
           if (mountedRef.current && gen === flowGenRef.current)
@@ -1662,7 +1800,7 @@ export function ComprehensionQuestion({
         reveal.timer?.abort();
         reveal.timer = undefined;
       }
-      stopAllVoice();
+      stopAllVoice("suspend");
       setVoicePhase(voicePausedRef.current ? "paused" : "idle");
     };
     const resume = () => {
@@ -1675,6 +1813,7 @@ export function ComprehensionQuestion({
       )
         return;
       suspendedRef.current = null;
+      if (voicePausedRef.current === "interrupted") return;
       if (revealRef.current) {
         void showFeedback();
         return;
@@ -1766,9 +1905,27 @@ export function ComprehensionQuestion({
     return initialLoading;
   }
 
+  const playingHeldAudio = Boolean(
+    speakingFeedback || (interruptedClip && voicePhase === "reading"),
+  );
   const handleToggleVoicePause = () => {
+    const reveal = revealRef.current;
+    const currentClip =
+      replayingClipRef.current ??
+      (speakingFeedback && reveal
+        ? { question: reveal.question, text: reveal.feedback }
+        : null);
+    if (currentClip && currentClip.question === activeQuestionRef.current) {
+      reveal?.timer?.abort();
+      stopAllVoice();
+      setMicPause("interrupted");
+      setVoicePhase("paused");
+      setInterruptedClip({ ...currentClip, generation: flowGenRef.current });
+      return;
+    }
     if (micPaused) {
-      if (voicePhaseRef.current === "reading") stopAllVoice();
+      if (voicePhaseRef.current === "reading" || interruptedClip)
+        stopAllVoice();
       setMicPause(null);
       if (loadState.status === "ready" && !turnLockedRef.current) {
         startVoiceListen(loadState.value, flowGenRef.current);
@@ -1781,9 +1938,21 @@ export function ComprehensionQuestion({
     }
   };
 
+  const replayIndex = interruptedClip?.choiceId
+    ? interruptedClip.question.choices.findIndex(
+        (choice) => choice.id === interruptedClip.choiceId,
+      )
+    : -1;
+  const replayLetter =
+    interruptedClip && replayIndex >= 0
+      ? choiceLetterForSpeech(
+          interruptedClip.question.choices[replayIndex]!,
+          replayIndex,
+        )
+      : null;
   const voiceStatusPill =
     voicePhase === "listening" ? (
-      <span className="inline-flex shrink-0 items-center gap-2 rounded-full border border-emerald-500/35 bg-success-surface px-3 py-1 text-xs font-extrabold text-emerald-950">
+      <span className="inline-flex max-w-full min-w-0 items-center gap-2 rounded-full border border-emerald-500/35 bg-success-surface px-3 py-1 text-xs font-extrabold text-emerald-950">
         <span
           aria-hidden="true"
           className="size-2 rounded-full bg-emerald-600 motion-safe:animate-pulse"
@@ -1791,30 +1960,49 @@ export function ComprehensionQuestion({
         {t("comprehension.listeningBadge")}
       </span>
     ) : voicePhase === "reading" ? (
-      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-primary/30 bg-sky px-3 py-1 text-xs font-extrabold text-primary-hover">
+      <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-primary/30 bg-sky px-3 py-1 text-xs font-extrabold text-primary-hover">
         <Volume2 aria-hidden="true" className="size-3.5 shrink-0" />
-        {t("comprehension.readingBadge")}
+        {interruptedClip
+          ? t("comprehension.replayAudio")
+          : t("comprehension.readingBadge")}
       </span>
     ) : voicePhase === "paused" ? (
-      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3 py-1 text-xs font-bold text-muted">
+      <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3 py-1 text-xs font-bold text-muted">
         <MicOff aria-hidden="true" className="size-3.5 shrink-0" />
         {t("comprehension.pausedBadge")}
       </span>
     ) : null;
 
   return (
-    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-3 px-3.5 pt-0 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-8 sm:py-6">
+    <section
+      className={cn(
+        styles.screen,
+        "mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-3 px-3.5 pt-0 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:gap-5 sm:px-8 sm:py-6",
+      )}
+    >
       <BookChildHeader
         backHref="/dashboard"
         child={child}
         mobileLabel={t("session.mobileLabel")}
       />
-      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-2.5 sm:gap-4">
-        <div className="rounded-2xl border border-primary/20 bg-linear-to-br from-sky via-cream to-[#fff1bf] px-3 py-2 shadow-xs sm:px-6 sm:py-4">
+      <div
+        className={cn(
+          styles.body,
+          "mx-auto flex w-full max-w-[760px] flex-col gap-2.5 sm:gap-4",
+        )}
+      >
+        <div
+          className={cn(
+            styles.summary,
+            "rounded-2xl border border-primary/20 bg-linear-to-br from-sky via-cream to-[#fff1bf] px-3 py-2 shadow-xs sm:px-6 sm:py-4",
+          )}
+        >
           <div className="flex min-w-0 items-center gap-2 sm:gap-4">
-            <ReadingReviewOwl className="h-auto w-12 shrink-0 sm:w-20" />
+            <ReadingReviewOwl
+              className={cn(styles.owl, "h-auto w-12 shrink-0 sm:w-20")}
+            />
             <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <h1 className="basis-full text-base leading-tight font-extrabold tracking-tight text-balance text-primary-hover sm:basis-auto sm:text-[24px]">
+              <h1 className="min-w-0 basis-full text-base leading-tight font-extrabold tracking-tight text-balance wrap-anywhere text-primary-hover sm:basis-auto sm:text-[1.5rem] sm:leading-snug">
                 {t("comprehension.heading")}
               </h1>
               {loadState.status === "ready" && (
@@ -1827,7 +2015,7 @@ export function ComprehensionQuestion({
           </div>
           <div
             aria-hidden="true"
-            className="mt-2 grid w-full gap-1.5 sm:mt-3"
+            className={cn(styles.progress, "mt-2 grid w-full gap-1.5 sm:mt-3")}
             style={{
               gridTemplateColumns: `repeat(${questionTotal ?? 5}, minmax(0, 1fr))`,
             }}
@@ -1889,41 +2077,69 @@ export function ComprehensionQuestion({
           </div>
         ) : (
           <>
-            <div className="rounded-2xl border border-primary/20 bg-gradient-to-b from-cream via-cream/75 to-white px-2.5 py-3 shadow-sm min-[360px]:px-3 sm:p-5">
+            <div
+              className={cn(
+                styles.prompt,
+                "rounded-2xl border border-primary/20 bg-gradient-to-b from-cream via-cream/75 to-white px-2.5 py-3 shadow-sm min-[360px]:px-3 sm:p-5",
+              )}
+            >
               <p
-                className="viread-learning-content text-[22px] leading-snug font-extrabold text-ink sm:text-[28px] sm:leading-[1.3]"
+                className="viread-learning-content text-[1.375rem] leading-snug font-extrabold wrap-anywhere text-ink sm:text-[1.75rem] sm:leading-[1.3]"
                 dir="ltr"
                 lang="vi"
               >
                 {loadState.value.question.prompt}
               </p>
               <div
-                className="mt-3 flex flex-wrap items-center gap-1 min-[360px]:gap-1.5 sm:gap-2"
+                className={cn(
+                  styles.toolbar,
+                  "mt-3 flex flex-wrap items-center gap-1 min-[360px]:gap-1.5 sm:gap-2",
+                )}
                 data-testid="comprehension-audio-toolbar"
               >
                 <button
                   type="button"
-                  disabled={turnLocked}
+                  aria-describedby={
+                    replayLetter ? replayDescriptionId : undefined
+                  }
+                  disabled={
+                    playingHeldAudio || (turnLocked && !interruptedClip)
+                  }
                   onClick={() => {
                     if (isAway()) return;
-                    const replayOnly = voicePausedRef.current === "silence";
+                    if (interruptedClip) {
+                      void replayInterruptedClip(interruptedClip);
+                      return;
+                    }
+                    const replayOnly =
+                      voicePausedRef.current === "quiet" ||
+                      voicePausedRef.current === "interrupted";
                     if (!replayOnly) setMicPause(null);
                     setLastHeardTranscript(null);
                     void readQuestionAloud(loadState.value, replayOnly);
                   }}
                   className="inline-flex min-h-11 min-w-[72px] max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-primary/25 bg-sky/75 px-2 text-xs min-[375px]:px-3 font-bold text-primary-hover shadow-2xs transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3.5 sm:text-sm"
                 >
-                  <Volume2
-                    aria-hidden="true"
-                    className="hidden size-4 shrink-0 min-[360px]:block"
-                  />
+                  {replayLetter ? (
+                    <bdi
+                      aria-hidden="true"
+                      className="inline-flex size-[1.25rem] shrink-0 items-center justify-center rounded-full bg-primary text-xs leading-none font-extrabold text-white"
+                    >
+                      {replayLetter}
+                    </bdi>
+                  ) : (
+                    <Volume2
+                      aria-hidden="true"
+                      className="hidden size-4 shrink-0 min-[360px]:block"
+                    />
+                  )}
                   {t("comprehension.replayAudio")}
                 </button>
                 <button
                   type="button"
-                  disabled={turnLocked}
+                  disabled={turnLocked && !playingHeldAudio}
                   onClick={handleToggleVoicePause}
-                  aria-pressed={micPaused}
+                  aria-pressed={playingHeldAudio ? undefined : micPaused}
                   className={cn(
                     "inline-flex min-h-11 min-w-[72px] max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border px-1.5 text-xs font-bold shadow-2xs min-[360px]:px-2 min-[375px]:px-3 transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3.5 sm:text-sm",
                     micPaused
@@ -1931,7 +2147,12 @@ export function ComprehensionQuestion({
                       : "border-primary/35 bg-white text-ink hover:bg-cream",
                   )}
                 >
-                  {micPaused ? (
+                  {playingHeldAudio ? (
+                    <>
+                      <Square aria-hidden="true" className="size-4" />
+                      {t("session.stopSelfRecording")}
+                    </>
+                  ) : micPaused ? (
                     <>
                       <Mic
                         aria-hidden="true"
@@ -1964,7 +2185,12 @@ export function ComprehensionQuestion({
                   </Button>
                 ) : null}
               </div>
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 sm:mt-3">
+              <div
+                className={cn(
+                  styles.guidance,
+                  "mt-2 flex flex-wrap items-center justify-between gap-2 sm:mt-3",
+                )}
+              >
                 <span
                   className={cn(
                     "inline-flex min-w-0 grow basis-full items-center gap-1.5 text-sm font-semibold sm:basis-56",
@@ -1976,17 +2202,37 @@ export function ComprehensionQuestion({
                     aria-hidden="true"
                     className="size-4 shrink-0 text-primary"
                   />
-                  {isSubmitting
-                    ? t("comprehension.choiceStateChecking")
-                    : result
-                      ? feedbackNote
-                      : voicePhase === "listening"
-                        ? t("comprehension.voiceHintChip", {
-                            letters: loadState.value.choices
-                              .map(choiceLetterForSpeech)
-                              .join(", "),
+                  {replayLetter && (
+                    <span
+                      id={replayDescriptionId}
+                      className={
+                        voicePhase === "reading" ? undefined : "sr-only"
+                      }
+                    >
+                      {t("comprehension.replayChoiceOnly", {
+                        letter: replayLetter,
+                      })}
+                    </span>
+                  )}
+                  {replayLetter && voicePhase === "reading"
+                    ? null
+                    : showInterruption
+                      ? replayLetter
+                        ? t("comprehension.interruptedChoice", {
+                            letter: replayLetter,
                           })
-                        : t("comprehension.touchHintChip")}
+                        : tSpeech("playback.partialPlayback")
+                      : isSubmitting
+                        ? t("comprehension.choiceStateChecking")
+                        : result
+                          ? feedbackNote
+                          : voicePhase === "listening"
+                            ? t("comprehension.voiceHintChip", {
+                                letters: loadState.value.choices
+                                  .map(choiceLetterForSpeech)
+                                  .join(", "),
+                              })
+                            : t("comprehension.touchHintChip")}
                 </span>
                 {lastHeardTranscript && voicePhase !== "paused" ? (
                   <span
@@ -2009,12 +2255,13 @@ export function ComprehensionQuestion({
 
             <div
               className={cn(
+                styles.choices,
                 "grid gap-2 sm:gap-3",
                 loadState.value.choices.length === 4 &&
                   loadState.value.choices.every(
                     ({ label }) => label.length <= 6 && !/\s/u.test(label),
                   ) &&
-                  "grid-cols-2 sm:grid-cols-1",
+                  styles.shortChoices,
               )}
             >
               {loadState.value.choices.map((choice) => {
@@ -2072,7 +2319,7 @@ export function ComprehensionQuestion({
                   >
                     <span
                       className={cn(
-                        "flex size-8 shrink-0 items-center justify-center rounded-xl text-base font-extrabold sm:size-11 sm:text-lg",
+                        "flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded-xl text-base leading-snug font-extrabold sm:min-h-11 sm:min-w-11 sm:text-lg",
                         choiceState === "checking"
                           ? "bg-amber-500 text-amber-950 shadow-2xs"
                           : choiceState === "correct"
@@ -2088,7 +2335,7 @@ export function ComprehensionQuestion({
                     </span>
                     <span
                       className={cn(
-                        "viread-learning-content min-w-0 wrap-anywhere flex-1 text-start text-[17px] leading-snug font-bold sm:text-[19px]",
+                        "viread-learning-content min-w-0 wrap-anywhere flex-1 text-start text-[1.0625rem] leading-snug font-bold sm:text-[1.1875rem]",
                         choiceState === "correct"
                           ? "text-emerald-950"
                           : choiceState === "wrong"
@@ -2169,7 +2416,7 @@ export function ComprehensionQuestion({
                 ) : null}
                 <span>
                   {feedbackNote ??
-                    (voicePhase === "reading"
+                    (voicePhase === "reading" && !interruptedClip
                       ? adaptTextToTeacherPersona(
                           t("comprehension.readingOptionsStatus"),
                           teacherPersona.gender,
@@ -2201,7 +2448,7 @@ export function ComprehensionQuestion({
                 variant={result ? "primary" : "outline"}
                 size="compact"
                 fullWidth={false}
-                className="min-h-11 rounded-full px-4 text-sm"
+                className="min-h-11 max-w-full rounded-full px-4 text-sm leading-snug"
                 disabled={!result && turnLocked}
                 onClick={
                   result
@@ -2228,9 +2475,12 @@ export function ComprehensionQuestion({
                 disabled={turnLocked || voicePhase === "listening"}
                 fallbackNotice={speechPlayer.fallbackNotice}
                 isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
+                onOpen={() => {
+                  if (activeClipRef.current) stopAllVoice("suspend");
+                }}
                 onPreview={(sample) => {
                   if (isAway()) return;
-                  stopAllVoice();
+                  stopAllVoice("keepReplay");
                   return speechPlayer.play(sample, {
                     coaching: true,
                     cacheScope: "COACHING",
@@ -2239,8 +2489,8 @@ export function ComprehensionQuestion({
                     utteranceKind: "voice_preview",
                   });
                 }}
-                onStopPreview={stopAllVoice}
-                triggerClassName="h-11 min-h-11 w-auto shrink-0 flex-row gap-1.5 rounded-full border border-border bg-white px-3 py-0 text-xs font-bold text-ink shadow-2xs hover:border-primary/40 hover:bg-sky/45 sm:px-3.5 sm:text-sm"
+                onStopPreview={() => stopAllVoice("keepReplay")}
+                triggerClassName="min-h-11 w-auto max-w-full flex-row gap-1.5 rounded-full border border-border bg-white px-3 py-0 text-xs font-bold text-ink shadow-2xs hover:border-primary/40 hover:bg-sky/45 sm:px-3.5 sm:text-sm"
                 triggerFullWidth={false}
                 triggerIconClassName="size-4 shrink-0 lg:size-4"
               />
@@ -2249,7 +2499,7 @@ export function ComprehensionQuestion({
                 variant="secondary"
                 fullWidth={false}
                 size="touch"
-                className="rounded-full"
+                className="max-w-full rounded-full text-label leading-snug"
                 disabled={turnLocked}
                 onClick={() => void skipQuestions("remaining")}
               >
