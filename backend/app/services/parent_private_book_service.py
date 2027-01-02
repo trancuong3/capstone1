@@ -97,6 +97,7 @@ from app.services.ocr_ai.review_mode import (
 from app.services.ocr_ai.page_review import (
     UNAVAILABLE, book_context, current_private_review, current_review, review_page, reviewed_scope,
 )
+from app.services.private_page_hold import current_owner_correction
 from app.services.private_duplicate_consent import (
     accept_duplicate, duplicate_marker, pending_duplicate, stage_source_duplicates,
 )
@@ -326,7 +327,8 @@ def _parent_review_reasons(sub: ParentBookPageSubmission) -> list[ParentToolRevi
     Do not return raw model findings, explanations, excerpts, or unknown codes.
     These labels explain the hold, not a verdict or a way to bypass it.
     """
-    if sub.WorkflowStatus not in ("NEEDS_ADMIN_REVIEW", "PENDING_ADMIN"):
+    owner_correction = current_owner_correction(sub)
+    if sub.WorkflowStatus not in ("NEEDS_ADMIN_REVIEW", "PENDING_ADMIN") and not owner_correction:
         return []
     reasons: set[ParentToolReviewReason] = set()
     for finding in sub.ToolCheckFindingsJson or []:
@@ -343,6 +345,8 @@ def _parent_review_reasons(sub: ParentBookPageSubmission) -> list[ParentToolRevi
         elif source == "RULE":
             if category == "CHECK_CONTENT":
                 reasons.add("TEXT_CONTENT")
+            elif owner_correction and category == "IMAGE_ONLY_OR_BLANK_PAGE":
+                reasons.add("TEXT_QUALITY")
             elif category in {
                 "CHECK_IMAGE", "CHECK_FRAMING", "IMAGE_CHANGED",
                 "INVALID_IMAGE", "IMAGE_ONLY_OR_BLANK_PAGE",
@@ -400,6 +404,13 @@ def _parent_safe_notice(sub: ParentBookPageSubmission) -> str | None:
     if status_val == "REJECTED":
         return "Admin đã từ chối phiên bản trang này. Hãy xem lý do, chỉnh sửa hoặc tải bản mới để kiểm tra lại."
     if status_val == "NEEDS_RECHECK":
+        if current_owner_correction(sub):
+            if sub.IsImageOnly or not (sub.CandidateText or "").strip():
+                return "Chưa nhận diện được chữ. Hãy chọn ảnh có chữ rõ hoặc bổ sung văn bản và kiểm tra lại. Trang chưa được thêm vào sách."
+            reasons = _parent_review_reasons(sub)
+            if "RIGHTS_DECLARATION" in reasons:
+                return "Ba mẹ cần bổ sung khai báo nguồn và quyền sử dụng, đồng thời sửa các lỗi chữ nếu có. Trang chưa được thêm vào sách."
+            return "Ba mẹ hãy sửa các điểm chưa đạt về văn bản hoặc thay ảnh rõ chữ, rồi kiểm tra lại. Trang chưa được thêm vào sách."
         if sub.AdminDecision == "REQUEST_CHANGES":
             return "Admin yêu cầu chỉnh sửa trang này. Sau khi sửa nội dung hoặc tải ảnh mới, trang cần chạy kiểm tra lại."
         return "Nội dung hoặc ảnh đã thay đổi nên kết quả kiểm tra và phê duyệt cũ không còn hiệu lực. Cần kiểm tra lại."
@@ -572,6 +583,7 @@ class ParentPrivateBookService:
         workflow = _display_workflow(book, sub)
         held = workflow != sub.WorkflowStatus
         duplicate = pending_duplicate(sub)
+        owner_correction = current_owner_correction(sub)
         can_add = not held and _can_add_submission(book, sub)
         can_req = (
             book.LifecycleStatus == "ACTIVE"
@@ -625,7 +637,10 @@ class ParentPrivateBookService:
             submission_version=int(sub.SubmissionVersion),
             optimistic_lock_version=int(sub.OptimisticLockVersion),
             workflow_status=workflow,  # type: ignore[arg-type]
-            workflow_status_label="Cần xác nhận trang trùng" if duplicate else WORKFLOW_STATUS_LABELS.get(workflow, workflow),
+            workflow_status_label=(
+                "Cần xác nhận trang trùng" if duplicate else
+                ("Cần ba mẹ chỉnh sửa" if owner_correction else WORKFLOW_STATUS_LABELS.get(workflow, workflow))
+            ),
             progress_pct=progress_pct,
             ocr_status=sub.OcrStatus,
             ocr_text=sub.OcrText,

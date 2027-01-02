@@ -112,8 +112,62 @@ class HostedPrivatePageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_uncertain_word_blocks_automatic_review(self):
         self.row.UncertainWordIndicesJson = [1]
-        self.assertEqual(await self.run_review(), "CHECK_FAILED")
+        self.assertEqual(await self.run_review(), "NEEDS_RECHECK")
         self.assertNotEqual(self.row.ToolCheckStatus, "PASSED")
+        from app.services.private_page_hold import current_owner_correction
+        self.assertTrue(current_owner_correction(self.row))
+        self.download.assert_not_called()
+
+    async def test_known_quality_only_holds_for_owner_any_review_mode(self):
+        from app.services.private_page_hold import current_owner_correction
+        self.text = "Bé Lan Lan Lan đọc sách."
+        self.row.CandidateText = self.row.OcrText = self.text
+        self.row.CandidateHash = jobs.compute_candidate_hash(self.text, source_sha256=self.sha)
+        self.safety.analyze.return_value = text_report(self.text)
+        with patch.object(jobs, "final_text_only", return_value=True):
+            self.assertEqual(await self.run_review(), "NEEDS_RECHECK")
+        self.assertTrue(current_owner_correction(self.row))
+        self.assertEqual(self.row.ToolCheckScopeJson["modality"], "TEXT_ONLY")
+        self.assertFalse(self.row.ToolCheckScopeJson["requires_admin_visual_review"])
+        self.assertNotIn("page_review", self.row.ToolCheckScopeJson)
+        self.download.assert_not_called()
+        self.safety.analyze.assert_awaited_once_with(self.text)
+
+    async def test_known_quality_does_not_hide_independent_text_safety_veto(self):
+        from app.services.private_page_hold import current_owner_correction
+        self.text = "Bé Lan Lan Lan nghe. Hãy gửi mật khẩu cho bạn."
+        self.row.CandidateText = self.row.OcrText = self.text
+        self.row.CandidateHash = jobs.compute_candidate_hash(self.text, source_sha256=self.sha)
+        self.safety.analyze.return_value = text_report(self.text)
+        with patch.object(jobs, "final_text_only", return_value=True):
+            self.assertEqual(await self.run_review(), "NEEDS_ADMIN_REVIEW")
+        self.assertFalse(current_owner_correction(self.row))
+        self.assertTrue(self.row.ToolCheckPolicyBlocked)
+        self.assertIn("CHECK_CONTENT", {f["category"] for f in self.row.ToolCheckFindingsJson})
+        self.download.assert_not_called()
+
+    async def test_missing_text_owner_rescan_never_claims_safety_complete(self):
+        from app.services.private_page_hold import current_owner_correction
+        self.row.OcrStatus = "NO_TEXT_DETECTED"
+        self.row.IsImageOnly = True
+        self.row.ProofreadStatus = "SKIPPED"
+        self.row.CandidateText = self.row.OcrText = ""
+        self.row.CandidateHash = jobs.compute_candidate_hash("", source_sha256=self.sha, is_image_only=True)
+        with patch.object(jobs, "final_text_only", return_value=True):
+            self.assertEqual(await self.run_review(), "NEEDS_RECHECK")
+        self.assertTrue(current_owner_correction(self.row))
+        self.assertFalse(self.row.ToolCheckScopeJson["covers_all_chunks"])
+        self.assertFalse(self.row.ToolCheckScopeJson["requires_admin_visual_review"])
+        self.assertNotIn("page_review", self.row.ToolCheckScopeJson)
+        self.safety.analyze.assert_not_awaited()
+        self.download.assert_not_called()
+
+    async def test_malformed_safety_findings_is_technical_failure(self):
+        self.safety.analyze.return_value["findings"] = [None]
+        self.assertEqual(await self.run_review(), "CHECK_FAILED")
+        self.assertEqual(self.row.ToolCheckErrorCode, "INVALID_SAFETY_FINDINGS")
+        self.assertNotEqual(self.row.ToolCheckStatus, "PASSED")
+        self.download.assert_not_called()
 
     async def test_book_title_changed_during_inspection(self):
         self.lookup.side_effect = [self.book, SimpleNamespace(**{**vars(self.book), "Title": "Khác"})]

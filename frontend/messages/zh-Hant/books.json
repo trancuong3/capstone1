@@ -340,6 +340,8 @@
     }
   },
   "privateManager": {
+    "ownerCorrectionNotice": "家長需要修正文字或來源及使用權聲明，然後重新檢查。此頁尚未加入書中。",
+    "ownerMissingTextNotice": "未偵測到可讀文字。請上傳文字清晰的圖片或補充文字後重新檢查。此頁尚未加入書中。",
     "duplicateWarning": "偵測到重複頁面",
     "duplicateMatchedPage": "與本書第 {page} 頁相符。",
     "duplicateExplanation": "你可以替換或取消此頁，也可確認保留兩頁並繼續文字與安全檢查。此頁尚未加入書中。",

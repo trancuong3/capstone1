@@ -340,6 +340,8 @@
     }
   },
   "privateManager": {
+    "ownerCorrectionNotice": "부모가 텍스트 또는 출처 및 사용 권한 신고를 수정한 후 다시 검사해야 합니다. 아직 책에 추가되지 않았습니다.",
+    "ownerMissingTextNotice": "읽을 수 있는 텍스트를 감지하지 못했습니다. 글자가 선명한 이미지를 올리거나 텍스트를 추가하고 다시 검사하세요. 아직 책에 추가되지 않았습니다.",
     "duplicateWarning": "중복 페이지가 발견되었습니다",
     "duplicateMatchedPage": "이 책의 {page}쪽과 일치합니다.",
     "duplicateExplanation": "페이지를 교체하거나 취소할 수 있습니다. 둘 다 유지하려면 확인하여 텍스트와 안전성 검사를 계속하세요. 아직 책에 추가되지 않았습니다.",

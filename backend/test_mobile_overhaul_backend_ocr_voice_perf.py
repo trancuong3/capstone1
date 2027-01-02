@@ -659,7 +659,9 @@ class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
                 )
                 safety.analyze.assert_awaited_once()
 
-            self.assertEqual(res["status"], "NEEDS_ADMIN_REVIEW")
+            self.assertEqual(res["status"], "NEEDS_RECHECK")
+            from app.services.private_page_hold import current_owner_correction
+            self.assertTrue(current_owner_correction(sub))
             if text_only:
                 self.assertEqual(rewrite_calls, [])
                 self.assertEqual(sub.CandidateText, "Con meo nhỏ")

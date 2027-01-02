@@ -340,6 +340,8 @@
     }
   },
   "privateManager": {
+    "ownerCorrectionNotice": "家长需要修正文本文字或来源及使用权声明，然后重新检查。此页尚未添加到书中。",
+    "ownerMissingTextNotice": "未检测到可读文字。请上传文字清晰的图片或补充文字后重新检查。此页尚未添加到书中。",
     "duplicateWarning": "检测到重复页面",
     "duplicateMatchedPage": "与本书第 {page} 页匹配。",
     "duplicateExplanation": "你可以替换或取消该页，也可确认保留两页并继续文本和安全检查。该页尚未添加到书中。",

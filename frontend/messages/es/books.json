@@ -340,6 +340,8 @@
     }
   },
   "privateManager": {
+    "ownerCorrectionNotice": "Los padres deben corregir el texto o la declaración de fuente y uso y volver a revisar. La página aún no se ha agregado al libro.",
+    "ownerMissingTextNotice": "No se detectó texto legible. Sube una imagen clara con texto o añade texto y vuelve a revisar. La página aún no se ha agregado al libro.",
     "duplicateWarning": "Página duplicada detectada",
     "duplicateMatchedPage": "Coincide con la página {page} de este libro.",
     "duplicateExplanation": "Sustituye o cancela la página, o confirma que deseas conservar ambas y continuar las revisiones de texto y seguridad. La página aún no se ha agregado al libro.",

@@ -365,7 +365,7 @@ class Group2PipelineAndWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sub2.ToolCheckErrorCode, "INCOMPLETE_CHUNK_COVERAGE")
 
     async def test_pipeline_is_image_only_fallback_and_retry_reset(self):
-        # 1) Stuck CHECKING + IsImageOnly=True transitions to NEEDS_ADMIN_REVIEW instead of looping
+        # 1) Stuck CHECKING + IsImageOnly=True holds for owner rescan instead of looping
         sub = _make_submission(
             WorkflowStatus="CHECKING",
             OcrStatus="NO_TEXT_DETECTED",
@@ -383,9 +383,9 @@ class Group2PipelineAndWorkerTests(unittest.IsolatedAsyncioTestCase):
                 list_staged_duplicate_texts=AsyncMock(return_value=[]),
             )
             await process_submission_stages(db, SUB_ID, worker_id="worker-img")
-        self.assertEqual(sub.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
+        self.assertEqual(sub.WorkflowStatus, "NEEDS_RECHECK")
         self.assertEqual(sub.ToolCheckStatus, "FLAGGED")
-        self.assertTrue(sub.ToolCheckScopeJson.get("requires_admin_visual_review"))
+        self.assertFalse(sub.ToolCheckScopeJson.get("covers_all_chunks"))
         self.assertIsNotNone(sub.CandidateHash)
         db.commit.assert_awaited_once()
 
