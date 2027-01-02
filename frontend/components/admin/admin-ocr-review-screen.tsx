@@ -87,7 +87,12 @@ import {
 import {
   awaitPageApproval,
   hasApprovedPageReceipt,
+  hasCurrentReviewInput,
+  hasPreviousTextChecks,
   hasReviewConflict,
+  incompleteReviewHint,
+  isExactReviewCopy,
+  needsFreshReviewCopy,
   pageReviewOutcome,
   receiptMatchesWorkflow,
 } from "@/lib/ocr/await-page-approval";
@@ -1643,8 +1648,9 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
             mountedRef.current &&
             draftEditVersionRef.current === version &&
             items.length &&
-            (items[0]?.page_revision_id !== approved.page_revision_id ||
-              items[0]?.is_current_verified)
+            (items[0].revision_no > approved.revision_no ||
+              (items[0].page_revision_id === approved.page_revision_id &&
+                items[0].is_current_verified))
           )
             setHistory(items);
         })
@@ -2262,9 +2268,9 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
         !currentVerifiedNeedsReview)
     )
       return;
-    const requestedRevisionId = detail.page_revision_id;
+    let requestedRevisionId = detail.page_revision_id;
     const requestedText = draftText;
-    const requestedVersion = draftEditVersionRef.current;
+    let requestedVersion = draftEditVersionRef.current;
     const requestedTokens = tokenizePageText(requestedText);
     const expectedTokenCount = requestedTokens.length;
     const controller = new AbortController();
@@ -2333,24 +2339,62 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
         setWords(inputWords);
       }
       submitted = true;
-      const workflow = await ocr.runCombinedWorkflow(
-        pageId,
-        requestedRevisionId,
-        requestedText,
-        inputWords,
-        (progress) => {
-          if (mountedRef.current) setAiProgress(progress);
-        },
-        controller.signal,
-      );
+      const run = () =>
+        ocr.runCombinedWorkflow(
+          pageId,
+          requestedRevisionId,
+          requestedText,
+          inputWords,
+          (progress) => {
+            if (mountedRef.current) setAiProgress(progress);
+          },
+          controller.signal,
+        );
+      let workflow = await run();
+      if (!isCurrent()) return;
       if (
-        !mountedRef.current ||
-        draftEditVersionRef.current !== requestedVersion ||
-        detail?.page_revision_id !== requestedRevisionId
+        currentHold !== "warning" &&
+        !mustSave &&
+        requestedText === detail.draft_text &&
+        (await needsFreshReviewCopy(
+          ocr,
+          bookId,
+          detail,
+          workflow,
+          controller.signal,
+        ))
       ) {
-        return;
+        if (!isCurrent()) return;
+        const copy = await revisions.createDraft(pageId, requestedRevisionId);
+        if (!isCurrent()) return;
+        if (
+          !isExactReviewCopy(detail, copy) ||
+          copy.ocr_metadata.source_revision_id !== requestedRevisionId
+        ) {
+          setRecovery("changed");
+          return;
+        }
+        applyDetail(copy);
+        requestedRevisionId = copy.page_revision_id;
+        requestedVersion = draftEditVersionRef.current;
+        inputWords = [...copy.words];
+        setHistory(
+          (items) =>
+            items && [
+              {
+                page_revision_id: copy.page_revision_id,
+                revision_no: copy.revision_no,
+                created_at: copy.created_at,
+                verification_status: copy.verification_status,
+                is_current_verified: false,
+              },
+              ...items,
+            ],
+        );
+        setAiProgress(null);
+        workflow = await run();
       }
-      if (controller.signal.aborted) return;
+      if (!isCurrent()) return;
       if (
         workflow.page_id !== pageId ||
         workflow.book_id !== bookId ||
@@ -2486,8 +2530,7 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
     } catch (cause) {
       if (
         !mountedRef.current ||
-        draftEditVersionRef.current !== requestedVersion ||
-        detail?.page_revision_id !== requestedRevisionId
+        draftEditVersionRef.current !== requestedVersion
       ) {
         return;
       }
@@ -3875,6 +3918,12 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
   const showConflict =
     !!aiWorkflow && !hasLocalEdits && hasReviewConflict(aiWorkflow);
   const showIssue = showWarning || showConflict;
+  const previousTextChecks =
+    !showWarning &&
+    !checking &&
+    !hasLocalEdits &&
+    !!aiWorkflow &&
+    hasPreviousTextChecks(detail, aiWorkflow);
   const waitingForAi =
     busy === "ai_correct"
       ? aiProgress?.status === "QUEUED"
@@ -3951,7 +4000,11 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
                   : reviewState === "failed" ||
                       reviewState === "clean" ||
                       (reviewState === "attention" && !showConflict)
-                    ? t("ocrReview.quick.waiting")
+                    ? previousTextChecks
+                      ? t("ocrReview.quick.oldTextReview")
+                      : aiWorkflow
+                        ? incompleteReviewHint(aiWorkflow, t)
+                        : t("ocrReview.quick.waiting")
                     : reviewState === "attention"
                       ? aiWorkflow?.uncertain_word_indices.length
                         ? t("books.aiBatch.errors.uncertain")
@@ -3963,7 +4016,10 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
                         : reviewHint;
   const reason =
     !hasLocalEdits &&
-    aiWorkflow?.safety_metadata.page_review_status === "REVIEW_REQUIRED"
+    aiWorkflow &&
+    (reviewState === "warning" ||
+      (!checking && hasCurrentReviewInput(aiWorkflow))) &&
+    aiWorkflow.safety_metadata.page_review_status === "REVIEW_REQUIRED"
       ? aiWorkflow.safety_metadata.page_review_reason
       : null;
   const printConflict =
@@ -4691,8 +4747,10 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
     {
       label: t("ocrReview.quick.spelling"),
       issue:
-        reason === "CHECK_SPELLING" ||
-        Boolean(!hasLocalEdits && aiWorkflow?.uncertain_word_indices.length),
+        !checking &&
+        showConflict &&
+        (reason === "CHECK_SPELLING" ||
+          Boolean(aiWorkflow?.uncertain_word_indices.length)),
     },
     {
       label: t("ocrReview.quick.content"),
@@ -4700,6 +4758,7 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
     },
     {
       label: t("ocrReview.quick.picture"),
+      picture: true,
       issue: imageProblem || printConflict || awaitingImageReview,
     },
   ];
@@ -4776,7 +4835,10 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
             "rounded-2xl border px-4 py-4 sm:px-6",
             showWarning
               ? "border-red-200 bg-red-50 text-red-950"
-              : showConflict || misaligned
+              : showConflict ||
+                  misaligned ||
+                  reviewState === "failed" ||
+                  reviewState === "attention"
                 ? "border-amber-200 bg-amber-50 text-amber-950"
                 : "border-teal-200 bg-teal-50 text-teal-950",
           )}
@@ -4791,7 +4853,10 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
                   <CheckCircle2 aria-hidden className="size-5" />
                 ) : checking ? (
                   <Clock3 aria-hidden className="size-5" />
-                ) : showIssue || misaligned ? (
+                ) : showIssue ||
+                  misaligned ||
+                  reviewState === "failed" ||
+                  reviewState === "attention" ? (
                   <CircleAlert aria-hidden className="size-5 shrink-0" />
                 ) : (
                   <Sparkles aria-hidden className="size-5" />
@@ -4950,9 +5015,9 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
               className="mt-3 flex flex-wrap gap-x-5 gap-y-2 border-t border-current/10 pt-3 text-xs font-bold"
               aria-label={t("ocrReview.quick.checkList")}
             >
-              {guideChecks.map(({ label, issue }) => (
+              {guideChecks.map(({ label, issue, picture }) => (
                 <li key={label} className="flex items-center gap-1.5">
-                  {pageApproved ? (
+                  {pageApproved || (previousTextChecks && !picture) ? (
                     <CheckCircle2 aria-hidden className="size-4" />
                   ) : issue ? (
                     <CircleAlert aria-hidden className="size-4" />
@@ -4965,9 +5030,13 @@ function ScopedOcrReviewScreen({ bookId, pageId }: AdminOcrReviewProps) {
                     {t(
                       pageApproved
                         ? "ocrReview.quick.pass"
-                        : issue
-                          ? "ocrReview.quick.check"
-                          : "ocrReview.quick.waitingCheck",
+                        : previousTextChecks
+                          ? picture
+                            ? "ocrReview.quick.notChecked"
+                            : "ocrReview.quick.previousPass"
+                          : issue
+                            ? "ocrReview.quick.check"
+                            : "ocrReview.quick.waitingCheck",
                     )}
                   </span>
                 </li>

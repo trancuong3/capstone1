@@ -66,13 +66,23 @@ test("Phase 7: digital silence never reaches STT or consumes a retry", async ({
   });
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
   await expect(page.getByRole("button", { name: stopName })).toBeVisible();
-  await page.waitForTimeout(3300);
-  await page.getByRole("button", { name: stopName }).click();
+  // The three-second no-speech timer can open one fresh take after a
+  // reminder. A timed manual stop can hit either take and test a different
+  // branch. Let silence reach the automatic choice, then check both streams.
+  await expect.poll(async () => (await probe(page)).recordingStarts).toBe(2);
   await expect(
     page.getByText("Thử lại · ViRead chưa nghe rõ", { exact: true }),
   ).toBeVisible();
+  await expect.poll(async () => (await probe(page)).activeTracks).toBe(0);
+  await expect(
+    page.getByRole("button", { name: "Nghe lại và thử", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Bật mic", exact: true }),
+  ).toBeVisible();
   expect(fixture.sttCalls()).toBe(0);
   expect(fixture.events).toEqual([]);
+  expect(fixture.comparisons).toEqual([]);
   await page.getByRole("button", { name: "Tạm dừng buổi đọc" }).click();
   await expect.poll(async () => (await probe(page)).activeTracks).toBe(0);
   expect(fixture.unexpected).toEqual([]);

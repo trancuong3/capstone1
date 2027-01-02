@@ -7,9 +7,11 @@ verbatim, and wires real FastAPI + local isolated Storage.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -684,7 +686,9 @@ class DisposablePrivateBookDatabase:
         self.sessions = None
         self.previous_storage_env: str | None = None
 
-    def setup(self) -> None:
+    def setup(
+        self, *, render_catalog_page: Callable[[list[str], Path], None] | None = None
+    ) -> None:
         # 1. Create fresh disposable database
         try:
             admin_conn = psycopg2.connect(self.admin_url)
@@ -747,14 +751,24 @@ class DisposablePrivateBookDatabase:
 
                 verified_text = "Chú mèo nhỏ đi học."
                 cand_hash = content_hash(verified_text)
-                image_sha = "3" * 64
+                # Unit tests need only a metadata fixture. Browser tests also
+                # fetch the bytes, so bind the fixture to the file before
+                # computing the workflow and publication snapshot.
+                image_sha, width, height = "3" * 64, 600, 800
+                if render_catalog_page is not None:
+                    source = self.storage_dir / "viread-books" / "catalog" / "cat-p1.png"
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    render_catalog_page([verified_text], source)
+                    with Image.open(source) as page:
+                        width, height = page.size
+                    image_sha = hashlib.sha256(source.read_bytes()).hexdigest()
                 receipt = receipt_for(verified_text, image_sha, "Chú Mèo Nhỏ\nTác giả Hệ thống")
                 cur.execute(
                     """
                     INSERT INTO public.bookpages (id, bookid, pagenumber, imagepath, width, height, lifecyclestatus)
-                    VALUES (%s, %s, 1, 'catalog/cat-p1.png', 600, 800, 'ACTIVE')
+                    VALUES (%s, %s, 1, 'catalog/cat-p1.png', %s, %s, 'ACTIVE')
                     """,
-                    (str(LEGACY_CATALOG_PAGE_ID), str(LEGACY_CATALOG_BOOK_ADMIN_CREATED)),
+                    (str(LEGACY_CATALOG_PAGE_ID), str(LEGACY_CATALOG_BOOK_ADMIN_CREATED), width, height),
                 )
                 cur.execute(
                     """

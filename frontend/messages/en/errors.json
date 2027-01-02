@@ -20,7 +20,7 @@
     "invalidTransition": "This action is no longer valid for the current state. Please reload the page and try again."
   },
   "backend": {
-    "scanSaveReviewRequired": "Page not saved. Check spelling and content before adding it to the child’s book.",
+    "scanSaveReviewRequired": "Page not saved. Spelling, content and images need to be checked before this page can be added to the book.",
     "scanSaveReviewUnavailable": "The page was not saved because the safety checks could not be completed. You can choose an approved book while waiting.",
     "scanSaveCheckFraming": "The page was not saved. Check the photo edges; if any text may be cut off, retake the whole page with space around the text.",
     "copyrightScannerNotConfigured": "Automatic copyright check is unavailable. Please confirm usage rights before approving.",

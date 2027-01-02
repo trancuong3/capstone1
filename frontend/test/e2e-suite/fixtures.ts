@@ -1,4 +1,8 @@
 import { readFileSync } from "node:fs";
+import {
+  fulfillReviewedImage,
+  isOfflineSttAssetRequest,
+} from "../browser/real-data-fixture";
 import path from "node:path";
 import { expect, type Page, type Route } from "@playwright/test";
 import { createPlaywrightAuthFixtureHeaders } from "../../lib/auth/playwright-auth-fixture";
@@ -183,9 +187,10 @@ export interface E2eSuiteFixtureOptions {
   emptyChildren?: boolean;
   reportStatus?: number;
   catalogStatus?: number;
-  readingImageMode?: "valid" | "missing" | "broken";
+  readingImageMode?: "valid" | "missing" | "broken" | "denied";
   readingLineCount?: number;
   restoredPracticeState?: boolean;
+  staleFirstComparison?: boolean;
   populatedSessionReports?: boolean;
   denyMicrophone?: boolean;
   silentMicrophone?: boolean;
@@ -202,7 +207,7 @@ export interface E2eSuiteState {
   requests: string[];
   reportStatus: number;
   catalogStatus: number;
-  readingImageMode: "valid" | "missing" | "broken";
+  readingImageMode: NonNullable<E2eSuiteFixtureOptions["readingImageMode"]>;
   children: Array<Record<string, unknown>>;
   privateBooks: Array<Record<string, unknown>>;
   goals: Array<Record<string, unknown>>;
@@ -210,6 +215,11 @@ export interface E2eSuiteState {
   collections: Array<Record<string, unknown>>;
   reminders: Array<Record<string, unknown>>;
   readingFinished: boolean;
+  comparisons: Array<{
+    pageId: string;
+    revisionId: string;
+    transcript: string;
+  }>;
   readingEvents: Array<Record<string, unknown>>;
   comprehensionAnswered: number;
   ttsRequests: number;
@@ -336,6 +346,32 @@ function loadDemoAudioAndLyrics(): {
   }
 }
 
+// The reader verifies a page's revision, image digest and original dimensions.
+// Use this suite's own words at their declared coordinates, never a real book.
+async function drawTestPage(page: Page, words: ReadingWordFixture[]) {
+  const data = await page.evaluate((lines) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 600;
+    canvas.height = 800;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#fff9e8";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#172c40";
+    ctx.font = "23px sans-serif";
+    ctx.textBaseline = "middle";
+    for (const word of lines) {
+      const [x, y, width, height] = word.bbox;
+      ctx.fillText(word.text, x * 600, (y + height / 2) * 800, width * 600);
+    }
+    return canvas.toDataURL("image/png").split(",")[1];
+  }, words);
+  return Buffer.from(data, "base64");
+}
+
+function reviewedImagePath(book: string, page: string, revision: string) {
+  return `/books/catalog/${book}/pages/${page}/image?revision_id=${revision}`;
+}
+
 export async function installE2eSuiteFixture(
   page: Page,
   options: E2eSuiteFixtureOptions = {},
@@ -354,6 +390,17 @@ export async function installE2eSuiteFixture(
       ? { ...b, title: options.longBookTitle }
       : b,
   );
+
+  const pageImage = await drawTestPage(page, readingWords);
+  const imageVersions = new Map<string, string>();
+  for (const { id } of booksCatalog) {
+    for (const [pageId, revision] of [
+      [ids.page1, ids.revision1],
+      [ids.page2, ids.revision2],
+    ]) {
+      imageVersions.set(reviewedImagePath(id, pageId, revision), revision);
+    }
+  }
 
   const state: E2eSuiteState = {
     unexpected: [],
@@ -466,6 +513,7 @@ export async function installE2eSuiteFixture(
       },
     ],
     readingFinished: false,
+    comparisons: [],
     readingEvents: [],
     comprehensionAnswered: 0,
     ttsRequests: 0,
@@ -817,6 +865,13 @@ export async function installE2eSuiteFixture(
       });
     }
 
+    if (isOfflineSttAssetRequest(request)) {
+      return route.fulfill({
+        status: 503,
+        headers: makeCorsHeaders(route),
+        body: "Model offline",
+      });
+    }
     if (url.origin !== API_ORIGIN) {
       state.unexpected.push(`external:${url.origin}${url.pathname}`);
       return route.abort();
@@ -955,6 +1010,34 @@ export async function installE2eSuiteFixture(
       };
       state.children.push(created);
       return respondJson(route, created, 201);
+    }
+
+    const childVoice =
+      /^\/profiles\/children\/([^/]+)\/voice-preferences$/.exec(pathname);
+    if (method === "PATCH" && childVoice) {
+      const id = decodeURIComponent(childVoice[1]);
+      const index = state.children.findIndex((child) => child.id === id);
+      if (index < 0) return respondJson(route, {}, 404);
+      const preferences = request.postDataJSON();
+      expect(preferences).toEqual({
+        voice_id: expect.stringMatching(/^[A-Za-z0-9_-]{1,100}$/),
+        gender: expect.stringMatching(/^(male|female)$/),
+        region: expect.stringMatching(/^(north|central|south)$/),
+        speed: expect.any(Number),
+        updated_at: expect.any(Number),
+      });
+      expect(preferences.speed).toBeGreaterThanOrEqual(0.7);
+      expect(preferences.speed).toBeLessThanOrEqual(1.2);
+      expect(Number.isSafeInteger(preferences.updated_at)).toBe(true);
+      expect(preferences.updated_at).toBeGreaterThan(0);
+      const child = state.children[index];
+      const existing = child.settings as Record<string, unknown>;
+      const updated = {
+        ...child,
+        settings: { ...existing, voice_preferences: preferences },
+      };
+      state.children[index] = updated;
+      return respondJson(route, updated);
     }
 
     const childDetailMatch = /^\/profiles\/children\/([^/]+)$/.exec(pathname);
@@ -1231,6 +1314,19 @@ export async function installE2eSuiteFixture(
       return respondJson(route, filtered);
     }
 
+    // Keep authentication and exact page/revision matching in front of every
+    // image response. A network interruption and a withdrawal are distinct.
+    const imageRevision = imageVersions.get(pathname + url.search);
+    if (method === "GET" && imageRevision) {
+      if (state.readingImageMode === "denied") {
+        return route.fulfill({ status: 403, headers: makeCorsHeaders(route) });
+      }
+      if (state.readingImageMode === "broken") {
+        return route.fulfill({ status: 503, headers: makeCorsHeaders(route) });
+      }
+      return fulfillReviewedImage(route, imageRevision, false, pageImage);
+    }
+
     const bookDetailMatch = /^\/books\/catalog\/([^/]+)$/.exec(pathname);
     if (bookDetailMatch && method === "GET") {
       const targetId = decodeURIComponent(bookDetailMatch[1]);
@@ -1252,14 +1348,16 @@ export async function installE2eSuiteFixture(
           page_number: 1,
           lifecycle_status: "ACTIVE",
           current_verified_revision_id: ids.revision1,
-          preview_url: `${API_ORIGIN}/test-page.svg`,
+          preview_url:
+            API_ORIGIN + reviewedImagePath(targetId, ids.page1, ids.revision1),
         },
         {
           page_id: ids.page2,
           page_number: 2,
           lifecycle_status: "ACTIVE",
           current_verified_revision_id: ids.revision2,
-          preview_url: `${API_ORIGIN}/test-page.svg`,
+          preview_url:
+            API_ORIGIN + reviewedImagePath(targetId, ids.page2, ids.revision2),
         },
       ]);
     }
@@ -1814,7 +1912,8 @@ export async function installE2eSuiteFixture(
           image_url:
             state.readingImageMode === "missing"
               ? null
-              : `${API_ORIGIN}/reading-source.svg`,
+              : API_ORIGIN +
+                reviewedImagePath(ids.book1, currentPageId, pageRev),
           text: readingWords.map((w) => w.text).join(" "),
           words: readingWords,
         });
@@ -2019,8 +2118,29 @@ export async function installE2eSuiteFixture(
 
       if (subPath === "compare" && method === "POST") {
         const body = (request.postDataJSON() ?? {}) as {
+          page_id?: string;
+          page_revision_id?: string;
+          transcript: string;
           initial_assessment?: Array<{ word_id: string; status: string }>;
         };
+        // An automatic page turn can precede saving speech from the previous page.
+        const pageId = body.page_id ?? currentPageId;
+        const revisionId = pageId === ids.page1 ? ids.revision1 : ids.revision2;
+        if (
+          (pageId !== ids.page1 && pageId !== ids.page2) ||
+          (body.page_id === undefined) !==
+            (body.page_revision_id === undefined) ||
+          (body.page_revision_id !== undefined &&
+            body.page_revision_id !== revisionId)
+        )
+          return respondJson(route, {}, 422);
+        state.comparisons.push({
+          pageId,
+          revisionId,
+          transcript: body.transcript,
+        });
+        const stale =
+          options.staleFirstComparison && state.comparisons.length === 1;
         const submitted = body.initial_assessment ?? [];
         const initialAssessment = readingWords.map((w) => ({
           ...w,
@@ -2032,9 +2152,9 @@ export async function installE2eSuiteFixture(
           session_id: sid,
           report_id: ids.report1,
           created_at: NOW,
-          page_id: currentPageId,
-          page_revision_id: ids.revision1,
-          transcript: "Bé mèo đọc sách",
+          page_id: pageId,
+          page_revision_id: stale ? ids.oldRevision : revisionId,
+          transcript: body.transcript,
           distance: 0,
           alignment: readingWords.map((w) => ({
             book_word: w.text,
@@ -2058,6 +2178,26 @@ export async function installE2eSuiteFixture(
       }
     }
 
+    // Reports request the historic text snapshot. A report is never an
+    // authorization to display a current catalog image.
+    const historyPage = [ids.session1, ids.session2].some(
+      (sessionId) =>
+        pathname === `/reading/history/${sessionId}/pages/${ids.page1}`,
+    );
+    if (historyPage && method === "GET") {
+      return respondJson(route, {
+        page_id: ids.page1,
+        page_revision_id: ids.revision1,
+        page_number: 1,
+        confidence: null,
+        width: 600,
+        height: 800,
+        image_url: null,
+        text: readingWords.map((word) => word.text).join(" "),
+        words: readingWords,
+      });
+    }
+
     const readingPageByIdMatch = /^\/reading\/pages\/([^/]+)$/.exec(pathname);
     if (readingPageByIdMatch && method === "GET") {
       const targetPageId = decodeURIComponent(readingPageByIdMatch[1]);
@@ -2074,7 +2214,7 @@ export async function installE2eSuiteFixture(
         image_url:
           state.readingImageMode === "missing"
             ? null
-            : `${API_ORIGIN}/reading-source.svg`,
+            : API_ORIGIN + reviewedImagePath(ids.book1, targetPageId, revId),
         text: readingWords.map((w) => w.text).join(" "),
         words: readingWords,
       });
@@ -2969,6 +3109,18 @@ export async function installE2eSuiteFixture(
     }
 
     // 13. Games: Memory Game
+    if (pathname === "/games/word-illustrations" && method === "POST") {
+      const selector = request.postDataJSON();
+      expect(selector).toEqual({
+        child_id: expect.any(String),
+        word: expect.stringMatching(/\S/u),
+      });
+      expect(state.children.map((child) => child.id)).toContain(
+        selector.child_id,
+      );
+      return respondJson(route, { status: "unavailable" });
+    }
+
     if (pathname === "/games/memory/themes" && method === "GET") {
       return respondJson(route, {
         themes: [

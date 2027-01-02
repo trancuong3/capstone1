@@ -805,7 +805,9 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       screen.getByRole("button", { name: "AI rà soát và duyệt trang" }),
     );
     expect(
-      await screen.findByText(/AI chưa phát hiện lỗi chính tả cần chỉnh sửa/),
+      await screen.findByText(
+        /AI chưa phát hiện lỗi chính tả.*nội dung và hình ảnh đều an toàn cho trẻ/,
+      ),
     ).toBeInTheDocument();
     expect(
       fetchMock.mock.calls.some(

@@ -19,6 +19,8 @@ import {
 } from "@/test/fixtures/admin-service-fixture";
 
 const textHash = workflowFixture.candidate_hash;
+if (textHash === null)
+  throw new Error("Expected a candidate hash in workflow fixture");
 const imageHash = "d".repeat(64);
 const draft = {
   ...adminR2Fixture,
@@ -117,6 +119,228 @@ function setup(result: AdminAiWorkflowDTO = clean, initial = draft) {
 const start = () =>
   screen.findByRole("button", { name: "AI rà soát và duyệt trang" });
 describe("One-click page review", () => {
+  function obsoleteReview() {
+    const { textOnly, saved } = textOnlyApproval();
+    const latest: AdminAiWorkflowDTO = {
+      ...textOnly,
+      image_review_required: true,
+      page_review_complete: false,
+      safety_status: "AUTO_CONFIRMED",
+      ocr_approved_at: clean.updated_at,
+      final_approved_text_hash: textHash,
+    };
+    const dispute = {
+      page_review_status: "REVIEW_REQUIRED",
+      page_review_reason: "READERS_DISAGREE",
+      content_hash: textHash,
+    };
+    const stale: AdminAiWorkflowDTO = {
+      ...clean,
+      workflow_id: "85000000-0000-4000-8000-000000000003",
+      image_review_required: true,
+      page_review_complete: false,
+      safety_status: "STALE",
+      safety_input_hash: null,
+      hash_match: false,
+      admin_input_hash: textHash,
+      suitability: null,
+      safety_metadata: dispute,
+      review_history: [{ event: "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT" }],
+      safety_history: [
+        {
+          reason: "DRAFT_EDITED_OUTSIDE_WORKFLOW",
+          content_hash: textHash,
+          metadata: dispute,
+          suitability: "SUITABLE",
+          findings: [],
+        },
+      ],
+    };
+    const next = {
+      ...saved,
+      page_revision_id: "84000000-0000-4000-8000-000000000003",
+      revision_no: 3,
+      verification_status: "NEEDS_REVIEW" as const,
+      verified_at: null,
+      verified_by: null,
+      ocr_metadata: { source_revision_id: saved.page_revision_id },
+    };
+    return {
+      latest,
+      stale,
+      next,
+      saved: {
+        ...saved,
+        ocr_metadata: { ...saved.ocr_metadata, image_review_required: true },
+      },
+    };
+  }
+
+  it("recovers an invalidated review on an exact copy and waits for its real three-check receipt", async () => {
+    const { latest, stale, next, saved } = obsoleteReview();
+    const services = createAdminServiceFixture();
+    services.ocr.getRevision.mockResolvedValueOnce(saved).mockResolvedValue({
+      ...approved,
+      page_revision_id: next.page_revision_id,
+      revision_no: 3,
+    });
+    services.ocr.getLatestWorkflow.mockResolvedValue(latest);
+    services.revisions.createDraft.mockResolvedValue(next);
+    services.ocr.runCombinedWorkflow
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValue({
+        ...clean,
+        page_revision_id: next.page_revision_id,
+      });
+    const getPages = services.pages.list.getMockImplementation()!;
+    services.pages.list
+      .mockImplementationOnce(getPages)
+      .mockImplementation(async (...args) =>
+        (await getPages(...args)).map((item) => ({
+          ...item,
+          processing: {
+            ...item.processing,
+            page_revision_id: next.page_revision_id,
+            current_verified_revision_id: next.page_revision_id,
+            ocr_preview_metadata: { ai_review_missing: false },
+          },
+        })),
+      );
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    const card = await screen.findByTestId("quick-page-review");
+    expect(card).toHaveTextContent("Hình ảnh· Chưa kiểm tra");
+    expect(card).toHaveTextContent("Chính tả· Đạt ở lần trước");
+    expect(card).toHaveTextContent("Nội dung· Đạt ở lần trước");
+    expect(services.revisions.createDraft).not.toHaveBeenCalled();
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole("button", { name: "Kiểm tra lại và duyệt" }),
+      );
+    expect(await screen.findByText("Đã duyệt trang")).toBeVisible();
+    expect(
+      services.ocr.runCombinedWorkflow.mock.calls.map((a) => a.slice(1, 3)),
+    ).toEqual([
+      [saved.page_revision_id, "Bé"],
+      [next.page_revision_id, "Bé"],
+    ]);
+    expect(services.revisions.createDraft).toHaveBeenCalledOnce();
+    expect(services.ocr.decideWorkflowImageSafety).not.toHaveBeenCalled();
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  });
+
+  it.each(["unsafe", "changed image", "real dispute", "changed copy"])(
+    "does not resubmit a %s result as a fresh draft",
+    async (kind) => {
+      const { latest, stale, next, saved } = obsoleteReview();
+      if (kind === "unsafe")
+        latest.safety_history = [
+          {
+            suitability: "SUITABLE",
+            findings: [],
+            metadata: { page_review_reason: "CHECK_IMAGE" },
+          },
+        ];
+      if (kind === "changed image") stale.source_image_sha256 = "f".repeat(64);
+      if (kind === "real dispute")
+        stale.safety_metadata.full_page_review_attempted = true;
+      const services = createAdminServiceFixture();
+      services.ocr.getRevision.mockResolvedValue(saved);
+      services.ocr.getLatestWorkflow.mockResolvedValue(latest);
+      services.revisions.createDraft.mockResolvedValue({
+        ...next,
+        draft_text: "Khác",
+      });
+      services.ocr.runCombinedWorkflow.mockResolvedValue(stale);
+      render(
+        withAdminFixture(
+          <AdminOcrReviewScreen
+            bookId={ADMIN_BOOK_ID}
+            pageId={ADMIN_PAGE_ID}
+          />,
+          services,
+        ),
+      );
+      await userEvent
+        .setup()
+        .click(
+          await screen.findByRole("button", { name: "Kiểm tra lại và duyệt" }),
+        );
+      await waitFor(() =>
+        expect(screen.getByTestId("quick-page-review")).toHaveTextContent(
+          /hết hiệu lực|đã thay đổi/i,
+        ),
+      );
+      expect(services.revisions.createDraft).toHaveBeenCalledTimes(
+        kind === "changed copy" ? 1 : 0,
+      );
+      expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledOnce();
+      expect(screen.queryByText("Đã duyệt trang")).toBeNull();
+    },
+  );
+
+  it.each([
+    ["STALE", "CHECK_SPELLING", [0]],
+    ["FAILED", "CONTENT_CONFLICT", []],
+    ["PENDING", "CHECK_FRAMING", []],
+  ] as const)(
+    "does not show an old checklist alert for a %s safety result",
+    async (state, reason, indices) => {
+      const services = setup({
+        ...clean,
+        safety_status: state,
+        uncertain_word_indices: [...indices],
+        page_review_complete: false,
+        safety_metadata: {
+          ...clean.safety_metadata,
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: reason,
+        },
+      });
+      await userEvent.setup().click(await start());
+      expect(await screen.findByText("Kiểm tra chưa hoàn tất")).toBeVisible();
+      const checks = screen.getByRole("list", { name: "Các mục AI kiểm tra" });
+      expect(checks).not.toHaveTextContent("Cần xem");
+      expect(checks).toHaveTextContent(/Chính tả\s*· Chờ kiểm tra/);
+      expect(checks).toHaveTextContent(/Nội dung\s*· Chờ kiểm tra/);
+      expect(checks).toHaveTextContent(/Hình ảnh\s*· Chờ kiểm tra/);
+      expect(services.revisions.verify).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["CHECK_SPELLING", "Chính tả"],
+    ["CONTENT_CONFLICT", "Nội dung"],
+    ["CHECK_FRAMING", "Hình ảnh"],
+    ["CHECK_IMAGE", "Hình ảnh"],
+    ["CHECK_CONTENT", "Nội dung"],
+  ] as const)(
+    "keeps the current checklist alert for %s",
+    async (reason, label) => {
+      const services = setup({
+        ...clean,
+        safety_status: "PROVISIONAL",
+        page_review_complete: false,
+        safety_metadata: {
+          ...clean.safety_metadata,
+          page_review_status: "REVIEW_REQUIRED",
+          page_review_reason: reason,
+        },
+      });
+      await userEvent.setup().click(await start());
+      const checks = screen.getByRole("list", { name: "Các mục AI kiểm tra" });
+      await waitFor(() =>
+        expect(checks).toHaveTextContent(label + "· Cần xem"),
+      );
+      expect(services.revisions.verify).not.toHaveBeenCalled();
+    },
+  );
+
   it("shows a queued review until the saved page passes all checks", async () => {
     const services = setup();
     const pending = Promise.withResolvers<AdminAiWorkflowDTO>();

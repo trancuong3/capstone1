@@ -309,11 +309,13 @@ export async function GET(request: NextRequest) {
     }
 
     const { data: userData, error: userError } = await supabase.auth.getUser();
-    const email = userData.user?.email?.trim();
-
-    // Facebook có thể không trả email nếu chưa xác nhận hoặc chưa cấp quyền email.
-    // Không giữ phiên chưa đủ thông tin tài khoản ứng dụng yêu cầu.
-    if (!userData.user || userError || !email) {
+    // Chỉ hướng dẫn cấp quyền email khi đã xác minh được danh tính.
+    // Lỗi kết nối hoặc không có người dùng chưa nói lên điều gì về quyền này.
+    if (userError || !userData.user) {
+      await signOutQuietly(supabase);
+      return redirectToLogin(origin, "oauth_failed", requestedNext);
+    }
+    if (!userData.user.email?.trim()) {
       await signOutQuietly(supabase);
       return redirectToLogin(origin, "email_required", requestedNext);
     }

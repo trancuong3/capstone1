@@ -349,6 +349,10 @@ test("The reading lab uses a fictional story, local phonics and measured activit
     path: testInfo.outputPath("viread-ocr.png"),
     fullPage: true,
   });
+  await samples.selectOption("vi_childrens_font_03");
+  await expect(examples.getByRole("status")).toHaveText(
+    "Số lỗi ký tự trên ảnh này từ 23 thành 24. Trước khi bé đọc, ViRead kiểm tra chính tả, nội dung và hình ảnh.",
+  );
   await samples.selectOption("vi_small_text_01");
   await expect(examples.getByText(/đổi “cành” thành “cảnh”/)).toBeVisible();
   await expect(examples.getByRole("img")).toHaveJSProperty(
@@ -360,6 +364,10 @@ test("The reading lab uses a fictional story, local phonics and measured activit
   ).toBeLessThanOrEqual(page.viewportSize()!.width);
   await openExamples.click();
   await expect(examples).toBeHidden();
+  await page.getByRole("button", { name: "Sách giấy" }).click();
+  await expect(
+    page.getByText(/ViRead kiểm tra chính tả, nội dung và hình ảnh/),
+  ).toBeVisible();
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(page.viewportSize()!.width);

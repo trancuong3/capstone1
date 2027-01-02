@@ -951,14 +951,14 @@ test.describe("F-02: OAuth PKCE & Android Loopback", () => {
         waitUntil: "domcontentloaded",
       });
       await expect(guest.page.getByRole("alert")).toContainText(
-        "Facebook không cung cấp email cho tài khoản này. Hãy cấp quyền email trong Facebook hoặc đăng nhập bằng Google/email và mật khẩu.",
+        "ViRead cần địa chỉ email để đăng nhập. Ba mẹ cho phép chia sẻ email hoặc dùng email và mật khẩu nhé.",
       );
 
       await guest.page.goto("/login?oauth_error=oauth_failed", {
         waitUntil: "domcontentloaded",
       });
       await expect(guest.page.getByRole("alert")).toContainText(
-        "Không thể hoàn tất đăng nhập xã hội. Nếu dùng Facebook, hãy kiểm tra quyền email của ứng dụng Facebook rồi thử lại.",
+        "ViRead chưa đăng nhập được. Ba mẹ thử lại hoặc đăng nhập bằng email và mật khẩu nhé.",
       );
     } finally {
       await guest.dispose();

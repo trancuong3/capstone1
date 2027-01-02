@@ -2,7 +2,7 @@ import type { MessageTree } from "@/lib/i18n/types";
 
 export const scanInstantVi = {
   preparing: "ViRead đang chuẩn bị trang mới cho con.",
-  reviewing: "ViRead đang kiểm tra chính tả và nội dung…",
+  reviewing: "ViRead đang kiểm tra chính tả, nội dung và hình ảnh…",
   stopWaiting: "Dừng chờ",
   stopped: "ViRead chưa có kết quả cho bản sửa. Con chọn bài đã duyệt nhé.",
   continueLast: "Đọc tiếp bài đã duyệt gần nhất",
@@ -30,7 +30,7 @@ export const scanInstantVi = {
     "Bản nháp dành cho ba mẹ. Mọi thay đổi cần được AI kiểm tra lại trước khi bé đọc.",
   recheck: "Kiểm tra lại với AI",
   retry: "Thử kiểm tra lại",
-  approved: "Đã kiểm tra chính tả và nội dung",
+  approved: "Trang đã được duyệt cho bé đọc",
   readNowCta: "Đọc ngay cùng AI",
   saveToMyBooksCta: "Lưu vào Sách của tôi",
   autoOcrCalmNotice:

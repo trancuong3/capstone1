@@ -317,6 +317,12 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      // The OAuth callback can carry a one-time code. Its route handler's
+      // policy must also win when Next applies the catch-all headers above.
+      {
+        source: "/auth/callback",
+        headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
+      },
       {
         // The opt-in vision worker may only load its local SDK, WASM and model.
         source: "/reading-comfort/:path*",

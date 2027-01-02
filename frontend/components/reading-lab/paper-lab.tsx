@@ -74,8 +74,8 @@ export function PaperLab() {
     >
       <h2 className="text-2xl font-extrabold">Đọc ngay trên trang giấy</h2>
       <p className="mt-2 max-w-2xl leading-relaxed text-muted">
-        Thử thước đọc với hai trang mẫu dưới đây. Với trang mới, ViRead kiểm tra
-        chính tả và xem nội dung có phù hợp với trẻ không.
+        Thử thước đọc với hai trang mẫu dưới đây. Trước khi bé đọc trang mới,
+        ViRead kiểm tra chính tả, nội dung và hình ảnh.
       </p>
       <div className="my-4 grid gap-3 sm:grid-cols-2">
         {(["tilt", "columns"] as const).map((kind) => (

@@ -472,6 +472,69 @@ class VoiceWorkerHelpersTests(unittest.TestCase):
             self.assertEqual(job.audio_quality["speech_duration_ms"], 0)
             self.assertEqual(job.audio_quality["status"], "AUDIO_TOO_SHORT")
 
+    def test_tone_previews_stay_empty_until_speech_arrives_in_the_same_turn(self):
+        from unittest.mock import AsyncMock
+        from fastapi.testclient import TestClient
+
+        sr = 16000
+        time = np.arange(10240) / sr
+        tone = np.rint(2100 * np.sin(2 * np.pi * 440 * time)).astype("<i2")
+        phase = 2 * np.pi * 190 * time[:5120]
+        vowel = np.rint(250 * (np.sin(phase) + 0.3 * np.sin(2 * phase))).astype("<i2")
+        recognizer = MagicMock()
+        recognizer.create_stream.return_value.result = SimpleNamespace(
+            text="bé", tokens=["▁bé"], timestamps=[0.70],
+        )
+        with (
+            patch.object(self.vw, "_ensure_capability_loaded", new=AsyncMock()),
+            patch.object(self.vw, "_expected_voice_token", return_value="fixture"),
+            patch.object(self.vw.runtime, "stt_recognizer", recognizer),
+            TestClient(self.vw.app).websocket_connect(
+                "/stt/stream", headers={"X-ViRead-Voice-Token": "fixture"}
+            ) as ws,
+        ):
+            ws.send_json({"type": "start", "session_id": "s", "page_id": "p",
+                          "turn_id": "r", "vad_mode": "client", "sample_rate": sr})
+            self.assertEqual(ws.receive_json()["type"], "ready")
+            for part in np.split(tone, 2):
+                for chunk in np.split(part, 5):
+                    ws.send_bytes(chunk.tobytes())
+                preview = ws.receive_json()
+                self.assertEqual((preview["type"], preview["text"], preview["words"]),
+                                 ("interim", "", []))
+            recognizer.create_stream.assert_not_called()
+            ws.send_bytes(vowel.tobytes())
+            self.assertEqual(ws.receive_json()["text"], "bé")
+            ws.send_json({"type": "flush", "turn_id": "r"})
+            final = ws.receive_json()
+            self.assertEqual((final["type"], final["turn_id"], final["text"]), ("final", "r", "bé"))
+            ws.send_json({"type": "stop"})
+
+    def test_http_live_interim_rejects_an_unfinished_tone_without_erasing_a_short_final(self):
+        from contextlib import closing
+        from unittest.mock import AsyncMock
+        from fastapi.testclient import TestClient
+
+        time = np.arange(5120) / 16000
+        tone = np.rint(2100 * np.sin(2 * np.pi * 190 * time)).astype(np.float32) / 32768
+        recognizer = MagicMock()
+        recognizer.create_stream.return_value.result = SimpleNamespace(
+            text="ừ", tokens=["▁ừ"], timestamps=[0.12],
+        )
+        with (
+            patch.object(self.vw, "_ensure_capability_loaded", new=AsyncMock()),
+            patch.object(self.vw, "_expected_voice_token", return_value="fixture"),
+            patch.object(self.vw.runtime, "stt_recognizer", recognizer),
+            patch.object(self.vw, "decode_audio_bytes_to_16k_mono", return_value=(tone, 0.32)),
+            closing(TestClient(self.vw.app, headers={"X-ViRead-Voice-Token": "fixture"})) as client,
+        ):
+            for source, expected in (("local_live_interim", ""), ("final", "ừ")):
+                response = client.post("/stt", files={"audio_file": ("part.wav", b"fixture", "audio/wav")},
+                                       data={"language": "vi", "source": source})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["text"], expected)
+            self.assertEqual(recognizer.create_stream.call_count, 1)
+
     def test_stationary_filter_preserves_short_and_mixed_recordings(self):
         t = np.arange(32000) / 16000
         carrier = 0.03 * np.sin(2 * np.pi * 190 * t)
