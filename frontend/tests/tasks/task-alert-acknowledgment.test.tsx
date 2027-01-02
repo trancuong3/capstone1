@@ -694,6 +694,87 @@ describe("AI Task Center alert acknowledgment after reading & interacting", () =
     ).not.toBeInTheDocument();
   });
 
+  it("explains a legacy failed Admin review with no diagnostic and preserves the recorded attempts", async () => {
+    navigationMock.pathname = "/admin/tasks";
+    const failed = makeTask({
+      id: "admin-unknown-failure",
+      source: "admin_ai_workflow",
+      job_type: "ADMIN_AI_WORKFLOW",
+      title_vi: "Soát lỗi AI & Kiểm tra an toàn",
+      status: "FAILED",
+      stage: "CHILD_SAFETY_SCANNING",
+      stage_label_vi: "Kiểm tra an toàn trẻ em",
+      attempt_count: 5,
+      max_attempts: 3,
+      progress_completed: 1,
+      progress_total: 1,
+      progress_unit: "đoạn",
+      progress_pct: 50,
+      progress_mode: "staged",
+      error_code: null,
+      error_message_vi: null,
+      can_retry: false,
+      can_cancel: false,
+    });
+    const unexpected = makeTask({
+      ...failed,
+      id: "admin-unknown-message",
+      attempt_count: 1,
+      max_attempts: 5,
+      error_code: "PRIVATE_PROVIDER_DETAILS",
+      error_message_vi: "secret fixture provider detail",
+    });
+    const retryable = makeTask({
+      ...failed,
+      id: "admin-retryable-failure",
+      attempt_count: 2,
+      max_attempts: 5,
+      error_code: "PROVIDER_TIMEOUT",
+      error_message_vi: "Nhà cung cấp chưa trả lời.",
+      can_retry: true,
+    });
+    const service = createMockService(
+      makeFeed([failed, unexpected, retryable]),
+    );
+    render(
+      <AiTaskCenterProvider
+        actorId="admin-1"
+        actorRole="admin"
+        service={service}
+      >
+        <StudioTasksPageScreen viewMode="admin" />
+      </AiTaskCenterProvider>,
+    );
+    const old = within(
+      await screen.findByTestId("studio-task-row-admin-unknown-failure"),
+    );
+    expect(old.getByText("Đã thử 5 lần (giới hạn hiện tại: 3)")).toBeVisible();
+    expect(
+      old.getByText(/Máy chủ chưa cung cấp nguyên nhân cụ thể/),
+    ).toBeVisible();
+    expect(old.getByText(/Đã đến giới hạn thử hiện tại/)).toBeVisible();
+    expect(old.queryByText("1/1 đoạn")).not.toBeInTheDocument();
+    expect(
+      old.queryByRole("button", { name: "Thử lại" }),
+    ).not.toBeInTheDocument();
+    const unknown = within(
+      await screen.findByTestId("studio-task-row-admin-unknown-message"),
+    );
+    expect(
+      unknown.getByText(/Máy chủ chưa cung cấp nguyên nhân cụ thể/),
+    ).toBeVisible();
+    expect(unknown.queryByText(/secret fixture/)).not.toBeInTheDocument();
+    const known = within(
+      await screen.findByTestId("studio-task-row-admin-retryable-failure"),
+    );
+    expect(
+      known.getByText(/Dịch vụ AI chưa trả được kết quả hợp lệ/),
+    ).toBeVisible();
+    expect(known.getByText(/Kiểm tra bước lỗi rồi thử lại/)).toBeVisible();
+    expect(known.getByRole("button", { name: "Thử lại" })).toBeEnabled();
+    expect(service.retryTask).not.toHaveBeenCalled();
+  });
+
   it("distinguishes a failed safety attempt from a newer review hold on the Admin tasks page", async () => {
     navigationMock.pathname = "/admin/tasks";
     const failed = makeTask({

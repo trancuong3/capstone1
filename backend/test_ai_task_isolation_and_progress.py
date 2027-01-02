@@ -487,6 +487,12 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private text", detail["error_message_vi"])
         self.assertEqual(detail["error_code"], "ADMIN_WORKFLOW_FAILED")
         self.assertIn("chưa", detail["error_message_vi"].lower())
+        self.assertEqual((detail["attempt_count"], detail["max_attempts"]), (6, 5))
+        workflow.ErrorCode = None
+        detail = client.get(f"/studio/admin/tasks/{workflow.Id}").json()
+        self.assertEqual((detail["attempt_count"], detail["max_attempts"]), (6, 5))
+        self.assertIn("chưa", detail["error_message_vi"].lower())
+        self.assertFalse(detail["can_retry"])
 
         workflow.Status = "READY_FOR_ADMIN_REVIEW"
         workflow.Stage = "READY_FOR_ADMIN_REVIEW"
