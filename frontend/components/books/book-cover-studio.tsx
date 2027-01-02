@@ -88,6 +88,7 @@ export interface BookCoverStudioProps {
   readonly autoLoad?: boolean;
   readonly initialCoverUrl?: string | null;
   readonly initialCoverSourceType?: AssetSourceType | null;
+  readonly neutralFallbackLabel?: string;
   readonly service?: BookAssetsService;
   readonly onCoverUpdated?: (asset: BookPresentationAssetDTO | null) => void;
   readonly className?: string;
@@ -118,6 +119,7 @@ function BookCoverEditor({
   autoLoad = true,
   initialCoverUrl = null,
   initialCoverSourceType = null,
+  neutralFallbackLabel,
   service: injectedService,
   onCoverUpdated,
   className,
@@ -464,16 +466,23 @@ function BookCoverEditor({
             Studio ảnh bìa sách
           </h3>
           <p className="mt-0.5 text-xs text-muted">
-            {actorRole === "parent"
-              ? "ViRead chọn tranh theo tên sách. Bạn có thể thay bìa mà không cần duyệt lại các trang đã thêm."
-              : "ViRead chọn tranh theo tên sách. Bạn có thể dùng ảnh riêng hoặc tạo tranh mới bằng AI khi dịch vụ sẵn sàng."}
+            {neutralFallbackLabel
+              ? hasRealCover
+                ? "Bạn có thể thay bìa mà không cần duyệt lại các trang đã thêm."
+                : neutralFallbackLabel
+              : actorRole === "parent"
+                ? "ViRead chọn tranh theo tên sách. Bạn có thể thay bìa mà không cần duyệt lại các trang đã thêm."
+                : "ViRead chọn tranh theo tên sách. Bạn có thể dùng ảnh riêng hoặc tạo tranh mới bằng AI khi dịch vụ sẵn sàng."}
           </p>
         </div>
         <span
           className="inline-flex items-center rounded-full border border-border bg-canvas px-2.5 py-1 text-xs font-bold text-ink"
           data-testid="cover-source-badge"
         >
-          {SOURCE_LABELS[effectiveSourceType] ?? SOURCE_LABELS.METADATA_RENDER}
+          {effectiveSourceType === "METADATA_RENDER" && neutralFallbackLabel
+            ? neutralFallbackLabel
+            : (SOURCE_LABELS[effectiveSourceType] ??
+              SOURCE_LABELS.METADATA_RENDER)}
         </span>
       </div>
 
@@ -520,6 +529,7 @@ function BookCoverEditor({
                 coverSourceType={effectiveSourceType}
                 coverUrl={effectiveCoverUrl}
                 grade={gradeText}
+                neutralFallbackLabel={neutralFallbackLabel}
               />
             )}
           </div>

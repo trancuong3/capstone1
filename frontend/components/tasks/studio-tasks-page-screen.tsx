@@ -860,7 +860,14 @@ function TaskWorkspace({
                 <TaskProgressView t={t} task={task} />
 
                 {task.error_message_vi ? (
-                  <p className="mt-2.5 rounded-control bg-red-50 px-3 py-2 text-xs font-medium text-danger">
+                  <p
+                    className={cn(
+                      "mt-2.5 rounded-control px-3 py-2 text-xs font-medium",
+                      task.status === "FAILED"
+                        ? "bg-red-50 text-danger"
+                        : "bg-amber-50 text-amber-900",
+                    )}
+                  >
                     {task.error_message_vi}
                   </p>
                 ) : null}

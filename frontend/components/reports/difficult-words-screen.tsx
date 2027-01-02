@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -168,7 +169,26 @@ export function DifficultWordsScreen({
   );
 
   const [state, setState] = useState<WordsState>({ status: "loading" });
-  const activeChild = state.status === "ready" ? state.child : null;
+  const [periodFailure, setPeriodFailure] = useState<{
+    readonly childId: string;
+    readonly userId: string | null;
+    readonly periodDays: number;
+    readonly status: "unavailable" | "error";
+  } | null>(null);
+  const sameChildScope =
+    state.status === "ready" &&
+    state.userId === userId &&
+    (!preferredChildId || state.child.id === preferredChildId);
+  const wordDataReady =
+    sameChildScope &&
+    state.status === "ready" &&
+    state.periodDays === periodDays;
+  const periodPending = sameChildScope && !wordDataReady;
+  const readPendingPeriodChildId = useEffectEvent(() =>
+    periodPending && state.status === "ready" ? state.child.id : null,
+  );
+  const activeChild =
+    wordDataReady && state.status === "ready" ? state.child : null;
 
   // Persist server-confirmed changes, including practice results and silent
   // refreshes. Reading a cached list must not extend its expiration.
@@ -226,6 +246,9 @@ export function DifficultWordsScreen({
     const canUseSwrCache = Boolean(userId) && process.env.NODE_ENV !== "test";
 
     async function load(): Promise<void> {
+      const preservedChildId = readPendingPeriodChildId();
+      const keepPeriodShell = preservedChildId !== null;
+      setPeriodFailure(null);
       let hydratedFromCache = false;
       // Bộ nhớ đệm phải khớp với tài khoản, hồ sơ và khoảng ngày đang xem. Dữ liệu tải lại
       // sẽ thay bản tạm khi còn đúng lượt yêu cầu.
@@ -269,7 +292,7 @@ export function DifficultWordsScreen({
         }
       }
 
-      if (!hydratedFromCache) {
+      if (!hydratedFromCache && !keepPeriodShell) {
         setState({ status: "loading" });
       }
 
@@ -329,16 +352,32 @@ export function DifficultWordsScreen({
           active &&
           requestId === loadRequestIdRef.current &&
           !hydratedFromCache
-        )
-          setState({
-            status:
-              isServiceError(error) && error.status === 404
-                ? "not-found"
-                : isServiceError(error) &&
-                    (error.status === 501 || error.status === 503)
-                  ? "unavailable"
-                  : "error",
-          });
+        ) {
+          const status =
+            isServiceError(error) && error.status === 404
+              ? "not-found"
+              : isServiceError(error) &&
+                  (error.status === 501 || error.status === 503)
+                ? "unavailable"
+                : "error";
+          // An authorization failure must discard even the previous child shell.
+          // Other failures of a period-only request keep the selector and retry
+          // in place without presenting previous words as new-period data.
+          if (
+            preservedChildId !== null &&
+            status !== "not-found" &&
+            !(isServiceError(error) && [401, 403].includes(error.status))
+          ) {
+            setPeriodFailure({
+              childId: preservedChildId,
+              userId,
+              periodDays,
+              status,
+            });
+          } else {
+            setState({ status });
+          }
+        }
       }
     }
     void load();
@@ -439,7 +478,7 @@ export function DifficultWordsScreen({
       NEEDS_MORE_PRACTICE: 0,
       COMPLETED: 0,
     };
-    if (state.status !== "ready") return counts;
+    if (!wordDataReady || state.status !== "ready") return counts;
     counts.ALL = state.words.length;
     for (const word of state.words) {
       const status: DifficultWordPracticeStatus =
@@ -447,15 +486,15 @@ export function DifficultWordsScreen({
       counts[status] += 1;
     }
     return counts;
-  }, [state]);
+  }, [state, wordDataReady]);
 
   const filteredWords = useMemo(() => {
-    if (state.status !== "ready") return [];
+    if (!wordDataReady || state.status !== "ready") return [];
     if (statusFilter === "ALL") return state.words;
     return state.words.filter(
       (word) => (word.practice_status ?? "NOT_PRACTICED") === statusFilter,
     );
-  }, [state, statusFilter]);
+  }, [state, statusFilter, wordDataReady]);
 
   const bookGroups = useMemo(
     () => groupDifficultWordsByBook(filteredWords),
@@ -471,7 +510,7 @@ export function DifficultWordsScreen({
   );
 
   const summaryStats = useMemo(() => {
-    if (state.status !== "ready") {
+    if (!wordDataReady || state.status !== "ready") {
       return { total: 0, completed: 0, remaining: 0, percent: 0 };
     }
     // Phần trăm tính trên toàn bộ danh sách từ của bé đã tải. Bộ lọc trạng thái và nhóm sách
@@ -483,10 +522,10 @@ export function DifficultWordsScreen({
     const remaining = Math.max(0, total - completed);
     const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
     return { total, completed, remaining, percent };
-  }, [state]);
+  }, [state, wordDataReady]);
 
   const practiceQueueWords = useMemo(() => {
-    if (state.status !== "ready") return [];
+    if (!wordDataReady || state.status !== "ready") return [];
     // Khi mở luyện từ một cuốn, giữ lượt tiếp theo trong cùng nhóm nếu nhóm vẫn còn dữ liệu.
     if (activeBookKey) {
       const matchingGroup = groupDifficultWordsByBook(state.words).find(
@@ -497,12 +536,13 @@ export function DifficultWordsScreen({
       }
     }
     return state.words;
-  }, [activeBookKey, state]);
+  }, [activeBookKey, state, wordDataReady]);
 
   // Tìm thẻ trong nhóm của cuốn đang luyện trước để lấy
   // đúng câu trích khi một từ xuất hiện ở nhiều cuốn.
   const selectedPracticeWord = useMemo(() => {
-    if (state.status !== "ready" || !activePracticeWord) return null;
+    if (!wordDataReady || state.status !== "ready" || !activePracticeWord)
+      return null;
     return (
       practiceQueueWords.find(
         (item) => item.normalized_word === activePracticeWord,
@@ -510,7 +550,7 @@ export function DifficultWordsScreen({
       state.words.find((item) => item.normalized_word === activePracticeWord) ??
       null
     );
-  }, [activePracticeWord, practiceQueueWords, state]);
+  }, [activePracticeWord, practiceQueueWords, state, wordDataReady]);
 
   const isImmersivePracticeActive = selectedPracticeWord !== null;
   useEffect(() => {
@@ -530,15 +570,18 @@ export function DifficultWordsScreen({
   }, [isImmersivePracticeActive]);
 
   const firstPendingGlobalWord = useMemo(() => {
-    if (state.status !== "ready") return null;
+    if (!wordDataReady || state.status !== "ready") return null;
     return (
       state.words.find((item) => item.practice_status !== "COMPLETED") ??
       state.words[0] ??
       null
     );
-  }, [state]);
+  }, [state, wordDataReady]);
 
-  if (state.status === "loading")
+  if (
+    state.status === "loading" ||
+    (state.status === "ready" && !sameChildScope)
+  )
     return (
       <section
         aria-busy="true"
@@ -616,6 +659,55 @@ export function DifficultWordsScreen({
       </div>
     );
 
+  const matchingPeriodFailure =
+    periodFailure &&
+    periodFailure.childId === state.child.id &&
+    periodFailure.userId === userId &&
+    periodFailure.periodDays === periodDays
+      ? periodFailure.status
+      : null;
+  const periodContent = periodPending ? (
+    matchingPeriodFailure ? (
+      <div className="flex flex-col gap-3">
+        <StatusMessage
+          title={t(
+            matchingPeriodFailure === "unavailable"
+              ? "screen.unsupportedTitle"
+              : "screen.loadErrorTitle",
+          )}
+          tone={matchingPeriodFailure === "unavailable" ? "info" : "error"}
+        >
+          {t(
+            matchingPeriodFailure === "unavailable"
+              ? "screen.unsupportedDescription"
+              : "screen.loadErrorDescription",
+          )}
+        </StatusMessage>
+        <Button
+          className="sm:w-auto sm:self-start"
+          onClick={() => setRequestKey((key) => key + 1)}
+          variant="secondary"
+        >
+          <RefreshCw aria-hidden="true" className="size-5" />
+          {t("screen.retry")}
+        </Button>
+      </div>
+    ) : (
+      <section
+        aria-busy="true"
+        aria-live="polite"
+        data-testid="difficult-word-period-loading"
+        className="flex flex-col gap-3 rounded-card border border-border bg-white p-4"
+      >
+        <p role="status" className="text-sm font-bold text-muted">
+          {t("screen.loadingAria")} ·{" "}
+          {t("screen.periodOption", { days: periodDays })}
+        </p>
+        <Skeleton className="h-36 rounded-card" />
+      </section>
+    )
+  ) : null;
+
   if (!selectedPracticeWord && isMobile) {
     return (
       <MobileDifficultWordsList
@@ -634,6 +726,7 @@ export function DifficultWordsScreen({
           setBookGroupPage(1);
         }}
         periodDays={periodDays}
+        periodContent={periodContent}
         statusFilter={statusFilter}
         summaryStats={summaryStats}
         voiceControls={
@@ -657,7 +750,7 @@ export function DifficultWordsScreen({
             />
           </>
         }
-        words={state.words}
+        words={wordDataReady ? state.words : []}
       />
     );
   }
@@ -807,7 +900,7 @@ export function DifficultWordsScreen({
                           : "bg-white text-muted"
                       }`}
                     >
-                      {formatNumber(count)}
+                      {wordDataReady ? formatNumber(count) : "—"}
                     </span>
                   </button>
                 );
@@ -815,7 +908,7 @@ export function DifficultWordsScreen({
             </div>
           </div>
 
-          {state.words.length > 0 ? (
+          {wordDataReady && state.words.length > 0 ? (
             <div className="flex flex-col justify-between gap-4 rounded-card border border-primary/20 bg-gradient-to-r from-cream via-white to-sky/65 p-5 shadow-2xs sm:flex-row sm:items-center">
               <div className="min-w-0 flex-1 space-y-2.5">
                 <div className="inline-flex items-center gap-2 text-sm font-extrabold text-primary-hover">
@@ -891,7 +984,9 @@ export function DifficultWordsScreen({
             </div>
           ) : null}
 
-          {state.words.length === 0 ? (
+          {periodContent ? (
+            periodContent
+          ) : state.words.length === 0 ? (
             <EmptyState
               action={
                 <ButtonLink

@@ -130,6 +130,7 @@
     "quietUnavailable": "Impossible d’ouvrir cette page. Réessaie ou reviens en arrière pour choisir une page.",
     "quietListenPhrase": "Écouter le passage",
     "quietNoVoice": "Cet appareil n’a pas encore de voix en vietnamien. Tu peux toujours voir les sons de chaque mot.",
+    "quietDeviceVoice": "Voix disponible sur l’appareil · 0,8× (pas la voix du professeur IA)",
     "quietMicPending": "Si la demande d’accès au micro est encore ouverte, tu peux la fermer et continuer à lire.",
     "quietToEnd": "Écouter jusqu’en bas de la page",
     "quietRetell": "Tu es à la fin du passage. De quoi te souviens-tu le mieux ?",

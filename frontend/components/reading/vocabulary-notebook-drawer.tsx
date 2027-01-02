@@ -12,6 +12,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useMemo,
   useRef,
@@ -46,7 +47,15 @@ export interface VocabularyNotebookDrawerProps {
   readonly showGameLinks?: boolean;
 }
 
-export function VocabularyNotebookDrawer({
+export function VocabularyNotebookDrawer(props: VocabularyNotebookDrawerProps) {
+  if (!props.open) return null;
+  // A new opening or child selection must not inherit a previous list result.
+  return (
+    <OpenVocabularyNotebookDrawer key={props.childId ?? "none"} {...props} />
+  );
+}
+
+function OpenVocabularyNotebookDrawer({
   open,
   onClose,
   childId,
@@ -70,8 +79,14 @@ export function VocabularyNotebookDrawer({
     readonly childId: string;
     readonly data: VocabularyNotebookListDTO;
   } | null>(null);
-  const [completedFetchKey, setCompletedFetchKey] = useState<string | null>(
-    null,
+  const [fetchStatus, setFetchStatus] = useState<
+    "loading" | "success" | "error"
+  >("loading");
+  const [fetchAttempt, setFetchAttempt] = useState(0);
+  const notifyNotebookLoaded = useEffectEvent(
+    (data: VocabularyNotebookListDTO) => {
+      onNotebookChange?.(data);
+    },
   );
   const [playingItemId, setPlayingItemId] = useState<string | null>(null);
   const [removingItemId, setRemovingItemId] = useState<string | null>(null);
@@ -118,28 +133,30 @@ export function VocabularyNotebookDrawer({
     };
   }, [onClose, open, stopAudio, stopExternalAudio]);
 
-  const fetchKey = open && childId ? `${childId}:open` : null;
-
-  // Chỉ tải sổ khi ngăn xem đang mở và đã biết hồ sơ
-  // bé. Khi đóng hoặc đổi bé, hủy yêu cầu đang chờ.
+  // Chỉ tải sổ khi ngăn xem đang mở và đã biết hồ sơ bé.
+  // Khi đóng, đổi bé hoặc thử lại, hủy yêu cầu cũ.
   useEffect(() => {
-    if (!open || !childId || !fetchKey) return;
+    if (!open || !childId) return;
     const controller = new AbortController();
     void resolvedService
       .listNotebook(childId, 50, controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
+        if (data.child_id !== childId) {
+          setFetchStatus("error");
+          return;
+        }
         setFetchedState({ childId, data });
-        setCompletedFetchKey(fetchKey);
-        onNotebookChange?.(data);
+        setFetchStatus("success");
+        notifyNotebookLoaded(data);
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setCompletedFetchKey(fetchKey);
+          setFetchStatus("error");
         }
       });
     return () => controller.abort();
-  }, [childId, fetchKey, onNotebookChange, open, resolvedService]);
+  }, [childId, fetchAttempt, open, resolvedService]);
 
   const notebook =
     fetchedState && fetchedState.childId === childId
@@ -147,7 +164,9 @@ export function VocabularyNotebookDrawer({
       : initialNotebook && initialNotebook.child_id === childId
         ? initialNotebook
         : null;
-  const loading = Boolean(fetchKey && completedFetchKey !== fetchKey);
+  const loading = Boolean(childId && fetchStatus === "loading");
+  const confirmedTotal =
+    fetchStatus === "success" && notebook ? notebook.total : null;
 
   const handlePlayItem = async (item: FavoriteWordDTO) => {
     if (playingItemId === item.id) {
@@ -241,6 +260,7 @@ export function VocabularyNotebookDrawer({
       }}
     >
       <section
+        aria-busy={loading}
         aria-labelledby={headingId}
         aria-modal="true"
         className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border-2 border-amber-200 bg-cream shadow-xl"
@@ -264,7 +284,9 @@ export function VocabularyNotebookDrawer({
                 className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-muted"
                 data-testid="notebook-total-badge"
               >
-                {tGlossary("wordCountBadge", { count: items.length })}
+                {confirmedTotal === null
+                  ? "—"
+                  : tGlossary("wordCountBadge", { count: confirmedTotal })}
               </span>
             </div>
             <h2 className="text-xl font-extrabold text-ink" id={headingId}>
@@ -290,7 +312,7 @@ export function VocabularyNotebookDrawer({
         </header>
 
         <div className="flex-1 space-y-3 overflow-y-auto p-5">
-          {showGameLinks && storyWords.length > 0 ? (
+          {showGameLinks && fetchStatus !== "error" && storyWords.length > 0 ? (
             <div
               className="rounded-2xl border border-amber-300/80 bg-amber-50/90 p-3.5"
               data-testid="notebook-storytelling-bridge"
@@ -329,9 +351,33 @@ export function VocabularyNotebookDrawer({
             </div>
           ) : null}
 
-          {loading && items.length === 0 ? (
+          {!childId ? (
             <p className="py-8 text-center text-sm font-semibold text-muted">
-              {tGlossary("loadingMeaning")}
+              {tGlossary("selectChildHint")}
+            </p>
+          ) : fetchStatus === "error" ? (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-center">
+              <p className="text-sm font-semibold text-amber-950" role="alert">
+                {tGlossary("notebookLoadError")}
+              </p>
+              <Button
+                className="mt-3"
+                onClick={() => {
+                  setFetchStatus("loading");
+                  setFetchAttempt((attempt) => attempt + 1);
+                }}
+                type="button"
+                variant="secondary"
+              >
+                {tGlossary("retryExplain")}
+              </Button>
+            </div>
+          ) : loading && items.length === 0 ? (
+            <p
+              className="py-8 text-center text-sm font-semibold text-muted"
+              role="status"
+            >
+              {tGlossary("loadingNotebook")}
             </p>
           ) : items.length === 0 ? (
             <div

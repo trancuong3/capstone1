@@ -16,7 +16,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -1227,58 +1226,31 @@ function ScannerForChild({
     [runLocalOcrUpload, t],
   );
 
-  const isScanQueuedOffline =
-    isScanQueued &&
-    !isReviewing &&
-    !ocrState.workerOnline &&
-    (ocrState.jobStatus === "QUEUED" ||
-      ocrState.jobStatus === "FAILED_RETRYABLE");
-
-  const scanRealPercent = isScanProcessing
-    ? ocrState.stage === "optimizing"
-      ? 15
-      : 35
-    : isScanQueued
-      ? isScanQueuedOffline
-        ? 2
-        : typeof ocrState.progressPct === "number" &&
-            Number.isFinite(ocrState.progressPct)
-          ? ocrState.progressPct
-          : ocrState.jobStatus === "RUNNING"
-            ? 55
-            : ocrState.jobStatus === "CLAIMED"
-              ? 30
-              : ocrState.jobStatus === "FAILED_RETRYABLE"
-                ? 15
-                : 12
-      : null;
-
-  const scanProgressStages = useMemo(
-    () => [
-      { atPct: 0, label: tCommon("aiProgress.preparing") },
-      { atPct: 22, label: tCommon("aiProgress.uploading") },
-      { atPct: 45, label: tCommon("aiProgress.ocrExtracting") },
-      { atPct: 82, label: tCommon("aiProgress.finalizing") },
-    ],
-    [tCommon],
-  );
-
-  const scanResetKey = isScanQueued
-    ? `queued:${ocrState.jobId}:${isScanQueuedOffline ? "offline" : "online"}`
-    : isScanProcessing
-      ? `processing:${ocrState.idempotencyKey}`
-      : ocrState.status;
-
+  // A queue position and worker heartbeat do not prove this job has started.
+  // The upload animation is local; asynchronous OCR stage estimates come
+  // exclusively from the accepted job snapshot, never from elapsed time.
   const scanProgress = useAiProgress({
-    active: (isScanProcessing || isScanQueued) && !calmWait,
-    realPercent: scanRealPercent,
-    progressMode: isScanQueuedOffline ? "measured" : "staged",
-    stages: scanProgressStages,
+    active: isScanProcessing && !calmWait,
+    realPercent: isScanProcessing
+      ? ocrState.stage === "optimizing"
+        ? 15
+        : 35
+      : null,
+    progressMode: "staged",
     expectedDurationMs: 14_000,
     completed: ocrState.status === "succeeded",
     failed: ocrState.status === "error",
-    resetKey: scanResetKey,
+    resetKey: isScanProcessing
+      ? `processing:${ocrState.idempotencyKey}`
+      : ocrState.status,
   });
+  const isClaimedOrRunning =
+    isScanQueued &&
+    (ocrState.jobStatus === "CLAIMED" || ocrState.jobStatus === "RUNNING");
+  const showQueuePosition =
+    isScanQueued &&
+    (ocrState.jobStatus === "QUEUED" ||
+      ocrState.jobStatus === "FAILED_RETRYABLE");
 
   if (childState.status === "loading" || childState.status === "redirecting") {
     return (
@@ -1552,12 +1524,13 @@ function ScannerForChild({
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex rounded-full bg-sky px-2.5 py-0.5 text-xs font-bold text-primary">
-                    {ocrState.jobStatus === "CLAIMED" ||
-                    ocrState.jobStatus === "RUNNING"
-                      ? t("scanner.jobStatusRunning")
-                      : ocrState.jobStatus === "FAILED_RETRYABLE"
-                        ? t("scanner.jobStatusRetrying")
-                        : t("scanner.jobStatusQueued")}
+                    {ocrState.jobStatus === "CLAIMED"
+                      ? tCommon("aiProgress.preparing")
+                      : ocrState.jobStatus === "RUNNING"
+                        ? t("scanner.jobStatusRunning")
+                        : ocrState.jobStatus === "FAILED_RETRYABLE"
+                          ? t("scanner.jobStatusRetrying")
+                          : t("scanner.jobStatusQueued")}
                   </span>
                   <span
                     className={cn(
@@ -1582,14 +1555,15 @@ function ScannerForChild({
                   </span>
                 </div>
                 <p className="mt-2 text-base font-extrabold text-ink">
-                  {ocrState.jobStatus === "CLAIMED" ||
-                  ocrState.jobStatus === "RUNNING"
-                    ? t("scanner.jobHeadlineRunning")
-                    : ocrState.jobStatus === "FAILED_RETRYABLE"
-                      ? t("scanner.jobHeadlineRetrying")
-                      : ocrState.workerOnline
-                        ? t("scanner.jobHeadlineQueuedOnline")
-                        : t("scanner.jobHeadlineQueuedOffline")}
+                  {ocrState.jobStatus === "CLAIMED"
+                    ? tCommon("aiProgress.preparing")
+                    : ocrState.jobStatus === "RUNNING"
+                      ? t("scanner.jobHeadlineRunning")
+                      : ocrState.jobStatus === "FAILED_RETRYABLE"
+                        ? t("scanner.jobHeadlineRetrying")
+                        : ocrState.workerOnline
+                          ? t("scanner.jobHeadlineQueuedOnline")
+                          : t("scanner.jobHeadlineQueuedOffline")}
                 </p>
                 {!ocrState.workerOnline &&
                 (ocrState.jobStatus === "QUEUED" ||
@@ -1599,7 +1573,7 @@ function ScannerForChild({
                   </p>
                 ) : null}
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-muted">
-                  {ocrState.queuePosition ? (
+                  {showQueuePosition && ocrState.queuePosition ? (
                     <span data-testid="ocr-queue-position">
                       {t("scanner.queuePositionLabel", {
                         position: formatNumber(ocrState.queuePosition),
@@ -1623,29 +1597,22 @@ function ScannerForChild({
               </div>
             </div>
           </div>
-          <AiProgressBar
-            active={!isScanQueuedOffline}
-            detail={
-              ocrState.queuePosition
-                ? t("scanner.queuePositionLabel", {
-                    position: formatNumber(ocrState.queuePosition),
-                  })
-                : undefined
-            }
-            elapsedSeconds={
-              isScanQueuedOffline ? undefined : scanProgress.elapsedSeconds
-            }
-            label={
-              isScanQueuedOffline
-                ? tCommon("aiProgress.waitingWorker")
-                : (scanProgress.stageLabel ??
-                  tCommon("aiProgress.ocrExtracting"))
-            }
-            percent={scanProgress.percent}
-            size="md"
-            testId="scanner-queued-progress"
-            tone={isScanQueuedOffline ? "warning" : "primary"}
-          />
+          {isClaimedOrRunning &&
+          typeof ocrState.progressPct === "number" &&
+          Number.isFinite(ocrState.progressPct) ? (
+            <AiProgressBar
+              active
+              estimated
+              label={
+                ocrState.jobStatus === "CLAIMED"
+                  ? tCommon("aiProgress.preparing")
+                  : t("scanner.jobStatusRunning")
+              }
+              percent={ocrState.progressPct}
+              size="md"
+              testId="scanner-queued-progress"
+            />
+          ) : null}
           <div className="flex flex-wrap gap-2.5">
             <Button
               className="min-h-12 w-full sm:w-auto"
@@ -1736,7 +1703,9 @@ function ScannerForChild({
                     </span>
                     {item.queue_position ? (
                       <span className="ms-2 text-muted">
-                        #{formatNumber(item.queue_position)}
+                        {t("scanner.queuePositionLabel", {
+                          position: formatNumber(item.queue_position),
+                        })}
                       </span>
                     ) : null}
                     {qTime ? (

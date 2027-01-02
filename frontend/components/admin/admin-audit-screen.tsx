@@ -82,7 +82,26 @@ const AUDIT_META_KEY_LABELS: Record<string, string> = {
   mode: "Chế độ",
   provider: "Dịch vụ xử lý",
   result: "Kết quả",
+  source_type: "Nguồn sách",
+  visibility_scope: "Phạm vi sách",
+  retired_pages_count: "Số trang ngừng sử dụng",
+  cancelled_submissions_count: "Số yêu cầu đã hủy",
 };
+
+const PRIVATE_BOOK_AUDIT_ACTIONS = new Set([
+  "parent_private_book.created",
+  "parent_private_book.deleted",
+]);
+
+function isPrivateBookAudit(item: AuditLogDTO): boolean {
+  return (
+    item.resource_type === "book" && PRIVATE_BOOK_AUDIT_ACTIONS.has(item.action)
+  );
+}
+
+function shortAuditReference(id: string): string {
+  return UUID_LIKE_PATTERN.test(id) ? `${id.slice(0, 8)}…${id.slice(-8)}` : "";
+}
 
 function formatAuditResourceLabel(resourceType: string): string {
   const key = resourceType.trim().toLowerCase();
@@ -436,6 +455,16 @@ export function AdminAuditScreen() {
                       <p className="break-words text-sm font-medium text-ink">
                         {formatAuditResourceLabel(item.resource_type)}
                       </p>
+                      {isPrivateBookAudit(item) && item.resource_id ? (
+                        <p className="break-all text-xs text-muted">
+                          {t(
+                            "auditLogs.resourceReferenceLabel",
+                            undefined,
+                            "Mã sách",
+                          )}
+                          : {shortAuditReference(item.resource_id)}
+                        </p>
+                      ) : null}
                       <p className="truncate text-xs text-muted">
                         {metadataPreview}
                       </p>
@@ -447,8 +476,17 @@ export function AdminAuditScreen() {
                       </span>
                       <span className="text-xs font-medium text-muted md:text-ink">
                         {item.actor_id
-                          ? "Quản trị viên"
-                          : t("auditLogs.systemActor")}
+                          ? t("auditLogs.accountActor", undefined, "Tài khoản")
+                          : isPrivateBookAudit(item)
+                            ? t(
+                                "auditLogs.unknownAccountActor",
+                                undefined,
+                                "Không rõ tài khoản",
+                              )
+                            : t("auditLogs.systemActor")}
+                        {item.actor_id && isPrivateBookAudit(item)
+                          ? ` · ${shortAuditReference(item.actor_id)}`
+                          : ""}
                       </span>
                     </div>
 
@@ -564,6 +602,17 @@ export function AdminAuditScreen() {
                 <dd className="mt-1 text-xs font-semibold text-ink">
                   {formatAuditResourceLabel(selectedEvent.resource_type)}
                 </dd>
+                {isPrivateBookAudit(selectedEvent) &&
+                selectedEvent.resource_id ? (
+                  <dd className="mt-1 break-all text-xs text-muted">
+                    {t(
+                      "auditLogs.resourceReferenceLabel",
+                      undefined,
+                      "Mã sách",
+                    )}
+                    : {selectedEvent.resource_id}
+                  </dd>
+                ) : null}
               </div>
               <div className="rounded-control border border-border bg-surface-subtle/50 px-3.5 py-2.5">
                 <dt className="text-xs font-semibold text-muted">
@@ -571,8 +620,17 @@ export function AdminAuditScreen() {
                 </dt>
                 <dd className="mt-1 text-xs font-semibold text-ink">
                   {selectedEvent.actor_id
-                    ? "Quản trị viên"
-                    : t("auditLogs.systemActor")}
+                    ? t("auditLogs.accountActor", undefined, "Tài khoản")
+                    : isPrivateBookAudit(selectedEvent)
+                      ? t(
+                          "auditLogs.unknownAccountActor",
+                          undefined,
+                          "Không rõ tài khoản",
+                        )
+                      : t("auditLogs.systemActor")}
+                  {selectedEvent.actor_id && isPrivateBookAudit(selectedEvent)
+                    ? ` · ${shortAuditReference(selectedEvent.actor_id)}`
+                    : ""}
                 </dd>
               </div>
             </dl>

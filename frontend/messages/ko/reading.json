@@ -130,6 +130,7 @@
     "quietUnavailable": "이 페이지를 열 수 없어요. 다시 시도하거나 돌아가서 페이지를 고르세요.",
     "quietListenPhrase": "구절 듣기",
     "quietNoVoice": "이 기기에 아직 베트남어 음성이 없어요. 소리로 나누어 읽는 법은 볼 수 있어요.",
+    "quietDeviceVoice": "기기 내 음성 · 0.8배 (AI 선생님 음성이 아님)",
     "quietMicPending": "마이크 권한 창이 아직 열려 있다면 닫고 계속 읽어도 돼요.",
     "quietToEnd": "페이지 끝까지 듣기",
     "quietRetell": "글의 끝에 왔어요. 무엇이 가장 기억에 남나요?",

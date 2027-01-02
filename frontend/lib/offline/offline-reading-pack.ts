@@ -3,6 +3,10 @@ import { z } from "zod";
 import { requestApi } from "@/lib/api/api-client";
 import { readingPageDtoSchema } from "@/lib/api/reading-service";
 import {
+  OfflinePackReviewError,
+  OfflinePackStorageError,
+} from "@/lib/offline/offline-pack-errors";
+import {
   invalidatesOfflineCopy,
   matchesReviewedBook,
   matchesReviewedText,
@@ -12,6 +16,7 @@ import {
   hasCurrentEdition,
   matchesEditionContents,
   recordReviewedEdition,
+  ReviewedEditionStorageError,
   subscribeToEditionChanges,
   withholdEdition,
 } from "@/lib/offline/reviewed-edition";
@@ -187,35 +192,50 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
 async function putPackRecord(
   record: StoredOfflineReadingPack,
   ticket: symbol,
+  requireDurableStorage = false,
 ): Promise<void> {
   const db = await openOfflineDb();
-  if (
-    pendingCopies.get(record.key) !== ticket ||
-    !hasCurrentEdition(record.userId, record.bookId, record.edition)
-  ) {
+  const isCurrent = () =>
+    pendingCopies.get(record.key) === ticket &&
+    hasCurrentEdition(record.userId, record.bookId, record.edition);
+  if (!isCurrent()) {
     db?.close();
     throw new Error("This download is no longer current.");
   }
+  if (!db && requireDurableStorage) throw new OfflinePackStorageError();
+
+  if (db) {
+    const persisted = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (success: boolean) => {
+        if (settled) return;
+        settled = true;
+        db.close();
+        resolve(success);
+      };
+      let tx: IDBTransaction | undefined;
+      try {
+        tx = db.transaction(STORE_PACKS, "readwrite");
+        tx.objectStore(STORE_PACKS).put(record);
+        tx.oncomplete = () => finish(true);
+        tx.onabort = tx.onerror = () => finish(false);
+      } catch {
+        try {
+          tx?.abort();
+        } catch {
+          /* Already closed. */
+        }
+        finish(false);
+      }
+    });
+    if (!persisted && requireDurableStorage)
+      throw new OfflinePackStorageError();
+  }
+  // Publish only after the durable transaction has completed, and never
+  // revive a local copy withdrawn during the write.
+  if (!isCurrent()) throw new Error("This download is no longer current.");
   memoryPacks.set(record.key, record);
   blockedCopies.delete(record.key);
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_PACKS, "readwrite");
-      tx.objectStore(STORE_PACKS).put(record);
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
-    } catch {
-      db.close();
-      resolve();
-    }
-  });
 }
 
 function editionPages(pack: OfflineReadingPackDTO) {
@@ -336,6 +356,7 @@ async function reviewedCopy(
 export async function getStoredOfflineReadingPack(
   userId: string,
   bookId: string,
+  options?: { readonly requireDurableStorage?: boolean },
 ): Promise<StoredOfflineReadingPack | null> {
   const cleanUser = userId.trim();
   const cleanBook = bookId.trim();
@@ -373,6 +394,7 @@ export async function getStoredOfflineReadingPack(
     return found;
   }
 
+  if (options?.requireDurableStorage) return null;
   return reviewedCopy(memoryPacks.get(key), cleanUser, cleanBook);
 }
 export async function listStoredOfflinePacksForUser(
@@ -430,6 +452,7 @@ export async function fetchAndSaveOfflineReadingPack(
   options?: {
     readonly signal?: AbortSignal;
     readonly onProgress?: (percent: number) => void;
+    readonly requireDurableStorage?: boolean;
   },
 ): Promise<StoredOfflineReadingPack> {
   const cleanUser = userId.trim();
@@ -479,20 +502,27 @@ export async function fetchAndSaveOfflineReadingPack(
   );
   if (!stored) {
     await deny();
-    throw new Error("This offline book must be checked again.");
+    throw new OfflinePackReviewError();
   }
   options?.signal?.throwIfAborted();
-  const edition = await recordReviewedEdition(
-    cleanUser,
-    cleanBook,
-    previous,
-    stored.pack.context_sha256,
-    stored.pack.book.visibility_scope,
-    editionPages(stored.pack),
-    stillActive,
-  );
+  let edition: string;
+  try {
+    edition = await recordReviewedEdition(
+      cleanUser,
+      cleanBook,
+      previous,
+      stored.pack.context_sha256,
+      stored.pack.book.visibility_scope,
+      editionPages(stored.pack),
+      stillActive,
+    );
+  } catch (error) {
+    if (error instanceof ReviewedEditionStorageError)
+      throw new OfflinePackStorageError();
+    throw error;
+  }
   const checked = { ...stored, edition };
-  await putPackRecord(checked, ticket);
+  await putPackRecord(checked, ticket, options?.requireDurableStorage);
   await syncNativeMetaForUser(cleanUser);
   if (!stillActive() || !hasCurrentEdition(cleanUser, cleanBook, edition))
     throw new Error("This download is no longer current.");

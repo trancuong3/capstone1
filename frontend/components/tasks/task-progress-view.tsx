@@ -21,6 +21,15 @@ export function TaskProgressView({
   const { percent, estimated, hasCounts } = useTaskProgress(task);
   const { t: translate } = useI18n();
   if (task.status === "CANCELLED" || task.status === "STALE") return null;
+  // A completed processing attempt may still have a current page-review hold.
+  // Show the explicit hold message on the task card, not a green 100% bar.
+  if (
+    task.source === "admin_ai_workflow" &&
+    task.status === "WAITING_FOR_REVIEW" &&
+    task.error_message_vi
+  ) {
+    return null;
+  }
   if (
     task.job_type === "LOCAL_PAGE_SCAN" &&
     task.status === "WAITING_FOR_REVIEW"

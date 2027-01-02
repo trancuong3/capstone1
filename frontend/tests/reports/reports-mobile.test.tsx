@@ -16,7 +16,8 @@ import {
   TEST_BOOK_ID,
   TEST_CHILD_ID,
 } from "@/test/fixtures/report-data-fixture";
-import type { DifficultWordDTO } from "@/types/reports";
+import type { DifficultWordDTO, ProgressReportDTO } from "@/types/reports";
+import * as certificate from "@/lib/reports/milestone-certificate-canvas";
 
 const navigation = vi.hoisted(() => ({
   push: vi.fn(),
@@ -221,6 +222,105 @@ describe("F12 Mobile Reports, Difficult Words & Book Reports (< 768px)", () => {
       }),
     ).toHaveLength(1);
   });
+
+  it.each([
+    {
+      sessions: 0,
+      assessment: null,
+      enabled: false,
+      metrics: "available" as const,
+    },
+    {
+      sessions: null,
+      assessment: null,
+      enabled: false,
+      metrics: "available" as const,
+    },
+    {
+      sessions: 2,
+      assessment: null,
+      enabled: false,
+      metrics: "absent" as const,
+    },
+    {
+      sessions: 1,
+      assessment: null,
+      enabled: true,
+      metrics: "available" as const,
+    },
+    {
+      sessions: 2,
+      assessment: {
+        first_pass_correct: 3,
+        first_pass_incorrect: 1,
+        self_corrected_words: 0,
+        unresolved_words: 1,
+        retry_attempts: 1,
+        skipped_after_retry_limit: 0,
+        recognition_uncertain: 1,
+      },
+      enabled: true,
+      metrics: "available" as const,
+    },
+  ])(
+    "only exports verified progress for $sessions completed sessions, metrics $metrics",
+    async ({ sessions, assessment, enabled, metrics }) => {
+      installMatchMediaController(false);
+      const user = userEvent.setup();
+      const download = vi
+        .spyOn(certificate, "downloadMilestoneCertificatePng")
+        .mockResolvedValue(true);
+      const report: ProgressReportDTO = {
+        ...progressReportFixture,
+        automatic: true,
+        completed_sessions: sessions,
+        availability: { ...progressReportFixture.availability, metrics },
+        assessment,
+        comprehension_accuracy: 0.95,
+      };
+      reportServicesMock.mockReturnValue({
+        childService: {
+          list: vi.fn().mockResolvedValue([childFixture]),
+          get: vi.fn().mockResolvedValue(childFixture),
+        },
+        reportService: {
+          listPeriods: vi
+            .fn()
+            .mockResolvedValue({ items: [], next_cursor: null }),
+          get: vi.fn().mockResolvedValue(report),
+        },
+      });
+      try {
+        render(<ProgressReportScreen requestedChildId={TEST_CHILD_ID} />);
+        const button = await screen.findByTestId(
+          "download-progress-certificate-btn",
+        );
+        if (!enabled) {
+          expect(button).toBeDisabled();
+          await user.click(button);
+          expect(download).not.toHaveBeenCalled();
+        } else {
+          expect(button).toBeEnabled();
+          await user.click(button);
+          expect(download).toHaveBeenCalledOnce();
+          const input = download.mock.calls[0]![0];
+          expect(input.achievementLine).not.toContain("mỗi tuần");
+          expect(input.achievementLine).toContain(String(sessions));
+          expect(input.achievementLine).toContain(report.period_start);
+          expect(input.achievementLine).toContain(report.period_end);
+          expect(input.statsLine).toContain(
+            assessment ? "Từ đã chấm: 4" : "Từ đã chấm: —",
+          );
+          expect(input.statsLine).toContain(
+            assessment ? "Độ đúng lần đầu: 75%" : "Độ đúng lần đầu: —",
+          );
+          expect(input.statsLine).not.toContain("95%");
+        }
+      } finally {
+        download.mockRestore();
+      }
+    },
+  );
 
   it("keeps ChildProgressAssessmentCard mounted and preserves selected window across mobile -> desktop -> mobile toggles", async () => {
     const media = installMatchMediaController(true);

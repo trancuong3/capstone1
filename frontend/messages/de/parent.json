@@ -236,7 +236,7 @@
         "q1": "Wie starte ich eine Lesesitzung?",
         "a1": "Wählen Sie ein Buch aus dem Katalog und befolgen Sie die Vorbereitungsschritte, bevor Sie den Lesebildschirm aufrufen. Bitte stellen Sie sicher, dass das richtige Kinderprofil ausgewählt ist, wenn Sie dazu aufgefordert werden.",
         "q2": "Warum benötigt der Browser Zugriff auf das Mikrofon?",
-        "a2": "ViRead benötigt das Mikrofon, um die Stimme Ihres Kindes während der Lesesitzung zu erkennen. Bitte erteilen Sie die Berechtigung, wenn der Browser danach fragt, und überprüfen Sie Ihre Geräteeinstellungen.",
+        "a2": "Wenn Ihr Kind das Vorlesen übt, benötigt ViRead das Mikrofon, um gesprochene Wörter zu erkennen und Rückmeldung zum Lesen zu geben. Sie können die Mikrofonberechtigung ablehnen und „Ohne Mikrofon lesen“ wählen, um selbst zu lesen oder ein Hörbeispiel anzuhören. In diesem Modus wird weder aufgenommen noch bewertet.",
         "q3": "Wie kann ich die Leseergebnisse meines Kindes einsehen?",
         "a3": "Öffnen Sie den Bereich Fortschritt, um Berichte anzuzeigen, oder den Bereich Verlauf, um gespeicherte Lesesitzungen zu sehen."
       }

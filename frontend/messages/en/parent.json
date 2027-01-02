@@ -236,7 +236,7 @@
         "q1": "How do I start a reading session?",
         "a1": "Select a book from the catalog and follow the preparation steps before entering the reading screen. Please ensure the correct child profile is selected when prompted.",
         "q2": "Why does the browser need microphone access?",
-        "a2": "ViRead requires the microphone to recognize your child's speech during reading sessions. Please grant permission when prompted by the browser and check your device settings.",
+        "a2": "When your child chooses read-aloud practice, ViRead uses the microphone to recognize spoken words and provide reading feedback. You may deny microphone permission and choose “Read without a microphone” to read or listen to a sample; that mode does not record or score the reading.",
         "q3": "How can I view my child's reading results?",
         "a3": "Open the Progress section to view reports or the History section to see saved reading sessions."
       }

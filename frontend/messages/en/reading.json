@@ -130,6 +130,7 @@
     "quietUnavailable": "This page couldn’t open. Try again or go back and choose a page.",
     "quietListenPhrase": "Hear the phrase",
     "quietNoVoice": "There’s no Vietnamese voice on this device yet. You can still see how to sound out words.",
+    "quietDeviceVoice": "On-device voice · 0.8× (not the AI teacher voice)",
     "quietMicPending": "If the microphone prompt is still open, you can close it and keep reading.",
     "quietToEnd": "Listen to the end of the page",
     "quietRetell": "You’re at the end. What do you remember most?",

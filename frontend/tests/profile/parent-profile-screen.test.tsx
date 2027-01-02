@@ -194,6 +194,150 @@ describe("ParentProfileScreen", () => {
     expect(screen.queryByLabelText("Họ và tên")).not.toBeInTheDocument();
   });
 
+  it("revalidates corrected name and phone immediately after a rejected save without persisting on edit or blur", async () => {
+    apiFetchFixture.mockResolvedValueOnce(
+      Response.json({ ...profile, contact_phone: null }),
+    );
+    const user = userEvent.setup();
+    renderProfile();
+    await user.click(
+      await screen.findByRole("button", { name: "Chỉnh sửa hồ sơ" }),
+    );
+    const name = screen.getByLabelText("Họ và tên");
+    const phone = screen.getByLabelText("Số điện thoại");
+    await user.clear(name);
+    expect(name).toHaveAttribute("aria-invalid", "false");
+    await user.type(phone, "abc");
+    await user.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(phone).toHaveAttribute("aria-invalid", "true");
+    expect(name).toHaveAccessibleDescription(
+      "Ba mẹ vui lòng nhập tên hiển thị.",
+    );
+    expect(phone).toHaveAccessibleDescription(
+      "Nhập số hợp lệ, ví dụ 0912345678 hoặc +84912345678.",
+    );
+    await user.type(name, "Ba mẹ");
+    await user.tab();
+    expect(name).toHaveAttribute("aria-invalid", "false");
+    expect(name).not.toHaveAttribute("aria-describedby");
+    expect(screen.queryByText("Ba mẹ vui lòng nhập tên hiển thị.")).toBeNull();
+    expect(phone).toHaveAttribute("aria-invalid", "true");
+    await user.clear(phone);
+    expect(phone).toHaveAttribute("aria-invalid", "false");
+    await user.type(phone, "abc");
+    expect(phone).toHaveAttribute("aria-invalid", "true");
+    await user.clear(phone);
+    await user.type(phone, "0912345678");
+    await user.tab();
+    expect(phone).toHaveAttribute("aria-invalid", "false");
+    expect(phone).not.toHaveAttribute("aria-describedby");
+    await user.clear(name);
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    await user.type(name, "Ba mẹ");
+    expect(name).toHaveAttribute("aria-invalid", "false");
+    expect(apiFetchFixture).toHaveBeenCalledOnce();
+    expect(authMocks.updateUser).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Hủy" }));
+    expect(
+      screen.getByRole("heading", { name: profile.display_name ?? "" }),
+    ).toBeVisible();
+    expect(screen.getByText("Chưa cập nhật")).toBeVisible();
+    expect(apiFetchFixture).toHaveBeenCalledOnce();
+  });
+
+  it("revalidates edited email independently and preserves a real server failure until another save", async () => {
+    apiFetchFixture
+      .mockResolvedValueOnce(Response.json(profile))
+      .mockResolvedValueOnce(
+        Response.json({ detail: "safe phone failure" }, { status: 503 }),
+      );
+    const user = userEvent.setup();
+    renderProfile();
+    await user.click(
+      await screen.findByRole("button", { name: "Chỉnh sửa hồ sơ" }),
+    );
+    const email = screen.getByLabelText("Email");
+    const phone = screen.getByLabelText("Số điện thoại");
+    await user.clear(email);
+    await user.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+    expect(email).toHaveAttribute("aria-invalid", "true");
+    await user.type(email, "not-an-email");
+    expect(email).toHaveAttribute("aria-invalid", "true");
+    await user.clear(email);
+    await user.type(email, profile.email ?? "");
+    await user.tab();
+    expect(email).toHaveAttribute("aria-invalid", "false");
+    await user.clear(phone);
+    await user.type(phone, "0912345678");
+    await user.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+    await waitFor(() => expect(phone).toHaveAttribute("aria-invalid", "true"));
+    expect(phone).toHaveAccessibleDescription(
+      "Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.",
+    );
+    await user.click(phone);
+    await user.tab();
+    expect(phone).toHaveAttribute("aria-invalid", "true");
+    const name = screen.getByLabelText("Họ và tên");
+    await user.clear(name);
+    await user.type(name, "Tên chưa lưu");
+    expect(name).toHaveAttribute("aria-invalid", "false");
+    expect(phone).toHaveAccessibleDescription(
+      "Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.",
+    );
+    expect(apiFetchFixture).toHaveBeenCalledTimes(2);
+    expect(authMocks.updateUser).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Hủy" }));
+    expect(screen.getByText(profile.contact_phone ?? "")).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: profile.display_name ?? "" }),
+    ).toBeVisible();
+  });
+
+  it("keeps the partial-save notice visible while correcting the draft and cancels only unsaved changes", async () => {
+    apiFetchFixture
+      .mockResolvedValueOnce(Response.json(profile))
+      .mockResolvedValueOnce(Response.json(profile))
+      .mockResolvedValueOnce(
+        Response.json({
+          Id: profile.id,
+          Role: profile.role,
+          DisplayName: "Tên đã lưu",
+          CreatedAt: profile.created_at,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ detail: "safe phone failure" }, { status: 503 }),
+      );
+    const user = userEvent.setup();
+    renderProfile();
+    await user.click(
+      await screen.findByRole("button", { name: "Chỉnh sửa hồ sơ" }),
+    );
+    const name = screen.getByLabelText("Họ và tên");
+    const phone = screen.getByLabelText("Số điện thoại");
+    await user.clear(name);
+    await user.type(name, "Tên đã lưu");
+    await user.clear(phone);
+    await user.type(phone, "0912345678");
+    await user.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+    const partial = await screen.findByRole("alert");
+    expect(partial).toHaveTextContent(
+      "Đã lưu tên hiển thị; chưa lưu được thay đổi liên quan đến số điện thoại.",
+    );
+    await user.clear(name);
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    await user.type(name, "Tên chưa lưu");
+    expect(name).toHaveAttribute("aria-invalid", "false");
+    expect(partial).toBeVisible();
+    expect(phone).toHaveAttribute("aria-invalid", "true");
+    expect(apiFetchFixture).toHaveBeenCalledTimes(4);
+    await user.click(screen.getByRole("button", { name: "Hủy" }));
+    expect(screen.getByRole("heading", { name: "Tên đã lưu" })).toBeVisible();
+    expect(screen.getByText(profile.contact_phone ?? "")).toBeVisible();
+    expect(apiFetchFixture).toHaveBeenCalledTimes(4);
+  });
+
   it("edits the email in the unified form and leaves verification pending until Auth confirms it", async () => {
     apiFetchFixture
       .mockResolvedValueOnce(Response.json(profile))

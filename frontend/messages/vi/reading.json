@@ -130,6 +130,7 @@
     "quietUnavailable": "Chưa mở được trang này. Con thử lại hoặc quay về chọn trang nhé.",
     "quietListenPhrase": "Nghe cả cụm",
     "quietNoVoice": "Máy này chưa có giọng đọc tiếng Việt. Con vẫn xem được cách đánh vần.",
+    "quietDeviceVoice": "Giọng có sẵn trên thiết bị · 0,8× (không phải giọng giáo viên AI)",
     "quietMicPending": "Nếu còn thấy yêu cầu bật micro, con có thể đóng lại để đọc thử.",
     "quietToEnd": "Nghe đến hết trang",
     "quietRetell": "Đến cuối đoạn rồi. Con nhớ nhất điều gì?",
