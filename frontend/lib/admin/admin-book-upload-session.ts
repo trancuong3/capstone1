@@ -444,6 +444,62 @@ export function reconcileAdminBookUploadTaskFeed(
   return activeTasks;
 }
 
+const ADMIN_BOOK_DISCOVERY_KINDS = new Set([
+  "ADMIN_PAGE_UPLOAD",
+  "ADMIN_PAGE_REUPLOAD",
+  "ADMIN_PAGE_REPROCESS",
+]);
+
+/** A discovery page contains positive active observations only. It cannot
+ * settle any known task, even when the server reports no further page. */
+export async function discoverAdminBookOcrTaskPage(
+  bookId: string,
+  actorId: string,
+  cursor: string | null,
+  options?: {
+    readonly service?: GlobalTasksService;
+    readonly signal?: AbortSignal;
+  },
+): Promise<string | null> {
+  const actor = getApiActorSignal();
+  const stopped = () => actor.aborted || options?.signal?.aborted;
+  const service = options?.service ?? createGlobalTasksService();
+  if (!actorId || stopped() || !service.listBookOcrTasks)
+    throw new Error("Book OCR discovery unavailable");
+  const page = await service.listBookOcrTasks(bookId, {
+    cursor,
+    signal: options?.signal,
+  });
+  if (stopped()) throw new Error("Book OCR discovery cancelled");
+  const seen = new Set(page.tasks.map((task) => task.id));
+  if (
+    page.actor_id !== actorId ||
+    page.actor_role !== "admin" ||
+    page.portal !== "admin" ||
+    page.book_id !== bookId ||
+    page.tasks.length > 50 ||
+    seen.size !== page.tasks.length ||
+    page.has_more !== Boolean(page.next_cursor) ||
+    (page.has_more &&
+      (page.tasks.length !== 50 || page.next_cursor === cursor)) ||
+    page.tasks.some(
+      (task) =>
+        !validReceipt(task) ||
+        task.actor_id !== actorId ||
+        task.actor_role !== "admin" ||
+        task.portal !== "admin" ||
+        task.book_id !== bookId ||
+        task.source !== "ocr_inference_job" ||
+        !ADMIN_BOOK_DISCOVERY_KINDS.has(task.job_type) ||
+        !ACTIVE_GLOBAL_TASK_STATUSES.has(task.status),
+    )
+  ) {
+    throw new Error("Unexpected book OCR discovery scope");
+  }
+  reconcileAdminBookUploadTaskFeed(bookId, page.tasks, actorId, false);
+  return page.next_cursor;
+}
+
 export function canRecoverAdminBookUploadTasks(
   session: AdminBookUploadSession,
 ): boolean {

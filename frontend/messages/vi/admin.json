@@ -668,6 +668,9 @@
       "openCoverStudio": "Mở Cover Studio"
     },
     "uploader": {
+      "discoveryLoading": "Đang tìm các tác vụ OCR của sách trên máy chủ…",
+      "discoveryIncomplete": "Danh sách tác vụ OCR của sách chưa được tải đầy đủ. Các tác vụ chưa thấy chưa được xác nhận hoàn tất.",
+      "discoveryMore": "Tải thêm tác vụ OCR",
       "heading": "Tải ảnh trang sách hoặc tài liệu và chạy OCR",
       "instructions": "Hỗ trợ ảnh JPEG, PNG, WebP, BMP (tối đa 12 MB, chuẩn hóa tối đa 6000 × 6000 px) và tài liệu scan PDF, DOCX, TIFF (tối đa 50 MB, tối đa 30 trang mỗi tệp). Sau khi bấm upload, tiến trình vẫn chạy và được giữ khi bạn chuyển sang màn hình khác trong cùng tab.",
       "orderingNote": "Hệ thống tự động tách trang, đánh số trang liên tục từ 1 theo thứ tự tệp/trang và cập nhật tổng số trang.",

@@ -15,7 +15,7 @@ Covers:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sys
@@ -100,6 +100,95 @@ def _build_test_app(state: StudioDbState, active_actor: dict[str, UUID]) -> Test
 
 
 class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_admin_book_ocr_discovery_paginates_before_cap_and_isolates_actor_book(self):
+        own_ids = {str(self.ocr_admin_a.Id)}
+        other_book = Book(
+            Id=uuid4(), Name="Other fixture", VisibilityScope="CATALOG",
+            IsDeleted=False, LifecycleStatus="ACTIVE", MinGrade=1, MaxGrade=2,
+        )
+        self.db.add(other_book)
+        for index in range(64):
+            job = OcrInferenceJob(
+                Id=uuid4(), JobKind=JOB_KIND_ADMIN_UPLOAD, Status="QUEUED",
+                Priority=20, OwnerUserId=self.admin_a, BookId=self.catalog_book.Id,
+                ImagePath="fixture.png", ImageSha256="1" * 64,
+                CreatedAt=self.now, UpdatedAt=self.now,
+            )
+            own_ids.add(str(job.Id))
+            self.db.add(job)
+        # Many newer terminal rows and unrelated jobs must not consume any
+        # page capacity. Timestamp ties force the stable ID tiebreak.
+        for index in range(60):
+            self.db.add(OcrInferenceJob(
+                Id=uuid4(), JobKind=JOB_KIND_ADMIN_UPLOAD, Status="SUCCEEDED",
+                Priority=20, OwnerUserId=self.admin_a, BookId=self.catalog_book.Id,
+                ImagePath="fixture.png", ImageSha256="1" * 64,
+                CreatedAt=self.now, UpdatedAt=self.now,
+            ))
+        for owner, book_id, kind in (
+            (self.admin_a, other_book.Id, JOB_KIND_ADMIN_UPLOAD),
+            (self.admin_b, self.catalog_book.Id, JOB_KIND_ADMIN_UPLOAD),
+            (self.admin_a, self.private_book_a.Id, JOB_KIND_ADMIN_UPLOAD),
+            (self.admin_a, self.catalog_book.Id, JOB_KIND_LOCAL_SCAN),
+        ):
+            self.db.add(OcrInferenceJob(
+                Id=uuid4(), JobKind=kind, Status="QUEUED", Priority=20,
+                OwnerUserId=owner, BookId=book_id, ImagePath="fixture.png",
+                ImageSha256="1" * 64, CreatedAt=self.now, UpdatedAt=self.now,
+            ))
+        actor = {"id": self.admin_a}
+        path = f"/studio/admin/books/{self.catalog_book.Id}/ocr-tasks"
+        client = _build_test_app(self.state, actor)
+        page_one = client.get(path)
+        self.assertEqual(page_one.status_code, 200, page_one.text)
+        self.assertIn("no-store", page_one.headers["cache-control"])
+        page = page_one.json()
+        self.assertTrue(page["has_more"])
+        self.assertEqual(len(page["tasks"]), 50)
+        cursor = page["next_cursor"]
+        # Concurrent worker progress changes UpdatedAt, but cannot reorder
+        # keyset pagination. A returned job may also settle before page two.
+        for job in self.state.tables[OcrInferenceJob]:
+            if str(job.Id) in own_ids:
+                job.UpdatedAt = self.now + timedelta(hours=1)
+            if str(job.Id) == page["tasks"][0]["id"]:
+                job.Status = "SUCCEEDED"
+        second = client.get(path, params={"cursor": cursor})
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertFalse(second.json()["has_more"])
+        self.assertIsNone(second.json()["next_cursor"])
+        combined = page["tasks"] + second.json()["tasks"]
+        self.assertEqual([t["id"] for t in combined], sorted(own_ids))
+        self.assertTrue(all(t["actor_id"] == str(self.admin_a) for t in combined))
+        self.assertTrue(all(t["book_id"] == str(self.catalog_book.Id) for t in combined))
+        self.assertTrue(all(t["source"] == "ocr_inference_job" for t in combined))
+        self.assertTrue(all(t["error_message_vi"] is None for t in combined))
+        self.assertEqual(client.get(path, params={"limit": 51}).status_code, 422)
+        self.assertEqual(client.get(path, params={"cursor": "invalid"}).status_code, 422)
+        self.assertEqual(client.get(
+            f"/studio/admin/books/{other_book.Id}/ocr-tasks", params={"cursor": cursor}
+        ).status_code, 422)
+        self.assertEqual(client.get(
+            f"/studio/admin/books/{self.private_book_a.Id}/ocr-tasks"
+        ).status_code, 404)
+        actor["id"] = self.admin_b
+        self.assertEqual(client.get(path, params={"cursor": cursor}).status_code, 422)
+        other = client.get(path).json()
+        self.assertTrue(all(t["actor_id"] == str(self.admin_b) for t in other["tasks"]))
+        actor["id"] = self.parent_a
+        self.assertEqual(client.get(path).status_code, 403)
+        actor["id"] = self.admin_a
+        self.catalog_book.IsDeleted = True
+        self.assertEqual(client.get(path).status_code, 404)
+
+    async def test_admin_book_ocr_discovery_db_error_is_not_empty_complete(self):
+        from sqlalchemy.exc import ProgrammingError
+        self.state.missing_tables.add(OcrInferenceJob.__tablename__)
+        with self.assertRaises(ProgrammingError):
+            await GlobalTasksService(self.db).list_admin_book_ocr_tasks(
+                actor_id=self.admin_a, book_id=self.catalog_book.Id,
+            )
+
     async def test_task_sources_share_savepoint_and_keep_portals_separate(self):
         from contextlib import asynccontextmanager
         from app.repositories.global_tasks_repository import GlobalTasksRepository

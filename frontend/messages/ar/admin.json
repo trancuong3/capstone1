@@ -668,6 +668,9 @@
       "openCoverStudio": "فتح استوديو الغلاف"
     },
     "uploader": {
+      "discoveryLoading": "جارٍ البحث عن مهام التعرف الضوئي على الحروف لهذا الكتاب على الخادم…",
+      "discoveryIncomplete": "قائمة مهام التعرف الضوئي على الحروف لهذا الكتاب غير مكتملة. لم يُؤكد اكتمال المهام غير المعروضة.",
+      "discoveryMore": "تحميل المزيد من مهام التعرف الضوئي",
       "heading": "تحميل صور صفحات الكتاب أو المستندات وتشغيل OCR",
       "instructions": "يدعم صور JPEG وPNG وWebP وBMP (بحد أقصى 12 ميغابايت، وتطبيع بحد أقصى 6000 × 6000 بكسل) ومستندات المسح الضوئي PDF وDOCX وTIFF (بحد أقصى 50 ميغابايت، وبحد أقصى 30 صفحة لكل ملف). بعد النقر على التحميل، تستمر العملية في الخلفية حتى إذا انتقلت إلى شاشة أخرى في نفس علامة التبويب.",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",

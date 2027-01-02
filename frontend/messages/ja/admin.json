@@ -668,6 +668,9 @@
       "openCoverStudio": "カバー編集を開く"
     },
     "uploader": {
+      "discoveryLoading": "この本のOCRタスクをサーバーで検索しています…",
+      "discoveryIncomplete": "この本のOCRタスク一覧は不完全です。表示されていないタスクの完了は確認されていません。",
+      "discoveryMore": "OCRタスクをさらに読み込む",
       "heading": "書籍のページ画像またはドキュメントをアップロードしてOCRを実行",
       "instructions": "JPEG, PNG, WebP, BMP（最大12MB、最大6000×6000pxまで正規化）およびスキャン済みPDF, DOCX, TIFF（最大50MB、1ファイルあたり最大30ページ）に対応しています。アップロード開始後、同じタブ内で別の画面に移動しても処理はバックグラウンドで継続されます。",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",

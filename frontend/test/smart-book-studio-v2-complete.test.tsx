@@ -798,6 +798,106 @@ describe("Wave 2B Studio V2 Complete Integration", () => {
     ).toHaveAttribute("href", "/admin/tasks");
   });
 
+  it("discovers unseen OCR jobs beyond a stopped global feed and bounds automatic pagination", async () => {
+    const scope = {
+      actor_id: "admin-1",
+      actor_role: "admin" as const,
+      portal: "admin" as const,
+      book_id: BOOK_ID,
+    };
+    const tasks = Array.from({ length: 101 }, (_, index) =>
+      makeTask({
+        ...scope,
+        id: `book-discovery-${index}`,
+        source: "ocr_inference_job",
+        job_type: "ADMIN_PAGE_UPLOAD",
+        title_vi: `OCR fixture ${index}`,
+      }),
+    );
+    const emptyFeed = makeTaskFeed([], { portal: "admin" });
+    const service: GlobalTasksService = {
+      listTasks: vi.fn(async () => emptyFeed),
+      createTask: vi.fn(),
+      retryTask: vi.fn(),
+      cancelTask: vi.fn(),
+      getCapabilities: vi.fn(),
+    };
+    let discoveryCalls = 0;
+    fetchMock.mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(init?.method ?? "GET").toBe("GET");
+        const url = new URL(String(input));
+        if (url.pathname.endsWith("/ocr-tasks")) {
+          discoveryCalls++;
+          const cursor = url.searchParams.get("cursor");
+          const offset =
+            cursor === "continue-2" ? 100 : cursor === "continue-1" ? 50 : 0;
+          return Response.json({
+            ...scope,
+            tasks: tasks.slice(offset, offset + 50),
+            has_more: offset < 100,
+            next_cursor:
+              offset === 0 ? "continue-1" : offset === 50 ? "continue-2" : null,
+          });
+        }
+        const task = tasks.find((entry) =>
+          url.pathname.endsWith(`/tasks/${entry.id}`),
+        );
+        if (task) return Response.json(task);
+        if (url.pathname.includes("/studio/admin/tasks"))
+          return Response.json(emptyFeed);
+        if (url.pathname.includes("/health"))
+          return Response.json({ ocr: { ready: true } });
+        return Response.json([]);
+      },
+    );
+    const onUploaded = vi.fn();
+    const view = render(
+      <AiTaskCenterProvider
+        actorId="admin-1"
+        actorRole="admin"
+        service={service}
+      >
+        <AdminServicesProvider>
+          <AdminPageUploader
+            bookId={BOOK_ID}
+            collapsed
+            onUploaded={onUploaded}
+          />
+        </AdminServicesProvider>
+      </AiTaskCenterProvider>,
+    );
+    expect(
+      await screen.findByText("OCR fixture 99", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    const more = await screen.findByRole("button", {
+      name: "Tải thêm tác vụ OCR",
+    });
+    expect(discoveryCalls).toBe(2);
+    expect(screen.queryByText("OCR fixture 100")).not.toBeInTheDocument();
+    await userEvent.click(more);
+    expect(
+      await screen.findByText("OCR fixture 100", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(discoveryCalls).toBe(3);
+    expect(
+      screen.queryByTestId("book-ocr-discovery-status"),
+    ).not.toBeInTheDocument();
+    expect(onUploaded).not.toHaveBeenCalled();
+    expect(service.createTask).not.toHaveBeenCalled();
+    // Per-file upload mutation bursts must not repeatedly restart discovery.
+    await act(async () => {
+      for (let i = 0; i < 20; i++) {
+        emitStudioTasksChanged({ portal: "admin", actorId: "admin-1" });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(discoveryCalls).toBe(3);
+    // Route exit disposes the queued refresh; never resend uploads.
+    view.unmount();
+    expect(discoveryCalls).toBe(3);
+  });
+
   it("updates and retires Admin uploader OCR from ordinary live task-center polls without another upload", async () => {
     const task = makeTask({
       id: "live-admin-ocr",

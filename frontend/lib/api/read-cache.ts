@@ -64,6 +64,7 @@ const NON_CACHEABLE_PATH_PATTERNS = [
   /\/health(?:\?|$)/,
   /\/ocr(?:\/|\?|$)/,
   /\/ocr-jobs(?:\/|\?|$)/,
+  /^\/studio\/admin\/books\/[^/?]+\/ocr-tasks(?:\?|$)/,
   /\/scan-page-ocr(?:\/|\?|$)/,
   /\/my-books(?:\/|\?|$)/,
   /\/global-tasks(?:\/|\?|$)/,
