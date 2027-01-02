@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 
 import atlas from "@/lib/entertainment/memory-atlas.json";
 import type { WordArtworkDTO, WordIllustrationDTO } from "@/types/memory-game";
@@ -26,6 +26,7 @@ type Result = "loaded" | "fallback";
 interface Sheets {
   id: string;
   statuses: ReadonlyMap<number, Result>;
+  showWhileLoading?: boolean;
 }
 
 /** A single SVG definition per necessary sheet, shared by every occurrence.
@@ -103,7 +104,8 @@ function glyph(
   size: number,
 ) {
   const source = parts.get(symbol);
-  if (!source || art.statuses.get(source.sheet) === "fallback") {
+  const status = source && art.statuses.get(source.sheet);
+  if (!source || status === "fallback" || (art.showWhileLoading && !status)) {
     return (
       <text
         x={x + size / 2}
@@ -273,5 +275,67 @@ export function ComposedPicture({
     >
       {paint(art, recipe)}
     </g>
+  );
+}
+
+export function getSubOffsets(
+  count: number,
+  compact = false,
+): readonly { dx: number; dy: number; scale: number }[] {
+  if (count <= 1) return [{ dx: 0.5, dy: 0.5, scale: 0.92 }];
+  if (count === 2) {
+    return [
+      { dx: 0.25, dy: 0.5, scale: compact ? 0.59 : 0.79 },
+      { dx: 0.75, dy: 0.5, scale: compact ? 0.59 : 0.79 },
+    ];
+  }
+  if (compact) {
+    return [
+      { dx: 0.5, dy: 0.25, scale: 0.49 },
+      { dx: 0.25, dy: 0.75, scale: 0.49 },
+      { dx: 0.75, dy: 0.75, scale: 0.49 },
+    ];
+  }
+  return [
+    { dx: 0.18, dy: 0.58, scale: 0.53 },
+    { dx: 0.5, dy: 0.36, scale: 0.53 },
+    { dx: 0.82, dy: 0.58, scale: 0.53 },
+  ];
+}
+
+/** Use the same composition and count while local artwork is loading.
+ * The timed memory scene still waits for the complete set of sheets. */
+export function WordArtworkPreview({
+  object,
+  children,
+}: {
+  object: WordArtworkDTO;
+  children?: ReactNode;
+}) {
+  const art = useWordArtwork([object]);
+  const visibleArt = { ...art, showWhileLoading: true };
+  const width = object.count > 1 ? 170 : 100;
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-24 shrink-0 sm:size-28"
+      viewBox={`-5 -5 ${width + 10} 110`}
+      data-sprite-key={object.sprite_key}
+      data-art-ready={art.ready ? "true" : "false"}
+    >
+      {art.definitions}
+      {getSubOffsets(object.count).map(({ dx, dy, scale }, index) => (
+        <g
+          key={index}
+          transform={`translate(${dx * width - 50 * scale} ${dy * 100 - 50 * scale}) scale(${scale})`}
+        >
+          {object.illustration ? (
+            <ComposedPicture art={visibleArt} recipe={object.illustration} />
+          ) : (
+            children
+          )}
+        </g>
+      ))}
+    </svg>
   );
 }

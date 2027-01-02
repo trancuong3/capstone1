@@ -642,6 +642,13 @@ class TtsAudioCacheRepository:
 
         ts = now or datetime.now(timezone.utc)
         q_speed = self._quantize_speed(speed)
+        dialect_name = self._get_dialect_name()
+        if dialect_name == "postgresql":
+            # Two simultaneous first writes can both observe an empty cache.
+            # Serialize only their short metadata transaction, after upload, so
+            # the loser can be reclaimed even when the original row was absent.
+            key = f"viread.tts:{scope}:{owner_parent_id}:{content_sha256}:{voice_id}:{model_version}:{q_speed}:{audio_format}"
+            await self.db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
         owner_filter = (
             TtsAudioCacheEntry.OwnerParentId == owner_parent_id
             if scope == "PRIVATE"
@@ -660,6 +667,7 @@ class TtsAudioCacheRepository:
                 TtsAudioCacheEntry.AudioFormat == audio_format,
             )
             .limit(1)
+            .execution_options(populate_existing=True)
         )
         existing = await self.db.scalar(existing_stmt)
         replaced: list[tuple[str, str]] = []
@@ -669,7 +677,6 @@ class TtsAudioCacheRepository:
         ) != (storage_bucket, storage_path):
             replaced.append((str(existing.StorageBucket), str(existing.StoragePath)))
 
-        dialect_name = self._get_dialect_name()
         if dialect_name == "postgresql":
             new_id = uuid4()
             pg_stmt = pg_insert(TtsAudioCacheEntry).values(
@@ -900,12 +907,18 @@ class TtsAudioCacheRepository:
         entry_id: UUID,
         *,
         byte_size: int,
+        expected_object: tuple[str, str],
         now: datetime | None = None,
     ) -> None:
         ts = now or datetime.now(timezone.utc)
         await self.db.execute(
             update(TtsAudioCacheEntry)
-            .where(TtsAudioCacheEntry.Id == entry_id, TtsAudioCacheEntry.Status == "ACTIVE")
+            .where(
+                TtsAudioCacheEntry.Id == entry_id,
+                TtsAudioCacheEntry.Status == "ACTIVE",
+                TtsAudioCacheEntry.StorageBucket == expected_object[0],
+                TtsAudioCacheEntry.StoragePath == expected_object[1],
+            )
             .values(
                 HitCount=TtsAudioCacheEntry.HitCount + 1,
                 LastAccessedAt=ts,
@@ -1005,16 +1018,20 @@ class TtsAudioCacheRepository:
         entry_ids: Sequence[UUID],
         *,
         status: str,
+        expected_object: tuple[str, str] | None = None,
         now: datetime | None = None,
     ) -> int:
         if not entry_ids:
             return 0
         ts = now or datetime.now(timezone.utc)
-        res = await self.db.execute(
-            update(TtsAudioCacheEntry)
-            .where(TtsAudioCacheEntry.Id.in_(list(entry_ids)))
-            .values(Status=status, UpdatedAt=ts)
-        )
+        stmt = update(TtsAudioCacheEntry).where(TtsAudioCacheEntry.Id.in_(list(entry_ids)))
+        if expected_object is not None:
+            stmt = stmt.where(
+                TtsAudioCacheEntry.Status == "ACTIVE",
+                TtsAudioCacheEntry.StorageBucket == expected_object[0],
+                TtsAudioCacheEntry.StoragePath == expected_object[1],
+            )
+        res = await self.db.execute(stmt.values(Status=status, UpdatedAt=ts))
         return int(res.rowcount or 0)
 
     async def mark_stale_for_target(

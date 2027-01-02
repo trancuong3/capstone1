@@ -184,6 +184,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetVoiceLockAndPolicyForTests();
   if (previousRecognition) {
     Object.defineProperty(window, "SpeechRecognition", previousRecognition);
@@ -425,6 +426,565 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     expect(speechPlayerMock.play).toHaveBeenCalledOnce();
   });
 
+  function partialClip() {
+    return Object.assign(new Error("simulated external pause"), {
+      name: "PartialPlaybackError",
+    });
+  }
+
+  it.each([0, 1, 2, 3, 4, 5])(
+    "stops at interrupted quiz clip %i and replays only that clip with capture off",
+    async (cut) => {
+      const { submitAnswer, skipQuestion } = await openClueQuestion(
+        undefined,
+        4,
+      );
+      const first = lastRec();
+      const previous = QuizRecognition.instances.length;
+      const replay = screen.getByRole("button", { name: "Nghe lại" });
+      for (let i = 0; i < cut; i++)
+        speechPlayerMock.play.mockResolvedValueOnce(undefined);
+      speechPlayerMock.play.mockRejectedValueOnce(partialClip());
+      fireEvent.click(replay);
+      await tick(30_000);
+      expect(first.stopped).toBe(true);
+      expect(QuizRecognition.instances).toHaveLength(previous);
+      expect(speechPlayerMock.play).toHaveBeenCalledTimes(cut + 1);
+      expect(screen.getByText(/Âm thanh bị gián đoạn/)).toBeVisible();
+      const interrupted = speechPlayerMock.play.mock.calls[cut];
+      if (cut === 3) expect(interrupted[0]).toContain("Dưới gầm bàn");
+      const letter = cut >= 1 && cut <= 4 ? "ABCD"[cut - 1] : null;
+      if (letter) {
+        expect(replay).toHaveAccessibleDescription(`Chỉ đọc đáp án ${letter}`);
+        expect(screen.getByText(/Âm thanh bị gián đoạn/)).toHaveTextContent(
+          `Nghe lại riêng đáp án ${letter}`,
+        );
+      } else {
+        expect(replay).not.toHaveAttribute("aria-describedby");
+      }
+      expect(
+        screen.getByRole("button", { name: "Bật nghe giọng nói" }),
+      ).toBeEnabled();
+      for (let n = 0; n < 2; n++) {
+        speechPlayerMock.play.mockClear();
+        fireEvent.click(replay);
+        await tick(30_000);
+        expect(speechPlayerMock.play.mock.calls).toEqual([interrupted]);
+        expect(QuizRecognition.instances).toHaveLength(previous);
+        if (letter)
+          expect(replay).toHaveAccessibleDescription(
+            `Chỉ đọc đáp án ${letter}`,
+          );
+        expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+        expect(submitAnswer).not.toHaveBeenCalled();
+        expect(skipQuestion).not.toHaveBeenCalled();
+      }
+      fireEvent.click(screen.getByRole("button", { name: /Trên ghế/ }));
+      await tick(1);
+      expect(submitAnswer).toHaveBeenCalledOnce();
+      expect(QuizRecognition.instances).toHaveLength(previous);
+    },
+  );
+
+  it.each([
+    ["before replay", false],
+    ["while replaying", true],
+  ] as const)(
+    "keeps only interrupted C on an explicit tap after a background round trip %s",
+    async (_, playing) => {
+      const { submitAnswer, skipQuestion } = await openClueQuestion(
+        undefined,
+        4,
+      );
+      const previous = QuizRecognition.instances.length;
+      const replay = screen.getByRole("button", { name: "Nghe lại" });
+      for (let i = 0; i < 3; i++)
+        speechPlayerMock.play.mockResolvedValueOnce(undefined);
+      speechPlayerMock.play.mockRejectedValueOnce(partialClip());
+      fireEvent.click(replay);
+      await tick(120);
+      const clip = speechPlayerMock.play.mock.calls[3];
+      expect(clip[0]).toContain("Dưới gầm bàn");
+      expect(replay).toHaveAccessibleDescription("Chỉ đọc đáp án C");
+      speechPlayerMock.play.mockClear();
+      const pending = Promise.withResolvers<void>();
+      if (playing) {
+        speechPlayerMock.play.mockReturnValueOnce(pending.promise);
+        fireEvent.click(replay);
+        await tick(10);
+        expect(speechPlayerMock.play.mock.calls).toEqual([clip]);
+        expect(replay).toBeDisabled();
+        speechPlayerMock.play.mockClear();
+      }
+
+      fireEvent(document, new Event("viread:android-background"));
+      fireEvent(window, new Event("pagehide"));
+      if (playing) await act(async () => pending.reject(partialClip()));
+      fireEvent(window, new Event("viread:android-resume"));
+      fireEvent(window, new Event("pageshow"));
+      fireEvent(window, new Event("focus"));
+      await tick(30_000);
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+      expect(QuizRecognition.instances).toHaveLength(previous);
+      expect(replay).toBeEnabled();
+      expect.soft(replay).toHaveAccessibleDescription("Chỉ đọc đáp án C");
+      fireEvent.click(replay);
+      await tick(30_000);
+      expect(speechPlayerMock.play.mock.calls).toEqual([clip]);
+      expect(QuizRecognition.instances).toHaveLength(previous);
+      expect(submitAnswer).not.toHaveBeenCalled();
+      expect(skipQuestion).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["page", "success"],
+    ["tab", "error"],
+    ["android", "late"],
+  ] as const)(
+    "holds the first unfinished C when %s suspends before its %s outcome",
+    async (surface, outcome) => {
+      const { submitAnswer, skipQuestion } = await openClueQuestion(
+        undefined,
+        4,
+      );
+      const count = QuizRecognition.instances.length;
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+      const pending = Promise.withResolvers<void>();
+      const replay = screen.getByRole("button", { name: "Nghe lại" });
+      for (let i = 0; i < 3; i++)
+        speechPlayerMock.play.mockResolvedValueOnce(undefined);
+      speechPlayerMock.play.mockReturnValueOnce(pending.promise);
+      fireEvent.click(replay);
+      await tick(30);
+      const clip = speechPlayerMock.play.mock.calls[3];
+      expect(clip[0]).toContain("Đáp án C:");
+      speechPlayerMock.play.mockClear();
+      if (surface === "tab") {
+        hidden.mockReturnValue(true);
+        fireEvent(document, new Event("visibilitychange"));
+      } else if (surface === "android") {
+        fireEvent(document, new Event("viread:android-background"));
+      }
+      fireEvent(window, new Event("pagehide"));
+      if (outcome === "error")
+        await act(async () => pending.reject(partialClip()));
+      if (outcome === "success") await act(async () => pending.resolve());
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event("visibilitychange"));
+      fireEvent(window, new Event("pageshow"));
+      fireEvent(window, new Event("viread:android-resume"));
+      await tick(30_000);
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+      expect(QuizRecognition.instances).toHaveLength(count);
+      expect(replay).toHaveAccessibleDescription("Chỉ đọc đáp án C");
+      expect(screen.getByText(/Nghe lại riêng đáp án C/)).toBeVisible();
+      const retry = Promise.withResolvers<void>();
+      speechPlayerMock.play.mockReturnValueOnce(retry.promise);
+      fireEvent.click(replay);
+      if (outcome === "late")
+        await act(async () => pending.reject(partialClip()));
+      await tick(20);
+      expect(replay).toBeDisabled();
+      await act(async () => retry.resolve());
+      await tick(30_000);
+      expect(speechPlayerMock.play.mock.calls).toEqual([clip]);
+      expect(QuizRecognition.instances).toHaveLength(count);
+      expect(submitAnswer).not.toHaveBeenCalled();
+      expect(skipQuestion).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["clue", "settings"])(
+    "remembers C after opening %s without a new answer",
+    async (tool) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockRejectedValue(new TypeError("Offline")),
+      );
+      const { submitAnswer, getClue } = await openClueQuestion(undefined, 4);
+      const count = QuizRecognition.instances.length;
+      const replay = screen.getByRole("button", { name: "Nghe lại" });
+      for (let i = 0; i < 3; i++)
+        speechPlayerMock.play.mockResolvedValueOnce(undefined);
+      speechPlayerMock.play.mockRejectedValueOnce(partialClip());
+      fireEvent.click(replay);
+      await tick(30);
+      const clip = speechPlayerMock.play.mock.calls[3];
+      expect(replay).toHaveAccessibleDescription("Chỉ đọc đáp án C");
+      speechPlayerMock.play.mockClear();
+      if (tool === "clue") {
+        fireEvent.click(screen.getByRole("button", { name: /Gợi ý/ }));
+        await tick(100);
+        expect(getClue).toHaveBeenCalledOnce();
+        expect(screen.getByText("Chú mèo thích nằm …")).toBeVisible();
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+        await tick(100);
+        fireEvent.click(screen.getByRole("button", { name: "Đóng hộp thoại" }));
+      }
+      await tick(1_000);
+      expect(replay).toHaveAccessibleDescription("Chỉ đọc đáp án C");
+      fireEvent.click(replay);
+      await tick(30_000);
+      expect(speechPlayerMock.play.mock.calls).toEqual([clip]);
+      expect(QuizRecognition.instances).toHaveLength(count);
+      expect(submitAnswer).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["saving", "showing feedback"])(
+    "resumes the silent reveal after choosing by hand and leaving while %s",
+    async (stage) => {
+      vi.useFakeTimers();
+      const question = makeQuizQuestion(1, 1, "Mèo thích gì?", [
+        "Cá",
+        "Rau",
+        "Quả",
+      ]);
+      const saved = Promise.withResolvers<{
+        question_id: string;
+        submitted_answer: string;
+        correct_answer: string;
+        is_correct: boolean;
+      }>();
+      const submitAnswer = vi.fn().mockReturnValue(saved.promise);
+      const onComplete = vi.fn();
+      servicesHook.mockReturnValue({
+        comprehensionService: {
+          getQuestion: vi.fn().mockResolvedValue(question),
+          submitAnswer,
+        },
+      } as unknown as ReadingServices);
+      for (let i = 0; i < 3; i++)
+        speechPlayerMock.play.mockResolvedValueOnce(undefined);
+      speechPlayerMock.play.mockRejectedValueOnce(partialClip());
+      render(
+        <ComprehensionQuestion
+          child={childFixture}
+          sessionId={TEST_SESSION_ID}
+          onComplete={onComplete}
+        />,
+      );
+      await tick(50);
+      expect(screen.getByText(/Nghe lại riêng đáp án C/)).toBeVisible();
+      speechPlayerMock.play.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: /Rau/ }));
+      if (stage === "saving") fireEvent(window, new Event("pagehide"));
+      await act(async () =>
+        saved.resolve({
+          question_id: question.question.id,
+          submitted_answer: "Rau",
+          correct_answer: "Cá",
+          is_correct: false,
+        }),
+      );
+      await tick(800);
+      if (stage === "showing feedback")
+        fireEvent(window, new Event("pagehide"));
+      await tick(12_000);
+      expect(onComplete).not.toHaveBeenCalled();
+      fireEvent(window, new Event("pageshow"));
+      await tick(1_999);
+      expect(onComplete).not.toHaveBeenCalled();
+      await tick(1);
+      expect(onComplete).toHaveBeenCalledOnce();
+      expect(QuizRecognition.instances).toHaveLength(0);
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+      expect(submitAnswer).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps an interrupted first walkthrough quiet even after another interruption or a repeated replay tap", async () => {
+    let captures = 0;
+    const audio: string[] = [];
+    speechPlayerMock.play.mockImplementation(async (text: string) => {
+      audio.push(text);
+      if (text.includes("Dưới gầm bàn") && ++captures <= 2) throw partialClip();
+    });
+    const { submitAnswer } = await openClueQuestion(undefined, 4);
+    expect(audio).toHaveLength(4);
+    expect(QuizRecognition.instances).toHaveLength(0);
+    const replay = screen.getByRole("button", { name: "Nghe lại" });
+    fireEvent.click(replay);
+    await tick(5);
+    expect(screen.getByText(/Âm thanh bị gián đoạn/)).toBeVisible();
+    expect(audio.at(-1)).toBe(audio[3]);
+    const pending = Promise.withResolvers<void>();
+    speechPlayerMock.play.mockClear().mockReturnValueOnce(pending.promise);
+    fireEvent.click(replay);
+    fireEvent.click(replay);
+    expect(speechPlayerMock.play).toHaveBeenCalledExactlyOnceWith(audio[3], {
+      coaching: true,
+      ephemeral: true,
+    });
+    await act(async () => {
+      pending.resolve();
+    });
+    await tick(30_000);
+    expect(QuizRecognition.instances).toHaveLength(0);
+    expect(submitAnswer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Bật nghe giọng nói" }));
+    await tick(500);
+    expect(QuizRecognition.instances).toHaveLength(1);
+  });
+
+  it.each(["clue", "reminder"] as const)(
+    "holds an interrupted %s and cancels its replay on background",
+    async (kind) => {
+      const { getClue, submitAnswer } = await openClueQuestion();
+      const before = QuizRecognition.instances.length;
+      speechPlayerMock.play.mockRejectedValueOnce(partialClip());
+      if (kind === "clue")
+        fireEvent.click(screen.getByRole("button", { name: /Gợi ý/ }));
+      await tick(35_000);
+      expect(QuizRecognition.instances).toHaveLength(before);
+      expect(lastRec().stopped).toBe(true);
+      const interrupted = speechPlayerMock.play.mock.calls[0];
+      expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+      fireEvent.click(screen.getByRole("button", { name: "Nghe lại" }));
+      await tick(200);
+      expect(speechPlayerMock.play.mock.calls).toEqual([
+        interrupted,
+        interrupted,
+      ]);
+      expect(getClue).toHaveBeenCalledTimes(kind === "clue" ? 1 : 0);
+      fireEvent(window, new Event("pagehide"));
+      fireEvent(window, new Event("pageshow"));
+      await tick(25_000);
+      expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+      expect(QuizRecognition.instances).toHaveLength(before);
+      expect(submitAnswer).not.toHaveBeenCalled();
+    },
+  );
+
+  it("holds interrupted spoken feedback without advancing, regrading or enabling capture", async () => {
+    vi.useFakeTimers();
+    const q = makeQuizQuestion(1, 1, "Mèo thích gì?", ["Cá", "Rau", "Quả"]);
+    const submitAnswer = vi.fn().mockResolvedValue({
+      question_id: q.question.id,
+      submitted_answer: "Rau",
+      correct_answer: "Cá",
+      is_correct: false,
+    });
+    const onComplete = vi.fn();
+    servicesHook.mockReturnValue({
+      comprehensionService: {
+        getQuestion: vi.fn().mockResolvedValue(q),
+        submitAnswer,
+      },
+    } as unknown as ReadingServices);
+    render(
+      <ComprehensionQuestion
+        child={childFixture}
+        sessionId={TEST_SESSION_ID}
+        onComplete={onComplete}
+      />,
+    );
+    await tick(50);
+    const n = QuizRecognition.instances.length;
+    speechPlayerMock.play.mockClear().mockRejectedValueOnce(partialClip());
+    fireEvent.click(screen.getByRole("button", { name: /Rau/ }));
+    await tick(15_000);
+    expect(onComplete).not.toHaveBeenCalled();
+    const interrupted = speechPlayerMock.play.mock.calls[0];
+    expect(interrupted[0]).toContain("Cá");
+    fireEvent.click(screen.getByRole("button", { name: "Nghe lại" }));
+    await tick(20_000);
+    expect(speechPlayerMock.play.mock.calls).toEqual([
+      interrupted,
+      interrupted,
+    ]);
+    expect(QuizRecognition.instances).toHaveLength(n);
+    expect(submitAnswer).toHaveBeenCalledOnce();
+    expect(onComplete).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Xong|Hoàn thành|Kết thúc|Xem kết quả/,
+      }),
+    );
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(submitAnswer).toHaveBeenCalledOnce();
+  });
+
+  it("lets the child stop a replay of interrupted C without arming the microphone or running D", async () => {
+    const { submitAnswer } = await openClueQuestion(undefined, 4);
+    const previous = QuizRecognition.instances.length;
+    const replay = screen.getByRole("button", { name: "Nghe lại" });
+    for (let i = 0; i < 3; i++)
+      speechPlayerMock.play.mockResolvedValueOnce(undefined);
+    speechPlayerMock.play.mockRejectedValueOnce(partialClip());
+    fireEvent.click(replay);
+    await tick(120);
+    const clip = speechPlayerMock.play.mock.calls[3];
+    expect(clip[0]).toContain("Dưới gầm bàn");
+    const pending = Promise.withResolvers<void>();
+    speechPlayerMock.play.mockClear().mockReturnValueOnce(pending.promise);
+    fireEvent.click(replay);
+    await tick(10);
+    expect(replay).toBeDisabled();
+    expect(screen.getByText("Chỉ đọc đáp án C")).toBeVisible();
+    expect(screen.queryByText(/đang đọc câu hỏi/i)).toBeNull();
+    const stop = screen.getByRole("button", { name: "Dừng phát" });
+    expect(stop).toBeEnabled();
+    speechPlayerMock.stop.mockClear();
+    fireEvent.click(stop);
+    expect(speechPlayerMock.stop).toHaveBeenCalledOnce();
+    await act(async () => {
+      pending.reject(partialClip());
+    });
+    await tick(30_000);
+    expect(QuizRecognition.instances).toHaveLength(previous);
+    expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Bật nghe giọng nói" }),
+    ).toBeEnabled();
+    expect(speechPlayerMock.play.mock.calls).toEqual([clip]);
+    fireEvent.click(replay);
+    await tick(30_000);
+    expect(speechPlayerMock.play.mock.calls).toEqual([clip, clip]);
+    expect(submitAnswer).not.toHaveBeenCalled();
+    expect(QuizRecognition.instances).toHaveLength(previous);
+    expect(replay).toHaveAccessibleDescription("Chỉ đọc đáp án C");
+  });
+
+  it.each([
+    ["session", false],
+    ["child", false],
+    ["session", true],
+    ["child", true],
+  ] as const)(
+    "drops interrupted quiz clips and private text when the %s changes (away: %s)",
+    async (kind, away) => {
+      vi.useFakeTimers();
+      const first = makeQuizQuestion(1, 1, "Cún tìm gì?", [
+        "Bóng",
+        "Kẹo",
+        "Hộp bút",
+      ]);
+      const second = makeQuizQuestion(1, 1, "Chim ăn gì?", [
+        "Hạt",
+        "Cá",
+        "Rau",
+      ]);
+      const pending = Promise.withResolvers<typeof second>();
+      const getQuestion = vi
+        .fn()
+        .mockResolvedValueOnce(first)
+        .mockReturnValueOnce(pending.promise);
+      const submitAnswer = vi.fn();
+      servicesHook.mockReturnValue({
+        comprehensionService: { getQuestion, submitAnswer },
+      } as unknown as ReadingServices);
+      speechPlayerMock.play.mockRejectedValueOnce(partialClip());
+      const view = render(
+        <ComprehensionQuestion
+          child={childFixture}
+          sessionId={TEST_SESSION_ID}
+          onComplete={vi.fn()}
+        />,
+      );
+      await tick(50);
+      expect(screen.getByText(/Âm thanh bị gián đoạn/)).toBeVisible();
+      speechPlayerMock.play.mockClear();
+      if (away) fireEvent(window, new Event("pagehide"));
+      view.rerender(
+        <ComprehensionQuestion
+          child={
+            kind === "child"
+              ? { ...childFixture, id: "62000000-0000-4000-8000-000000000099" }
+              : childFixture
+          }
+          sessionId={
+            kind === "session"
+              ? "83000000-0000-4000-8000-000000000099"
+              : TEST_SESSION_ID
+          }
+          onComplete={vi.fn()}
+        />,
+      );
+      await tick(50);
+      expect(screen.queryByText(first.question.prompt)).toBeNull();
+      expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Nghe lại" })).toBeNull();
+      expect(QuizRecognition.instances).toHaveLength(0);
+      if (away) fireEvent(window, new Event("pageshow"));
+      await act(async () => {
+        pending.resolve(second);
+      });
+      await tick(10);
+      expect(screen.getByText(second.question.prompt)).toBeVisible();
+      expect(getQuestion).toHaveBeenCalledTimes(2);
+      expect(
+        speechPlayerMock.play.mock.calls.some(
+          ([text]) => text === first.question.prompt,
+        ),
+      ).toBe(false);
+      expect(submitAnswer).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["A", 1, new DOMException("Voice deadline expired", "TimeoutError")],
+    ["C", 3, new Error("Offline")],
+  ] as const)(
+    "keeps an unheard answer %s available when loading fails before playback",
+    async (letter, cut, failure) => {
+      const { submitAnswer, skipQuestion } = await openClueQuestion(
+        undefined,
+        4,
+      );
+      const previous = QuizRecognition.instances.length;
+      const replay = screen.getByRole("button", { name: "Nghe lại" });
+      for (let i = 0; i < cut; i++)
+        speechPlayerMock.play.mockResolvedValueOnce(undefined);
+      speechPlayerMock.play.mockRejectedValueOnce(failure);
+      fireEvent.click(replay);
+      await tick(30_000);
+      expect(speechPlayerMock.play).toHaveBeenCalledTimes(cut + 1);
+      const missing = speechPlayerMock.play.mock.calls[cut];
+      expect(missing[0]).toContain(`Đáp án ${letter}:`);
+      expect(replay).toHaveAccessibleDescription(`Chỉ đọc đáp án ${letter}`);
+      expect(QuizRecognition.instances).toHaveLength(previous);
+
+      speechPlayerMock.play.mockClear().mockRejectedValueOnce(failure);
+      fireEvent.click(replay);
+      await tick(30_000);
+      expect(speechPlayerMock.play.mock.calls).toEqual([missing]);
+      expect(replay).toHaveAccessibleDescription(`Chỉ đọc đáp án ${letter}`);
+      expect(QuizRecognition.instances).toHaveLength(previous);
+
+      fireEvent.click(replay);
+      await tick(30_000);
+      expect(speechPlayerMock.play.mock.calls).toEqual([missing, missing]);
+      expect(QuizRecognition.instances).toHaveLength(previous);
+      expect(submitAnswer).not.toHaveBeenCalled();
+      expect(skipQuestion).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: /Trên ghế/ }));
+      await tick(1);
+      expect(submitAnswer).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("treats an aborted quiz audio request as a stop, never as a finished answer", async () => {
+    speechPlayerMock.play
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new DOMException("stopped", "AbortError"));
+    const spoken: string[] = [];
+    speechPlayerMock.play.mockImplementation(async (text: string) => {
+      spoken.push(text);
+    });
+    const { submitAnswer } = await openClueQuestion(undefined, 4);
+    await tick(30_000);
+    expect(QuizRecognition.instances).toHaveLength(0);
+    expect(spoken).toEqual([]);
+    expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Bật nghe giọng nói" }),
+    ).toBeEnabled();
+    expect(submitAnswer).not.toHaveBeenCalled();
+  });
+
   it("replays only the question and choices after a silence pause, without rearming the mic", async () => {
     const { question, submitAnswer, skipQuestion } = await openClueQuestion(
       undefined,
@@ -663,10 +1223,22 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     },
   );
 
-  it.each(["expired", "ready", "unavailable", "device-only"] as const)(
+  it.each([
+    "expired",
+    "ready",
+    "unavailable",
+    "device-only",
+    "fixture",
+  ] as const)(
     "checks STT availability during a question without speculative model downloads (%s)",
     async (state) => {
-      if (state !== "device-only") allowFixtureSpeechUpload();
+      if (state !== "device-only" && state !== "fixture")
+        allowFixtureSpeechUpload();
+      if (state !== "fixture") {
+        // A normal WASM-capable browser, without the scripted quiz recognizer.
+        vi.stubGlobal("SpeechRecognition", undefined);
+        vi.stubGlobal("AudioContext", class {});
+      }
       const preload = vi
         .spyOn(preloader, "preloadReadingVoiceEngines")
         .mockResolvedValue();
@@ -874,6 +1446,60 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       expect(getQuestion).toHaveBeenCalledOnce();
     },
   );
+
+  it("stops saved quiz feedback mid-clip without advancing or losing the manual replay", async () => {
+    vi.useFakeTimers();
+    const q = makeQuizQuestion(1, 1, "Mèo thích gì?", ["Cá", "Rau", "Quả"]);
+    const submitAnswer = vi.fn().mockResolvedValue({
+      question_id: q.question.id,
+      submitted_answer: "Rau",
+      correct_answer: "Cá",
+      is_correct: false,
+    });
+    const onComplete = vi.fn();
+    servicesHook.mockReturnValue({
+      comprehensionService: {
+        getQuestion: vi.fn().mockResolvedValue(q),
+        submitAnswer,
+      },
+    } as unknown as ReadingServices);
+    render(
+      <ComprehensionQuestion
+        child={childFixture}
+        sessionId={TEST_SESSION_ID}
+        onComplete={onComplete}
+      />,
+    );
+    await tick(50);
+    const previous = QuizRecognition.instances.length;
+    const pending = Promise.withResolvers<void>();
+    speechPlayerMock.play.mockClear().mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: /Rau/ }));
+    await tick(100);
+    const feedback = speechPlayerMock.play.mock.calls[0];
+    expect(feedback[0]).toContain("Cá");
+    speechPlayerMock.stop.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Dừng phát" }));
+    expect(speechPlayerMock.stop).toHaveBeenCalledOnce();
+    await act(async () => {
+      pending.resolve();
+    });
+    await tick(30_000);
+    expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+    expect(onComplete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Nghe lại" }));
+    await tick(30_000);
+    expect(speechPlayerMock.play.mock.calls).toEqual([feedback, feedback]);
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(submitAnswer).toHaveBeenCalledOnce();
+    expect(QuizRecognition.instances).toHaveLength(previous);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Xong|Hoàn thành|Kết thúc|Xem kết quả/,
+      }),
+    );
+    expect(onComplete).toHaveBeenCalledOnce();
+  });
 
   it("replays interrupted feedback on Android without reopening the mic or resubmitting", async () => {
     vi.useFakeTimers();

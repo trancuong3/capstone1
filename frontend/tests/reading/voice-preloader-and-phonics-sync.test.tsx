@@ -487,7 +487,13 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
     expect(ttsBodies).toEqual([]);
   });
 
-  it("normalizes and deduplicates preloaded preview words and uses the active session lock speed", async () => {
+  it.each([
+    { kind: "repeated words", previewWords: ["Bé", "mẹ.", "mèo", "Bé"] },
+    {
+      kind: "unpronounceable OCR fragments",
+      previewWords: ["SGK", "trng", "k9", "hòá", "Bé", "mẹ.", "mèo", "Bé"],
+    },
+  ])("only warms playable previews ($kind)", async ({ previewWords }) => {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "http://127.0.0.1:8000");
     vi.spyOn(browserAuth, "getBrowserAccessToken").mockResolvedValue(
       "test-access-token",
@@ -546,9 +552,7 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
       }),
     );
 
-    await preloadReadingVoiceEngines({
-      previewWords: ["Bé", "mẹ.", "mèo", "Bé"],
-    });
+    await preloadReadingVoiceEngines({ previewWords });
     await vi.waitFor(() => {
       expect(ttsPayloads).toHaveLength(4);
     });

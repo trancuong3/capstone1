@@ -3,6 +3,7 @@ import {
   MAX_ECHO_SOURCE_SECONDS,
   PlaybackEchoReference,
 } from "@/lib/reading/playback-echo-reference";
+import { INTERRUPTED_PLAYBACK } from "@/lib/reading/playback-interruption";
 import {
   attachSpeechGain,
   canReuseSpeechElement,
@@ -7193,6 +7194,19 @@ export class TtsPlayback {
           Number.isFinite(audio.duration) &&
           audio.duration > 0 &&
           audio.currentTime >= Math.max(0, audio.duration - 0.08));
+      // Media focus can be revoked by the OS without an error or ended
+      // event. A user pause is resumable, but a browser interruption must
+      // release the clip and never advance the lesson or try another voice.
+      const settlePausedMedia = () => {
+        if (!active() || operation.paused) return false;
+        if (hasReachedNaturalAudioEnd()) {
+          finish();
+          return true;
+        }
+        if (!notifiedStart || !audio.paused) return false;
+        finish(document.hidden ? stopped() : new PartialPlaybackError());
+        return true;
+      };
       const fail = () => {
         if (
           audio.currentTime <= 0 &&
@@ -7263,11 +7277,7 @@ export class TtsPlayback {
       const tick = () => {
         if (!active() || operation.paused) return;
         recordAudioProgress();
-        if (hasReachedNaturalAudioEnd()) {
-          finish();
-          return;
-        }
-        if (audio.paused) return;
+        if (settlePausedMedia() || audio.paused) return;
         validate();
         if (!active()) return;
         if (absolute && validated) {
@@ -7330,10 +7340,7 @@ export class TtsPlayback {
                 return;
               }
               recordAudioProgress();
-              if (hasReachedNaturalAudioEnd()) {
-                finish();
-                return;
-              }
+              if (settlePausedMedia()) return;
               if (Date.now() - lastProgressAt >= 12_000) {
                 fail();
               }
@@ -7463,9 +7470,7 @@ export class TtsPlayback {
       audio.onpause = () => {
         if (active()) {
           recordAudioProgress();
-          if (hasReachedNaturalAudioEnd()) {
-            finish();
-          }
+          settlePausedMedia();
         }
       };
       audio.onerror = () => {
@@ -7477,6 +7482,8 @@ export class TtsPlayback {
 }
 
 class PartialPlaybackError extends Error {
+  override readonly name = INTERRUPTED_PLAYBACK;
+
   constructor() {
     super(tSpeechPlayback("speech.playback.partialPlayback"));
   }

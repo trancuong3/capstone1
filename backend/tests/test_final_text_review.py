@@ -155,7 +155,7 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(scope["image_visual_safety_checked"], True)
                 self.assertIs(scope["requires_admin_visual_review"], False)
                 self.assertIs(scope["covers_all_chunks"], True)
-                for enabled in ("true", "typo"):
+                for enabled in ("true", "false", "typo"):
                     with patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": enabled}):
                         self.assertTrue(page.current_review(receipt, **args))
                         self.assertTrue(page.current_admin_review(receipt, **args))
@@ -170,6 +170,8 @@ class FinalTextReviewTests(unittest.IsolatedAsyncioTestCase):
             scope = page.reviewed_scope(receipt, local_ai_enforced=True)
             self.assertEqual(receipt["policy"], "viread-final-text-1")
             self.assertEqual(receipt["image_safety"], "NOT_CHECKED")
+            for visual_field in ("transcription_matches", "vision_model", "matrix_check", "print_reader", "views"):
+                self.assertNotIn(visual_field, receipt)
             self.assertEqual(scope["modality"], "TEXT_ONLY")
             self.assertIs(scope["image_visual_safety_checked"], False)
             self.assertTrue(complete_review_scope(scope))

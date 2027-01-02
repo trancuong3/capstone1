@@ -657,9 +657,13 @@ class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
             # No spelling receipt for this duplicate page.
             self.assertIsNone(sub.SpellingAcceptedAt)
             # Full ToolCheckScopeJson fields present
-            self.assertEqual(sub.ToolCheckScopeJson["modality"], "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD")
+            self.assertEqual(
+                sub.ToolCheckScopeJson["modality"],
+                "TEXT_ONLY" if text_only else "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD",
+            )
             self.assertIs(sub.ToolCheckScopeJson["image_visual_safety_checked"], False)
-            self.assertIs(sub.ToolCheckScopeJson["requires_admin_visual_review"], True)
+            self.assertIs(sub.ToolCheckScopeJson["requires_admin_visual_review"], not text_only)
+            self.assertNotIn("page_review", sub.ToolCheckScopeJson)
             self.assertTrue(sub.ToolCheckScopeJson["covers_all_chunks"])
             self.assertEqual(sub.ToolCheckScopeJson["copyright_scanner_status"], "NOT_CONFIGURED")
             # Duplicate page & OTHER rights declaration findings present

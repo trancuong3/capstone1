@@ -71,7 +71,7 @@
     "quickChildTitle": "Hồ sơ bé đang đọc",
     "languageLabel": "Ngôn ngữ giao diện",
     "taskStatusRunning": "{count} tác vụ đang chạy nền",
-    "taskStatusReview": "{count} tác vụ chờ ba mẹ rà soát",
+    "taskStatusReview": "{count} tác vụ cần xem",
     "taskStatusFailed": "{count} tác vụ gặp lỗi cần xem",
     "taskStatusNewDone": "{count} tác vụ mới hoàn tất",
     "taskStatusIdle": "Chưa có tác vụ mới",

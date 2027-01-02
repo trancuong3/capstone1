@@ -360,6 +360,7 @@ export function AppShell({ children }: AppShellProps) {
   ].includes(normalizedPathname);
   const useHeaderAssistant =
     normalizedPathname === "/dashboard" ||
+    isReadingPrepRoute ||
     isReaderList ||
     normalizedPathname === "/karaoke" ||
     routeIsActive(normalizedPathname, "/entertainment");

@@ -6,6 +6,7 @@ import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { useTaskProgress } from "@/components/tasks/use-task-progress";
 import { useI18n } from "@/hooks/use-i18n";
 import type { TranslateFn } from "@/lib/i18n/types";
+import { taskFailedAdminReview } from "@/lib/tasks/task-presentation";
 import {
   ACTIVE_GLOBAL_TASK_STATUSES,
   type GlobalTaskItem,
@@ -61,9 +62,13 @@ export function TaskProgressView({
   }
   if (percent === null) return null;
 
-  const detail = hasCounts
-    ? `${task.progress_completed}/${task.progress_total}${task.progress_unit ? ` ${task.progress_unit}` : ""}`
-    : undefined;
+  // A failed safety task may retain completed spelling chunks; do not
+  // present them as successful completion of the later review phase.
+  const failedAdminReview = taskFailedAdminReview(task);
+  const detail =
+    hasCounts && !failedAdminReview
+      ? `${task.progress_completed}/${task.progress_total}${task.progress_unit ? ` ${task.progress_unit}` : ""}`
+      : undefined;
   const tone =
     task.status === "FAILED"
       ? "danger"
@@ -79,7 +84,7 @@ export function TaskProgressView({
         active={task.status === "RUNNING"}
         className="mt-2.5"
         detail={detail}
-        estimated={estimated}
+        estimated={estimated || failedAdminReview}
         label={label}
         percent={percent}
         size="sm"

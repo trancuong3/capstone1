@@ -511,6 +511,83 @@ describe("AI Task Center alert acknowledgment after reading & interacting", () =
     ).toHaveTextContent("1");
   });
 
+  it("uses a neutral parent task count and preserves three distinct review next steps", async () => {
+    navigationMock.pathname = "/my-books";
+    const labels = [
+      "Cần Admin duyệt",
+      "Đang chờ Admin duyệt",
+      "Cần kiểm tra lại",
+    ];
+    const stages = [
+      "Mở trang để chỉnh sửa hoặc gửi Admin xem xét",
+      "Yêu cầu đang chờ Admin duyệt",
+      "Mở trang để kiểm tra lại",
+    ];
+    const tasks = labels.map((label, index) =>
+      makeTask({
+        id: "parent-review-" + index,
+        source: "parent_submission",
+        job_type: "PARENT_PAGE_PIPELINE",
+        actor_id: "parent-review",
+        actor_role: "parent",
+        portal: "parent",
+        status: "WAITING_FOR_REVIEW",
+        status_label_vi: label,
+        stage: "WAITING_FOR_REVIEW",
+        stage_label_vi: stages[index],
+        result_href: "/my-books?bookId=book-" + index,
+        book_id: "book-" + index,
+        can_retry: false,
+        can_cancel: false,
+        error_message_vi: null,
+        error_code: null,
+      }),
+    );
+    const service = createMockService(
+      makeFeed(tasks, {
+        actor_id: "parent-review",
+        actor_role: "parent",
+        portal: "parent",
+      }),
+    );
+    render(
+      <I18nProvider initialLocale="vi">
+        <AiTaskCenterProvider
+          actorId="parent-review"
+          actorRole="parent"
+          service={service}
+        >
+          <GlobalTaskCenter variant="drawer-only" />
+          <ParentAccountDropdown
+            appStore={null}
+            availableChildren={[]}
+            avatarUrl={null}
+            displayName="Phụ huynh Test"
+            email="test@example.com"
+            isSigningOut={false}
+            onSignOut={vi.fn(async () => {})}
+            pathname="/my-books"
+            roleLabel="Phụ huynh"
+            selectedChild={null}
+            userId="parent-review"
+          />
+        </AiTaskCenterProvider>
+      </I18nProvider>,
+    );
+    await screen.findByTestId("avatar-notification-dot");
+    fireEvent.click(screen.getByRole("button", { name: "Mở menu tài khoản" }));
+    const trigger = screen.getByTestId("menu-ai-tasks-trigger");
+    expect(trigger).toHaveTextContent("3 tác vụ cần xem");
+    expect(trigger).not.toHaveTextContent("chờ ba mẹ rà soát");
+    fireEvent.click(trigger);
+    for (let i = 0; i < labels.length; i++) {
+      const card = within(
+        await screen.findByTestId("task-card-parent-review-" + i),
+      );
+      expect(card.getByText(labels[i], { exact: true })).toBeVisible();
+    }
+  });
+
   it("clears ParentAccountDropdown red alert dot, menu red dot, badge, and warning subtitle after reading, including async autoSyncOnMount=false loads", async () => {
     navigationMock.pathname = "/dashboard";
     const parentFailed = makeTask({
@@ -692,6 +769,87 @@ describe("AI Task Center alert acknowledgment after reading & interacting", () =
     expect(
       screen.queryByTestId("avatar-notification-dot"),
     ).not.toBeInTheDocument();
+  });
+
+  it("explains a legacy failed Admin review with no diagnostic and preserves the recorded attempts", async () => {
+    navigationMock.pathname = "/admin/tasks";
+    const failed = makeTask({
+      id: "admin-unknown-failure",
+      source: "admin_ai_workflow",
+      job_type: "ADMIN_AI_WORKFLOW",
+      title_vi: "Soát lỗi AI & Kiểm tra an toàn",
+      status: "FAILED",
+      stage: "CHILD_SAFETY_SCANNING",
+      stage_label_vi: "Kiểm tra an toàn trẻ em",
+      attempt_count: 5,
+      max_attempts: 3,
+      progress_completed: 1,
+      progress_total: 1,
+      progress_unit: "đoạn",
+      progress_pct: 50,
+      progress_mode: "staged",
+      error_code: null,
+      error_message_vi: null,
+      can_retry: false,
+      can_cancel: false,
+    });
+    const unexpected = makeTask({
+      ...failed,
+      id: "admin-unknown-message",
+      attempt_count: 1,
+      max_attempts: 5,
+      error_code: "PRIVATE_PROVIDER_DETAILS",
+      error_message_vi: "secret fixture provider detail",
+    });
+    const retryable = makeTask({
+      ...failed,
+      id: "admin-retryable-failure",
+      attempt_count: 2,
+      max_attempts: 5,
+      error_code: "PROVIDER_TIMEOUT",
+      error_message_vi: "Nhà cung cấp chưa trả lời.",
+      can_retry: true,
+    });
+    const service = createMockService(
+      makeFeed([failed, unexpected, retryable]),
+    );
+    render(
+      <AiTaskCenterProvider
+        actorId="admin-1"
+        actorRole="admin"
+        service={service}
+      >
+        <StudioTasksPageScreen viewMode="admin" />
+      </AiTaskCenterProvider>,
+    );
+    const old = within(
+      await screen.findByTestId("studio-task-row-admin-unknown-failure"),
+    );
+    expect(old.getByText("Đã thử 5 lần (giới hạn hiện tại: 3)")).toBeVisible();
+    expect(
+      old.getByText(/Máy chủ chưa cung cấp nguyên nhân cụ thể/),
+    ).toBeVisible();
+    expect(old.getByText(/Đã đến giới hạn thử hiện tại/)).toBeVisible();
+    expect(old.queryByText("1/1 đoạn")).not.toBeInTheDocument();
+    expect(
+      old.queryByRole("button", { name: "Thử lại" }),
+    ).not.toBeInTheDocument();
+    const unknown = within(
+      await screen.findByTestId("studio-task-row-admin-unknown-message"),
+    );
+    expect(
+      unknown.getByText(/Máy chủ chưa cung cấp nguyên nhân cụ thể/),
+    ).toBeVisible();
+    expect(unknown.queryByText(/secret fixture/)).not.toBeInTheDocument();
+    const known = within(
+      await screen.findByTestId("studio-task-row-admin-retryable-failure"),
+    );
+    expect(
+      known.getByText(/Dịch vụ AI chưa trả được kết quả hợp lệ/),
+    ).toBeVisible();
+    expect(known.getByText(/Kiểm tra bước lỗi rồi thử lại/)).toBeVisible();
+    expect(known.getByRole("button", { name: "Thử lại" })).toBeEnabled();
+    expect(service.retryTask).not.toHaveBeenCalled();
   });
 
   it("distinguishes a failed safety attempt from a newer review hold on the Admin tasks page", async () => {

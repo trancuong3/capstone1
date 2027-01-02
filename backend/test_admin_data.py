@@ -170,7 +170,7 @@ class AdminCatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_revision_words_and_verified_text_are_real_but_metadata_is_private(self):
         repo = catalog_repo()
         repo.words.return_value = [SimpleNamespace(WordIndex=0, LineIndex=0, Text="Stored", NormalizedText="stored", BoundingBox={"x": .1, "y": .2, "width": .3, "height": .1}, OCRConfidence=.8)]
-        for setting, required in (("false", True), ("true", True)):
+        for setting, required in (("false", False), ("off", False), ("true", True), ("typo", True)):
             with self.subTest(setting=setting), patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": setting}):
                 result = await AdminCatalogService(repository=repo).revision(PAGE, REVISION)
                 self.assertEqual(result.draft_text, "Stored verified text")

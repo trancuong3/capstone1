@@ -314,21 +314,6 @@ def validate_source_file(data: bytes) -> None:
 
 
 @limit_page_memory
-def validate_source_file(data: bytes) -> None:
-    """Decode the uploaded file within resource limits, without classifying its subject."""
-    if not data or len(data) > 20 * 1024 * 1024:
-        raise ValueError("Bad image size")
-    if not _IMAGE_SLOT.acquire(timeout=12):
-        raise _ImageReviewUnavailable
-    try:
-        with Image.open(io.BytesIO(data)) as im:
-            _validate_raster(im)
-            im.load()
-    finally:
-        _IMAGE_SLOT.release()
-
-
-@limit_page_memory
 def _checked_views(data: bytes) -> list[bytes]:
     """Always cover the whole page, plus overlapping details for dense large images."""
     if not data or len(data) > 20 * 1024 * 1024:

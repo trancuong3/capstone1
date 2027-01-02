@@ -667,7 +667,7 @@ function analyzeSpeechWindowSeconds(samples, sampleRate) {
 // Blob recordings (word retries and games) bypass the live microphone VAD.
 // Inspect their original PCM before filtering or gain can smear a lone click.
 // This worker also runs offline, without the application's module loader.
-function isNonSpeechRecording(input, sr, peak, sumSq) {
+function isNonSpeechRecording(input, sr, peak, sumSq, interim) {
   if (peak > 0 && peak * peak >= 0.9999 * sumSq) return true;
   const frame = 640; // 40 ms at 16 kHz
   if (sr !== SAMPLE_RATE || input.length < 5 * frame) return false;
@@ -676,10 +676,10 @@ function isNonSpeechRecording(input, sr, peak, sumSq) {
   while (start < end && Math.abs(input[start]) <= 0.0008) start++;
   while (end > start && Math.abs(input[end - 1]) <= 0.0008) end--;
 
-  // A short steady burst must be fully recorded between two quiet frames.
-  // Open-ended clips may still be the start or end of a spoken word.
+  // Only a preview can defer a steady tone before its quiet edges arrive.
+  // Do not veto an unfinished short word when making a final decision.
   const bounded = start >= frame && input.length - end >= frame;
-  if (end - start < (bounded ? 3 : 16) * frame) return false;
+  if (end - start < (bounded || interim ? 3 : 16) * frame) return false;
   const shortBurst = end - start < 16 * frame;
   const count = Math.ceil((end - start) / frame);
   let min = Infinity,
@@ -737,6 +737,7 @@ function isNonSpeechRecording(input, sr, peak, sumSq) {
     lag2 += r2;
     if (!hiss && !tone) return false;
   }
+  if (shortBurst && !bounded) return tone;
   if (shortBurst && hiss && !tone) {
     // Use each sample once per lag instead of overweighting the final frame.
     let energy = 0;
@@ -858,7 +859,7 @@ self.onmessage = async (event) => {
       if (
         rawPeak <= 0.0008 ||
         (msg.voicedDurationMs === 0 && rawRms < 0.0015) ||
-        isNonSpeechRecording(input, sr, rawPeak, rawSumSq)
+        isNonSpeechRecording(input, sr, rawPeak, rawSumSq, isInterim)
       ) {
         self.postMessage({
           type: "result",

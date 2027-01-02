@@ -1132,6 +1132,94 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     );
 
     it.each(["Nghe phát âm mẫu", "Nghe đánh vần"])(
+      "offers the exact interrupted %s again without activating capture or grading",
+      async (button) => {
+        const user = userEvent.setup();
+        const play = vi
+          .fn<(input: unknown) => Promise<void>>()
+          .mockResolvedValue(undefined);
+        const lesson = button === "Nghe đánh vần";
+        const scrolled: HTMLElement[] = [];
+        const originalScroll = Object.getOwnPropertyDescriptor(
+          HTMLElement.prototype,
+          "scrollIntoView",
+        );
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+          configurable: true,
+          value(this: HTMLElement) {
+            scrolled.push(this);
+          },
+        });
+        const bounds = vi
+          .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+          .mockReturnValue(new DOMRect(0, -240, 280, 48));
+        if (lesson)
+          Object.assign(speechPlayerMock, { playPhonicsLesson: play });
+        const target = lesson ? play : speechPlayerMock.play;
+        target.mockRejectedValueOnce(
+          Object.assign(new Error("test only"), {
+            name: "PartialPlaybackError",
+          }),
+        );
+        try {
+          openPractice();
+          await user.click(await screen.findByRole("button", { name: button }));
+          const replay = await screen.findByRole("button", {
+            name: "Nghe lại",
+          });
+          const notice = screen.getByText(/Âm thanh bị gián đoạn/);
+          expect(notice).toBeVisible();
+          const corrections = scrolled.filter((element) =>
+            element.contains(replay),
+          );
+          expect(corrections).toHaveLength(1);
+          expect(corrections[0]).toContainElement(notice);
+          expect(target).toHaveBeenCalledOnce();
+          expect(speechRecorderMock.start).not.toHaveBeenCalled();
+          await user.click(replay);
+          await waitFor(() => expect(target).toHaveBeenCalledTimes(2));
+          expect(target.mock.calls[1][0]).toEqual(target.mock.calls[0][0]);
+          expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+          expect(speechRecorderMock.start).not.toHaveBeenCalled();
+          expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+        } finally {
+          bounds.mockRestore();
+          if (originalScroll) {
+            Object.defineProperty(
+              HTMLElement.prototype,
+              "scrollIntoView",
+              originalScroll,
+            );
+          } else {
+            Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+          }
+          Reflect.deleteProperty(speechPlayerMock, "playPhonicsLesson");
+        }
+      },
+    );
+
+    it("drops an interrupted replay when opening voice settings", async () => {
+      const user = userEvent.setup();
+      speechPlayerMock.play.mockRejectedValueOnce(
+        Object.assign(new Error("interrupted"), {
+          name: "PartialPlaybackError",
+        }),
+      );
+      openPractice();
+      await user.click(
+        await screen.findByRole("button", { name: "Nghe phát âm mẫu" }),
+      );
+      expect(
+        await screen.findByRole("button", { name: "Nghe lại" }),
+      ).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "Giọng đọc" }));
+      expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("button", { name: "Nghe lại" })).toBeNull();
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    });
+
+    it.each(["Nghe phát âm mẫu", "Nghe đánh vần"])(
       "ignores late first audio for %s when the child has already resumed",
       async (button) => {
         const user = userEvent.setup();
@@ -1431,6 +1519,42 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
         expect(speechRecorderMock.start).toHaveBeenCalledOnce();
       },
     );
+
+    it("keeps the saved first-pass success when a later sample is interrupted and replayed", async () => {
+      const { user, response, completed } = await submitBeforeLeaving();
+      const saved = makeAttempt("CORRECT", "một");
+      await act(async () => response.resolve(saved));
+      expect(completed).toHaveBeenCalledExactlyOnceWith(saved);
+      const outcome = screen.getByTestId("word-mastery-outcome");
+      expect(outcome).toHaveAttribute(
+        "data-mastery-outcome",
+        "FIRST_PASS_CORRECT",
+      );
+      const starts = speechRecorderMock.start.mock.calls.length;
+      const grades = evaluatePracticeWordMock.mock.calls.length;
+      speechPlayerMock.play.mockRejectedValueOnce(
+        Object.assign(new Error("interrupted"), {
+          name: "PartialPlaybackError",
+        }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Nghe phát âm mẫu" }),
+      );
+      const replay = await screen.findByRole("button", { name: "Nghe lại" });
+      expect(outcome).toHaveAttribute(
+        "data-mastery-outcome",
+        "FIRST_PASS_CORRECT",
+      );
+      await user.click(replay);
+      expect(screen.queryByRole("button", { name: "Nghe lại" })).toBeNull();
+      expect(screen.getByTestId("word-mastery-outcome")).toHaveAttribute(
+        "data-mastery-outcome",
+        "FIRST_PASS_CORRECT",
+      );
+      expect(completed).toHaveBeenCalledExactlyOnceWith(saved);
+      expect(speechRecorderMock.start).toHaveBeenCalledTimes(starts);
+      expect(evaluatePracticeWordMock).toHaveBeenCalledTimes(grades);
+    });
 
     it("keeps a submitted attempt safe from the phonics card until the reply arrives", async () => {
       const { user, response, completed } = await submitBeforeLeaving();

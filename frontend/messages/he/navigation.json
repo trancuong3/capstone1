@@ -71,7 +71,7 @@
     "quickChildTitle": "פרופיל הילד הפעיל",
     "languageLabel": "שפת הממשק",
     "taskStatusRunning": "{count} משימות פועלות ברקע",
-    "taskStatusReview": "{count} משימות ממתינות לבדיקה",
+    "taskStatusReview": "{count} משימות דורשות תשומת לב",
     "taskStatusFailed": "{count} משימות דורשות טיפול",
     "taskStatusNewDone": "{count} משימות הושלמו כעת",
     "taskStatusIdle": "אין משימות חדשות",

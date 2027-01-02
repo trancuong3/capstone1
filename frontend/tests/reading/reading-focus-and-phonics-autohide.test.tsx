@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PhonicsLessonCard } from "@/components/reading/phonics-lesson-card";
+import { PhonicsUnavailableNotice } from "@/components/reading/phonics-unavailable-notice";
 import { ReadingLayout } from "@/components/reading/reading-layout";
 import { ReadingScreen } from "@/components/reading/reading-screen";
 import type { ReadingServices } from "@/hooks/use-reading-services";
@@ -278,6 +279,77 @@ describe("Reading focus decluttering & phonics auto-hide", () => {
   afterEach(() => {
     vi.useRealTimers();
     cleanup();
+  });
+
+  it("keeps unsupported word actions disabled during capture or scoring and toggles only the owned audio", () => {
+    const lesson = buildPhonicsLesson("12");
+    if (lesson.supported) throw new Error("Expected a whole-word fallback");
+    expect(lesson.canPlayWholeWord).toBe(true);
+    const onPlayWord = vi.fn();
+    const onStopAudio = vi.fn();
+    const onUserInteract = vi.fn();
+    const props = { lesson, onPlayWord, onStopAudio, onUserInteract };
+    const { rerender } = render(
+      <PhonicsUnavailableNotice {...props} isPlayingWord isListeningRetry />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Dừng phát" }));
+    expect(screen.getByRole("button", { name: "Dừng phát" })).toBeDisabled();
+    rerender(
+      <PhonicsUnavailableNotice {...props} isPlayingWord practicePending />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Dừng phát" }));
+    expect(screen.getByRole("button", { name: "Dừng phát" })).toBeDisabled();
+    rerender(
+      <PhonicsUnavailableNotice
+        {...props}
+        isPlayingWord
+        onStopAudio={undefined}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Nghe từ" })).toBeDisabled();
+    expect(onPlayWord).not.toHaveBeenCalled();
+    expect(onStopAudio).not.toHaveBeenCalled();
+    expect(onUserInteract).not.toHaveBeenCalled();
+
+    rerender(<PhonicsUnavailableNotice {...props} isPlayingWord />);
+    const stop = screen.getByRole("button", { name: "Dừng phát" });
+    expect(stop).toBeEnabled();
+    expect(stop).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(stop);
+    expect(onStopAudio).toHaveBeenCalledOnce();
+    expect(onPlayWord).not.toHaveBeenCalled();
+    expect(onUserInteract).toHaveBeenCalledOnce();
+    expect(onUserInteract.mock.invocationCallOrder[0]).toBeLessThan(
+      onStopAudio.mock.invocationCallOrder[0]!,
+    );
+    rerender(<PhonicsUnavailableNotice {...props} />);
+    const listen = screen.getByRole("button", { name: "Nghe từ" });
+    expect(listen).toBe(stop);
+    expect(listen).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(listen);
+    expect(onPlayWord).toHaveBeenCalledOnce();
+    expect(onStopAudio).toHaveBeenCalledOnce();
+  });
+
+  it("retains the explicit glossary when the whole word has no verified spelling", () => {
+    const lesson = buildPhonicsLesson("Lan", {
+      rejectCapitalizedProperNoun: true,
+    });
+    if (lesson.supported) throw new Error("Expected an unverified proper noun");
+    expect(lesson.canPlayWholeWord).toBe(true);
+    const onPlayWord = vi.fn();
+    render(
+      <PhonicsLessonCard
+        activeStepIndex={null}
+        lesson={lesson}
+        glossaryWord="Lan"
+        onPlayWord={onPlayWord}
+      />,
+    );
+    expect(screen.getByTestId("phonics-lesson-unsupported")).toBeVisible();
+    expect(screen.getByTestId("phonics-tab-meaning")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Nghe từ" })).toBeEnabled();
+    expect(onPlayWord).not.toHaveBeenCalled();
   });
 
   it("renders PhonicsLessonCard auto-hide bar and notifies onUserInteract on Meaning tab or Listen word", () => {

@@ -40,6 +40,9 @@ import {
   searchTasks,
   taskBookHref,
   taskDuration,
+  taskAttemptLabel,
+  taskFailureMessage,
+  taskRecoveryMessage,
   taskPageHref,
   taskResultHref,
 } from "@/lib/tasks/task-presentation";
@@ -819,6 +822,9 @@ function TaskWorkspace({
           {filteredTasks.map((task) => {
             const isBusy = pendingActionIds.has(task.id);
             const elapsedText = taskDuration(task, clockMs, t);
+            const attemptLabel = taskAttemptLabel(task, t);
+            const failureMessage = taskFailureMessage(task, t);
+            const recoveryMessage = taskRecoveryMessage(task, t);
             const bookHref = taskBookHref(task, viewMode);
             const pageHref = taskPageHref(task, viewMode);
             const resultHref = taskResultHref(task, viewMode);
@@ -889,23 +895,14 @@ function TaskWorkspace({
                         : elapsedText}
                     </span>
                   ) : null}
-                  {task.attempt_count > 0 ? (
-                    <span className="tabular-nums">
-                      {t(
-                        "taskCenter.attemptLabel",
-                        {
-                          attempt: task.attempt_count,
-                          maxAttempts: task.max_attempts,
-                        },
-                        "Lần thử {attempt}/{maxAttempts}",
-                      )}
-                    </span>
+                  {attemptLabel ? (
+                    <span className="tabular-nums">{attemptLabel}</span>
                   ) : null}
                 </div>
 
                 <TaskProgressView t={t} task={task} />
 
-                {task.error_message_vi ? (
+                {failureMessage ? (
                   <p
                     className={cn(
                       "mt-2.5 rounded-control px-3 py-2 text-xs font-medium",
@@ -914,7 +911,12 @@ function TaskWorkspace({
                         : "bg-amber-50 text-amber-900",
                     )}
                   >
-                    {task.error_message_vi}
+                    {failureMessage}
+                  </p>
+                ) : null}
+                {recoveryMessage ? (
+                  <p className="mt-1.5 text-xs text-muted wrap-anywhere">
+                    {recoveryMessage}
                   </p>
                 ) : null}
 
