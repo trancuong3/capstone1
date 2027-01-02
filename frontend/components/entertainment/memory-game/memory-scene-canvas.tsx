@@ -11,7 +11,12 @@ import type {
   SceneSpecDTO,
   WordArtworkDTO,
 } from "@/types/memory-game";
-import { ComposedPicture, useWordArtwork } from "./word-artwork";
+import {
+  ComposedPicture,
+  getSubOffsets,
+  useWordArtwork,
+  WordArtworkPreview,
+} from "./word-artwork";
 
 export interface MemorySceneCanvasProps {
   readonly sceneSpec: SceneSpecDTO;
@@ -2069,61 +2074,17 @@ function renderThemeBackdrop(
   );
 }
 
-function getSubOffsets(
-  count: number,
-  compact = false,
-): readonly { dx: number; dy: number; scale: number }[] {
-  if (count <= 1) return [{ dx: 0.5, dy: 0.5, scale: 0.92 }];
-  if (count === 2) {
-    return [
-      { dx: 0.25, dy: 0.5, scale: compact ? 0.59 : 0.79 },
-      { dx: 0.75, dy: 0.5, scale: compact ? 0.59 : 0.79 },
-    ];
-  }
-  if (compact) {
-    return [
-      { dx: 0.5, dy: 0.25, scale: 0.49 },
-      { dx: 0.25, dy: 0.75, scale: 0.49 },
-      { dx: 0.75, dy: 0.75, scale: 0.49 },
-    ];
-  }
-  return [
-    { dx: 0.18, dy: 0.58, scale: 0.53 },
-    { dx: 0.5, dy: 0.36, scale: 0.53 },
-    { dx: 0.82, dy: 0.58, scale: 0.53 },
-  ];
-}
-
-/** Reuse the scene's actual sprite and colors for the post-recall vocabulary activity. */
+/** Legacy sprites use the full scene drawing library. */
 export function MemoryWordIllustration({ object }: { object: WordArtworkDTO }) {
-  const art = useWordArtwork([object]);
-  const width = object.count > 1 ? 170 : 100;
-  const colors = {
-    fill: object.color_hex,
-    stroke: object.color_stroke_hex,
-    light: object.color_light_hex,
-  };
   return (
-    <svg
-      aria-hidden="true"
-      className="size-24 shrink-0 sm:size-28"
-      viewBox={`-5 -5 ${width + 10} 110`}
-      data-sprite-key={object.sprite_key}
-    >
-      {art.definitions}
-      {getSubOffsets(object.count).map(({ dx, dy, scale }, index) => (
-        <g
-          key={index}
-          transform={`translate(${dx * width - 50 * scale} ${dy * 100 - 50 * scale}) scale(${scale})`}
-        >
-          {object.illustration ? (
-            <ComposedPicture art={art} recipe={object.illustration} />
-          ) : (
-            renderSpriteArtwork(object.sprite_key, colors)
-          )}
-        </g>
-      ))}
-    </svg>
+    <WordArtworkPreview object={object}>
+      {!object.illustration &&
+        renderSpriteArtwork(object.sprite_key, {
+          fill: object.color_hex,
+          stroke: object.color_stroke_hex,
+          light: object.color_light_hex,
+        })}
+    </WordArtworkPreview>
   );
 }
 

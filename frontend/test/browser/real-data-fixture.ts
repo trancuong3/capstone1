@@ -45,6 +45,19 @@ const offlineSttWeights = new Set(
   ),
 );
 
+// The two browser suites simulate offline model storage in the same way.
+// Never exempt audio uploads, credentials, query parameters or other origins.
+export function isOfflineSttAssetRequest(
+  request: ReturnType<Route["request"]>,
+) {
+  return (
+    request.method() === "GET" &&
+    offlineSttWeights.has(request.url()) &&
+    !request.headers().authorization &&
+    !request.postDataBuffer()
+  );
+}
+
 export function readyVoiceStatus(
   defaultVoiceId: string,
 ): VoiceEngineHealthSnapshot {
@@ -559,12 +572,7 @@ export async function installApiFixture(
           }),
         });
     }
-    if (
-      request.method() === "GET" &&
-      offlineSttWeights.has(request.url()) &&
-      !request.headers().authorization &&
-      !request.postDataBuffer()
-    ) {
+    if (isOfflineSttAssetRequest(request)) {
       return route.fulfill({ status: 503, headers, body: "Model offline" });
     }
     // Every other origin is intercepted: no real network calls can escape.

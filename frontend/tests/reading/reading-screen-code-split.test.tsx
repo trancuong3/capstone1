@@ -261,6 +261,109 @@ describe("M4-B ReadingScreen code-splitting", () => {
       .mockResolvedValue(undefined);
   });
 
+  it("keeps whole-word fallback audio controls available while the phonics chunk is cold", async () => {
+    vi.resetModules();
+    const chunkReady = Promise.withResolvers<void>();
+    const firstPlay = Promise.withResolvers<void>();
+    const replay = Promise.withResolvers<void>();
+    let chunkLoaded = false;
+    vi.doMock(
+      "@/components/reading/phonics-lesson-card",
+      async (importOriginal) => {
+        await chunkReady.promise;
+        chunkLoaded = true;
+        return importOriginal();
+      },
+    );
+    const services = createReadingFixtures();
+    services.readingService.getCurrentPage = vi.fn().mockResolvedValue({
+      ...pageFour,
+      text: "12 mèo nhỏ",
+      words: pageFour.words.map((word, i) =>
+        i === 0 ? { ...word, text: "12" } : word,
+      ),
+    });
+    servicesHook.mockReturnValue(services);
+    speechPlayerMock.play
+      .mockReturnValueOnce(firstPlay.promise)
+      .mockReturnValueOnce(replay.promise);
+    try {
+      const { ReadingScreen: IsolatedReadingScreen } =
+        await import("@/components/reading/reading-screen");
+      const user = userEvent.setup();
+      render(
+        <IsolatedReadingScreen
+          initialUiState="reading"
+          reconnectMode="recover"
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+      const spell = await screen.findByRole("button", {
+        name: "Nghe đánh vần",
+      });
+      await user.click(spell);
+      await waitFor(() =>
+        expect(speechPlayerMock.play).toHaveBeenCalledExactlyOnceWith("12", {
+          wordSample: true,
+        }),
+      );
+      // The actual lazy chunk cannot resolve until the finally block. The
+      // stop control must already be available while the sample is audible.
+      const stop = await screen.findByRole("button", { name: "Dừng phát" });
+      expect(stop).toBeEnabled();
+      expect(chunkLoaded).toBe(false);
+      expect(screen.queryByRole("button", { name: "Nghe từ" })).toBeNull();
+      await user.click(spell);
+      await user.click(screen.getByRole("button", { name: "12" }));
+      expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+      expect(screen.getByRole("button", { name: "Dừng phát" })).toBe(stop);
+      speechPlayerMock.stop.mockClear();
+      await user.click(stop);
+      expect(speechPlayerMock.stop).toHaveBeenCalled();
+      expect(speechPlayerMock.play).toHaveBeenCalledOnce();
+      await act(async () => firstPlay.resolve());
+      const listen = await screen.findByRole("button", { name: "Nghe từ" });
+      expect(listen).toBeEnabled();
+      expect(listen).toBe(stop);
+
+      await user.click(listen);
+      await waitFor(() =>
+        expect(speechPlayerMock.play).toHaveBeenCalledTimes(2),
+      );
+      expect(speechPlayerMock.play).toHaveBeenLastCalledWith("12", {
+        wordSample: true,
+      });
+      expect(screen.getByRole("button", { name: "Dừng phát" })).toBe(stop);
+      await user.click(
+        screen.getByRole("button", { name: "Đóng hướng dẫn đánh vần" }),
+      );
+      expect(screen.queryByTestId("phonics-lesson-unsupported")).toBeNull();
+      await act(async () => replay.resolve());
+      expect(speechPlayerMock.play).toHaveBeenCalledTimes(2);
+
+      // A completed fallback uses the same countdown, even though the
+      // unavailable notice was never replaced by the dynamic card.
+      await user.click(spell);
+      await screen.findByTestId("phonics-auto-hide-bar");
+      expect(chunkLoaded).toBe(false);
+      expect(speechPlayerMock.play).toHaveBeenCalledTimes(3);
+      await waitFor(
+        () =>
+          expect(screen.queryByTestId("phonics-lesson-unsupported")).toBeNull(),
+        { timeout: 5000 },
+      );
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      expect(compareTranscriptMock).not.toHaveBeenCalled();
+      expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+    } finally {
+      firstPlay.resolve();
+      replay.resolve();
+      chunkReady.resolve();
+      vi.doUnmock("@/components/reading/phonics-lesson-card");
+      vi.resetModules();
+    }
+  });
+
   it("loads ReadingPagePickerModal dynamically when choosing a page and navigates on confirm", async () => {
     const user = userEvent.setup();
     render(

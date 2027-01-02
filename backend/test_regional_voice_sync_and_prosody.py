@@ -148,10 +148,11 @@ class _InMemoryFairQuotaRepo:
         rows.sort(key=lambda e: (e.LastAccessedAt, e.CreatedAt))
         return rows[:limit]
 
-    async def mark_entries_status(self, entry_ids, *, status: str) -> int:
+    async def mark_entries_status(self, entry_ids, *, status: str, expected_object=None) -> int:
         updated = 0
         for eid in entry_ids:
-            if eid in self.entries:
+            row = self.entries.get(eid)
+            if row and (expected_object is None or (row.StorageBucket, row.StoragePath) == expected_object):
                 self.entries[eid].Status = status
                 updated += 1
         return updated

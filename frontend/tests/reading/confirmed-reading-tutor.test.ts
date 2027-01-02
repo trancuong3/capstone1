@@ -36,7 +36,7 @@ function lesson() {
   const evidence = (
     turnId: number,
     wordId = "w0",
-    outcome: "correct" | "retry" = "retry",
+    outcome: "correct" | "retry" | "unclear" = "retry",
   ) =>
     send({
       type: "WORD_EVIDENCE",
@@ -81,6 +81,69 @@ function lesson() {
 }
 
 describe("Live reading tutor — independently heard turns, not transcript callbacks", () => {
+  it("asks once to repeat, then offers listening or neutral continuation", () => {
+    const t = lesson();
+    t.evidence(1, "w0", "unclear");
+    t.evidence(1, "w0", "unclear");
+    t.tick(800);
+    expect(t.plays()).toEqual([]);
+    t.tick(1600);
+    expect(t.plays()).toEqual(["prompt"]);
+    expect(t.state.cursor).toBe(0);
+    expect(t.state.choice).toBeNull();
+    t.finish();
+    t.evidence(2, "w0", "unclear");
+    t.tick(2200);
+    expect(t.state.choice).toBe("unclear");
+    expect(t.state.listening).toBe(false);
+    t.tick(60000);
+    expect(t.plays()).toEqual(["prompt"]);
+    const effects = t.send({
+      type: "CHOOSE_READING",
+      action: "continue",
+      at: t.now,
+    });
+    expect(effects).toContainEqual({ type: "ADVANCE_UNCERTAIN", wordId: "w0" });
+    expect(t.state.cursor).toBe(1);
+    expect(t.state.wordStates.w0).toBe("uncertain");
+    expect(t.state.gaveUp).toEqual([]);
+    expect(t.state.needsPractice).toEqual([]);
+    expect(t.state.helped).toEqual([]);
+    expect(t.state.attempts).toEqual({});
+  });
+
+  it("lets the child finish, cancels a reminder on correction and ignores a stale pair", () => {
+    const t = lesson();
+    t.evidence(1, "w0", "unclear");
+    t.tick(950);
+    t.send({ type: "SPEECH_ACTIVITY", at: t.now, runId: t.state.runId });
+    t.tick(950);
+    expect(t.plays()).toEqual([]);
+    t.evidence(2, "w0", "correct");
+    t.evidence(3, "w0", "unclear");
+    t.tick(2000);
+    expect(t.plays()).toEqual([]);
+    expect(t.state.cursor).toBe(1);
+    expect(t.state.wordStates.w0).toBe("correct");
+    expect(t.state.needsPractice).toEqual([]);
+    expect(t.state.choice).toBeNull();
+  });
+
+  it("never uses two unclear syllables as a second clear failed attempt", () => {
+    const t = lesson();
+    t.evidence(1);
+    t.evidence(2, "w0", "unclear");
+    t.tick(1800);
+    expect(t.plays()).toEqual(["prompt"]);
+    t.finish();
+    t.evidence(3);
+    t.tick(1800);
+    expect(t.plays()).toEqual(["prompt"]);
+    t.evidence(4);
+    t.tick(1800);
+    expect(t.plays()).toEqual(["prompt", "spell"]);
+  });
+
   it("does not interrupt a line choice or count silence as an attempt", () => {
     const t = lesson();
     t.evidence(1);

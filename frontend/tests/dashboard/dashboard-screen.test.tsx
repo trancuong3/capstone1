@@ -539,6 +539,10 @@ describe("DashboardScreen with real API adapters", () => {
       screen.getByRole("heading", { name: "Góc đọc gia đình" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Đang tải");
+    // A native, same-document URL preserves the pending child or QR destination
+    // even if the browser never loads the scripts needed for an onClick.
+    const reload = screen.getByText("Tải lại", { selector: "a[href]" });
+    expect(reload).toHaveAttribute("href", "");
     await waitFor(() => expect(apiFetchFixture).toHaveBeenCalledTimes(1));
     await act(async () => release());
     expect(
@@ -546,6 +550,7 @@ describe("DashboardScreen with real API adapters", () => {
         name: `${childFixture.alias}, lớp ${childFixture.grade}`,
       }),
     ).toBeInTheDocument();
+    expect(reload).not.toBeInTheDocument();
   });
 
   it("renders SWR-cached summary immediately and refreshes with 1 dashboard-summary call", async () => {

@@ -3319,8 +3319,8 @@ def estimate_trailing_silence_s(samples16: np.ndarray, sample_rate: int = 16000)
     return analyze_speech_window_s(samples16, sample_rate=sample_rate)[2]
 
 
-def _is_stationary_noise_16k(samples: np.ndarray) -> bool:
-    """Reject steady hiss or a pure tone, requiring both quiet edges on short bursts."""
+def _is_stationary_noise_16k(samples: np.ndarray, *, interim: bool = False) -> bool:
+    """Reject steady noise. An unfinished pure tone may also suppress a preview."""
     frame = 640  # 40 ms at 16 kHz, as in the recording client.
     if samples.size < frame * 5:
         return False
@@ -3330,9 +3330,11 @@ def _is_stationary_noise_16k(samples: np.ndarray) -> bool:
     start = int(np.argmax(active))
     stop = active.size - int(np.argmax(active[::-1]))
     n = (stop - start) // frame
-    # Do not treat a partial word at a recording boundary as an isolated sound.
+    # A 320 ms live preview can end in the middle of a hum. Keep its PCM
+    # for the next preview and final, but don't highlight a guessed word.
+    # Final decisions on short sounds still require both quiet edges.
     bounded = start >= frame and active.size - stop >= frame
-    if n < (3 if bounded else 16) or not active[start]:
+    if n < (3 if bounded or interim else 16) or not active[start]:
         return False
     frames = samples[start:start + n * frame].reshape(n, frame)
     if (stop - start) % frame:
@@ -3358,6 +3360,9 @@ def _is_stationary_noise_16k(samples: np.ndarray) -> bool:
             fourth = twice * twice - 2
             residual4 = frames[:, :-8] + frames[:, 8:] - fourth[:, None] * frames[:, 4:-4]
             return bool(np.all(np.sum(residual4 * residual4, axis=1) < 0.0001 * power))
+    if n < 16 and not bounded:
+        # An unbounded fricative can resemble short bursts of hiss.
+        return False
     lag1 = coefficient / 2
     lag2 = np.sum(left * right, axis=1) / power
     if n < 16:
@@ -3384,13 +3389,14 @@ def decode_stt_window_sync(
     cap_lead_silence: bool = True,
     cap_trail_silence: bool = True,
     keyterms: list[str] | str | None = None,
+    interim: bool = False,
 ) -> tuple[str, list[dict[str, Any]], float]:
     """Decode one 16kHz float32 audio window using Sherpa-ONNX Zipformer."""
     assert runtime.stt_recognizer is not None
     t_d0 = time.perf_counter()
     if samples16.size < 400:
         return "", [], (time.perf_counter() - t_d0) * 1000.0
-    if float(np.max(np.abs(samples16))) <= 0.0008 or _is_stationary_noise_16k(samples16):
+    if float(np.max(np.abs(samples16))) <= 0.0008 or _is_stationary_noise_16k(samples16, interim=interim):
         return "", [], (time.perf_counter() - t_d0) * 1000.0
     duration_s = float(samples16.size / 16000.0)
     arr, pre_trimmed_lead_s, (estimated_voiced_s, existing_lead_s, existing_tail_s) = (
@@ -3612,6 +3618,7 @@ async def post_stt(
             voiced_duration_ms=voiced_duration_ms,
             cap_lead_silence=True,
             keyterms=keyterms,
+            interim=is_interim,
         )
         total_ms = (time.perf_counter() - t_req_start) * 1000.0
         response.headers["X-STT-Queue-Ms"] = f"{queue_ms:.2f}"
@@ -4349,6 +4356,7 @@ async def stt_stream(websocket: WebSocket) -> None:
                         win_audio,
                         lead_pad_s=0.12,
                         trail_pad_s=0.12,
+                        interim=True,
                     )
                 finally:
                     runtime.active_stt_jobs -= 1

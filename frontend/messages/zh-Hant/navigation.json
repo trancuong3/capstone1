@@ -71,7 +71,7 @@
     "quickChildTitle": "目前閱讀兒童",
     "languageLabel": "介面語言",
     "taskStatusRunning": "{count} 項任務正在背景執行",
-    "taskStatusReview": "{count} 項任務等待審核",
+    "taskStatusReview": "有 {count} 項任務需要查看",
     "taskStatusFailed": "{count} 項任務需要處理",
     "taskStatusNewDone": "{count} 項任務剛剛完成",
     "taskStatusIdle": "尚無新任務",

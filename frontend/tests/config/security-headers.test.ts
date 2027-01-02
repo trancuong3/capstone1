@@ -18,6 +18,24 @@ describe("Next.js HTTP security headers", () => {
     vi.resetModules();
   });
 
+  it.each(["development", "production"] as const)(
+    "protects the OAuth callback after applying global headers in %s",
+    async (mode) => {
+      vi.stubEnv("NODE_ENV", mode);
+      vi.resetModules();
+      const { default: config } = await import("@/next.config");
+      const headers = (await config.headers?.()) ?? [];
+      const effective = new Map(
+        headers
+          .filter((r) => ["/:path*", "/auth/callback"].includes(r.source))
+          .flatMap((r) => r.headers.map((h) => [h.key, h.value] as const)),
+      );
+      expect(effective.get("Referrer-Policy")).toBe("no-referrer");
+      expect(effective.get("X-Frame-Options")).toBe("DENY");
+      expect(effective.get("X-Content-Type-Options")).toBe("nosniff");
+    },
+  );
+
   it("emits baseline security headers, static asset caching, HSTS in non-dev, and CSP compatible with Supabase Storage, WebAudio/AudioWorklet blobs, and OAuth", async () => {
     vi.stubEnv("NODE_ENV", "production");
     process.env.NEXT_PUBLIC_API_URL = "https://api.viread.example.org";

@@ -31,6 +31,10 @@ import {
   type PhonicsLessonPlan,
 } from "@/lib/reading/phonics-lesson";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
+import {
+  isInterruptedPlayback,
+  wasPlaybackCancelled,
+} from "@/lib/reading/playback-interruption";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
 import { cn } from "@/lib/utils/cn";
 import type { ChildProfileDTO } from "@/types/child";
@@ -38,15 +42,6 @@ import type { ReadingPageWordDTO } from "@/types/reading";
 
 export interface ScannedReadAlongWord extends ReadingPageWordDTO {
   readonly line_index: number;
-}
-
-function wasPlaybackCancelled(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    error.name === "AbortError"
-  );
 }
 
 function scannedPage(rawText: string) {
@@ -116,7 +111,16 @@ export function InstantScanReadAlongPanel({
   const [ttsMode, setTtsMode] = useState<
     "idle" | "passage" | "word" | "phonics"
   >("idle");
-  const [ttsError, setTtsError] = useState<string | null>(null);
+  const [ttsError, setTtsError] = useState<
+    | "unavailable"
+    | {
+        readonly run: number;
+        readonly mode: "passage" | "word" | "phonics";
+      }
+    | null
+  >(null);
+  const interrupted =
+    ttsError && typeof ttsError !== "string" ? ttsError : null;
 
   const [selectedWordIndex, setSelectedWordIndex] = useState<number | null>(
     null,
@@ -219,6 +223,7 @@ export function InstantScanReadAlongPanel({
       invalidatePlayback();
       clearPhonicsAutoHideTimer();
       stop();
+      setTtsError(null);
       setTtsWordIndex(null);
       setPhonicsStepIndex(null);
       setPhonicsUnitIndex(null);
@@ -269,6 +274,29 @@ export function InstantScanReadAlongPanel({
     speechPlayer,
   );
 
+  const sourceRef = useRef({ words, ownerId, childId: child?.id });
+  useLayoutEffect(() => {
+    const previous = sourceRef.current;
+    if (
+      previous.words === words &&
+      previous.ownerId === ownerId &&
+      previous.childId === child?.id
+    )
+      return;
+    sourceRef.current = { words, ownerId, childId: child?.id };
+    handleStopAudio();
+    pauseCapture();
+    handleResetAlignment();
+    setSelectedWordIndex(null);
+  }, [
+    child?.id,
+    handleStopAudio,
+    handleResetAlignment,
+    ownerId,
+    pauseCapture,
+    words,
+  ]);
+
   const handlePlayPassage = useCallback(async () => {
     const cleanPassage = ocrText.normalize("NFC").trim();
     if (!cleanPassage || words.length === 0) return;
@@ -318,16 +346,11 @@ export function InstantScanReadAlongPanel({
       setTtsWordIndex(null);
       setTtsMode("idle");
       if (wasPlaybackCancelled(err)) return;
-      setTtsError(t("scanInstant.panel.ttsError"));
+      setTtsError(
+        isInterruptedPlayback(err) ? { run, mode: "passage" } : "unavailable",
+      );
     }
-  }, [
-    ocrText,
-    speechPlayer,
-    pauseCapture,
-    clearPhonicsAutoHideTimer,
-    t,
-    words,
-  ]);
+  }, [ocrText, speechPlayer, pauseCapture, clearPhonicsAutoHideTimer, words]);
 
   const handleSelectWord = useCallback(
     (index: number) => {
@@ -342,6 +365,7 @@ export function InstantScanReadAlongPanel({
     if (!selectedWord) return;
     const run = ++playback.current;
     pauseCapture();
+    clearPhonicsAutoHideTimer();
     setTtsError(null);
     setPhonicsStepIndex(null);
     setTtsMode("word");
@@ -358,9 +382,11 @@ export function InstantScanReadAlongPanel({
       if (playback.current !== run) return;
       setTtsMode("idle");
       if (wasPlaybackCancelled(err)) return;
-      setTtsError(t("scanInstant.panel.ttsError"));
+      setTtsError(
+        isInterruptedPlayback(err) ? { run, mode: "word" } : "unavailable",
+      );
     }
-  }, [selectedWord, speechPlayer, pauseCapture, t]);
+  }, [selectedWord, speechPlayer, pauseCapture, clearPhonicsAutoHideTimer]);
 
   const handlePlaySelectedPhonics = useCallback(async () => {
     if (!activePhonicsLesson || !activePhonicsLesson.supported) return;
@@ -411,7 +437,9 @@ export function InstantScanReadAlongPanel({
       setPhonicsUnitIndex(null);
       setTtsMode("idle");
       if (wasPlaybackCancelled(err)) return;
-      setTtsError(t("scanInstant.panel.ttsError"));
+      setTtsError(
+        isInterruptedPlayback(err) ? { run, mode: "phonics" } : "unavailable",
+      );
     }
   }, [
     activePhonicsLesson,
@@ -419,8 +447,21 @@ export function InstantScanReadAlongPanel({
     selectedWordIndex,
     speechPlayer,
     pauseCapture,
-    t,
   ]);
+
+  function replayInterrupted() {
+    if (
+      !interrupted ||
+      playback.current !== interrupted.run ||
+      document.hidden ||
+      isRecording ||
+      isTranscribing
+    )
+      return;
+    if (interrupted.mode === "passage") void handlePlayPassage();
+    else if (interrupted.mode === "word") void handlePlaySelectedWord();
+    else void handlePlaySelectedPhonics();
+  }
 
   const matchedCount = useMemo(() => {
     let count = 0;
@@ -503,8 +544,22 @@ export function InstantScanReadAlongPanel({
       </div>
 
       <div ref={comfortOutlet} className="empty:hidden" />
+      {interrupted ? (
+        <p role="status" className="shrink-0 text-sm font-semibold text-ink">
+          {t("speech.playback.partialPlayback")}
+        </p>
+      ) : null}
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        {!isPassagePlaying ? (
+        {interrupted ? (
+          <Button
+            className="min-h-12 w-auto flex-1 basis-32 px-2"
+            onClick={replayInterrupted}
+            disabled={isTranscribing}
+          >
+            <Volume2 aria-hidden="true" className="size-5" />
+            {t("reading.comprehension.replayAudio")}
+          </Button>
+        ) : !isPassagePlaying ? (
           <Button
             className="min-h-12 w-auto flex-1 basis-32 px-2 text-sm sm:text-base"
             data-testid="instant-scan-listen-ai-btn"
@@ -720,9 +775,9 @@ export function InstantScanReadAlongPanel({
         </div>
       ) : null}
 
-      {ttsError ? (
+      {ttsError === "unavailable" ? (
         <StatusMessage title="" tone="error">
-          {ttsError}
+          {t("scanInstant.panel.ttsError")}
         </StatusMessage>
       ) : null}
 

@@ -72,6 +72,7 @@ class AudioFixture {
   paused = true;
   ended = false;
   onended: (() => void) | null = null;
+  onpause: (() => void) | null = null;
   onerror: (() => void) | null = null;
   ontimeupdate: (() => void) | null = null;
   onloadedmetadata: (() => void) | null = null;
@@ -80,6 +81,7 @@ class AudioFixture {
   });
   pause = vi.fn(() => {
     this.paused = true;
+    this.onpause?.();
   });
   get src() {
     return this.source;
@@ -1066,6 +1068,61 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(["pause", "missed event"] as const)(
+    "releases a browser-interrupted clip on %s without a second play or a false ending",
+    async (delivery) => {
+      const { result } = renderHook(() => useSpeechPlayer());
+      const ended = vi.fn();
+      const failure = vi.fn();
+      const playback = result.current
+        .playWithWordTimings(["Bé", "gấp", "máy", "bay", "giấy"], {
+          onEnded: ended,
+        })
+        .catch(failure);
+      const audio = await audioAt(0);
+      audio.currentTime = 0.79;
+      act(() => audio.ontimeupdate?.());
+      const lateEnd = audio.onended;
+      await act(async () => {
+        audio.paused = true;
+        if (delivery === "pause") audio.onpause?.();
+      });
+      await waitFor(
+        () =>
+          expect(failure).toHaveBeenCalledWith(
+            expect.objectContaining({ name: "PartialPlaybackError" }),
+          ),
+        { timeout: 950 },
+      );
+      await playback;
+      expect(result.current.isPlaying).toBe(false);
+      expect(audio.src).toBe("");
+      act(() => lateEnd?.());
+      expect(ended).not.toHaveBeenCalled();
+      expect(audio.play).toHaveBeenCalledOnce();
+      expect(AudioFixture.instances).toHaveLength(1);
+    },
+  );
+
+  it("ignores old pause events while the current clip is playing and accepts the natural pause at the end", async () => {
+    const { result } = renderHook(() => useSpeechPlayer());
+    const onEnded = vi.fn();
+    const playing = result.current.play("giấy", { onEnded });
+    const audio = await audioAt(0);
+    audio.currentTime = 0.41;
+    act(() => audio.onpause?.());
+    expect(audio.paused).toBe(false);
+    act(() => {
+      audio.currentTime = audio.duration;
+      audio.paused = true;
+      audio.ended = true;
+      audio.onpause?.();
+      audio.onended?.();
+    });
+    await playing;
+    expect(onEnded).toHaveBeenCalledOnce();
   });
 
   it("pauses and resumes from the same media time without another synthesis", async () => {

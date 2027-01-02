@@ -96,6 +96,23 @@ test("catalog uses topic illustrations on wide cards and mobile thumbnails", asy
   ).toBe(true);
 });
 
+test("opening the library on a fresh device resumes after choosing a reader", async ({
+  page,
+}) => {
+  await mockCatalog(page);
+  await page.goto("/books", { waitUntil: "domcontentloaded" });
+  await expect(page).toHaveURL(
+    /\/dashboard\?focus=child-selection&reason=missing/,
+  );
+  await page
+    .getByRole("button", { name: child.alias + ", lớp " + child.grade })
+    .click();
+  await expect(page).toHaveURL(/\/books$/);
+  await expect(
+    page.locator('[data-cover-scene="school-cat"]').first(),
+  ).toBeVisible();
+});
+
 test("a scanned page survives profile selection and prints without the surrounding dashboard", async ({
   page,
 }, testInfo) => {

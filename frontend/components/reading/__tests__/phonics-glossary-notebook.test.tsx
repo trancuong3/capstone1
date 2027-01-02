@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -524,6 +531,129 @@ describe("Feature #6: PhonicsLessonCard Glossary Tab + Sổ Từ Hay + Game Brid
     expect(await screen.findByTestId("notebook-listen-mẹ")).toHaveTextContent(
       /Nghe/,
     );
+  });
+
+  it("keeps an explicit preview separate from the active child's private glossary", async () => {
+    const user = userEvent.setup();
+    const service = {
+      explainWord: vi.fn().mockResolvedValue(makeExplainDto()),
+      saveWord: vi.fn(),
+      listNotebook: vi.fn(),
+      deleteWord: vi.fn(),
+    };
+    render(
+      <WithSelectedChild childId={CHILD_ID}>
+        <PhonicsLessonCard
+          childId={null}
+          privateSource
+          childGrade={4}
+          activeStepIndex={null}
+          lesson={buildPhonicsLesson("lung linh")}
+          glossaryService={service}
+        />
+      </WithSelectedChild>,
+    );
+    await user.click(screen.getByTestId("phonics-tab-meaning"));
+    expect(service.explainWord).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("glossary-save-notebook-btn")).toBeNull();
+  });
+
+  it("keeps notebook speech temporary, ignores interrupted old items and replays only the current item", async () => {
+    const user = userEvent.setup();
+    const items = [
+      makeFavoriteItem("lung linh", "34"),
+      makeFavoriteItem("rực rỡ", "35"),
+    ];
+    const listNotebook = vi.fn().mockResolvedValue({
+      child_id: CHILD_ID,
+      total: 2,
+      storytelling_words: [],
+      items,
+    });
+    const service = {
+      listNotebook,
+      explainWord: vi.fn(),
+      saveWord: vi.fn(),
+      deleteWord: vi.fn(),
+    };
+    const partial = () =>
+      Object.assign(new Error("interrupted"), { name: "PartialPlaybackError" });
+    const pending = Promise.withResolvers<void>();
+    const play = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(partial())
+      .mockResolvedValue(undefined);
+    const stop = vi.fn();
+    render(
+      <VocabularyNotebookDrawer
+        open
+        childId={CHILD_ID}
+        onClose={vi.fn()}
+        service={service}
+        speechPlayer={{ isPlaying: false, play, stop }}
+      />,
+    );
+    await user.click(await screen.findByTestId("notebook-listen-lung linh"));
+    const second = screen.getByTestId("notebook-listen-rực rỡ");
+    await user.click(second);
+    await act(async () => {
+      pending.reject(partial());
+    });
+    expect(screen.getAllByText(/Âm thanh bị gián đoạn/)).toHaveLength(1);
+    expect(second).toHaveAccessibleName("Nghe lại");
+    expect(play.mock.calls[1][1]).toMatchObject({
+      coaching: true,
+      ephemeral: true,
+    });
+    expect(play.mock.calls[1][1].bypassSessionLock).not.toBe(true);
+    await user.click(second);
+    expect(play.mock.calls[2]).toEqual(play.mock.calls[1]);
+    expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
+    expect(service.saveWord).not.toHaveBeenCalled();
+    expect(service.deleteWord).not.toHaveBeenCalled();
+    expect(listNotebook).toHaveBeenCalledOnce();
+  });
+
+  it("stops the spoken meaning on background and ignores its late interruption", async () => {
+    const user = userEvent.setup();
+    const service = {
+      explainWord: vi.fn().mockResolvedValue(makeExplainDto()),
+      saveWord: vi.fn(),
+      listNotebook: vi.fn(),
+      deleteWord: vi.fn(),
+    };
+    const pending = Promise.withResolvers<void>();
+    const play = vi.fn().mockReturnValue(pending.promise);
+    const stop = vi.fn();
+    render(
+      <PhonicsLessonCard
+        childId={CHILD_ID}
+        activeStepIndex={null}
+        childGrade={4}
+        lesson={buildPhonicsLesson("lung linh")}
+        glossaryService={service}
+        glossarySpeechPlayer={{ isPlaying: false, play, stop }}
+      />,
+    );
+    await user.click(screen.getByTestId("phonics-tab-meaning"));
+    const listen = await screen.findByTestId("glossary-listen-tts-btn");
+    const label = listen.textContent;
+    await user.click(listen);
+    stop.mockClear();
+    fireEvent(window, new Event("pagehide"));
+    expect(stop).toHaveBeenCalledOnce();
+    await act(async () => {
+      pending.reject(
+        Object.assign(new Error("interrupted"), {
+          name: "PartialPlaybackError",
+        }),
+      );
+    });
+    fireEvent(window, new Event("pageshow"));
+    expect(play).toHaveBeenCalledOnce();
+    expect(listen.textContent).toBe(label);
+    expect(screen.queryByText(/Âm thanh bị gián đoạn/)).toBeNull();
   });
 
   it("allows browsing, listening via TTS, and deleting saved words inside VocabularyNotebookDrawer", async () => {

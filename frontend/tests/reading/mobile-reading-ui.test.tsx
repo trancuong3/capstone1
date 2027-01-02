@@ -479,6 +479,36 @@ describe("M2 Mobile Reading UI & E2E Regressions (F6-F9)", () => {
     expect(section!.className).not.toContain("px-3.5");
   });
 
+  it("places replay above mobile controls outside the scrollable spelling steps", async () => {
+    installMatchMedia(true);
+    const user = userEvent.setup();
+    speechPlayerMock.play.mockRejectedValueOnce(
+      Object.assign(new Error("audio focus lost"), {
+        name: "PartialPlaybackError",
+      }),
+    );
+    render(
+      <ReadingScreen
+        initialUiState="reading"
+        reconnectMode="recover"
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Nghe đánh vần" }),
+    );
+    const replay = await screen.findByRole("button", { name: "Nghe lại" });
+    expect(replay.closest("[data-reading-dock]")).not.toBeNull();
+    expect(replay.closest(".overflow-y-auto")).toBeNull();
+    expect(document.querySelector("[data-reading-phonics-stage]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Đọc tiếp" })).toBeEnabled();
+    const first = speechPlayerMock.play.mock.calls[0][0];
+    await user.click(replay);
+    expect(speechPlayerMock.play.mock.calls[1][0]).toBe(first);
+    expect(screen.queryByRole("button", { name: "Nghe lại" })).toBeNull();
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+  });
+
   it("ReadingScreen collapses into 1 mobile topbar (< 768px), opens bottom sheet with mode switcher, and docks tts-error inside feedback slot", async () => {
     installMatchMedia(true);
     const user = userEvent.setup();

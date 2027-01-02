@@ -16,7 +16,7 @@ import threading
 import time
 import unicodedata
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -317,11 +317,13 @@ def _db_bind_cache_key(db: AsyncSession | None) -> int:
     return id(bind) if bind is not None else 0
 
 
-async def _bg_record_hit(entry_id: UUID, byte_size: int) -> None:
+async def _bg_record_hit(
+    entry_id: UUID, byte_size: int, *, expected_object: tuple[str, str],
+) -> None:
     try:
         async with AsyncSessionLocal() as session:
             await TtsAudioCacheRepository(session).record_hit(
-                entry_id, byte_size=max(0, int(byte_size))
+                entry_id, byte_size=max(0, int(byte_size)), expected_object=expected_object,
             )
             await session.commit()
     except Exception as exc:
@@ -334,15 +336,19 @@ async def _bg_record_hit(entry_id: UUID, byte_size: int) -> None:
         )
 
 
-async def _bg_record_miss(stale_entry_id: UUID | None = None) -> None:
+async def _bg_record_miss(
+    stale_entry_id: UUID | None = None, *, expected_object: tuple[str, str] | None = None,
+) -> None:
     try:
         if stale_entry_id is not None:
             with _CACHE_STATE_LOCK:
                 _HIT_LOOKUP_CACHE.clear()
         async with AsyncSessionLocal() as session:
             repo = TtsAudioCacheRepository(session)
-            if stale_entry_id is not None:
-                await repo.mark_entries_status([stale_entry_id], status="STALE")
+            if stale_entry_id is not None and expected_object is not None:
+                await repo.mark_entries_status(
+                    [stale_entry_id], status="STALE", expected_object=expected_object,
+                )
             await repo.record_miss()
             await session.commit()
     except Exception as exc:
@@ -1325,6 +1331,7 @@ class TtsAudioCacheService:
         speed: float,
         audio_format: str,
         model_version: str | None = None,
+        write_id: UUID | None = None,
     ) -> tuple[str, str]:
         ext = _EXTENSION_BY_MIME.get(audio_format, "mp3")
         safe_voice = "".join(
@@ -1337,8 +1344,10 @@ class TtsAudioCacheService:
             filename = f"{safe_voice}_{mv_slug}_{speed_tag}.{ext}"
         else:
             filename = f"{safe_voice}_{speed_tag}.{ext}"
-        # Storage writes precede the database commit. A failed write for a new
-        # revision must never replace the object serving the previous one.
+        # A delayed delete of A must not race a re-created A. Every upload
+        # gets an immutable object, including a retry of this exact revision.
+        if write_id is not None:
+            filename = f"{write_id.hex}_{filename}"
         page_seg = str(target.page_id or "common")
         revision_seg = str(target.page_revision_id or "unversioned")
         if target.scope == "PRIVATE":
@@ -1526,6 +1535,7 @@ class TtsAudioCacheService:
                             _bg_record_hit,
                             cached_hit_meta["entry_id"],
                             len(audio_bytes),
+                            expected_object=(cached_hit_meta["bucket"], cached_hit_meta["path"]),
                         )
                         self._record_runtime_hit(len(audio_bytes))
                         return CachedTtsHit(
@@ -1714,6 +1724,7 @@ class TtsAudioCacheService:
             entry_byte_size = int(entry.ByteSize or 0)
             entry_bucket = entry.StorageBucket
             entry_path = entry.StoragePath
+            downloaded_object = (entry_bucket, entry_path)
             entry_format = entry.AudioFormat
             entry_voice = entry.VoiceId
             entry_model = entry.ModelVersion
@@ -1776,10 +1787,13 @@ class TtsAudioCacheService:
                         background_tasks.add_task(
                             _bg_record_miss,
                             entry_id if is_not_found else None,
+                            expected_object=downloaded_object if is_not_found else None,
                         )
                     else:
                         if is_not_found:
-                            await self.repo.mark_entries_status([entry_id], status="STALE")
+                            await self.repo.mark_entries_status(
+                                [entry_id], status="STALE", expected_object=downloaded_object,
+                            )
                         await self.repo.record_miss()
                         await self.db.commit()
                     self._record_runtime_miss()
@@ -1840,9 +1854,13 @@ class TtsAudioCacheService:
                         _DAILY_USAGE_CACHE[usage_cache_key] = (existing_usage[0], updated_usage)
 
             if use_bg_writes:
-                background_tasks.add_task(_bg_record_hit, entry_id, len(audio_bytes))
+                background_tasks.add_task(
+                    _bg_record_hit, entry_id, len(audio_bytes), expected_object=downloaded_object,
+                )
             else:
-                await self.repo.record_hit(entry_id, byte_size=len(audio_bytes))
+                await self.repo.record_hit(
+                    entry_id, byte_size=len(audio_bytes), expected_object=downloaded_object,
+                )
                 await self.db.commit()
             self._record_runtime_hit(len(audio_bytes))
             return CachedTtsHit(
@@ -2005,34 +2023,14 @@ class TtsAudioCacheService:
             speed=speed,
             audio_format=stored_format,
             model_version=model_version,
+            write_id=uuid4(),
         )
-
-        # Check if an ACTIVE entry already owns this exact Storage object so a DB error
-        # never deletes a pre-existing live object!
-        preexisting_live_object = False
-        try:
-            existing_entry = await self.repo.get_active_entry(
-                scope=target.scope,
-                owner_parent_id=target.owner_parent_id,
-                content_sha256=content_sha256,
-                voice_id=voice_id,
-                model_version=model_version,
-                speed=speed,
-                audio_formats=[stored_format],
-            )
-            if existing_entry is not None and (
-                str(existing_entry.StorageBucket) == bucket
-                and str(existing_entry.StoragePath) == storage_path
-            ):
-                preexisting_live_object = True
-        except Exception:
-            preexisting_live_object = False
 
         uploaded_new_object = False
 
         async def _storage_path_owned_by_active_row(
             target_bucket: str, target_path: str
-        ) -> bool:
+        ) -> bool | None:
             check_fn = getattr(self.repo, "has_active_entry_for_storage_path", None)
             if not callable(check_fn):
                 return False
@@ -2043,7 +2041,7 @@ class TtsAudioCacheService:
             except Exception:
                 await self._safe_rollback()
                 # Fail-safe on check error during rollback: avoid deleting a possibly live object.
-                return True
+                return None
 
         try:
             await asyncio.to_thread(
@@ -2052,7 +2050,7 @@ class TtsAudioCacheService:
                 compressed_bytes,
                 stored_format,
                 bucket_name=bucket,
-                upsert=True,
+                upsert=False,
             )
             uploaded_new_object = True
             entry, replaced = await self.repo.upsert_active_entry(
@@ -2087,13 +2085,13 @@ class TtsAudioCacheService:
         except Exception as exc:
             await self._safe_rollback()
             still_owned = await _storage_path_owned_by_active_row(bucket, storage_path)
-            if uploaded_new_object and not preexisting_live_object and not still_owned:
+            if uploaded_new_object and still_owned is False:
                 try:
                     await asyncio.to_thread(delete_object, storage_path, bucket_name=bucket)
                 except Exception:
                     pass
-            elif still_owned and isinstance(exc, IntegrityError):
-                # A concurrent writer committed the exact same active entry; keep its blob intact.
+            elif still_owned is True and isinstance(exc, IntegrityError):
+                # A committed pointer survived the failed transaction.
                 return True
             log_diagnostic(
                 logger,
@@ -2109,7 +2107,7 @@ class TtsAudioCacheService:
         for old_bucket, old_path in [*replaced, *evicted_objects]:
             if (old_bucket, old_path) == (bucket, storage_path):
                 continue
-            if await _storage_path_owned_by_active_row(old_bucket, old_path):
+            if await _storage_path_owned_by_active_row(old_bucket, old_path) is not False:
                 continue
             to_delete.append((old_bucket, old_path))
         if to_delete:

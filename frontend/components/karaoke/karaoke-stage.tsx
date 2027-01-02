@@ -1068,11 +1068,22 @@ export function KaraokeStage({
       if (ticket !== generation.current) return;
       if (calmSound) countdownSound.current?.play(value);
       if (value === 0) {
-        preparingMic.current = false;
         timer.current = null;
         setCountdown(null);
-        setStarted(true);
-        void player.play(start, end, loop);
+        const begin = (ready: boolean) => {
+          if (ticket !== generation.current) return;
+          preparingMic.current = false;
+          if (!ready) {
+            countdownSound.current?.stop();
+            onMicDenied?.();
+            return;
+          }
+          setStarted(true);
+          void player.play(start, end, loop);
+        };
+        const live = requestMic ? scoring.startLiveInput() : undefined;
+        if (live) void live.then(begin);
+        else begin(true);
       } else {
         setCountdown(value);
         timer.current = setTimeout(() => tick(value - 1), 1000);
@@ -1102,7 +1113,7 @@ export function KaraokeStage({
     !player.ended &&
     player.currentMs === 0
   ) {
-    if (micBlockedOnAutoplay) {
+    if (micBlockedOnAutoplay && !scoring.error) {
       isAutoplayBlocked = true;
     } else {
       if (player.error) {
@@ -1816,7 +1827,9 @@ export function KaraokeStage({
         >
           <MicOff aria-hidden className={isMobile ? "size-4" : "size-5"} />
           {t(
-            source.guide_url || source.audio_role === "VOCAL_GUIDE"
+            scoring.status !== "arming" &&
+              !scoring.error &&
+              (source.guide_url || source.audio_role === "VOCAL_GUIDE")
               ? "karaoke.stage.singAlongMode"
               : "karaoke.stage.freeMode",
           )}
@@ -1901,7 +1914,11 @@ export function KaraokeStage({
         </p>
       )}
 
-      {!scoring.supported && practiceMode !== "RHYTHM_TAP" ? (
+      {scoring.preparingSpeech ? (
+        <p role="status" className="text-sm font-semibold text-primary">
+          {t("karaoke.stage.preparingLyrics")}
+        </p>
+      ) : !scoring.supported && practiceMode !== "RHYTHM_TAP" ? (
         <p className="text-sm text-muted">
           {t("karaoke.stage.unsupportedScoringWithRhythmHint")}
         </p>
