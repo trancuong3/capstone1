@@ -1935,6 +1935,8 @@
       "picture": "Images",
       "pass": "Passed",
       "check": "Needs review",
+      "expiredReview": "The previous result has expired. Reopen the latest page. If the text and image are correct, create a draft for a fresh review.",
+      "quota": "The AI service reached its limit. Keep the page as it is and retry when the limit resets.",
       "waitingCheck": "Awaiting check",
       "autoSave": "Only edit the text if you find an error. When you select Review and approve, ViRead will save your changes and check the entire page.",
       "mismatchHelp": "The word count or text positions don’t match. Open the text regions and adjust them before approving the page.",

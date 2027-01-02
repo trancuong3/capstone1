@@ -1935,6 +1935,8 @@
       "picture": "Bilder",
       "pass": "Bestanden",
       "check": "Prüfung nötig",
+      "expiredReview": "Das Ergebnis ist abgelaufen. Öffnen Sie die aktuelle Seite erneut. Stimmen Text und Bild, erstellen Sie einen Entwurf zur erneuten Prüfung.",
+      "quota": "Das KI-Limit wurde erreicht. Lassen Sie die Seite unverändert und versuchen Sie es nach der Rücksetzung erneut.",
       "waitingCheck": "Prüfung ausstehend",
       "autoSave": "Ändern Sie den Text nur bei Fehlern. Wenn Sie die Freigabe anfordern, speichert ViRead Ihre Änderungen und prüft die gesamte Seite.",
       "mismatchHelp": "Die Wortanzahl oder die Textpositionen stimmen nicht überein. Öffnen und korrigieren Sie die Textbereiche vor der Freigabe.",

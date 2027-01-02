@@ -4,6 +4,7 @@ import {
   type OcrReviewService,
 } from "@/lib/api/ocr-review-service";
 import { withRequestDeadline } from "@/lib/api/request-deadline";
+import type { TranslateFn } from "@/lib/i18n/types";
 import type { AdminPageRevisionDetailDTO } from "@/types/admin";
 
 function completedReason(reason: unknown) {
@@ -118,17 +119,27 @@ export function pageReviewOutcome(w: AdminAiWorkflowDTO): ReviewOutcome {
   return "clean";
 }
 
+// The status strip and the review instructions must refer to the same draft.
+export function hasCurrentReviewInput(w: AdminAiWorkflowDTO): boolean {
+  const meta = w.safety_metadata;
+  return (
+    w.status === "READY_FOR_ADMIN_REVIEW" &&
+    !w.error_code &&
+    w.hash_match &&
+    !!w.candidate_hash &&
+    ["PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED"].includes(w.safety_status) &&
+    w.safety_input_hash === w.candidate_hash &&
+    (meta.content_hash == null || meta.content_hash === w.candidate_hash)
+  );
+}
+
 // Only an actual discrepancy should ask a person to open a page. An old
 // result, missing receipt or unavailable provider can be retried in bulk.
 export function hasReviewConflict(w: AdminAiWorkflowDTO): boolean {
   const meta = w.safety_metadata;
   return (
     pageReviewOutcome(w) === "attention" &&
-    w.hash_match &&
-    !!w.candidate_hash &&
-    w.safety_status !== "STALE" &&
-    w.safety_input_hash === w.candidate_hash &&
-    (meta.content_hash == null || meta.content_hash === w.candidate_hash) &&
+    hasCurrentReviewInput(w) &&
     (w.uncertain_word_indices.length > 0 ||
       (meta.page_review_status === "REVIEW_REQUIRED" &&
         [
@@ -147,6 +158,64 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+export function isExactReviewCopy(
+  source: AdminPageRevisionDetailDTO,
+  next: AdminPageRevisionDetailDTO,
+) {
+  return (
+    source.verification_status === "VERIFIED" &&
+    next.page_id === source.page_id &&
+    next.page_revision_id !== source.page_revision_id &&
+    next.revision_no > source.revision_no &&
+    next.lifecycle_status === "ACTIVE" &&
+    next.verification_status === "NEEDS_REVIEW" &&
+    (next.ocr_metadata.source_revision_id == null ||
+      next.ocr_metadata.source_revision_id === source.page_revision_id) &&
+    !!source.draft_text?.trim() &&
+    next.draft_text?.normalize("NFC") === source.draft_text.normalize("NFC") &&
+    next.words.length > 0 &&
+    next.words.length === source.words.length &&
+    next.words.every(
+      (word, i) =>
+        word.word_index === i &&
+        source.words[i].word_index === i &&
+        word.text === source.words[i].text &&
+        word.line_index === source.words[i].line_index &&
+        word.bbox.every((v, j) => v === source.words[i].bbox[j]),
+    )
+  );
+}
+
+export function incompleteReviewHint(w: AdminAiWorkflowDTO, t: TranslateFn) {
+  if (w.safety_status === "STALE") return t("ocrReview.quick.expiredReview");
+  switch (w.error_code) {
+    case "PROVIDER_TIMEOUT":
+    case "TIMEOUT":
+      return t("ocrReview.safetyPanel.stageFailures.timeout");
+    case "PROVIDER_QUOTA":
+    case "QUOTA_EXHAUSTED":
+    case "RATE_LIMIT":
+      return t("ocrReview.quick.quota");
+    case "AI_UNAVAILABLE":
+    case "ALL_PROVIDERS_SKIPPED":
+    case "PROVIDER_UNAVAILABLE":
+      return t("ocrReview.safetyPanel.stageFailures.unavailable");
+    case "INVALID_EVIDENCE":
+      return t("ocrReview.safetyPanel.stageFailures.evidenceMismatch");
+    case "INVALID_JSON":
+    case "INVALID_OUTPUT_SCHEMA":
+    case "MISSING_REQUIRED_FIELDS":
+      return t("ocrReview.safetyPanel.stageFailures.schemaMismatch");
+  }
+  if (w.image_review_required === false)
+    return t("ocrReview.quick.awaitTextServerHint");
+  if (w.stage === "PROOFREADING")
+    return t("ocrReview.safetyPanel.stageFailures.proofreadIncomplete");
+  if (w.stage === "CHILD_SAFETY_SCANNING")
+    return t("ocrReview.safetyPanel.stageFailures.safetyIncomplete");
+  return t("ocrReview.quick.waiting");
 }
 
 export function hasApprovedPageReceipt(detail: AdminPageRevisionDetailDTO) {

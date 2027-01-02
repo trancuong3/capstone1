@@ -1935,6 +1935,8 @@
       "picture": "Hình ảnh",
       "pass": "Đạt",
       "check": "Cần xem",
+      "expiredReview": "Kết quả cũ đã hết hiệu lực. Mở lại trang để xem bản mới nhất. Nếu chữ và ảnh đã đúng, hãy tạo bản nháp từ trang này để AI kiểm tra lại.",
+      "quota": "Dịch vụ AI đã chạm hạn mức. Giữ nguyên trang và thử lại khi hạn mức được cấp lại.",
       "waitingCheck": "Chờ kiểm tra",
       "autoSave": "Bạn chỉ cần sửa chữ nếu có lỗi. Khi bấm duyệt, ViRead sẽ lưu bản sửa và kiểm tra cả trang.",
       "mismatchHelp": "Kiểm tra xem có thiếu hoặc thừa từ trong ô nội dung không. Nếu chữ đã đúng, chọn “Sửa vùng chữ” để chỉnh vị trí trên ảnh.",
