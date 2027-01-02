@@ -2354,10 +2354,9 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
       timeout: 15_000,
     });
-    // Advance clock through question + A/B/C TTS so recognition opens and mobile scrollIntoView runs
-    for (let i = 0; i < 8; i += 1) {
-      await page.clock.runFor(700);
-    }
+    // TTS route delay and native media progress use real time, not the page
+    // clock. Fast-forwarding during playback would expire a valid clip before
+    // its response arrives. Only fake the silence timers after the mic opens.
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -2367,6 +2366,21 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
         ),
       )
       .toBeGreaterThanOrEqual(1);
+
+    const activity = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            __autopilotSpeech: { activity: () => Record<string, number> };
+          }
+        ).__autopilotSpeech.activity(),
+      );
+    await expect(
+      page.getByText("Đang nghe bé nói", { exact: true }),
+    ).toBeVisible();
+    const initialPrompt = await activity();
+    expect(initialPrompt.recognitionStarts).toBeGreaterThan(0);
+    expect(initialPrompt.mediaPlays + initialPrompt.spoken).toBeGreaterThan(0);
 
     const ttsBeforeReminders = harness.ttsRequests.length;
     await page.clock.runFor(10_200);
@@ -2387,14 +2401,6 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       page.getByText("Đang nghe bé nói", { exact: true }),
     ).toBeVisible();
     const afterReminder = harness.ttsRequests.length;
-    const activity = () =>
-      page.evaluate(() =>
-        (
-          window as unknown as {
-            __autopilotSpeech: { activity: () => Record<string, number> };
-          }
-        ).__autopilotSpeech.activity(),
-      );
     const afterPrompt = await activity();
     expect(afterPrompt.recognitionStarts).toBeGreaterThan(0);
     expect(afterPrompt.mediaPlays + afterPrompt.spoken).toBeGreaterThan(0);
