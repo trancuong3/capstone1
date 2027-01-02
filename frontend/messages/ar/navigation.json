@@ -71,7 +71,7 @@
     "quickChildTitle": "ملف الطفل النشط",
     "languageLabel": "لغة الواجهة",
     "taskStatusRunning": "{count} مهام قيد التشغيل في الخلفية",
-    "taskStatusReview": "{count} مهام بانتظار المراجعة",
+    "taskStatusReview": "{count} مهام تحتاج إلى الانتباه",
     "taskStatusFailed": "{count} مهام تحتاج انتباهك",
     "taskStatusNewDone": "{count} مهام اكتملت حديثاً",
     "taskStatusIdle": "لا توجد مهام جديدة",

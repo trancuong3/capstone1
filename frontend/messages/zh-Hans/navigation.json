@@ -71,7 +71,7 @@
     "quickChildTitle": "当前阅读儿童",
     "languageLabel": "界面语言",
     "taskStatusRunning": "{count} 项任务正在后台运行",
-    "taskStatusReview": "{count} 项任务等待审核",
+    "taskStatusReview": "有 {count} 项任务需要查看",
     "taskStatusFailed": "{count} 项任务出现异常",
     "taskStatusNewDone": "{count} 项任务刚刚完成",
     "taskStatusIdle": "暂无新任务",
