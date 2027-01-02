@@ -236,7 +236,19 @@ describe("LoginForm", () => {
     },
   );
 
-  it("explains why Facebook sign-in is blocked when email is missing", () => {
+  it("offers another sign-in method without blaming Facebook after a cancelled OAuth attempt", () => {
+    render(
+      withAuthFixture(
+        <LoginForm scenario="default" oauthError="oauth_failed" />,
+        createAuthServiceFixture(),
+      ),
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("thử lại hoặc đăng nhập bằng email");
+    expect(alert).not.toHaveTextContent(/Facebook|Google|quyền email/i);
+  });
+
+  it("explains how to share a missing email without guessing the provider", () => {
     render(
       withAuthFixture(
         <LoginForm scenario="default" oauthError="email_required" />,
@@ -244,9 +256,10 @@ describe("LoginForm", () => {
       ),
     );
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Facebook không cung cấp email",
-    );
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("ViRead cần địa chỉ email");
+    expect(alert).toHaveTextContent("cho phép chia sẻ email");
+    expect(alert).not.toHaveTextContent(/Facebook|Google/);
   });
 
   it("renders the safe invalid-credentials message", () => {

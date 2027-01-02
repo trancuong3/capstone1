@@ -901,9 +901,7 @@ export function ReadingPreparationScreen({
         </StatusMessage>
       ) : null}
 
-      {/* The mobile assistant and its hide control sit at the inline end.
-          Keep the primary button clear even when its progress label wraps. */}
-      <div className="fixed inset-x-0 bottom-0 z-[45] flex flex-row-reverse items-center gap-2 border-t border-border bg-white/95 ps-3.5 pe-24 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm sm:static sm:z-auto sm:flex-row sm:justify-end sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none">
+      <div className="fixed inset-x-0 bottom-0 z-[45] flex flex-row-reverse items-center gap-2 border-t border-border bg-white/95 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm sm:static sm:z-auto sm:flex-row sm:justify-end sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none">
         <Button
           className="min-h-12 w-full min-w-0 flex-1 px-2.5 py-2 leading-tight disabled:aria-busy:opacity-100 sm:w-auto sm:flex-none sm:px-4"
           disabled={!validSelection || isStarting || isVerifying}

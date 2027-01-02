@@ -38,7 +38,7 @@ import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewpo
 import { useAppStore } from "@/components/providers/app-store-provider";
 import { useI18n } from "@/hooks/use-i18n";
 import { useProfileService } from "@/hooks/use-profile-service";
-import { selectedQrBookPath } from "@/lib/books/qr-book-link";
+import { bookPathAfterSelection } from "@/lib/books/qr-book-link";
 import {
   DEFAULT_USER_CACHE_TTL_MS,
   invalidateUserCacheKey,
@@ -259,9 +259,9 @@ function FamilyHome({ userId }: { userId: string | null }) {
   // Both the header and the profile cards update the same store. Read the
   // latest request only when a new selection has passed the ownership check.
   const resumeAfterSelection = useEffectEvent(() => {
-    const qrBook = selectedQrBookPath(searchParams);
+    const bookPath = bookPathAfterSelection(searchParams);
     if (pendingAction) setPendingAction(null);
-    if (qrBook) startNavigation(() => replace(qrBook));
+    if (bookPath) startNavigation(() => replace(bookPath));
     else if (pendingAction) startNavigation(() => push(pendingAction));
     else if (searchParams.toString())
       startNavigation(() => replace("/dashboard"));
@@ -503,7 +503,7 @@ function FamilyHome({ userId }: { userId: string | null }) {
     // Confirming the already selected profile does not trigger a store change.
     if (child.id === selectedChildId && searchParams.toString()) {
       startNavigation(() =>
-        replace(selectedQrBookPath(searchParams) ?? "/dashboard"),
+        replace(bookPathAfterSelection(searchParams) ?? "/dashboard"),
       );
     }
   };
@@ -557,9 +557,19 @@ function FamilyHome({ userId }: { userId: string | null }) {
           selectionRequired && "family-profiles-prompt",
         )}
       >
-        <h2 id="child-selection-title">
-          {t("parent.dashboard.selectChildHeading")}
-        </h2>
+        <div className={isLoading ? styles.loadingTitle : "contents"}>
+          <h2 id="child-selection-title">
+            {t("parent.dashboard.selectChildHeading")}
+          </h2>
+          {isLoading ? (
+            // The server-rendered link also works without JS. An empty URL
+            // reloads this exact page, keeping the intended child or QR route.
+            <a href="" className={styles.reloadProfiles}>
+              <RefreshCw aria-hidden="true" size={18} />
+              {t("common.actions.reload")}
+            </a>
+          ) : null}
+        </div>
         {selectionRequired && children.length > 0 ? (
           <p role="status" className={styles.notice}>
             <span>
