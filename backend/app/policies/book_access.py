@@ -512,6 +512,19 @@ async def private_page_image_urls_async(
     ]
 
 
+def private_submission_image_proxy_url(
+    book_id: UUID,
+    submission_id: UUID,
+    *,
+    base_url: str | None = None,
+    submission_version: int | None = None,
+) -> str:
+    """A lightweight owner-authenticated preview URL, optionally bound to a version."""
+    root = public_api_base_url(base_url)
+    suffix = f"?submission_version={submission_version}" if submission_version is not None else ""
+    return f"{root}/books/my-books/{book_id}/submissions/{submission_id}/image{suffix}"
+
+
 def private_submission_image_url(
     book_id: UUID,
     submission_id: UUID,
@@ -527,8 +540,7 @@ def private_submission_image_url(
     )
     if signed_url:
         return signed_url
-    root = public_api_base_url(base_url)
-    return f"{root}/books/my-books/{book_id}/submissions/{submission_id}/image"
+    return private_submission_image_proxy_url(book_id, submission_id, base_url=base_url)
 
 
 async def private_submission_image_urls_async(
@@ -550,14 +562,13 @@ async def private_submission_image_urls_async(
         sign_items,
         ttl_seconds=ttl_seconds,
     )
-    root = public_api_base_url(base_url)
     output: list[str] = []
     for item, signed_url in zip(items, signed_urls):
         submission_id = item[0]
         if signed_url:
             output.append(signed_url)
         else:
-            output.append(f"{root}/books/my-books/{book_id}/submissions/{submission_id}/image")
+            output.append(private_submission_image_proxy_url(book_id, submission_id, base_url=base_url))
     return output
 
 

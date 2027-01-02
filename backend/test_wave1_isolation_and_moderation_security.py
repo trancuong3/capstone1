@@ -523,6 +523,42 @@ class FixCParentPrivateBookServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0], "rollback")
         self.assertTrue(events[1].startswith("download:"))
 
+    async def test_versioned_summary_media_rejects_replaced_and_revoked_submissions(self):
+        svc = ParentPrivateBookService(SimpleNamespace())
+        svc._require_parent = AsyncMock()
+        book = _make_book()
+        first = _make_submission(sub_id=SUBMISSION_ID, submission_version=1, workflow_status="CHECKING")
+        newer = _make_submission(sub_id=SUBMISSION_ID, submission_version=2, workflow_status="CHECKING")
+        svc.repo = SimpleNamespace(
+            get_owned_private_book=AsyncMock(return_value=book),
+            get_owned_submission=AsyncMock(return_value=newer),
+            rollback=AsyncMock(),
+        )
+        with patch("app.services.parent_private_book_service.download_object", return_value=b"PNGDATA") as download:
+            with self.assertRaises(HTTPException) as exc:
+                await svc.read_owner_submission_image(PARENT_A_ID, PRIVATE_BOOK_ID, SUBMISSION_ID, submission_version=1)
+            self.assertEqual(exc.exception.status_code, 404)
+            download.assert_not_called()
+            # Current version is usable but only while its owner and source remain current.
+            data, media_type = await svc.read_owner_submission_image(PARENT_A_ID, PRIVATE_BOOK_ID, SUBMISSION_ID, submission_version=2)
+            self.assertEqual((data, media_type), (b"PNGDATA", "image/png"))
+            download.assert_called_once()
+            svc.repo.get_owned_submission = AsyncMock(side_effect=[first, newer])
+            with self.assertRaises(HTTPException) as exc:
+                await svc.read_owner_submission_image(PARENT_A_ID, PRIVATE_BOOK_ID, SUBMISSION_ID, submission_version=1)
+            self.assertEqual(exc.exception.status_code, 404)
+            svc.repo.get_owned_private_book = AsyncMock(side_effect=[book, _make_book(moderation_status="SUSPENDED")])
+            svc.repo.get_owned_submission = AsyncMock(return_value=newer)
+            with self.assertRaises(HTTPException) as exc:
+                await svc.read_owner_submission_image(PARENT_A_ID, PRIVATE_BOOK_ID, SUBMISSION_ID, submission_version=2)
+            self.assertEqual(exc.exception.status_code, 404)
+            svc.repo.get_owned_private_book = AsyncMock(return_value=None)
+            download.reset_mock()
+            with self.assertRaises(HTTPException) as exc:
+                await svc.read_owner_submission_image(PARENT_B_ID, PRIVATE_BOOK_ID, SUBMISSION_ID, submission_version=2)
+            self.assertEqual(exc.exception.status_code, 404)
+            download.assert_not_called()
+
     async def test_admin_decide_submission_enforces_moderation_scope_without_existence_leak(self):
         book = _make_book()
         for clean_status in ("CHECKING", "PASSED_READY_TO_ADD", "ADDED_TO_BOOK"):

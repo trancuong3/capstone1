@@ -53,6 +53,7 @@ import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
 import { useAiProgress } from "@/hooks/use-ai-progress";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useOcrWorkerStatus } from "@/hooks/use-ocr-worker-status";
@@ -66,13 +67,25 @@ import {
   reviewedAllText,
   reviewedFullImage,
 } from "@/lib/books/private-page-review";
-import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
+import {
+  emitStudioTasksChanged,
+  STUDIO_TASKS_CHANGED_EVENT,
+} from "@/lib/api/global-tasks-service";
+import { getApiActorSignal } from "@/lib/api/read-cache";
+import {
+  forgetPendingParentUpload,
+  readPendingParentUpload,
+  rememberPendingParentUpload,
+} from "@/lib/cache/parent-upload-receipt-storage";
 import { isServiceError } from "@/lib/api/service-error";
 import { UnsafeScanSourceError } from "@/lib/reading/scan-image-preprocess";
 import { prepareScanForUpload } from "@/lib/reading/scan-image-upload";
 import { CHILD_GRADES } from "@/types/child";
 import type { BookPresentationAssetDTO } from "@/types/book-assets";
-import type { GlobalTaskStatus } from "@/types/global-tasks";
+import type {
+  GlobalTaskStatus,
+  StudioTasksChangedDetail,
+} from "@/types/global-tasks";
 import {
   SOURCE_USAGE_OPTIONS,
   type ParentPageSubmissionDTO,
@@ -188,15 +201,6 @@ function formatActionError(
     });
   }
   return errorText(error, fallback);
-}
-
-function buildSubmissionTransitionSignature(
-  data: ParentPrivateBookDetailDTO,
-): string {
-  const subs = data.submissions
-    .map((s) => `${s.id}:${s.workflow_status}:${s.committed_page_id ?? ""}`)
-    .join(",");
-  return `${data.pages.length}|${subs}`;
 }
 
 const VALID_SOURCE_TYPES = new Set<string>(
@@ -557,11 +561,15 @@ function SubmissionCheckingProgressBar({
       : `${stageStatusLabel(currentStage.status, currentStage.kind, true, t, tCommon)} · ${currentStage.title}`
     : tCommon("aiProgress.finalizing");
 
+  const receivedAt = Date.parse(submission.created_at);
   const progress = useAiProgress({
     active: isChecking,
     realPercent: derivedPercent,
-    progressMode: stageRunning ? "staged" : "measured",
-    expectedDurationMs: 16_000,
+    // A durable backend milestone is still an estimate, but elapsed browser
+    // time must not invent a second percentage or reset it on navigation.
+    progressMode: "measured",
+    elapsedFromMs: Number.isFinite(receivedAt) ? receivedAt : null,
+    resetKey: submission.id,
   });
 
   if (!isChecking) return null;
@@ -570,7 +578,9 @@ function SubmissionCheckingProgressBar({
     <AiProgressBar
       active={stageRunning}
       estimated
-      elapsedSeconds={progress.elapsedSeconds}
+      elapsedSeconds={
+        Number.isFinite(receivedAt) ? progress.elapsedSeconds : undefined
+      }
       label={stageLabel}
       percent={progress.percent}
       size="sm"
@@ -593,6 +603,7 @@ export function ParentPrivateBookManager({
   taskTarget,
 }: ParentPrivateBookManagerProps) {
   const authRuntime = useAuthRuntime();
+  const loginGeneration = useApiActorGeneration();
   const currentUserId = authRuntime.session?.user?.id ?? "";
   const [accountScope, setAccountScope] = useState<AccountScopeState>(() => ({
     boundUserId: currentUserId,
@@ -604,7 +615,7 @@ export function ParentPrivateBookManager({
   }
   return (
     <ParentPrivateBookManagerContent
-      key={`account-${accountScope.epoch}:${bookId}`}
+      key={`account-${accountScope.epoch}:${loginGeneration}:${bookId}`}
       bookId={bookId}
       currentUserId={currentUserId}
       returnPage={returnPage}
@@ -629,7 +640,6 @@ function ParentPrivateBookManagerContent({
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const detailRequestIdRef = useRef(0);
-  const submissionSignatureRef = useRef<string | null>(null);
   const backHref =
     returnPage > 1 ? `/my-books?page=${Math.floor(returnPage)}` : "/my-books";
 
@@ -720,7 +730,16 @@ function ParentPrivateBookManagerContent({
   const [uploading, setUploading] = useState(false);
   const [uploadRefreshPending, setUploadRefreshPending] = useState(false);
   const uploadLockRef = useRef(false);
-  const uploadLocked = uploading || uploadRefreshPending;
+  const [pendingUploadKey, setPendingUploadKey] = useState<string | null>(() =>
+    readPendingParentUpload(currentUserId, bookId),
+  );
+  const [checkingUploadReceipt, setCheckingUploadReceipt] = useState(false);
+  const [receiptCheckNonce, setReceiptCheckNonce] = useState(0);
+  const uploadLocked =
+    !currentUserId ||
+    uploading ||
+    uploadRefreshPending ||
+    pendingUploadKey !== null;
   const uploadProgressStages = useMemo(
     () => [
       { atPct: 0, label: tCommon("aiProgress.preparing") },
@@ -834,20 +853,10 @@ function ParentPrivateBookManagerContent({
           useSummaryOnly ? { summaryOnly: true } : undefined,
         );
         if (requestId !== detailRequestIdRef.current) return;
-        const nextSignature = buildSubmissionTransitionSignature(data);
-        const transitioned =
-          useSummaryOnly &&
-          submissionSignatureRef.current !== null &&
-          submissionSignatureRef.current !== nextSignature;
-        submissionSignatureRef.current = nextSignature;
+        // Summary polls still contain every current workflow field and an
+        // authorized media URL. Do not re-request the same detail after each
+        // transition or retain an old signed link from a superseded version.
         setDetail(data);
-        if (transitioned) {
-          const fullData = await service.get(bookId);
-          if (requestId !== detailRequestIdRef.current) return;
-          submissionSignatureRef.current =
-            buildSubmissionTransitionSignature(fullData);
-          setDetail(fullData);
-        }
       } catch (error) {
         if (requestId !== detailRequestIdRef.current) return;
         if (isServiceError(error) && error.status === 404) {
@@ -874,15 +883,12 @@ function ParentPrivateBookManagerContent({
   }, []);
 
   useEffect(() => {
-    submissionSignatureRef.current = null;
     const requestId = ++detailRequestIdRef.current;
     const controller = new AbortController();
     void service
       .get(bookId, controller.signal)
       .then((data) => {
         if (requestId !== detailRequestIdRef.current) return;
-        submissionSignatureRef.current =
-          buildSubmissionTransitionSignature(data);
         setDetail(data);
         setNotFound(false);
         setLoadError(null);
@@ -909,6 +915,110 @@ function ParentPrivateBookManagerContent({
       controller.abort();
     };
   }, [bookId, currentUserId, service, t]);
+
+  // On initial auth hydration the account may arrive after the first render.
+  // Restore the opaque marker only for this parent and this book.
+  useEffect(() => {
+    let active = true;
+    const stored = readPendingParentUpload(currentUserId, bookId);
+    if (stored)
+      void Promise.resolve().then(() => {
+        if (active) setPendingUploadKey(stored);
+      });
+    return () => {
+      active = false;
+    };
+  }, [bookId, currentUserId]);
+
+  useEffect(() => {
+    if (!pendingUploadKey || uploading || !currentUserId) return;
+    const requestKey = pendingUploadKey;
+    const controller = new AbortController();
+    const actorSignal = getApiActorSignal();
+    let running = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+    const stopped = () => controller.signal.aborted || actorSignal.aborted;
+    const lookup = async () => {
+      if (stopped() || running) return;
+      running = true;
+      attempts += 1;
+      setCheckingUploadReceipt(true);
+      try {
+        const receipt = await service.getUploadReceipt(
+          bookId,
+          requestKey,
+          controller.signal,
+        );
+        if (stopped()) return;
+        if (receipt.book_id !== bookId || receipt.request_key !== requestKey)
+          throw new Error("Unexpected upload receipt");
+        // Only a matching committed receipt resolves an interrupted upload.
+        forgetPendingParentUpload(currentUserId, bookId, requestKey);
+        setPendingUploadKey(null);
+        setActionError(null);
+        setActionNotice(
+          t("privateManager.uploadAcceptedNotice", {
+            total: receipt.total_pages,
+            format: receipt.source_format,
+          }),
+        );
+        setSelectedFile(null);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        setUploadIdempotencyKey(generateClientKey());
+        emitStudioTasksChanged({ portal: "parent", actorId: currentUserId });
+        setUploadRefreshPending(true);
+        void loadDetail(true, { summaryOnly: true }).finally(() => {
+          if (!actorSignal.aborted) setUploadRefreshPending(false);
+        });
+      } catch (error) {
+        if (stopped()) return;
+        // One bounded second GET can catch a transaction still committing.
+        // A missing receipt is never interpreted as a failed upload or an
+        // instruction to resend it; the parent can check again explicitly.
+        if (
+          attempts < 2 &&
+          isServiceError(error) &&
+          (error.status === 404 || error.retryable)
+        ) {
+          timer = setTimeout(() => {
+            timer = null;
+            void lookup();
+          }, 2_500);
+        }
+      } finally {
+        running = false;
+        if (!stopped() && timer === null) setCheckingUploadReceipt(false);
+      }
+    };
+    // A route remount can occur before the old upload receives its acknowledgement.
+    // React to that meaningful event, without a continuous extra polling loop.
+    const onTasksChanged = (event: Event) => {
+      const metadata = (event as CustomEvent<StudioTasksChangedDetail>).detail;
+      if (metadata?.portal && metadata.portal !== "parent") return;
+      if (metadata?.actorId && metadata.actorId !== currentUserId) return;
+      if (!stopped() && !running && timer === null) {
+        attempts = 0;
+        void lookup();
+      }
+    };
+    window.addEventListener(STUDIO_TASKS_CHANGED_EVENT, onTasksChanged);
+    void Promise.resolve().then(lookup);
+    return () => {
+      controller.abort();
+      if (timer !== null) clearTimeout(timer);
+      window.removeEventListener(STUDIO_TASKS_CHANGED_EVENT, onTasksChanged);
+    };
+  }, [
+    bookId,
+    currentUserId,
+    loadDetail,
+    pendingUploadKey,
+    receiptCheckNonce,
+    service,
+    t,
+    uploading,
+  ]);
 
   const ocrWorker = useOcrWorkerStatus({
     onRecovered: () => {
@@ -1022,7 +1132,12 @@ function ParentPrivateBookManagerContent({
   // Gửi tệp vào hàng đợi kiểm tra và gắn khóa yêu cầu để lần thử lại có thể được nhận diện.
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (uploadLockRef.current) return;
+    if (uploadLockRef.current || pendingUploadKey || !currentUserId) return;
+    const storedPending = readPendingParentUpload(currentUserId, bookId);
+    if (storedPending) {
+      setPendingUploadKey(storedPending);
+      return;
+    }
     setActionError(null);
     setActionNotice(null);
     if (!selectedFile) {
@@ -1031,15 +1146,34 @@ function ParentPrivateBookManagerContent({
     }
 
     uploadLockRef.current = true;
+    const requestKey = uploadIdempotencyKey;
+    const actorSignal = getApiActorSignal();
+    let postAttempted = false;
+    rememberPendingParentUpload(currentUserId, bookId, requestKey);
+    setPendingUploadKey(requestKey);
     setUploading(true);
     try {
       const prepared = await prepareScanForUpload(selectedFile);
+      if (actorSignal.aborted) return;
+      postAttempted = true;
       const response = await service.submitPages(bookId, {
         file: prepared.file,
-        idempotency_key: uploadIdempotencyKey,
+        idempotency_key: requestKey,
         source_type: uploadSourceType,
         source_note: uploadSourceNote.trim() || null,
       });
+      if (actorSignal.aborted) return;
+      if (
+        response.book_id !== bookId ||
+        response.submissions.length > response.total_pages ||
+        response.submissions.some(
+          (sub) => sub.book_id !== bookId || sub.batch_id !== response.batch_id,
+        )
+      ) {
+        throw new Error("Unexpected upload acknowledgement");
+      }
+      forgetPendingParentUpload(currentUserId, bookId, requestKey);
+      setPendingUploadKey(null);
       setSelectedFile(null);
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
@@ -1089,6 +1223,17 @@ function ParentPrivateBookManagerContent({
       emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
+      if (actorSignal.aborted) return;
+      const rejectedBeforeCommit =
+        isServiceError(error) &&
+        [400, 401, 403, 404, 413, 415, 422, 429].includes(error.status);
+      if (!postAttempted || rejectedBeforeCommit) {
+        forgetPendingParentUpload(currentUserId, bookId, requestKey);
+        setPendingUploadKey(null);
+        setUploadIdempotencyKey(generateClientKey());
+      }
+      // A transport error after POST leaves the receipt pending; the read-only
+      // lookup resolves it on this route or after F5. Never resend the file here.
       setActionError(
         error instanceof UnsafeScanSourceError
           ? ocr("scanner.errorStaticPage")
@@ -2460,6 +2605,46 @@ function ParentPrivateBookManagerContent({
           variant="parent"
         />
 
+        {pendingUploadKey && !uploading ? (
+          <StatusMessage
+            tone={checkingUploadReceipt ? "info" : "warning"}
+            data-testid="private-upload-receipt"
+          >
+            {checkingUploadReceipt
+              ? t("privateManager.uploadReceiptChecking")
+              : t("privateManager.uploadReceiptUnknown")}
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                disabled={checkingUploadReceipt}
+                onClick={() => setReceiptCheckNonce((value) => value + 1)}
+              >
+                {tCommon("actions.retry")}
+              </Button>
+              <Button
+                type="button"
+                size="compact"
+                variant="outline"
+                disabled={checkingUploadReceipt}
+                onClick={() => {
+                  forgetPendingParentUpload(
+                    currentUserId,
+                    bookId,
+                    pendingUploadKey,
+                  );
+                  setPendingUploadKey(null);
+                  setSelectedFile(null);
+                  if (fileInputRef.current) fileInputRef.current.value = "";
+                  setUploadIdempotencyKey(generateClientKey());
+                }}
+              >
+                {t("privateManager.uploadReceiptDismiss")}
+              </Button>
+            </div>
+          </StatusMessage>
+        ) : null}
         <div className="grid min-w-0 gap-4 md:grid-cols-2">
           <label className="flex min-w-0 flex-col gap-1.5 text-label font-semibold text-ink">
             {t("privateManager.chooseFileLabel")}

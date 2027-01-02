@@ -156,6 +156,7 @@ export function AppServicesProvider({
           "replaceCommittedPageFile",
           "deleteCommittedPage",
           "submitPages",
+          "getUploadReceipt",
           "getSubmission",
           "acceptSpelling",
           "editSubmission",

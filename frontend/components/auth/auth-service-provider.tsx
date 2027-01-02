@@ -22,6 +22,7 @@ import {
 } from "@/lib/api/global-tasks-service";
 import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
 import { clearStoredScanJobIds } from "@/lib/cache/scan-job-storage";
+import { clearStoredParentUploadReceipts } from "@/lib/cache/parent-upload-receipt-storage";
 import { clearPersistedSelectedChild } from "@/lib/cache/selected-child-storage";
 import { clearUserCache } from "@/lib/cache/user-query-cache";
 import { wipeOfflineAccountData } from "@/lib/offline/offline-hygiene";
@@ -111,6 +112,7 @@ export function AuthServiceProvider({
         clearUserCache();
         clearPersistedSelectedChild();
         clearStoredScanJobIds();
+        clearStoredParentUploadReceipts();
         clearGlobalTasksMemoryCache();
         clearPrivateMediaMemoryCache();
         resetApiReadCacheForActorSwitch();
@@ -136,6 +138,7 @@ export function AuthServiceProvider({
         clearUserCache(lastUserIdRef.current);
         clearPersistedSelectedChild(nextUserId);
         clearStoredScanJobIds(nextUserId);
+        clearStoredParentUploadReceipts();
         clearGlobalTasksMemoryCache();
         clearPrivateMediaMemoryCache();
         resetApiReadCacheForActorSwitch();

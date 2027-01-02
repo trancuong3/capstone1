@@ -19,6 +19,11 @@ import {
 } from "@/lib/api/global-tasks-service";
 import { resetTaskAlertAckMemoryCache } from "@/lib/tasks/task-alert-acknowledgment";
 import {
+  readPendingParentUpload,
+  rememberPendingParentUpload,
+} from "@/lib/cache/parent-upload-receipt-storage";
+import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
+import {
   apiFetchFixture,
   installApiFetchFixture,
 } from "@/test/fixtures/api-test-fixture";
@@ -373,6 +378,268 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
       "source_note",
       "source_type",
     ]);
+  });
+
+  it("recovers an interrupted Parent upload via exact GET after remount without resending the image", async () => {
+    const user = userEvent.setup();
+    let posted = 0;
+    let requestKey = "";
+    let acknowledged = false;
+    let completePost!: (response: Response) => void;
+    const interruptedPost = new Promise<Response>((resolve) => {
+      completePost = resolve;
+    });
+    const checking = makeSubmission({
+      workflow_status: "CHECKING",
+      workflow_status_label: "Đang kiểm tra",
+      ocr_status: "PENDING",
+      proofread_status: "PENDING",
+      tool_check_status: "PENDING",
+      can_add_to_book: false,
+      can_request_admin_review: false,
+    });
+    const lookups: string[] = [];
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (
+        url.pathname === `/books/my-books/${BOOK_ID}/submissions` &&
+        init?.method === "POST"
+      ) {
+        posted++;
+        requestKey = String((init.body as FormData).get("idempotency_key"));
+        return interruptedPost;
+      }
+      if (
+        url.pathname ===
+        `/books/my-books/${BOOK_ID}/upload-receipts/${requestKey}`
+      ) {
+        lookups.push(url.pathname);
+        expect(init?.method).toBe("GET");
+        return Response.json({
+          book_id: BOOK_ID,
+          request_key: requestKey,
+          batch_id: BATCH_ID,
+          source_format: "IMAGE",
+          total_pages: 1,
+        });
+      }
+      if (url.pathname === `/books/my-books/${BOOK_ID}`)
+        return Response.json({
+          book: makeBookSummary({
+            pending_submission_count: acknowledged ? 1 : 0,
+          }),
+          pages: [],
+          submissions: acknowledged ? [checking] : [],
+        });
+      if (url.pathname === "/health")
+        return Response.json({
+          status: "ok",
+          ocr: {
+            mode: "remote_worker",
+            ready: true,
+            workers: [{ worker_id: "mock", online: true }],
+          },
+        });
+      if (url.pathname.endsWith("/image"))
+        return new Response(new Blob(["png"], { type: "image/png" }));
+      throw new Error(`Unexpected ${url.pathname}`);
+    });
+    const manager = () =>
+      render(
+        <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+          <AppServicesProvider>
+            <ParentPrivateBookManager bookId={BOOK_ID} />
+          </AppServicesProvider>
+        </AuthRuntimeContext.Provider>,
+      );
+    const first = manager();
+    try {
+      await user.upload(
+        await screen.findByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+        makePageFile("synthetic-private-photo.png"),
+      );
+      await user.click(
+        screen.getByRole("button", { name: /Tải lên & kiểm tra/ }),
+      );
+      await waitFor(() => expect(posted).toBe(1));
+      expect(readPendingParentUpload("parent-a", BOOK_ID)).toBe(requestKey);
+      expect(Object.values(window.sessionStorage).join(" ")).not.toContain(
+        "synthetic-private-photo.png",
+      );
+      first.unmount();
+      acknowledged = true;
+      manager();
+      expect(await screen.findByText(/Đã nhận 1 trang/)).toBeInTheDocument();
+      expect(readPendingParentUpload("parent-a", BOOK_ID)).toBeNull();
+      expect(lookups).toEqual([
+        `/books/my-books/${BOOK_ID}/upload-receipts/${requestKey}`,
+      ]);
+      expect(posted).toBe(1);
+      expect(
+        await screen.findByRole("heading", {
+          name: "Các trang đang kiểm tra & duyệt (1)",
+        }),
+      ).toBeInTheDocument();
+    } finally {
+      first.unmount();
+      await act(async () => {
+        completePost(
+          Response.json({
+            book_id: BOOK_ID,
+            batch_id: BATCH_ID,
+            source_format: "IMAGE",
+            total_pages: 1,
+            replayed_idempotency: false,
+            submissions: [checking],
+          }),
+        );
+      });
+    }
+  });
+
+  it("does not accept mismatched receipts or expose another account's pending request", async () => {
+    const key = "unconfirmed-fixture-request";
+    rememberPendingParentUpload("parent-a", BOOK_ID, key);
+    let receiptReads = 0;
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/books/my-books/${BOOK_ID}`)
+        return Response.json({
+          book: makeBookSummary(),
+          pages: [],
+          submissions: [],
+        });
+      if (path.includes("/upload-receipts/")) {
+        receiptReads++;
+        expect(init?.method).toBe("GET");
+        return Response.json({
+          book_id: BOOK_ID,
+          request_key: "wrong-request",
+          batch_id: BATCH_ID,
+          source_format: "IMAGE",
+          total_pages: 1,
+        });
+      }
+      if (path === "/health")
+        return Response.json({
+          status: "ok",
+          ocr: {
+            mode: "remote_worker",
+            ready: true,
+            workers: [{ worker_id: "mock", online: true }],
+          },
+        });
+      throw new Error(`Unexpected ${path}`);
+    });
+    const manager = (actorId: string) =>
+      render(
+        <AuthRuntimeContext.Provider value={makeAuthRuntime(actorId)}>
+          <AppServicesProvider>
+            <ParentPrivateBookManager bookId={BOOK_ID} />
+          </AppServicesProvider>
+        </AuthRuntimeContext.Provider>,
+      );
+    const foreign = manager("parent-b");
+    await screen.findByLabelText(/Chọn tệp trang sách hoặc tài liệu/);
+    expect(receiptReads).toBe(0);
+    expect(
+      screen.queryByTestId("private-upload-receipt"),
+    ).not.toBeInTheDocument();
+    foreign.unmount();
+    const switched = manager("parent-a");
+    await screen.findByLabelText(/Chọn tệp trang sách hoặc tài liệu/);
+    // Returning after an account generation change must not replay a marker
+    // read during the render before the cache scope was reset.
+    expect(readPendingParentUpload("parent-a", BOOK_ID)).toBeNull();
+    expect(receiptReads).toBe(0);
+    expect(
+      screen.queryByTestId("private-upload-receipt"),
+    ).not.toBeInTheDocument();
+    switched.unmount();
+    rememberPendingParentUpload("parent-a", BOOK_ID, key);
+    manager("parent-a");
+    await waitFor(() =>
+      expect(screen.getByTestId("private-upload-receipt")).toHaveTextContent(
+        /chưa được xác nhận/,
+      ),
+    );
+    expect(receiptReads).toBe(1);
+    expect(readPendingParentUpload("parent-a", BOOK_ID)).toBe(key);
+    expect(screen.queryByText(/Đã nhận 1 trang/)).not.toBeInTheDocument();
+    expect(
+      screen.getByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+    ).toBeDisabled();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Bỏ theo dõi lượt tải" }));
+    expect(readPendingParentUpload("parent-a", BOOK_ID)).toBeNull();
+    expect(
+      screen.getByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+    ).toBeEnabled();
+    rememberPendingParentUpload("parent-a", BOOK_ID, key);
+    act(() => resetApiReadCacheForActorSwitch());
+    expect(readPendingParentUpload("parent-a", BOOK_ID)).toBeNull();
+    expect(
+      apiFetchFixture.mock.calls.some(([, init]) => init?.method === "POST"),
+    ).toBe(false);
+  });
+
+  it("bounds ambiguous missing receipt lookups and leaves the upload unconfirmed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const key = "missing-fixture-request";
+    rememberPendingParentUpload("parent-a", BOOK_ID, key);
+    let reads = 0;
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/books/my-books/${BOOK_ID}/upload-receipts/${key}`) {
+        reads++;
+        expect(init?.method).toBe("GET");
+        return Response.json({ detail: "Resource not found" }, { status: 404 });
+      }
+      if (path === `/books/my-books/${BOOK_ID}`)
+        return Response.json({
+          book: makeBookSummary(),
+          pages: [],
+          submissions: [],
+        });
+      if (path === "/health")
+        return Response.json({
+          status: "ok",
+          ocr: {
+            mode: "remote_worker",
+            ready: true,
+            workers: [{ worker_id: "mock", online: true }],
+          },
+        });
+      throw new Error(`Unexpected ${path}`);
+    });
+    try {
+      render(
+        <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+          <AppServicesProvider>
+            <ParentPrivateBookManager bookId={BOOK_ID} />
+          </AppServicesProvider>
+        </AuthRuntimeContext.Provider>,
+      );
+      await waitFor(() => expect(reads).toBe(1));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2600);
+      });
+      await waitFor(() => expect(reads).toBe(2));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(reads).toBe(2);
+      expect(screen.getByTestId("private-upload-receipt")).toHaveTextContent(
+        /chưa được xác nhận/,
+      );
+      expect(readPendingParentUpload("parent-a", BOOK_ID)).toBe(key);
+      expect(
+        apiFetchFixture.mock.calls.some(([, init]) => init?.method === "POST"),
+      ).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a manual source across refreshes and resets it when opening a different book", async () => {
@@ -3294,7 +3561,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     ).toBeInTheDocument();
   });
 
-  it("uses summary_only=true during background polling and triggers full refresh when submission status transitions", async () => {
+  it("uses one complete summary-only poll without another full GET on a status transition", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let phase: "checking" | "ready" = "checking";
     const requestedUrls: string[] = [];
@@ -3378,13 +3645,18 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
         );
       });
 
-      // Status transitioned from CHECKING -> PASSED_READY_TO_ADD -> triggers full refresh without summary_only
-      await waitFor(() => {
-        const fullCalls = requestedUrls.filter(
-          (u) => u === `/books/my-books/${BOOK_ID}`,
-        );
-        expect(fullCalls.length).toBeGreaterThanOrEqual(2);
-      });
+      // The summary is already complete, and the latest verdict is visible.
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: /Thêm trang vào sách/ }),
+        ).toBeEnabled(),
+      );
+      expect(
+        requestedUrls.filter((u) => u === `/books/my-books/${BOOK_ID}`),
+      ).toHaveLength(1);
+      expect(
+        requestedUrls.filter((u) => u.includes("summary_only=true")),
+      ).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }

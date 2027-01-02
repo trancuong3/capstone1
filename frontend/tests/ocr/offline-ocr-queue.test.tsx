@@ -1833,7 +1833,9 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     });
 
     try {
-      render(<ParentPrivateBookManager bookId={BOOK_ID} />);
+      // Upload recovery is now parent-scoped: give this offline upload the
+      // same synthetic signed-in parent identity as the real protected route.
+      render(withSignedInParent(<ParentPrivateBookManager bookId={BOOK_ID} />));
 
       const submitBtn = await screen.findByRole("button", {
         name: "Tải trang lên để xử lý sau",

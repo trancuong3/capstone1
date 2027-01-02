@@ -25,6 +25,7 @@ from PIL import Image
 from app.api.routes.admin_ocr import discard_admin_failed_page_reservation
 from app.api.routes.parent_private_book import (
     get_my_private_book,
+    get_my_private_book_upload_receipt,
     retry_all_my_failed_submissions,
 )
 from app.models import OcrInferenceJob
@@ -566,6 +567,7 @@ class ParentPrivateBookPollingAndBatchRetryTests(unittest.IsolatedAsyncioTestCas
             patch("app.repositories.parent_private_book_repository.ParentPrivateBookRepository.list_committed_pages", new=AsyncMock(return_value=[(page, rev)])),
             patch("app.repositories.parent_private_book_repository.ParentPrivateBookRepository.list_submissions_for_book", new=AsyncMock(return_value=[sub])),
             patch("app.repositories.parent_private_book_repository.ParentPrivateBookRepository.is_private_book_readable", new=AsyncMock(return_value=True)),
+            patch("app.services.parent_private_book_service.private_submission_image_urls_async", new=AsyncMock(return_value=["https://example.test/signed-fixture.png"])) as signer,
         ):
             summary_result = await get_my_private_book(
                 book_id=book_id,
@@ -576,6 +578,15 @@ class ParentPrivateBookPollingAndBatchRetryTests(unittest.IsolatedAsyncioTestCas
                 db=db,
             )
             self.assertEqual(len(summary_result.submissions), 1)
+            signer.assert_not_awaited()
+            self.assertIn(f"/my-books/{book_id}/submissions/{sub.Id}/image?submission_version=1", summary_result.submissions[0].image_url)
+            self.assertNotIn("signed-fixture", summary_result.submissions[0].image_url)
+            sub.SubmissionVersion = 2
+            newer_summary = await get_my_private_book(
+                book_id=book_id, request=request, response=response, summary_only=True, actor_id=actor_id, db=db,
+            )
+            self.assertIn("?submission_version=2", newer_summary.submissions[0].image_url)
+            signer.assert_not_awaited()
 
             full_result = await get_my_private_book(
                 book_id=book_id,
@@ -584,10 +595,55 @@ class ParentPrivateBookPollingAndBatchRetryTests(unittest.IsolatedAsyncioTestCas
                 actor_id=actor_id,
                 db=db,
             )
-            for result in (summary_result, full_result):
+            signer.assert_awaited_once()
+            self.assertEqual(full_result.submissions[0].image_url, "https://example.test/signed-fixture.png")
+            for result in (summary_result, newer_summary, full_result):
                 self.assertNotIn("readability", result.book.model_dump())
                 self.assertNotIn("readability", result.pages[0].model_dump())
                 self.assertEqual(result.pages[0].verified_text, rev.VerifiedText)
+
+    async def test_upload_receipt_returns_only_committed_owner_batch_metadata(self) -> None:
+        owner = uuid4()
+        book_id = uuid4()
+        key = "fixture-upload-request"
+        book = self._make_book(owner, book_id)
+        first = self._make_submission(owner, book_id, workflow_status="CHECKING", source_page=1)
+        second = self._make_submission(owner, book_id, workflow_status="CHECKING", source_page=2)
+        second.BatchId = first.BatchId
+        first.IdempotencyKey = second.IdempotencyKey = key
+        lookup = AsyncMock(return_value=[first, second])
+        owner_book = AsyncMock(return_value=book)
+        response = Response()
+        with (
+            patch.object(ParentPrivateBookService, "_require_parent", new=AsyncMock()),
+            patch("app.repositories.parent_private_book_repository.ParentPrivateBookRepository.get_owned_private_book", new=owner_book),
+            patch("app.repositories.parent_private_book_repository.ParentPrivateBookRepository.get_submissions_by_idempotency", new=lookup),
+            patch("app.services.parent_private_book_service.private_submission_image_urls_async", new=AsyncMock()) as signer,
+        ):
+            receipt = await get_my_private_book_upload_receipt(book_id, key, response, actor_id=owner, db=MagicMock())
+            self.assertEqual(receipt.model_dump(), {"book_id": book_id, "request_key": key, "batch_id": first.BatchId, "source_format": "IMAGE", "total_pages": 2})
+            self.assertIn("no-store", response.headers["cache-control"])
+            self.assertEqual(response.headers["vary"], "Authorization")
+            lookup.assert_awaited_once_with(owner, book_id, key)
+            signer.assert_not_awaited()
+            # No rows and inconsistent batches are ambiguous, not completion.
+            for rows in ([], [first]):
+                lookup.return_value = rows
+                with self.assertRaises(HTTPException) as exc:
+                    await get_my_private_book_upload_receipt(book_id, key, Response(), actor_id=owner, db=MagicMock())
+                self.assertEqual(exc.exception.status_code, 404)
+            second.OwnerParentId = uuid4()
+            lookup.return_value = [first, second]
+            with self.assertRaises(HTTPException) as exc:
+                await get_my_private_book_upload_receipt(book_id, key, Response(), actor_id=owner, db=MagicMock())
+            self.assertEqual(exc.exception.status_code, 404)
+            # An unowned book is rejected before looking for the receipt.
+            owner_book.return_value = None
+            lookup.reset_mock()
+            with self.assertRaises(HTTPException) as exc:
+                await get_my_private_book_upload_receipt(book_id, key, Response(), actor_id=uuid4(), db=MagicMock())
+            self.assertEqual(exc.exception.status_code, 404)
+            lookup.assert_not_awaited()
 
     async def test_retry_failed_submissions_retries_all_failed_preserving_completed_stages(self) -> None:
         actor_id = uuid4()

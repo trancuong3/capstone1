@@ -56,6 +56,37 @@ describe("AiProgressBar & useAiProgress", () => {
     expect(container).toHaveTextContent("12 giây");
   });
 
+  it("uses accepted server age across a fresh mount without inventing measured progress", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:02:00Z"));
+    const acceptedAt = Date.parse("2026-12-01T00:00:00Z");
+    const props = {
+      active: true,
+      realPercent: 54,
+      progressMode: "measured" as const,
+      elapsedFromMs: acceptedAt,
+    };
+    const first = render(<HookHarness {...props} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByTestId("harness-bar")).toHaveTextContent("121 giây");
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "54",
+    );
+    first.unmount();
+    render(<HookHarness {...props} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByTestId("harness-bar")).toHaveTextContent("122 giây");
+    expect(screen.getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "54",
+    );
+  });
+
   it("clamps invalid and out-of-range percentages cleanly", () => {
     const { rerender } = render(
       <AiProgressBar label="Low" percent={-15} testId="clamp-bar" />,
