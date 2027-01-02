@@ -59,6 +59,7 @@ interface AutopilotHarness {
   retryEvents: Array<Record<string, unknown>>;
   presenceSettingsUpdates: boolean[];
   ttsRequests: string[];
+  sttRequests: () => number;
   sttResponseStatuses: number[];
   quizSubmissions: Array<{ questionId: string; answer: string }>;
   currentPageIndex: () => number;
@@ -106,6 +107,7 @@ async function installAutopilotSession(
   const ttsRequests: string[] = [];
   const quizSubmissions: Array<{ questionId: string; answer: string }> = [];
   const sttQueue = [...(options.sttResults ?? [])];
+  let sttRequests = 0;
   const sttResponseStatuses: number[] = [];
   let quizIndex = 0;
   const quizQuestions = [
@@ -439,6 +441,7 @@ async function installAutopilotSession(
       });
     }
     if (path === "/voice/speech-to-text") {
+      sttRequests++;
       const nextStt = sttQueue.shift();
       sttResponseStatuses.push(nextStt?.status ?? 503);
       if (nextStt && nextStt.status === 200) {
@@ -818,6 +821,7 @@ async function installAutopilotSession(
     retryEvents,
     presenceSettingsUpdates,
     ttsRequests,
+    sttRequests: () => sttRequests,
     sttResponseStatuses,
     quizSubmissions,
     currentPageIndex: () => currentIndex,
@@ -829,6 +833,35 @@ async function assertNoHorizontalOverflow(page: Page) {
     () => document.documentElement.scrollWidth - window.innerWidth,
   );
   expect(overflow).toBeLessThanOrEqual(2);
+}
+
+function speechFixture(page: Page) {
+  const activity = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as {
+          __autopilotSpeech: {
+            activity(): {
+              recognitionStarts: number;
+              microphoneRequests: number;
+              spoken: number;
+              mediaPlays: number;
+            };
+          };
+        }
+      ).__autopilotSpeech.activity(),
+    );
+  const say = (value: string) =>
+    page.evaluate(
+      (text) =>
+        (
+          window as unknown as {
+            __autopilotSpeech: { say(t: string): void };
+          }
+        ).__autopilotSpeech.say(text),
+      value,
+    );
+  return { activity, say };
 }
 
 test.describe("ViRead automatic reading flow (E2E)", () => {
@@ -961,6 +994,69 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       expect(harness.retryEvents).toEqual([]);
     });
   }
+
+  test("device-only retry offers reading by hand when recording is unsupported", async ({
+    page,
+  }) => {
+    const harness = await installAutopilotSession(page, {
+      disableMediaRecorder: true,
+      enableQuiz: true,
+    });
+    const { activity, say } = speechFixture(page);
+    await page.getByRole("button", { name: "Bắt đầu đọc" }).click();
+    await expect
+      .poll(async () => (await activity()).recognitionStarts)
+      .toBeGreaterThanOrEqual(1);
+    await say("Bé nhỏ đang");
+    await expect(page.getByLabel("Trang sách 2")).toBeVisible();
+    await expect
+      .poll(async () => (await activity()).recognitionStarts)
+      .toBeGreaterThanOrEqual(2);
+    const pageTwo = await activity();
+    await say("An vui vẻ đọc");
+    const retry = page.getByRole("button", { name: "Đồng ý, đọc lại" });
+    await expect(retry).toBeVisible();
+    // The yes/no invitation has its own listener. Observe a complete prompt,
+    // then measure only the word retry following the child's choice.
+    await expect
+      .poll(async () => (await activity()).recognitionStarts)
+      .toBeGreaterThan(pageTwo.recognitionStarts);
+    const before = await activity();
+    await retry.click();
+
+    const prompt = page.getByText("Máy chưa nghe được. Con tự đọc từ này nhé.");
+    await expect(prompt).toBeInViewport({ ratio: 1 });
+    await expect(page.getByLabel("Trang sách 1")).toBeVisible();
+    await expect(page.getByRole("button", { name: /bật mic/i })).toHaveCount(0);
+    expect(await activity()).toEqual(before);
+    const next = page.getByRole("button", { name: "Đọc tiếp", exact: true });
+    await expect(next).toBeInViewport({ ratio: 1 });
+    await assertNoHorizontalOverflow(page);
+    await page.getByRole("button", { name: "Nghe mẫu từ cần đọc lại" }).click();
+    await expect
+      .poll(async () => {
+        const { mediaPlays, spoken } = await activity();
+        return mediaPlays + spoken;
+      })
+      .toBe(before.mediaPlays + before.spoken + 1);
+    await expect(prompt).toBeVisible();
+    expect(await activity()).toMatchObject({
+      microphoneRequests: before.microphoneRequests,
+      recognitionStarts: before.recognitionStarts,
+    });
+    expect(harness.retryEvents).toEqual([]);
+    expect(harness.sttRequests()).toBe(0);
+    expect(harness.finishCalls()).toBe(0);
+
+    await next.click();
+    await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible();
+    expect(harness.retryEvents).toEqual([
+      expect.objectContaining({ Status: "UNCERTAIN" }),
+    ]);
+    expect(harness.finishCalls()).toBe(1);
+    expect(harness.generationCalls()).toBe(1);
+    expect(harness.sttRequests()).toBe(0);
+  });
 
   test("final recognition displays the next page in under 2s", async ({
     page,
@@ -2383,7 +2479,10 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     expect(initialPrompt.mediaPlays + initialPrompt.spoken).toBeGreaterThan(0);
 
     const ttsBeforeReminders = harness.ttsRequests.length;
-    await page.clock.runFor(10_200);
+    // Jump to the silence deadline atomically. Running every intervening
+    // virtual tick can advance the reminder's new native audio before its
+    // real HTTP response or media playback arrives on a slower browser.
+    await page.clock.fastForward(10_200);
     await expect
       .poll(() => harness.ttsRequests.length, { timeout: 10_000 })
       .toBeGreaterThan(ttsBeforeReminders);
@@ -2395,7 +2494,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
           ).__autopilotSpeech.count(),
         ),
       )
-      .toBeGreaterThanOrEqual(2);
+      .toBeGreaterThanOrEqual(initialPrompt.recognitionStarts + 1);
 
     await expect(
       page.getByText("Đang nghe bé nói", { exact: true }),

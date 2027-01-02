@@ -1,7 +1,33 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  errors,
+  expect,
+  test,
+  type Locator,
+  type Page,
+} from "@playwright/test";
+
+// Automatic microphone verification or session start can remove the CTA
+// between observation and click. Accept that race only when its exact
+// successful state is visible, and still require the state after every click.
+async function finishAutomaticStep(action: Locator, completed: Locator) {
+  await expect(action.or(completed).first()).toBeVisible({ timeout: 20_000 });
+  if (!(await completed.isVisible())) {
+    try {
+      await action.click({ timeout: 5_000 });
+    } catch (error) {
+      if (
+        !(error instanceof errors.TimeoutError) ||
+        !(await completed.isVisible())
+      ) {
+        throw error;
+      }
+    }
+  }
+  await expect(completed).toBeVisible({ timeout: 20_000 });
+}
 
 interface StackInfo {
   auth_url: string;
@@ -31,10 +57,14 @@ const SCREENSHOT_DIR =
   process.env.VIREAD_MOBILE_E2E_SCREENSHOT_DIR ??
   path.join(os.tmpdir(), "viread_mobile_android_e2e_screenshots");
 
-const SHARED_BOOK_ID_CACHE = path.join(
-  os.tmpdir(),
-  "viread_mobile_e2e_ready_book_id.txt",
-);
+// Each disposable stack has a different database. Never reuse a pointer
+// to another run's private book, even if that older test was interrupted.
+function sharedBookCache(info: StackInfo) {
+  if (!/^viread_ppb_test_[0-9a-f]{12}$/.test(info.db_name)) {
+    throw new Error("Expected the disposable private-book test stack.");
+  }
+  return path.join(os.tmpdir(), `${info.db_name}_mobile_book.txt`);
+}
 
 function readStackInfo(): StackInfo {
   if (!fs.existsSync(STACK_INFO_PATH)) {
@@ -143,6 +173,10 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
     let isSigningOut = false;
+    // This child has not completed a session. A missing saved report is
+    // distinct from a missing child; assert the matching empty screen below.
+    const noReportUrl = `${stack.api_url}/system/progress/${stack.users.parent_a.child_id}`;
+    const isChildReport = (url: string) => url.split("?")[0] === noReportUrl;
 
     page.on("pageerror", (err) => {
       pageErrors.push(err.message);
@@ -151,6 +185,8 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
       if (msg.type() === "error") {
         const text = msg.text();
         if (text.includes("favicon.ico")) return;
+        if (isChildReport(msg.location().url) && text.includes("status of 404"))
+          return;
         if (isSigningOut && text.includes("status of 401")) return;
         consoleErrors.push(text);
       }
@@ -165,18 +201,15 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     ]);
 
     await page.getByLabel("Email của ba mẹ").fill(stack.users.parent_a.email);
-    await page.getByLabel("Mật khẩu").fill(stack.users.parent_a.password);
+    await page
+      .getByLabel("Mật khẩu", { exact: true })
+      .fill(stack.users.parent_a.password);
     await loginSubmit.click();
     await page.waitForURL((url) => url.pathname.startsWith("/dashboard"), {
       timeout: 30_000,
     });
 
-    // 2. Dashboard + Select Child Profile
-    const childBtn = page.getByRole("button", {
-      name: new RegExp(`^${stack.users.parent_a.child_alias}, lớp`, "i"),
-    });
-    await expect(childBtn).toBeVisible();
-    await childBtn.click();
+    // The dashboard automatically selects this family's single active profile.
     const selectedProfile = page.getByTestId("header-child-switcher");
     await expect(selectedProfile).toHaveAccessibleName(
       new RegExp(stack.users.parent_a.child_alias, "i"),
@@ -190,18 +223,20 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     // 3. My Books (/my-books) — Create Private Book + Real OCR + Tool Check + Add Page
     await tapMobileNav(page, /^Sách của tôi$/i, /\/my-books$/);
     const createPrivateBtn = page.getByRole("button", {
-      name: /Tạo sách riêng/i,
+      name: "Tạo sách riêng",
+      exact: true,
     });
     await expect(createPrivateBtn).toBeVisible();
     await assertMobileScreenHealth(page, projectName, "03_my_books", [
       createPrivateBtn,
     ]);
 
-    let readableBookId = fs.existsSync(SHARED_BOOK_ID_CACHE)
-      ? fs.readFileSync(SHARED_BOOK_ID_CACHE, "utf-8").trim()
+    const cachePath = sharedBookCache(stack);
+    let readableBookId = fs.existsSync(cachePath)
+      ? fs.readFileSync(cachePath, "utf-8").trim()
       : "";
 
-    if (!readableBookId || projectName === "android-360x800") {
+    if (!/^[0-9a-f-]{36}$/i.test(readableBookId)) {
       await createPrivateBtn.click();
       const bookTitle = `Sách Gia Đình Mobile ${Date.now()}`;
       await page.getByLabel(/Tên sách/i).fill(bookTitle);
@@ -235,12 +270,19 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
       const addPageBtn = page.getByRole("button", {
         name: /Thêm trang vào sách/i,
       });
-      await expect(addPageBtn).toBeEnabled({ timeout: 90_000 });
+      const completedPage = page.locator(
+        'article[data-workflow-status]:not([data-workflow-status="CHECKING"])',
+      );
+      await expect(completedPage).toBeVisible({ timeout: 90_000 });
+      expect(await completedPage.getAttribute("data-workflow-status")).toBe(
+        "PASSED_READY_TO_ADD",
+      );
+      await expect(addPageBtn).toBeEnabled();
       await addPageBtn.click();
       await expect(
         page.getByText(/Đã thêm vào sách đọc|Đã thêm trang/i).first(),
       ).toBeVisible({ timeout: 25_000 });
-      fs.writeFileSync(SHARED_BOOK_ID_CACHE, readableBookId, "utf-8");
+      fs.writeFileSync(cachePath, readableBookId, "utf-8");
     } else {
       const detailLink = page
         .locator(`a[href="/my-books/${readableBookId}"]`)
@@ -293,9 +335,10 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     const checkMicBtn = page.getByRole("button", {
       name: /Kiểm tra và cấp quyền microphone/i,
     });
-    if (await checkMicBtn.isVisible().catch(() => false)) {
-      await checkMicBtn.click();
-    }
+    // The browser can finish the device check before the first render
+    // when this context has already granted permission.
+    const micReady = page.getByText("Microphone đã sẵn sàng", { exact: true });
+    await finishAutomaticStep(checkMicBtn, micReady);
 
     const startSessionBtn = page.getByRole("button", {
       name: /^Bắt đầu đọc$/i,
@@ -308,6 +351,15 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
       [startSessionBtn],
     );
 
+    // A floating launcher used to intercept the start button in landscape.
+    // Verify real pointer hit-testing before capturing the reachable action.
+    await expect(
+      page.getByRole("banner").getByTestId("viread-assistant-launcher"),
+    ).toBeVisible();
+    await startSessionBtn.click({ trial: true });
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, projectName + "_06b_start_ready.png"),
+    });
     await startSessionBtn.click();
     await page.waitForURL(/\/reading\/[0-9a-f-]+/i, { timeout: 25_000 });
 
@@ -317,22 +369,12 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     const inRoomPause = page.getByRole("button", {
       name: /Tạm dừng buổi đọc/i,
     });
-    await expect(inRoomStartBtn.or(inRoomPause).first()).toBeVisible({
-      timeout: 20_000,
-    });
-    if (
-      (await inRoomStartBtn.isVisible()) &&
-      (await inRoomStartBtn.isEnabled())
-    ) {
-      await inRoomStartBtn.click();
-    }
+    await finishAutomaticStep(inRoomStartBtn, inRoomPause);
 
     await expect(page.getByText(/Mèo/i).first()).toBeVisible({
       timeout: 25_000,
     });
-    const pauseSessionBtn = page.getByRole("button", {
-      name: /Tạm dừng buổi đọc/i,
-    });
+    const pauseSessionBtn = inRoomPause;
     const ttsModelBtn = page.getByRole("button", {
       name: /Nghe đọc mẫu cả trang/i,
     });
@@ -341,7 +383,7 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
       ttsModelBtn,
     ]);
 
-    // Return to Dashboard and re-select Bé An for Book Scanner & Parent navigation
+    // Return to Dashboard and verify the same family profile before scanning.
     await page.goto("/dashboard");
     await expect(
       page.getByRole("heading", { name: /Góc đọc gia đình/i }),
@@ -380,17 +422,57 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     ]);
 
     if (projectName === "android-390x844") {
-      // Run full real PaddleOCR + VietOCR upload on the primary mobile viewport
+      // Rescan the authenticated family's own page through the real job API.
+      // The service may reuse exact, current reviewed bytes instead of re-running OCR.
       const scannerFileInput = page.getByTestId("local-ocr-file-input");
+      const scanRequest = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname.endsWith(
+            "/reading/scan-page-ocr/jobs",
+          ),
+        { timeout: 140_000 },
+      );
       await scannerFileInput.setInputFiles(stack.assets.clean_png);
       const ocrResultText = page.getByTestId("local-ocr-text");
-      await expect(ocrResultText).toBeVisible({ timeout: 150_000 });
-      await expect(ocrResultText).toContainText(/Mèo con đi học/i);
+      // Both checks share the original bounded wait instead of adding
+      // another full timeout for the network response.
+      const [scanResponse] = await Promise.all([
+        scanRequest,
+        expect(ocrResultText).toBeVisible({ timeout: 150_000 }),
+      ]);
+      expect(
+        scanResponse.ok(),
+        `Scanner upload returned ${scanResponse.status()}`,
+      ).toBe(true);
+      await expect(ocrResultText).toHaveText(
+        "Mèo con đi học buổi sáng cùng bạn bè vui vẻ.",
+      );
+      await expect(
+        page.getByRole("button", { name: /^Đọc ngay cùng AI$/i }),
+      ).toBeEnabled();
       await assertMobileScreenHealth(
         page,
         projectName,
         "08c_book_scanner_ocr_result",
       );
+      await page.getByRole("button", { name: /^Đọc ngay cùng AI$/i }).click();
+      const panel = page.getByTestId("reviewed-reading-dialog");
+      await expect(panel).toBeVisible();
+      await expect(panel.locator("[data-scan-index]")).toHaveText(
+        "Mèo con đi học buổi sáng cùng bạn bè vui vẻ.".split(" "),
+      );
+      const closePanel = panel.getByRole("button", {
+        name: "Thu gọn",
+        exact: true,
+      });
+      await assertMobileScreenHealth(
+        page,
+        projectName,
+        "08d_reviewed_scan_reading",
+      );
+      await closePanel.click();
+      await expect(panel).toHaveCount(0);
     }
 
     // 7. Reading Management, Sessions, Reports, Difficult Words, Entertainment via mobile navigation
@@ -402,8 +484,19 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     await expect(page.locator("h1, h2").first()).toBeVisible();
     await assertMobileScreenHealth(page, projectName, "10_sessions_history");
 
+    const reportResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" && isChildReport(response.url()),
+    );
     await tapMobileNav(page, /^Tiến bộ$/i, /\/reports$/);
-    await expect(page.locator("h1, h2").first()).toBeVisible();
+    const report = await reportResponse;
+    expect(report.status()).toBe(404);
+    expect(await report.json()).toMatchObject({
+      detail: "Saved report not found",
+    });
+    await expect(
+      page.getByText("Cùng bé đọc buổi đầu tiên", { exact: true }),
+    ).toBeVisible();
     await assertMobileScreenHealth(page, projectName, "11_reports_progress");
 
     await tapMobileNav(page, /^Từ cần luyện$/i, /\/reports\/difficult-words/);
@@ -411,11 +504,65 @@ test.describe("Mobile & Android WebView Full UI + OCR Parity E2E", () => {
     await assertMobileScreenHealth(page, projectName, "12_difficult_words");
 
     await tapMobileNav(page, /^Chơi$/i, /\/entertainment/);
-    await expect(page.locator("h1, h2").first()).toBeVisible();
-    await assertMobileScreenHealth(page, projectName, "13_entertainment");
+    // This profile has no completed reading or due words. Wait for the
+    // actual offer and artwork, not the heading above the loading state.
+    const sample = page.getByRole("button", {
+      name: "Chơi 5 cụm mẫu",
+      exact: true,
+    });
+    await expect(sample).toBeEnabled();
+    const activityArt = page.locator(
+      "article[data-activity] img[data-activity-art]",
+    );
+    await expect(activityArt).toHaveCount(4);
+    await expect
+      .poll(() =>
+        activityArt.evaluateAll((images) =>
+          images.every(
+            (image) =>
+              image instanceof HTMLImageElement &&
+              image.complete &&
+              image.naturalWidth > 0,
+          ),
+        ),
+      )
+      .toBe(true);
+    await assertMobileScreenHealth(page, projectName, "13_entertainment", [
+      sample,
+    ]);
+
+    await sample.click();
+    const round = page.getByTestId("word-practice");
+    await expect(round.getByText("Cụm 1/5", { exact: true })).toBeVisible();
+    const choices = round.getByTestId("practice-choices");
+    await expect(choices.getByRole("button")).toHaveCount(3);
+    const picture = round
+      .getByTestId("practice-cue")
+      .locator("svg[data-art-ready]");
+    await expect(picture.locator('[data-subject="🐇"]')).toBeVisible();
+    await expect(picture).toHaveAttribute("data-art-ready", "true");
+    await expect(picture.locator("use, text")).toHaveCount(2);
+    await assertMobileScreenHealth(page, projectName, "13b_sample_game");
+    await round.getByRole("button", { name: "Xem từ", exact: true }).click();
+    const revealed = (
+      await round
+        .getByTestId("practice-cue")
+        .locator(":scope > span")
+        .last()
+        .innerText()
+    ).trim();
+    expect(revealed.length).toBeGreaterThan(0);
+    await round
+      .getByRole("button", { name: "Con nhớ rồi", exact: true })
+      .click();
+    await choices.getByRole("button", { name: revealed, exact: true }).click();
+    await expect(round.getByText("Cụm 2/5", { exact: true })).toBeVisible();
+    await round
+      .getByRole("button", { name: "Chọn trò khác", exact: true })
+      .click();
+    await expect(sample).toBeEnabled();
 
     // 8. Clean Logout from Mobile Header Account Menu
-    await page.waitForLoadState("networkidle").catch(() => undefined);
     const accountBtn = page.getByRole("button", {
       name: /Mở menu tài khoản/i,
     });
