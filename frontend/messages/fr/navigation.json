@@ -71,7 +71,7 @@
     "quickChildTitle": "Profil enfant actif",
     "languageLabel": "Langue de l’interface",
     "taskStatusRunning": "{count} tâche(s) en cours",
-    "taskStatusReview": "{count} tâche(s) à vérifier",
+    "taskStatusReview": "{count} tâche(s) nécessitent votre attention",
     "taskStatusFailed": "{count} tâche(s) en erreur",
     "taskStatusNewDone": "{count} tâche(s) terminée(s)",
     "taskStatusIdle": "Aucune nouvelle tâche",

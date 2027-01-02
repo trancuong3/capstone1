@@ -71,7 +71,7 @@
     "quickChildTitle": "Perfil infantil activo",
     "languageLabel": "Idioma de la interfaz",
     "taskStatusRunning": "{count} tarea(s) en segundo plano",
-    "taskStatusReview": "{count} tarea(s) pendientes de revisión",
+    "taskStatusReview": "{count} tarea(s) requieren atención",
     "taskStatusFailed": "{count} tarea(s) con error",
     "taskStatusNewDone": "{count} tarea(s) recién completada(s)",
     "taskStatusIdle": "Sin tareas nuevas",
