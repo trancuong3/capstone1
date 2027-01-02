@@ -8,6 +8,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PracticeArt } from "@/components/entertainment/practice-art";
+import { SAMPLE_PRACTICE_PICTURES } from "@/components/entertainment/sample-word-practice";
 import { EntertainmentScreen } from "@/components/entertainment/entertainment-screen";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import {
@@ -315,6 +317,39 @@ describe("Reading words in Play & Learn", () => {
     expect(screen.queryByTestId("hub-misread-word-chips")).toBeNull();
   });
 
+  it("shows the rabbit and carrot before either local sheet loads and keeps the clue on a partial failure", () => {
+    const { container } = render(
+      <PracticeArt object={SAMPLE_PRACTICE_PICTURES[0]} />,
+    );
+    const picture = container.querySelector('[data-effect="eat"]');
+    expect(picture).toHaveTextContent("🐇🥕");
+    const sheets = [...container.querySelectorAll("defs image")];
+    expect(sheets).toHaveLength(2);
+    fireEvent.load(sheets[0]!);
+    expect(picture?.querySelectorAll("use")).toHaveLength(1);
+    expect(picture?.querySelectorAll("text")).toHaveLength(1);
+    fireEvent.error(sheets[1]!);
+    expect(picture?.querySelectorAll("use")).toHaveLength(1);
+    expect(picture?.querySelectorAll("text")).toHaveLength(1);
+    expect(container.querySelector("svg")).toHaveAttribute(
+      "data-art-ready",
+      "true",
+    );
+    expect(container).not.toHaveTextContent("thỏ ăn cà rốt");
+  });
+
+  it("draws two elephants immediately and swaps both together after their shared sheet loads", () => {
+    const { container } = render(
+      <PracticeArt object={SAMPLE_PRACTICE_PICTURES[1]} />,
+    );
+    expect(container).toHaveTextContent("🐘🐘");
+    expect(container.querySelectorAll("defs image")).toHaveLength(1);
+    fireEvent.load(container.querySelector("defs image")!);
+    expect(container.querySelectorAll("use")).toHaveLength(2);
+    expect(container.querySelectorAll("text")).toHaveLength(0);
+    expect(container).not.toHaveTextContent("hai con voi");
+  });
+
   it("offers five labelled, on-device examples from a direct link without generating pictures or recording answers", async () => {
     const examples = [
       ["thỏ ăn cà rốt", "🐇", "eat", 1],
@@ -355,10 +390,11 @@ describe("Reading words in Play & Learn", () => {
           ]),
         ).toEqual(Array.from({ length: count }, () => [subject, effect]));
       });
-      if (index === 0)
-        expect(
-          screen.getByTestId("practice-cue").querySelectorAll("use"),
-        ).toHaveLength(2);
+      if (index === 0) {
+        for (const sheet of cue.querySelectorAll("defs image"))
+          fireEvent.load(sheet);
+        expect(cue.querySelectorAll("use")).toHaveLength(2);
+      }
       fireEvent.click(screen.getByRole("button", { name: "Nghe từ" }));
       expect(mocks.play).toHaveBeenLastCalledWith(
         word,

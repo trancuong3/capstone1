@@ -1060,6 +1060,9 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
             def get_bind(self):
                 return SimpleNamespace(dialect=postgresql.dialect())
 
+            async def execute(self, stmt):
+                return await self.scalar(stmt)
+
             async def scalar(self, stmt):
                 compiled_sqls.append(
                     str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
@@ -1103,6 +1106,8 @@ class TestSessionVoiceLockAndBackendSttParity(unittest.IsolatedAsyncioTestCase):
             duration_seconds=None,
             word_timings_json=None,
         )
+        self.assertIn("pg_advisory_xact_lock", compiled_sqls[0])
+        self.assertIn("hashtextextended", compiled_sqls[0])
         self.assertTrue(
             any("nullif(" in sql.lower() and "'null'::jsonb" in sql.lower() for sql in compiled_sqls),
             msg=compiled_sqls,

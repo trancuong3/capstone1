@@ -17,6 +17,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/common/button";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
+import { PhonicsUnavailableNotice } from "@/components/reading/phonics-unavailable-notice";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
 import { useTranslations } from "@/hooks/use-i18n";
 import type { SpeechPlayer } from "@/hooks/use-speech-player";
@@ -334,77 +335,21 @@ export function PhonicsLessonCard({
   let unsupportedNotice = null;
   if (!lesson.supported) {
     unsupportedNotice = (
-      <section
-        aria-label={t("phonics.regionAria")}
-        className={cn(
-          "relative overflow-hidden rounded-2xl border-2 border-amber-200 bg-amber-50/90 p-4",
-          compact && "border p-2.5 shadow-sm",
-        )}
-        data-phonics-auto-hiding={isAutoHiding ? "true" : undefined}
-        data-testid="phonics-lesson-unsupported"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-bold text-amber-950">
-              {isAnalyzingAi
-                ? "AI đang phân tích cách đánh vần..."
-                : lesson.message}
-            </p>
-            <p className="text-xs text-amber-900/80">
-              {isAnalyzingAi
-                ? `Đang tách vần và dấu cho từ “${lesson.cleanPhrase || lesson.rawText}”...`
-                : !lesson.canPlayWholeWord
-                  ? t("tutor.audioUnavailable")
-                  : isAutoHiding
-                    ? t("phonics.autoHideHint")
-                    : t("phonics.unsupportedNotice", {
-                        word: lesson.cleanPhrase || lesson.rawText,
-                      })}
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5">
-            {lesson.canPlayWholeWord && onPlayWord ? (
-              <Button
-                className="w-auto!"
-                disabled={wordAudioDisabled}
-                onClick={toggleWordAudio}
-                size="compact"
-                variant="secondary"
-              >
-                <WordAudioIcon aria-hidden="true" className="size-4" />
-                {wordAudioLabel}
-              </Button>
-            ) : null}
-            {stopButton}
-            {onClose && !canShowGlossary ? (
-              <button
-                type="button"
-                aria-label={t("phonics.closeAria")}
-                onClick={onClose}
-                className={cn(
-                  "inline-flex shrink-0 items-center justify-center rounded-control border border-amber-300 bg-white px-2 text-xs font-semibold text-amber-950 hover:bg-amber-100 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
-                  "min-h-11 min-w-11",
-                )}
-              >
-                <X aria-hidden="true" className="size-4" />
-                <span className="sr-only">{t("phonics.closeSr")}</span>
-              </button>
-            ) : null}
-          </div>
-        </div>
-        {isAutoHiding ? (
-          <div
-            aria-hidden="true"
-            className="mt-2 h-1 w-full overflow-hidden rounded-full bg-amber-200/70"
-            data-testid="phonics-auto-hide-bar"
-          >
-            <div
-              className="phonics-auto-hide-progress h-full origin-left bg-amber-500"
-              style={{ animationDuration: `${autoHideDurationMs}ms` }}
-            />
-          </div>
-        ) : null}
-      </section>
+      <PhonicsUnavailableNotice
+        lesson={lesson}
+        compact={compact}
+        isAnalyzingAi={isAnalyzingAi}
+        isAutoHiding={isAutoHiding}
+        autoHideDurationMs={autoHideDurationMs}
+        onClose={canShowGlossary ? undefined : onClose}
+        isPlayingWord={isPlayingWord}
+        isPlayingPhonics={isPlayingPhonics}
+        isListeningRetry={isListeningRetry}
+        practicePending={practicePending}
+        onUserInteract={onUserInteract}
+        onPlayWord={onPlayWord}
+        onStopAudio={onStopAudio}
+      />
     );
     if (!canShowGlossary) return unsupportedNotice;
   }

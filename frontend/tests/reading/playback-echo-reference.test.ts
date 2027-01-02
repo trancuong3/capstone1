@@ -161,6 +161,28 @@ describe("recent short playback copied into the microphone", () => {
     cue.clear();
   });
 
+  it.each(["empty", "missing", "exception"] as const)(
+    "distinguishes an unreadable take from a clean recording while a playback reference exists (%s)",
+    async (mode) => {
+      const ref = new PlaybackEchoReference();
+      const decode = vi.fn(async () => {
+        if (mode === "exception")
+          throw new DOMException("Invalid recording", "EncodingError");
+        return mode === "empty" ? new Float32Array(0) : null;
+      });
+      const compare = () =>
+        PlaybackEchoReference.matchesRecording(blob, [ref], decode);
+      expect(await compare()).toBe(false);
+      expect(decode).not.toHaveBeenCalled();
+      await ref.remember(blob, async () => syllable(208));
+      expect(await compare()).toBeNull();
+      expect(decode).toHaveBeenCalledOnce();
+      const stale = compare();
+      ref.clear();
+      expect(await stale).toBe(false);
+    },
+  );
+
   it.each([0, 301, 2_117, 8_662, 24_003])(
     "recognizes a gain-scaled copy after %i samples",
     async (delay) => {
@@ -522,6 +544,39 @@ describe("recent short playback copied into the microphone", () => {
         expect(ref.matches(combined)).toBe(false);
       }
       ref.clear();
+    },
+  );
+
+  it.each(["empty", "exception", "cleared", "replaced"] as const)(
+    "keeps an unreadable recording unscored while its sample is pending (%s)",
+    async (mode) => {
+      const reference = new PlaybackEchoReference();
+      let finish!: (data: Float32Array) => void;
+      const pending = reference.remember(
+        blob,
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const result = PlaybackEchoReference.matchesRecording(
+        blob,
+        [reference],
+        async () => {
+          if (mode === "exception")
+            throw new DOMException("Recording failed", "EncodingError");
+          return null;
+        },
+      );
+      if (mode === "cleared") reference.clear();
+      if (mode === "replaced")
+        await reference.remember(blob, async () => syllable(331));
+      expect(await result).toBe(
+        mode === "cleared" || mode === "replaced" ? false : null,
+      );
+      finish(syllable(208));
+      await pending;
+      reference.clear();
     },
   );
 

@@ -739,30 +739,13 @@ class VireadOcrTrainingService:
 
     async def overview(self, actor_id: UUID) -> dict[str, Any]:
         await self._admin(actor_id)
-        outbox = await self.repo.all("SELECT status, count(*)::integer AS count FROM public.viread_ocr_outbox GROUP BY status ORDER BY status")
-        samples = await self.repo.all("SELECT source_flow, split, count(DISTINCT image_sha256)::integer AS count FROM public.viread_ocr_samples GROUP BY source_flow, split ORDER BY source_flow, split")
-        runs = await self.repo.all("""
-            SELECT id AS run_id, profile, status, parent_checkpoint_sha256, manifest_sha256,
-                   checkpoint_sha256, checkpoint_storage_path, step, created_at
-            FROM public.viread_ocr_training_runs ORDER BY created_at DESC LIMIT 20
-        """)
-        jobs = await self.repo.all("""
-            SELECT job.id AS job_id, job.profile, job.target, job.status, job.dataset_version_id,
-                   job.manifest_sha256, job.config_sha256, job.parent_checkpoint_sha256, job.run_id,
-                   training_run.status AS run_status, training_run.config_sha256 AS run_config_sha256,
-                   job.generation,
-                   EXISTS (SELECT 1 FROM public.viread_ocr_benchmarks benchmark WHERE benchmark.run_id=job.run_id)
-                       AS candidate_has_benchmark,
-                   job.attempts, job.evaluation_attempts, job.progress, job.last_error_code,
-                   job.metadata, job.colab_execution_id, job.colab_execution_resource_name,
-                   job.colab_operation_name, job.colab_execution_number,
-                   job.worker_id, job.lease_expires_at,
-                   job.locked_test_version_id, job.locked_test_manifest_sha256,
-                   job.created_at, job.updated_at
-            FROM public.viread_ocr_training_jobs AS job
-            LEFT JOIN public.viread_ocr_training_runs AS training_run ON training_run.id=job.run_id
-            ORDER BY job.created_at DESC LIMIT 30
-        """)
+        registry = await self.repo.overview_registry()
+        outbox = registry["outbox"]
+        samples = registry["samples"]
+        runs = registry["runs"]
+        jobs = registry["jobs"]
+        benchmarks = registry["benchmarks"]
+        active = registry["active_model"]
         from app.services.ai_task_progress import compute_training_job_progress
 
         for job_row in jobs:
@@ -770,12 +753,6 @@ class VireadOcrTrainingService:
                 status=job_row.get("status"),
                 progress=job_row.get("progress"),
             )
-        benchmarks = await self.repo.all("""
-            SELECT id AS benchmark_id, run_id, gate_status, sample_count, group_count,
-                   candidate_checkpoint_sha256, locked_test_manifest_sha256, evaluation_type, created_at
-            FROM public.viread_ocr_benchmarks ORDER BY created_at DESC LIMIT 20
-        """)
-        active = await self.repo.one("SELECT model_family, checkpoint_sha256, storage_path, profile, decision_id, updated_at FROM public.viread_ocr_active_model WHERE singleton = TRUE")
         if active:
             active["storage_provider"] = (
                 StorageProvider.GOOGLE_DRIVE.value
