@@ -1339,6 +1339,14 @@ class OcrRuntimeManager:
                             with self._state_lock:
                                 if self._is_ready_unlocked():
                                     self._last_error = None
+        except Exception as exc:
+            error_code = type(exc).__name__
+            winerror = getattr(exc, "winerror", None)
+            if isinstance(winerror, int):
+                error_code = f"{error_code}:WINERROR_{winerror}"
+            with self._state_lock:
+                self._last_error = error_code
+            raise
         finally:
             with self._state_lock:
                 self._initializing = False

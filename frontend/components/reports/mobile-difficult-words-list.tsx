@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, Mic, Sparkles, Volume2 } from "lucide-react";
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -39,6 +39,7 @@ interface MobileDifficultWordsListProps {
     readonly percent: number;
   };
   readonly firstPendingGlobalWord: DifficultWordDTO | null;
+  readonly voiceControls?: ReactNode;
   readonly onOpenPracticeSession: (
     word: string,
     bookKey: string | null,
@@ -69,6 +70,7 @@ export function MobileDifficultWordsList({
   onBookGroupPageChange,
   summaryStats,
   firstPendingGlobalWord,
+  voiceControls,
   onOpenPracticeSession,
 }: MobileDifficultWordsListProps) {
   const t = useTranslations("difficultWords");
@@ -86,15 +88,18 @@ export function MobileDifficultWordsList({
         <p className="text-sm leading-relaxed text-muted">
           {t("screen.headerDescription", { days: periodDays })}
         </p>
-        <ButtonLink
-          fullWidth={false}
-          href={`/reports?childId=${encodeURIComponent(child.id)}`}
-          size="touch"
-          variant="secondary"
-        >
-          <ArrowLeft aria-hidden="true" className="viread-rtl-flip size-4" />
-          {t("screen.backToReports")}
-        </ButtonLink>
+        <div className="flex flex-wrap items-center gap-2">
+          {voiceControls}
+          <ButtonLink
+            fullWidth={false}
+            href={`/reports?childId=${encodeURIComponent(child.id)}`}
+            size="touch"
+            variant="secondary"
+          >
+            <ArrowLeft aria-hidden="true" className="viread-rtl-flip size-4" />
+            {t("screen.backToReports")}
+          </ButtonLink>
+        </div>
       </header>
 
       <div className="flex flex-col gap-3 rounded-3xl border border-border bg-white p-4 shadow-2xs">

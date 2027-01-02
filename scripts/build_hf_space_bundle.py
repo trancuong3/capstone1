@@ -333,9 +333,19 @@ if importlib.util.find_spec("pydantic") is None:
     pydantic_mod.Field = _field_stub
     sys.modules["pydantic"] = pydantic_mod
 
-for third_party in ("cv2", "numpy", "yaml", "requests", "httpx", "uvicorn"):
+for third_party in ("cv2", "numpy", "yaml", "requests", "uvicorn"):
     if importlib.util.find_spec(third_party) is None:
         sys.modules[third_party] = ModuleType(third_party)
+
+if importlib.util.find_spec("httpx") is None:
+    httpx_mod = ModuleType("httpx")
+
+    class _StubRequestError(Exception):
+        pass
+
+    # BackendOcrClient resolves this default while its class is defined.
+    httpx_mod.RequestError = _StubRequestError
+    sys.modules["httpx"] = httpx_mod
 
 import app.services.ocr_adjudication as ocr_adjudication
 import app.services.ocr_engine as ocr_engine

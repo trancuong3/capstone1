@@ -498,6 +498,39 @@ class DualEngineOcrTests(unittest.TestCase):
         capped = ocr_engine.align_ocr_tokens(["a", "b"], ["a", "b"], max_cells=1)
         self.assertEqual([step["operation"] for step in capped], ["delete", "delete", "insert", "insert"])
 
+    def test_tesseract_keeps_words_and_boxes_when_native_confidence_is_missing(self):
+        data = {
+            "text": ["Con", "mèo"],
+            "left": [10, 70],
+            "top": [20, 20],
+            "width": [40, 40],
+            "height": [20, 20],
+            "line_num": [1, 1],
+        }
+        for fields, expected in (
+            ({}, [None, None]),
+            ({"conf": ["87.5"]}, [0.875, None]),
+            ({"conf": [None, "invalid"]}, [None, None]),
+            ({"conf": ["nan", "inf"]}, [None, None]),
+            ({"conf": [-1, 101]}, [None, None]),
+            ({"conf": [True, "0"]}, [None, 0.0]),
+            ({"conf": ["100", "95"]}, [1.0, 0.95]),
+        ):
+            with self.subTest(fields=fields), patch.object(
+                ocr_engine.pytesseract, "image_to_data", return_value={**data, **fields}
+            ):
+                result = ocr_engine._extract_text_and_boxes_tesseract(sample_png_bytes())
+                words = result["words"]
+                self.assertEqual([word["text"] for word in words], ["Con", "mèo"])
+                self.assertEqual([word["word_index"] for word in words], [0, 1])
+                self.assertLess(words[0]["bbox"][0], words[1]["bbox"][0])
+                self.assertEqual([word["ocr_confidence"] for word in words], expected)
+                for word, score in zip(words, expected):
+                    self.assertEqual(word["ocr_review_status"], "needs_review")
+                    self.assertIsNone(word["ocr_evidence"]["calibrated_word_accuracy"])
+                    if score is None:
+                        self.assertIsNone(word["ocr_score_source"])
+
     def test_tesseract_keeps_its_per_word_raw_scores_without_claiming_verification(self):
         data = {
             "text": ["ma", "má", "mèo"],

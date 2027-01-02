@@ -130,6 +130,7 @@ export function FamilyReadingDesk({
         }
         aria-labelledby={isPassportTab ? undefined : "desk-title"}
         className="rounded-3xl border border-primary/15 bg-gradient-to-br from-[#d9f4eb] via-[#e9f8f3] to-white p-5 shadow-2xs"
+        data-testid="family-reading-desk"
       >
         {child ? (
           <div
@@ -261,6 +262,7 @@ export function FamilyReadingDesk({
       className={`family-reading-desk order-2 md:order-1${
         isPassportTab ? " family-reading-desk--passport" : ""
       }`}
+      data-testid="family-reading-desk"
       aria-label={
         isPassportTab ? tParent("passport.passportTabLabel") : undefined
       }

@@ -127,13 +127,17 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
     await childButton.click();
   }
 
-  const desk = page.locator(".family-reading-desk");
+  const desk = page.getByTestId("family-reading-desk");
   const deskIllustration = page.locator(".desk-illustration");
   const trainCard = page.getByTestId("five-minute-train-cta-card");
   const trainLaunchBtn = page.getByTestId("five-minute-train-launch-btn");
 
   await expect(desk).toBeVisible();
-  await expect(deskIllustration).toBeVisible();
+  if (isDesktopProject) {
+    await expect(deskIllustration).toBeVisible();
+  } else {
+    await expect(deskIllustration).toHaveCount(0);
+  }
   await expect(trainCard).toBeVisible();
   await expect(trainLaunchBtn).toHaveAttribute(
     "href",
@@ -149,7 +153,9 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
 
   // Verify train card is outside the narrow reading desk
   const nestedInDesk = await page.evaluate(() => {
-    const deskEl = document.querySelector(".family-reading-desk");
+    const deskEl = document.querySelector(
+      '[data-testid="family-reading-desk"]',
+    );
     const trainEl = document.querySelector(
       '[data-testid="five-minute-train-cta-card"]',
     );
@@ -158,13 +164,17 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
   expect(nestedInDesk).toBe(false);
 
   const deskBox = await desk.boundingBox();
-  const illustrationBox = await deskIllustration.boundingBox();
+  const illustrationBox = isDesktopProject
+    ? await deskIllustration.boundingBox()
+    : null;
   const trainBox = await trainCard.boundingBox();
   const trainHeadingBox = await trainCard.locator("h3").boundingBox();
   const trainBtnBox = await trainLaunchBtn.boundingBox();
 
   expect(deskBox).not.toBeNull();
-  expect(illustrationBox).not.toBeNull();
+  if (isDesktopProject) {
+    expect(illustrationBox).not.toBeNull();
+  }
   expect(trainBox).not.toBeNull();
   expect(trainHeadingBox).not.toBeNull();
   expect(trainBtnBox).not.toBeNull();
@@ -192,7 +202,9 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
   await page.getByTestId("desk-tab-passport").click();
   const passportPanel = page.getByTestId("reading-passport-panel");
   await expect(passportPanel).toBeVisible();
-  await expect(deskIllustration).toBeHidden();
+  if (isDesktopProject) {
+    await expect(deskIllustration).toBeHidden();
+  }
 
   const passportBox = await passportPanel.boundingBox();
   expect(passportBox).not.toBeNull();
@@ -212,5 +224,7 @@ test("dashboard reading desk, 5-minute train CTA, and passport tab stay cleanly 
 
   // Switch back to Bookshelf tab and confirm illustration restores cleanly
   await page.getByTestId("desk-tab-bookshelf").click();
-  await expect(deskIllustration).toBeVisible();
+  if (isDesktopProject) {
+    await expect(deskIllustration).toBeVisible();
+  }
 });

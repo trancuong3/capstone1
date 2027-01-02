@@ -536,6 +536,27 @@ export function DifficultWordsScreen({
         periodDays={periodDays}
         statusFilter={statusFilter}
         summaryStats={summaryStats}
+        voiceControls={
+          <>
+            <VoiceEngineBadge compact />
+            <ReadingVoiceSettings
+              childId={state.child.id}
+              fallbackNotice={speechPlayer.fallbackNotice}
+              isPreviewing={speechPlayer.isPlaying}
+              onPreview={(sample) => {
+                speechPlayer.stop();
+                return speechPlayer.play(sample, {
+                  coaching: true,
+                  cacheScope: "COACHING",
+                  isPrivateBook: false,
+                  bypassSessionLock: true,
+                  utteranceKind: "voice_preview",
+                });
+              }}
+              onStopPreview={speechPlayer.stop}
+            />
+          </>
+        }
         words={state.words}
       />
     );

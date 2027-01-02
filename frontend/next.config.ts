@@ -142,6 +142,7 @@ const nextConfig: NextConfig = {
   },
   ...(isPlaywrightDev
     ? {
+        devIndicators: false,
         onDemandEntries: {
           maxInactiveAge: 60 * 60 * 1000,
           pagesBufferLength: 100,

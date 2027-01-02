@@ -38,22 +38,34 @@ WORKDIR /app
 
 COPY ocr_worker/requirements.txt /app/ocr_worker/requirements.txt
 
+ARG PIP_DEFAULT_TIMEOUT=120
+ARG PIP_RETRIES=8
+ARG PIP_RESUME_RETRIES=8
+ARG PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# pip 25.2 can resume interrupted wheel downloads. Cache complete downloads
+# across failed and repeated BuildKit builds.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install pip==25.2 setuptools==77.0.3
+
 # Pin setuptools<82 (pkg_resources required by paddle), CPU PyTorch wheels,
 # --no-deps on vietocr/imgaug/paddleocr/gdown (prevents matplotlib & opencv-python),
 # and enforce sole cv2 owner (opencv-python-headless==4.10.0.84).
-RUN pip install --no-cache-dir setuptools==77.0.3 \
-    && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
-        torch==2.14.1 torchvision==0.29.1 \
-    && grep -vE '^(setuptools|torch|torchvision|paddleocr|imgaug|vietocr|gdown|prefetch-generator)==' /app/ocr_worker/requirements.txt > /tmp/ocr-base-reqs.txt \
-    && pip install --no-cache-dir -r /tmp/ocr-base-reqs.txt \
-    && pip install --no-cache-dir --no-deps \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --index-url https://download.pytorch.org/whl/cpu \
+        torch==2.14.1 torchvision==0.29.1
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    grep -vE '^(setuptools|torch|torchvision|paddleocr|imgaug|vietocr|gdown|prefetch-generator)==' /app/ocr_worker/requirements.txt > /tmp/ocr-base-reqs.txt \
+    && pip install -r /tmp/ocr-base-reqs.txt \
+    && pip install --no-deps \
         gdown==4.4.0 \
         prefetch-generator==1.0.1 \
         vietocr==0.3.12 \
         imgaug==0.4.0 \
         paddleocr==2.7.3 \
-    && pip uninstall -y opencv-python opencv-contrib-python || true \
-    && pip install --no-cache-dir --force-reinstall --no-deps opencv-python-headless==4.10.0.84 \
+    && pip uninstall -y opencv-python opencv-contrib-python \
+    && pip install --force-reinstall --no-deps opencv-python-headless==4.10.0.84 \
     && rm -f /tmp/ocr-base-reqs.txt \
     && python -c "import setuptools, pkg_resources, cv2, numpy, google.protobuf, pytesseract, torch, paddle, paddleocr, vietocr; assert numpy.__version__ == '1.26.4'; assert google.protobuf.__version__ == '3.20.2'; assert cv2.__version__ == '4.10.0'"
 
@@ -83,6 +95,6 @@ RUN python -m ocr_worker.prebake
 EXPOSE ${APP_PORT}
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD python -c "import os, urllib.request; p = os.environ.get('PORT', '8020'); urllib.request.urlopen(f'http://127.0.0.1:{p}/health', timeout=3)"
+  CMD python -c "import json, os, sys, urllib.request; p = os.environ.get('PORT', '8020'); response = urllib.request.urlopen(f'http://127.0.0.1:{p}/health', timeout=3); sys.exit(0 if json.load(response).get('ready') is True else 1)"
 
 CMD ["sh", "-c", "exec python -m ocr_worker.worker --host 0.0.0.0 --port ${PORT:-8020}"]
