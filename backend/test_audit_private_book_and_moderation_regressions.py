@@ -37,6 +37,16 @@ def _clean_ocr(_img_bytes: bytes):
     )
 
 
+def _aud002_flagged_ocr(image: bytes):
+    # AUD002 intentionally evaluates a different second passage with a simulated
+    # low-severity safety finding, not the duplicate-parent-consent workflow.
+    _, words, metadata = _clean_ocr(image)
+    text_value = "Bé Na kể chuyện cãi nhau."
+    return text_value, [
+        {**word, "text": token} for word, token in zip(words, text_value.split(), strict=True)
+    ], metadata
+
+
 class _CleanProofreader:
     async def correct(self, text_value: str, *_args, on_provider_event=None, **_kwargs) -> str:
         if on_provider_event:
@@ -250,20 +260,26 @@ class AuditPrivateBookIsolationAndModerationTests(unittest.IsolatedAsyncioTestCa
         async with self.fixture.client(self.app, "token-parent-a") as client_a:
             up2 = await client_a.post(
                 f"/books/my-books/{book_id}/submissions",
-                files={"file": ("flagged.png", make_synthetic_png("Can duyet"), "image/png")},
+                files={"file": ("flagged.png", make_synthetic_png("Be Na ke chuyen cai nhau"), "image/png")},
                 data={"idempotency_key": f"aud2-{uuid4().hex}"},
             )
             self.assertEqual(up2.status_code, 202)
             flagged_sub_id = up2.json()["submissions"][0]["id"]
 
         flagged_hooks = PipelineHooks(
-            ocr_fn=_clean_ocr,
+            ocr_fn=_aud002_flagged_ocr,
             proofread_orchestrator_factory=_CleanProofreader,
             safety_orchestrator_factory=_FlaggedLowSafety,
+            vision=FixtureVision("Bé Na kể chuyện cãi nhau."),
         )
         async with self.fixture.sessions() as db:
             proc2 = await process_submission_stages(db, UUID(flagged_sub_id), hooks=flagged_hooks)
             assert proc2 is not None
+            self.assertEqual(proc2.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
+            self.assertTrue(any(
+                finding.get("source") == "CHILD_SAFETY" and finding.get("category") == "MILD_CONFLICT"
+                for finding in proc2.ToolCheckFindingsJson
+            ))
             v2 = proc2.SubmissionVersion
             h2 = proc2.CandidateHash
 
