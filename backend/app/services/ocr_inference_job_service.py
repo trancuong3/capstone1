@@ -35,6 +35,7 @@ from app.services.ocr_text_utils import (  # noqa: F401
     normalize_word,
 )
 from app.services.ocr_ai.review_mode import final_text_only, preserve_draft_text
+from app.services.private_page_hold import bind_parent_hold_scope, classify_parent_hold
 from app.services.private_duplicate_consent import (
     find_staged_text_duplicate, find_text_duplicate, merge_ocr_metadata, pause_for_text_duplicate,
 )
@@ -42,6 +43,7 @@ from app.services.parent_private_book_post_ocr import (
     align_edited_text_to_words as _shared_align_edited_text_to_words,
     build_empty_text_findings,
     build_image_only_findings,
+    build_independent_text_veto_finding,
     build_proofread_suggestions as _shared_build_proofread_suggestions,
     build_rights_declaration_finding,
     build_rule_findings,
@@ -783,7 +785,7 @@ async def run_parent_submission_post_ocr(
     from app.services.ocr_ai.config import OcrCorrectionConfig
     from app.services.ocr_ai.orchestrator import OcrCorrectionOrchestrator, OcrOrchestrationError
     from app.services.ocr_ai.page_review import (
-        UNAVAILABLE, book_context, complete_text_report, current_review, review_page, reviewed_scope,
+        UNAVAILABLE, book_context, complete_text_report, current_review, independent_text_safety_veto, review_page, reviewed_scope,
     )
 
     local_ai_enforced = not OcrCorrectionConfig.private_book_allow_cloud_ai()
@@ -1121,27 +1123,33 @@ async def run_parent_submission_post_ocr(
             workflow_id = uuid4()
             text_to_check = normalize_private_book_text(snapshot_candidate_text)
             safety_events: list[dict[str, Any]] = []
+            safety_confirmed = False
+            text_veto: bool | None = None
+            review_reason: str | None = None
+            missing_text = snapshot_is_image_only or not text_to_check
+            if missing_text:
+                text_veto = False
 
             if snapshot_is_image_only:
                 findings_payload = build_image_only_findings(snapshot_source_sha256)
-                scope = build_tool_check_scope(
+                scope = {**build_tool_check_scope(
                     chunks_checked=0,
                     total_chunks=0,
-                    requires_admin_visual_review=True,
+                    requires_admin_visual_review=not final_text_only(),
                     local_ai_enforced=local_ai_enforced,
-                )
+                ), "covers_all_chunks": False}
                 suitability = "REVIEW_REQUIRED"
                 policy_blocked = False
                 tool_check_status = "NEEDS_MANUAL_REVIEW"
                 is_clean = False
             elif not text_to_check:
                 findings_payload = build_empty_text_findings(snapshot_source_sha256)
-                scope = build_tool_check_scope(
+                scope = {**build_tool_check_scope(
                     chunks_checked=0,
                     total_chunks=0,
-                    requires_admin_visual_review=True,
+                    requires_admin_visual_review=not final_text_only(),
                     local_ai_enforced=local_ai_enforced,
-                )
+                ), "covers_all_chunks": False}
                 suitability = "REVIEW_REQUIRED"
                 policy_blocked = False
                 tool_check_status = "NEEDS_MANUAL_REVIEW"
@@ -1196,7 +1204,7 @@ async def run_parent_submission_post_ocr(
                         raise ChildSafetyError("INVALID_SAFETY_RESPONSE", [])
                     suitability = str(safety_result.get("suitability") or "REVIEW_REQUIRED")
                     raw_findings = safety_result.get("findings")
-                    if not isinstance(raw_findings, list):
+                    if not isinstance(raw_findings, list) or any(not isinstance(finding, dict) for finding in raw_findings):
                         raise ChildSafetyError("INVALID_SAFETY_FINDINGS", [])
                     raw_events = safety_result.get("provider_events")
                     if isinstance(raw_events, list):
@@ -1207,6 +1215,7 @@ async def run_parent_submission_post_ocr(
                         raise ChildSafetyError("INCOMPLETE_CHUNK_COVERAGE", safety_events)
                     chunks_checked = safety_result["chunks_completed"]
                     total_chunks = safety_result["chunks_total"]
+                    safety_confirmed = suitability == "SUITABLE" and raw_findings == []
                     formatted_safety, has_high_safety = format_safety_findings(
                         raw_findings, suitability=suitability
                     )
@@ -1215,14 +1224,9 @@ async def run_parent_submission_post_ocr(
                     # Run the same mandatory, independent review as local uploads.
                     # On a resumed job the original pixels must be fetched again.
                     review = None
-                    if suitability == "SUITABLE" and not raw_findings and not findings_payload:
-                        if (
-                            snapshot_proofread_status != "COMPLETED" or snapshot_uncertain != []
-                            or snapshot_candidate_hash != compute_candidate_hash(
-                                text_to_check, source_sha256=snapshot_source_sha256
-                            )
-                        ):
-                            raise ChildSafetyError("UNCERTAIN_SPELLING", safety_events)
+                    if safety_confirmed:
+                        # Check the existing independent text veto even when ordinary
+                        # OCR rules would otherwise skip the full page review.
                         async with AsyncSessionLocal() as lookup:
                             book = await ParentPrivateBookRepository(lookup).get_owned_private_book(
                                 snapshot_book_id, snapshot_owner_parent_id,
@@ -1231,6 +1235,33 @@ async def run_parent_submission_post_ocr(
                                 raise ChildSafetyError("SOURCE_BOOK_UNAVAILABLE", safety_events)
                             review_context = book_context(book.Title, book.Author)
                             await lookup.rollback()
+                        text_veto = independent_text_safety_veto(text_to_check, review_context)
+                        if (
+                            snapshot_proofread_status == "COMPLETED" and isinstance(snapshot_uncertain, list)
+                            and bool(snapshot_uncertain)
+                            and snapshot_candidate_hash == compute_candidate_hash(text_to_check, source_sha256=snapshot_source_sha256)
+                        ):
+                            findings_payload.append({
+                                "finding_id": workflow_id.hex, "source": "RULE", "category": "UNCERTAIN_SPELLING",
+                                "severity": "MEDIUM", "content_type": "DESCRIPTION", "excerpt": "",
+                                "explanation": "Còn chữ chưa chắc chắn.",
+                                "recommendation": "Sửa chữ chưa đúng và kiểm tra lại trang.",
+                            })
+                        if text_veto:
+                            # A known quality issue must never mask an independent
+                            # potential child-safety issue. No further model can waive it.
+                            findings_payload.append(build_independent_text_veto_finding(workflow_id))
+                            has_high_safety = True
+                            suitability = "REVIEW_REQUIRED"
+                            review_reason = "CHECK_CONTENT"
+                    if safety_confirmed and not findings_payload:
+                        if (
+                            snapshot_proofread_status != "COMPLETED" or snapshot_uncertain != []
+                            or snapshot_candidate_hash != compute_candidate_hash(
+                                text_to_check, source_sha256=snapshot_source_sha256
+                            )
+                        ):
+                            raise ChildSafetyError("UNCERTAIN_SPELLING", safety_events)
                         if image_bytes is None:
                             fetch_image = download_bytes or (
                                 lambda path: storage_service.download_object(
@@ -1245,6 +1276,7 @@ async def run_parent_submission_post_ocr(
                             text=text_to_check, private=True, context=review_context,
                             text_report=safety_result,
                         )
+                        review_reason = review.reason
                         if review.status == UNAVAILABLE:
                             raise ChildSafetyError(review.reason, safety_events)
                         if not review.approved or not current_review(
@@ -1390,7 +1422,11 @@ async def run_parent_submission_post_ocr(
                 locked.ToolCheckStatus = tool_check_status
                 if is_clean and preserve_draft_text() and not locked.ProofreadSuggestionsJson:
                     locked.SpellingAcceptedAt = now
-                locked.ToolCheckInputHash = snapshot_candidate_hash
+                if missing_text and not locked.CandidateHash:
+                    locked.CandidateHash = compute_candidate_hash(
+                        "", source_sha256=snapshot_source_sha256, is_image_only=snapshot_is_image_only,
+                    )
+                locked.ToolCheckInputHash = locked.CandidateHash if missing_text else snapshot_candidate_hash
                 locked.ToolCheckSuitability = suitability
                 locked.ToolCheckScopeJson = scope
                 locked.ToolCheckFindingsJson = findings_payload
@@ -1399,8 +1435,12 @@ async def run_parent_submission_post_ocr(
                 locked.ToolCheckPolicyBlocked = policy_blocked
                 locked.ToolCheckWorkflowId = workflow_id
                 locked.ToolCheckCompletedAt = now
-                final_status = "PASSED_READY_TO_ADD" if is_clean else "NEEDS_ADMIN_REVIEW"
+                final_status = "PASSED_READY_TO_ADD" if is_clean else classify_parent_hold(
+                    findings_payload, safety_confirmed=safety_confirmed, text_veto=text_veto,
+                    review_reason=review_reason, policy_blocked=policy_blocked, missing_text=missing_text,
+                )
                 locked.WorkflowStatus = final_status
+                locked.ToolCheckScopeJson = bind_parent_hold_scope(scope, locked, final_status)
                 locked.WorkerId = None
                 locked.LeaseExpiresAt = None
                 locked.RetryAfter = None

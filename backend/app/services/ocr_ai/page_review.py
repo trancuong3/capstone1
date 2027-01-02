@@ -81,6 +81,16 @@ def _unsafe_print(value: str) -> bool:
     return bool(_CONTACT.search(" ".join(folded.split())))
 
 
+def independent_text_safety_veto(text: str, context: str = "") -> bool:
+    """Reuse existing text-only vetoes when routing a blocked page to its owner.
+
+    A deterministic quality error must not hide a separate possible safety
+    issue. This neither issues a receipt nor changes the image-review mode.
+    """
+    normalized = normalize_safety_text(text)
+    return bool(_unsafe_print(normalized) or (context and _unsafe_print(context)) or urges_harm(normalized, context))
+
+
 def book_context(title: object, author: object = None) -> str:
     return "\n".join(
         normalize_safety_text(s) for s in (title, author) if isinstance(s, str) and s.strip()

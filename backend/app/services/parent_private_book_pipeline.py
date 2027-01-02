@@ -32,12 +32,13 @@ from app.diagnostic_logging import log_diagnostic
 from app.models import ParentBookPageSubmission
 from app.repositories.parent_private_book_repository import ParentPrivateBookRepository
 from app.services.book_quality_analyzer import analyse_verified_text
+from app.services.private_page_hold import bind_parent_hold_scope, classify_parent_hold
 from app.services.private_duplicate_consent import (
     find_staged_text_duplicate, find_text_duplicate, merge_ocr_metadata, pause_for_text_duplicate,
 )
 from app.services.ocr_ai.review_mode import complete_review_scope, final_text_only, preserve_draft_text
 from app.services.ocr_ai.page_review import (
-    UNAVAILABLE, book_context, complete_text_report, current_review, review_page, reviewed_scope,
+    UNAVAILABLE, book_context, complete_text_report, current_review, independent_text_safety_veto, review_page, reviewed_scope,
 )
 from app.services.ocr_ai.page_vision import PageVision
 from app.services.ocr_ai.child_safety import (
@@ -67,6 +68,7 @@ from app.services.ocr_content_extraction import (
 from app.services.parent_private_book_post_ocr import (
     build_empty_text_findings,
     build_image_only_findings,
+    build_independent_text_veto_finding,
     build_proofread_suggestions as _shared_build_proofread_suggestions,
     build_rights_declaration_finding,
     build_tool_check_scope,
@@ -507,7 +509,7 @@ async def process_submission_stages(
 
         now = datetime.now(timezone.utc)
         if not extracted_text or not extracted_words:
-            # Blank or image-only page: NEVER mark safe; escalate to Admin visual review.
+            # Missing readable text is an input issue; hold for owner rescan, never mark safe.
             extracted_meta["smart_ocr_extraction"]["artwork_candidate"] = True
             locked.OcrStatus = "NO_TEXT_DETECTED"
             locked.OcrText = ""
@@ -529,30 +531,19 @@ async def process_submission_stages(
             locked.ToolCheckSuitability = "REVIEW_REQUIRED"
             locked.ToolCheckPolicyBlocked = False
             locked.ToolCheckWorkflowId = uuid4()
-            locked.ToolCheckScopeJson = {
-                "modality": "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD",
-                "covers_all_chunks": True,
-                "chunks_checked": 0,
-                "total_chunks": 0,
-                "image_visual_safety_checked": False,
-                "requires_admin_visual_review": True,
-                "copyright_scanner_status": "NOT_CONFIGURED",
-                "local_ai_enforced": local_ai_enforced,
-            }
-            locked.ToolCheckFindingsJson = [
-                {
-                    "finding_id": hashlib.sha256(f"IMAGE_ONLY:{captured_sha}".encode("utf-8")).hexdigest()[:32],
-                    "source": "RULE",
-                    "category": "IMAGE_ONLY_OR_BLANK_PAGE",
-                    "severity": "MEDIUM",
-                    "content_type": "DESCRIPTION",
-                    "excerpt": "(Trang không phát hiện chữ hoặc chỉ có hình ảnh)",
-                    "explanation": "OCR không phát hiện chữ tiếng Việt trên trang này. Tool Check chỉ kiểm tra văn bản nên không thể tự xác nhận an toàn cho trang chỉ có hình ảnh hoặc trang trắng.",
-                    "recommendation": "Gửi Admin xem trực tiếp ảnh trang sách trước khi thêm vào sách.",
-                }
-            ]
+            locked.ToolCheckFindingsJson = build_image_only_findings(captured_sha)
             locked.ToolCheckCompletedAt = now
-            locked.WorkflowStatus = "NEEDS_ADMIN_REVIEW"
+            locked.WorkflowStatus = classify_parent_hold(
+                locked.ToolCheckFindingsJson, text_veto=False, missing_text=True,
+            )
+            locked.ToolCheckScopeJson = bind_parent_hold_scope(
+                {**build_tool_check_scope(
+                    chunks_checked=0, total_chunks=0,
+                    requires_admin_visual_review=not final_text_only(),
+                    local_ai_enforced=local_ai_enforced,
+                ), "covers_all_chunks": False},
+                locked, locked.WorkflowStatus,
+            )
             locked.WorkerId = None
             locked.LeaseExpiresAt = None
             locked.UpdatedAt = now
@@ -755,13 +746,15 @@ async def process_submission_stages(
             suitability="REVIEW_REQUIRED",
             findings=build_image_only_findings(captured_sha),
             provider_events=[],
-            scope=build_tool_check_scope(
+            scope={**build_tool_check_scope(
                 chunks_checked=0,
                 total_chunks=0,
-                requires_admin_visual_review=True,
+                requires_admin_visual_review=not final_text_only(),
                 local_ai_enforced=local_ai_enforced,
-            ),
+            ), "covers_all_chunks": False},
             policy_blocked=False,
+            text_veto=False,
+            missing_text=True,
         )
 
     if not is_image_only and ocr_status == "COMPLETED" and proofread_status in ("COMPLETED", "SKIPPED") and tool_check_status in ("PENDING", "RUNNING", "FAILED"):
@@ -777,32 +770,21 @@ async def process_submission_stages(
                 submission_id,
                 expected_version=captured_version,
                 expected_sha=captured_sha,
-                expected_candidate_hash=expected_candidate_hash,
+                expected_candidate_hash=candidate_hash,
+                effective_candidate_hash=expected_candidate_hash,
                 expected_worker_id=worker_id,
                 workflow_id=workflow_id,
                 suitability="REVIEW_REQUIRED",
-                findings=[{
-                    "finding_id": hashlib.sha256(f"EMPTY:{captured_sha}".encode("utf-8")).hexdigest()[:32],
-                    "source": "RULE",
-                    "category": "EMPTY_VERIFIED_TEXT",
-                    "severity": "MEDIUM",
-                    "content_type": "DESCRIPTION",
-                    "excerpt": "(Văn bản trống)",
-                    "explanation": "Nội dung trang sau chỉnh sửa đang trống.",
-                    "recommendation": "Bổ sung văn bản hợp lệ hoặc gửi Admin xem xét ảnh.",
-                }],
+                findings=build_empty_text_findings(captured_sha),
                 provider_events=[],
-                scope={
-                    "modality": "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD",
-                    "covers_all_chunks": True,
-                    "chunks_checked": 0,
-                    "total_chunks": 0,
-                    "image_visual_safety_checked": False,
-                    "requires_admin_visual_review": True,
-                    "copyright_scanner_status": "NOT_CONFIGURED",
-                    "local_ai_enforced": local_ai_enforced,
-                },
+                scope={**build_tool_check_scope(
+                    chunks_checked=0, total_chunks=0,
+                    requires_admin_visual_review=not final_text_only(),
+                    local_ai_enforced=local_ai_enforced,
+                ), "covers_all_chunks": False},
                 policy_blocked=False,
+                text_veto=False,
+                missing_text=True,
             )
 
         # Sub-check 3a: Deterministic rules + duplicate page detection inside same book
@@ -818,7 +800,7 @@ async def process_submission_stages(
                 "content_type": "DESCRIPTION",
                 "excerpt": rule_finding.original_excerpt,
                 "explanation": rule_finding.explanation,
-                "recommendation": "Kiểm tra lại văn bản hoặc gửi Admin xem xét.",
+                "recommendation": "Kiểm tra và sửa văn bản trước khi chạy kiểm tra lại.",
             })
 
         duplicate_page = find_text_duplicate(text_to_check, committed_texts, own_page_number=own_page_number)
@@ -898,9 +880,22 @@ async def process_submission_stages(
                 workflow_id=workflow_id,
             )
 
-        suitability = str(safety_result.get("suitability") or "REVIEW_REQUIRED")
-        raw_safety_findings = list(safety_result.get("findings") or [])
-        safety_events = _compact_provider_events(list(safety_result.get("provider_events") or []))
+        # Malformed provider output is a technical retry, not an inferred
+        # clean assessment or a reason to send a page to Admin.
+        if (
+            not isinstance(safety_result, dict) or not safety_result.get("suitability")
+            or not isinstance(safety_result.get("findings"), list)
+            or any(not isinstance(finding, dict) for finding in safety_result["findings"])
+        ):
+            return await _persist_stage_failure(
+                db, submission_id, expected_version=captured_version, expected_sha=captured_sha,
+                expected_candidate_hash=expected_candidate_hash, expected_worker_id=worker_id,
+                stage="TOOL_CHECK", error_code="INVALID_SAFETY_RESPONSE", workflow_id=workflow_id,
+            )
+        suitability = str(safety_result["suitability"])
+        raw_safety_findings = safety_result["findings"]
+        raw_events = safety_result.get("provider_events")
+        safety_events = _compact_provider_events(raw_events if isinstance(raw_events, list) else [])
         covers_all_chunks = complete_text_report(safety_result, text_to_check)
         if not covers_all_chunks:
             return await _persist_stage_failure(
@@ -916,6 +911,7 @@ async def process_submission_stages(
                 workflow_id=workflow_id,
             )
 
+        safety_confirmed = suitability == "SUITABLE" and safety_result.get("findings") == []
         has_high_safety = suitability == "NOT_RECOMMENDED"
         for sf in raw_safety_findings:
             sev = str(sf.get("severity") or "MEDIUM")
@@ -941,8 +937,8 @@ async def process_submission_stages(
                 "severity": "MEDIUM",
                 "content_type": "DESCRIPTION",
                 "excerpt": "(Chưa khai rõ nguồn/quyền sử dụng cho mục Nguồn khác)",
-                "explanation": "Hệ thống chưa có scanner bản quyền tự động và mục Nguồn khác chưa có căn cứ rõ ràng nên cần Admin rà soát thủ công.",
-                "recommendation": "Bổ sung rõ nguồn gốc hoặc gửi Admin xem xét.",
+                "explanation": "Hệ thống chưa có scanner bản quyền tự động và mục Nguồn khác chưa có căn cứ rõ ràng nên chưa thể thêm trang vào sách.",
+                "recommendation": "Bổ sung rõ nguồn gốc và quyền sử dụng, rồi kiểm tra lại.",
             })
 
         # No text-only pass. A later admin decision cannot replace the missing
@@ -953,7 +949,23 @@ async def process_submission_stages(
             await db.rollback()
             return None
         context = book_context(book.Title, book.Author)
+        text_veto = independent_text_safety_veto(text_to_check, context)
         await db.rollback()
+        if text_veto:
+            # The complete candidate has an independent safety veto. No image
+            # download or additional model can waive it; hold for Admin review.
+            combined_findings.append(build_independent_text_veto_finding(workflow_id))
+            return await _persist_tool_check_result(
+                db, submission_id, expected_version=captured_version, expected_sha=captured_sha,
+                expected_candidate_hash=expected_candidate_hash, expected_worker_id=worker_id,
+                workflow_id=workflow_id, suitability="NOT_RECOMMENDED" if suitability == "NOT_RECOMMENDED" else "REVIEW_REQUIRED",
+                findings=combined_findings, provider_events=safety_events,
+                scope=build_tool_check_scope(
+                    chunks_checked=safety_result["chunks_completed"], total_chunks=safety_result["chunks_total"],
+                    requires_admin_visual_review=not final_text_only(), local_ai_enforced=local_ai_enforced,
+                ), policy_blocked=True, review_context=context, safety_confirmed=safety_confirmed,
+                text_veto=True, review_reason="CHECK_CONTENT",
+            )
         if image_bytes is None:
             try:
                 image_bytes = await asyncio.to_thread(download_fn, storage_path)
@@ -981,7 +993,8 @@ async def process_submission_stages(
                 chunks_checked=safety_result["chunks_completed"], total_chunks=safety_result["chunks_total"],
                 requires_admin_visual_review=not final_text_only(), local_ai_enforced=local_ai_enforced,
             )
-            reason = "UNCERTAIN_SPELLING" if uncertain else review.reason
+            # Never mask an independent review objection with spelling uncertainty.
+            reason = "UNCERTAIN_SPELLING" if uncertain and review.approved else review.reason
             has_high_safety = has_high_safety or reason in {"CHECK_IMAGE", "CHECK_CONTENT"}
             if suitability == "SUITABLE":
                 suitability = "REVIEW_REQUIRED"
@@ -1009,6 +1022,9 @@ async def process_submission_stages(
             scope=scope,
             policy_blocked=has_high_safety,
             review_context=context,
+            safety_confirmed=safety_confirmed,
+            text_veto=text_veto,
+            review_reason=review.reason,
         )
 
     return await repo.get_submission(submission_id)
@@ -1121,6 +1137,10 @@ async def _persist_tool_check_result(
     scope: dict[str, Any],
     policy_blocked: bool,
     review_context: str = "",
+    safety_confirmed: bool = False,
+    text_veto: bool | None = None,
+    review_reason: str | None = None,
+    missing_text: bool = False,
 ) -> ParentBookPageSubmission | None:
     repo = ParentPrivateBookRepository(db)
     locked = await repo.get_submission(submission_id, lock=True)
@@ -1152,6 +1172,7 @@ async def _persist_tool_check_result(
         suitability == "SUITABLE"
         and len(findings) == 0
         and not policy_blocked
+        and text_veto is not True
         and complete_review_scope(scope)
         and scope.get("covers_all_chunks") is True
         and current_review(
@@ -1166,7 +1187,11 @@ async def _persist_tool_check_result(
         locked.WorkflowStatus = "PASSED_READY_TO_ADD"
     else:
         locked.ToolCheckStatus = "FLAGGED" if (findings or suitability != "SUITABLE") else "NEEDS_MANUAL_REVIEW"
-        locked.WorkflowStatus = "NEEDS_ADMIN_REVIEW"
+        locked.WorkflowStatus = classify_parent_hold(
+            findings, safety_confirmed=safety_confirmed, text_veto=text_veto,
+            review_reason=review_reason, policy_blocked=policy_blocked, missing_text=missing_text,
+        )
+    locked.ToolCheckScopeJson = bind_parent_hold_scope(scope, locked, locked.WorkflowStatus)
 
     locked.WorkerId = None
     locked.LeaseExpiresAt = None

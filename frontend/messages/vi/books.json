@@ -340,6 +340,8 @@
     }
   },
   "privateManager": {
+    "ownerCorrectionNotice": "Ba mẹ cần chỉnh sửa văn bản hoặc khai báo nguồn/quyền sử dụng rồi kiểm tra lại. Trang chưa được thêm vào sách.",
+    "ownerMissingTextNotice": "Chưa nhận diện được chữ. Hãy tải ảnh rõ chữ hoặc bổ sung văn bản và kiểm tra lại. Trang chưa được thêm vào sách.",
     "duplicateWarning": "Phát hiện trang trùng lặp",
     "duplicateMatchedPage": "Trùng với trang {page} trong sách.",
     "duplicateExplanation": "Bạn có thể thay ảnh hoặc hủy trang. Nếu muốn giữ cả hai, hãy xác nhận để tiếp tục kiểm tra chữ và an toàn nội dung. Trang chưa được thêm vào sách.",

@@ -106,6 +106,7 @@ const STAGE_LABEL_KEYS: Record<string, string> = {
   COMPLETED: "privateManager.statusLabels.COMPLETED",
   PASSED: "privateManager.statusLabels.PASSED",
   FLAGGED: "privateManager.statusLabels.FLAGGED",
+  NEEDS_MANUAL_REVIEW: "privateManager.statusLabels.FLAGGED",
   NO_TEXT_DETECTED: "privateManager.statusLabels.NO_TEXT_DETECTED",
   SKIPPED: "privateManager.statusLabels.SKIPPED",
   FAILED: "privateManager.statusLabels.FAILED",
@@ -243,6 +244,27 @@ function stageStatusLabel(
   return STAGE_LABEL_KEYS[status] ? t(STAGE_LABEL_KEYS[status]) : status;
 }
 
+function ownerCorrectionNotice(
+  sub: ParentPageSubmissionDTO,
+  t: BooksTranslateFn,
+): string | null {
+  // The server exposes these fixed reasons for NEEDS_RECHECK only when its
+  // version-bound owner-correction marker is current, not for historical holds.
+  const reasons = sub.tool_check_review_reasons;
+  if (
+    sub.workflow_status !== "NEEDS_RECHECK" ||
+    sub.duplicate_warning ||
+    !reasons?.length ||
+    reasons.some(
+      (reason) => reason !== "TEXT_QUALITY" && reason !== "RIGHTS_DECLARATION",
+    )
+  )
+    return null;
+  if (sub.is_image_only || !sub.candidate_text?.trim())
+    return t("privateManager.ownerMissingTextNotice");
+  return t("privateManager.ownerCorrectionNotice");
+}
+
 function parentNoticeMeta(
   sub: ParentPageSubmissionDTO,
   t: BooksTranslateFn,
@@ -277,7 +299,9 @@ function parentNoticeMeta(
   if (sub.workflow_status === "NEEDS_RECHECK") {
     return {
       className: "border-orange-300 bg-orange-50 text-orange-950",
-      title: t("privateManager.toolCheckRecheckNotice"),
+      title:
+        ownerCorrectionNotice(sub, t) ??
+        t("privateManager.toolCheckRecheckNotice"),
     };
   }
   if (sub.tool_check_findings_count > 0) {
@@ -371,6 +395,8 @@ function lockReasonForSubmission(
     return t("privateManager.reasonCheckFailed");
   }
   if (sub.workflow_status === "NEEDS_RECHECK") {
+    const ownerNotice = ownerCorrectionNotice(sub, t);
+    if (ownerNotice) return ownerNotice;
     if (
       sub.tool_check_status === "FLAGGED" ||
       sub.tool_check_findings_count > 0
@@ -3127,7 +3153,8 @@ function ParentPrivateBookManagerContent({
                               {reviewGap ? lockReason : parentNotice.title}
                             </p>
                             {(sub.workflow_status === "NEEDS_ADMIN_REVIEW" ||
-                              sub.workflow_status === "PENDING_ADMIN") &&
+                              sub.workflow_status === "PENDING_ADMIN" ||
+                              ownerCorrectionNotice(sub, t)) &&
                             sub.tool_check_review_reasons?.length ? (
                               <ul className="mt-2 list-disc space-y-1 pl-4">
                                 {sub.tool_check_review_reasons.map((reason) => (

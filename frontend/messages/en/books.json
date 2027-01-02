@@ -340,6 +340,8 @@
     }
   },
   "privateManager": {
+    "ownerCorrectionNotice": "Parents need to correct the text or source/usage declaration, then recheck. This page has not been added to the book.",
+    "ownerMissingTextNotice": "No readable text was detected. Upload a clear image with text or add text, then recheck. This page has not been added to the book.",
     "duplicateWarning": "Duplicate page detected",
     "duplicateMatchedPage": "Matches page {page} in this book.",
     "duplicateExplanation": "Replace or cancel this page, or confirm that you want to keep both and continue text and safety checks. The page has not been added to the book.",

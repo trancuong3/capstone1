@@ -340,6 +340,8 @@
     }
   },
   "privateManager": {
+    "ownerCorrectionNotice": "Eltern müssen den Text oder die Quellen- und Nutzungsangaben korrigieren und erneut prüfen. Die Seite wurde nicht zum Buch hinzugefügt.",
+    "ownerMissingTextNotice": "Es wurde kein lesbarer Text erkannt. Lade ein klares Bild mit Text hoch oder ergänze Text und prüfe erneut. Die Seite wurde nicht zum Buch hinzugefügt.",
     "duplicateWarning": "Doppelte Seite erkannt",
     "duplicateMatchedPage": "Entspricht Seite {page} in diesem Buch.",
     "duplicateExplanation": "Ersetze oder storniere die Seite oder bestätige, dass beide erhalten bleiben und Text- und Sicherheitsprüfungen fortgesetzt werden. Die Seite wurde noch nicht zum Buch hinzugefügt.",

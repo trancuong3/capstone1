@@ -340,6 +340,8 @@
     }
   },
   "privateManager": {
+    "ownerCorrectionNotice": "Les parents doivent corriger le texte ou la déclaration de source et de droits, puis relancer la vérification. La page n’a pas été ajoutée au livre.",
+    "ownerMissingTextNotice": "Aucun texte lisible détecté. Importez une image claire contenant du texte ou ajoutez du texte, puis relancez la vérification. La page n’a pas été ajoutée au livre.",
     "duplicateWarning": "Page en double détectée",
     "duplicateMatchedPage": "Correspond à la page {page} de ce livre.",
     "duplicateExplanation": "Remplacez ou annulez la page, ou confirmez la conservation des deux pour poursuivre les vérifications de texte et de sécurité. La page n’a pas encore été ajoutée au livre.",

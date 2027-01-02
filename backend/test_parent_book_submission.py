@@ -203,7 +203,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(checked, ["Meo con di hoc buoi sang."])
             self.assertEqual(sub.CandidateText, checked[0])
             self.assertIsNone(sub.SpellingAcceptedAt)
-            self.assertEqual(sub.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
+            self.assertEqual(sub.WorkflowStatus, "NEEDS_RECHECK")
             self.assertIn("CHECK_SPELLING", {f["category"] for f in sub.ToolCheckFindingsJson})
             self.assertNotIn("page_review", sub.ToolCheckScopeJson)
             version, digest = sub.SubmissionVersion, sub.CandidateHash
@@ -257,7 +257,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
         async with self.fixture.sessions() as db:
             processed = await process_submission_stages(db, UUID(sub_id), hooks=hooks)
             assert processed is not None
-            self.assertEqual(processed.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
+            self.assertEqual(processed.WorkflowStatus, "NEEDS_RECHECK")
             self.assertIn("UNCERTAIN_SPELLING", [f["category"] for f in processed.ToolCheckFindingsJson])
             self.assertEqual(processed.CandidateText, "Mèo con đi học buổi sáng.")
             self.assertEqual(processed.UncertainWordIndicesJson, [2])
@@ -370,7 +370,7 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             })
             self.assertEqual(added.status_code, 201, added.text)
 
-    async def test_blank_or_image_only_page_never_marked_safe_routes_to_admin(self) -> None:
+    async def test_blank_or_image_only_page_never_marked_safe_requires_owner_rescan(self) -> None:
         book_id = await self._create_book("Trang Chỉ Có Hình")
         async with self.fixture.client(self.app, "token-parent-a") as client_a:
             up = await client_a.post(
@@ -390,15 +390,21 @@ class ParentBookSubmissionPipelineTests(unittest.IsolatedAsyncioTestCase):
             )
             assert processed is not None
             self.assertTrue(processed.IsImageOnly)
-            self.assertEqual(processed.WorkflowStatus, "NEEDS_ADMIN_REVIEW")
+            self.assertEqual(processed.WorkflowStatus, "NEEDS_RECHECK")
             self.assertEqual(processed.ToolCheckSuitability, "REVIEW_REQUIRED")
-            self.assertTrue(processed.ToolCheckScopeJson.get("requires_admin_visual_review"))
+            self.assertFalse(processed.ToolCheckScopeJson.get("covers_all_chunks"))
             self.assertFalse(processed.ToolCheckScopeJson.get("image_visual_safety_checked"))
 
         async with self.fixture.client(self.app, "token-parent-a") as client_a:
             detail = (await client_a.get(f"/books/my-books/{book_id}/submissions/{sub_id}")).json()
             self.assertFalse(detail["can_add_to_book"])
-            self.assertTrue(detail["can_request_admin_review"])
+            self.assertFalse(detail["can_request_admin_review"])
+            self.assertEqual(detail["tool_check_review_reasons"], ["TEXT_QUALITY"])
+            denied = await client_a.post(
+                f"/books/my-books/{book_id}/submissions/{sub_id}/request-admin-review",
+                json={"expected_submission_version": detail["submission_version"], "expected_candidate_hash": detail["candidate_hash"]},
+            )
+            self.assertEqual(denied.status_code, 409)
             # Direct API add-page MUST reject image-only unapproved page
             add_res = await client_a.post(
                 f"/books/my-books/{book_id}/submissions/{sub_id}/add-page",

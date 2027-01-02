@@ -290,7 +290,7 @@ def build_image_only_findings(source_sha256: str) -> list[dict[str, Any]]:
                 "Tool Check chỉ kiểm tra văn bản nên không thể tự xác nhận an toàn "
                 "cho trang chỉ có hình ảnh hoặc trang trắng."
             ),
-            "recommendation": "Gửi Admin xem trực tiếp ảnh trang sách trước khi thêm vào sách.",
+            "recommendation": "Chọn ảnh rõ chữ hoặc bổ sung văn bản trước khi kiểm tra lại. Trang chưa được thêm vào sách.",
         }
     ]
 
@@ -307,7 +307,7 @@ def build_empty_text_findings(source_sha256: str) -> list[dict[str, Any]]:
             "content_type": "DESCRIPTION",
             "excerpt": "(Văn bản trống)",
             "explanation": "Nội dung trang sau chỉnh sửa đang trống.",
-            "recommendation": "Bổ sung văn bản hợp lệ hoặc gửi Admin xem xét ảnh.",
+            "recommendation": "Bổ sung văn bản hợp lệ và kiểm tra lại trước khi thêm vào sách.",
         }
     ]
 
@@ -330,7 +330,7 @@ def build_rule_findings(
                 "content_type": "DESCRIPTION",
                 "excerpt": rule_finding.original_excerpt,
                 "explanation": rule_finding.explanation,
-                "recommendation": "Kiểm tra lại văn bản hoặc gửi Admin xem xét.",
+                "recommendation": "Kiểm tra và sửa văn bản trước khi chạy kiểm tra lại.",
             }
         )
 
@@ -355,11 +355,21 @@ def build_rights_declaration_finding(
             "excerpt": "(Chưa khai rõ nguồn/quyền sử dụng cho mục Nguồn khác)",
             "explanation": (
                 "Hệ thống chưa có scanner bản quyền tự động và mục Nguồn khác chưa có căn cứ rõ ràng "
-                "nên cần Admin rà soát thủ công."
+                "nên chưa thể thêm trang vào sách."
             ),
-            "recommendation": "Bổ sung rõ nguồn gốc hoặc gửi Admin xem xét.",
+            "recommendation": "Bổ sung rõ nguồn gốc và quyền sử dụng, rồi kiểm tra lại.",
         }
     return None
+
+
+def build_independent_text_veto_finding(workflow_id: object) -> dict[str, Any]:
+    return {
+        "finding_id": hashlib.sha256(f"TEXT_VETO:{workflow_id}".encode()).hexdigest()[:32],
+        "source": "RULE", "category": "CHECK_CONTENT", "severity": "HIGH",
+        "content_type": "DESCRIPTION", "excerpt": "",
+        "explanation": "Cần xem xét mức phù hợp của nội dung đối với trẻ.",
+        "recommendation": "Gửi Admin xem xét.",
+    }
 
 
 def format_safety_findings(

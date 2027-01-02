@@ -1843,6 +1843,73 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each([
+    {
+      missing: false,
+      reasons: ["RIGHTS_DECLARATION" as const],
+      notice:
+        "Ba mẹ cần chỉnh sửa văn bản hoặc khai báo nguồn/quyền sử dụng rồi kiểm tra lại. Trang chưa được thêm vào sách.",
+      reason:
+        "Căn cứ sử dụng nội dung chưa rõ. Ba mẹ hãy kiểm tra khai báo nguồn và quyền sử dụng.",
+    },
+    {
+      missing: true,
+      reasons: ["TEXT_QUALITY" as const],
+      notice:
+        "Chưa nhận diện được chữ. Hãy tải ảnh rõ chữ hoặc bổ sung văn bản và kiểm tra lại. Trang chưa được thêm vào sách.",
+      reason: "Hãy kiểm tra chính tả và các dòng bị thiếu hoặc trùng.",
+    },
+  ])(
+    "guides Parent correction without escalating non-risk held pages ($missing)",
+    async ({ missing, reasons, notice, reason }) => {
+      const held = makeSubmission({
+        workflow_status: "NEEDS_RECHECK",
+        workflow_status_label: "Cần ba mẹ chỉnh sửa",
+        ocr_status: missing ? "NO_TEXT_DETECTED" : "COMPLETED",
+        is_image_only: missing,
+        candidate_text: missing ? "" : "Bé Lan trồng đậu.",
+        tool_check_status: "FLAGGED",
+        tool_check_findings_count: 1,
+        tool_check_review_reasons: reasons,
+        tool_check_parent_notice: notice,
+        can_add_to_book: false,
+        can_request_admin_review: false,
+        can_retry: true,
+      });
+      const detail = {
+        book: makeBookSummary({ pending_submission_count: 1 }),
+        pages: [],
+        submissions: [held],
+      };
+      apiFetchFixture.mockImplementation(async (input) => {
+        const pathname = new URL(String(input)).pathname;
+        if (pathname.endsWith("/image"))
+          return new Response(new Blob(["png"], { type: "image/png" }));
+        if (pathname === `/books/my-books/${BOOK_ID}`)
+          return Response.json(detail);
+        throw new Error(`Unexpected ${pathname}`);
+      });
+      render(
+        <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+          <AppServicesProvider>
+            <ParentPrivateBookManager bookId={BOOK_ID} />
+          </AppServicesProvider>
+        </AuthRuntimeContext.Provider>,
+      );
+      expect((await screen.findAllByText(notice)).length).toBeGreaterThan(0);
+      expect(screen.getByText(reason)).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Nhờ ViRead xem xét" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Sửa nội dung" }),
+      ).toBeEnabled();
+      expect(
+        screen.getByRole("button", { name: "Chờ xem xét (0)" }),
+      ).toBeInTheDocument();
+    },
+  );
+
   it("paginates committed pages inside ParentPrivateBookManager and preserves returnPage back link", async () => {
     const pages = Array.from({ length: 15 }, (_, idx) => ({
       page_id: `dd000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
