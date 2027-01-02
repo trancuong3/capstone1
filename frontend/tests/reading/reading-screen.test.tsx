@@ -666,6 +666,53 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       15000,
     );
 
+    it("opens the mic at the first committed page control", async () => {
+      repeatedLinePage();
+      let clicked = false;
+      // Observe the first committed control, not a later polling interval
+      // after passive effects have already had a chance to initialize it.
+      const observer = new MutationObserver(() => {
+        const control = screen.queryByRole("button", {
+          name: "Bé đọc với nhận diện giọng nói",
+        });
+        if (
+          !(control instanceof HTMLButtonElement) ||
+          control.disabled ||
+          clicked
+        )
+          return;
+        clicked = true;
+        observer.disconnect();
+        control.click();
+      });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["disabled"],
+      });
+      try {
+        render(profileView(childFixture.id));
+        await waitFor(() => expect(clicked).toBe(true));
+        await screen.findByRole("button", {
+          name: "Dừng nhận diện giọng nói",
+        });
+        const rec = Recognition.instances[0]!;
+        expect(rec.onresult).toBeTypeOf("function");
+        await act(async () => rec.say(["Bé Lan đi"]));
+        const panel = await screen.findByTestId(
+          "reading-line-choice",
+          {},
+          { timeout: 1800 },
+        );
+        expect(within(panel).getAllByRole("button")).toHaveLength(2);
+        expect(speechPlayerMock.play).not.toHaveBeenCalled();
+        expect(compareTranscriptMock).not.toHaveBeenCalled();
+      } finally {
+        observer.disconnect();
+      }
+    });
+
     it.each(["a new final", "a change of reader"] as const)(
       "similar lines cancel the old question on %s",
       async (reason) => {
@@ -675,6 +722,12 @@ describe("ReadingScreen presentation with typed test-local service responses", (
           name: "Bé đọc với nhận diện giọng nói",
         });
         vi.useFakeTimers();
+        // Verify the 300ms boundary using the same integer clock as the fake
+        // intervals: a fractional monotonic origin can subtract to 299.99999999999994.
+        const fakeClockOrigin = Date.now();
+        vi.spyOn(performance, "now").mockImplementation(
+          () => Date.now() - fakeClockOrigin,
+        );
         try {
           await act(async () => fireEvent.click(start));
           const rec = Recognition.instances[0]!;
