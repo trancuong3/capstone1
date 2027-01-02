@@ -633,7 +633,7 @@ describe("BookScannerScreen local OCR photo upload", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        /kiểm tra chính tả và xem nội dung có phù hợp với trẻ không/i,
+        /trước khi bé đọc, ViRead kiểm tra chính tả, nội dung và hình ảnh/i,
       ),
     ).toBeInTheDocument();
 

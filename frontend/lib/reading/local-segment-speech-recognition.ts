@@ -40,7 +40,10 @@ import { SPEECH_CAPTURE_WORKLET } from "@/lib/reading/speech-capture-worklet";
 import { SpeechPreRoll } from "@/lib/reading/speech-pre-roll";
 import {
   isBoundedNoiseBurst16k,
+  isInitialToneBurst16k,
   isStationaryNonSpeech16k,
+  isSteadyTonePreview16k,
+  isStoppedTone,
 } from "@/lib/reading/stationary-non-speech";
 import { tokenizeVietnameseText } from "@/lib/reading/vietnamese-text";
 import {
@@ -678,6 +681,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private workletNode: AudioWorkletNode | null = null;
   private workletUrl: string | null = null;
   private resampler: StatefulResampler16k | null = null;
+  private nativeToneWindow: SpeechPreRoll | null = null;
   private abortController: AbortController | null = null;
   private interimAbortController: AbortController | null = null;
   private resultsHistory: SegmentSpeechResultItem[] = [];
@@ -955,6 +959,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       this.audioGraphReadyPromise = null;
     } else {
       this.resampler?.reset();
+      this.nativeToneWindow?.clear();
     }
     this.resetSegmentState();
     this.captureGrant = getSpeechUploadGrant();
@@ -2056,13 +2061,14 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
       // A socket can report an interim or unsolicited final before our local
       // flush. Pending (already flushed) turns have their own PCM decision.
-      if (
-        isCurrentStreamingTurn &&
-        rawText &&
-        this.speechSamples > 0 &&
-        ctx.matchesRecentPlayback?.(this.currentSegmentSamples())
-      )
-        return;
+      if (isCurrentStreamingTurn && rawText && this.speechSamples > 0) {
+        const samples = this.currentSegmentSamples();
+        if (
+          ctx.matchesRecentPlayback?.(samples) ||
+          (msg.type === "interim" && isSteadyTonePreview16k(samples))
+        )
+          return;
+      }
 
       if (msg.type === "interim") {
         if (
@@ -2411,6 +2417,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     }
     this.sourceNode = null;
     this.resampler = null;
+    this.nativeToneWindow?.clear();
+    this.nativeToneWindow = null;
     if (this.audioCtx) {
       if (this.audioCtxOwned) {
         void this.audioCtx.close().catch(() => undefined);
@@ -2523,12 +2531,22 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       this.sourceNode = source;
       const resampler = new StatefulResampler16k(ctx.sampleRate);
       this.resampler = resampler;
+      // Resampling distorts the edges of a pure tone. Preserve at most the
+      // 450 ms pre-roll, a short tone and one pause in memory until Stop.
+      this.nativeToneWindow =
+        ctx.sampleRate === 44_100 || ctx.sampleRate === 48_000
+          ? new SpeechPreRoll(Math.ceil(ctx.sampleRate * 1.2))
+          : null;
       const meter = new SpeechBandMeter16k();
       this.noiseFloor = INITIAL_NOISE_FLOOR;
       // Keep filter state across frames but never across microphone captures.
       // Worklet and legacy WebViews use exactly the same activity signal.
-      const consumeCapture = (mono16: Float32Array) => {
-        if (!this.captureReady && mono16.length > 0) this.reportCapture(true);
+      const consumeCapture = (raw: Float32Array) => {
+        if (!raw.length) return;
+        if (this.active) this.nativeToneWindow?.append(raw);
+        const mono16 = resampler.process(raw);
+        if (!mono16.length) return;
+        if (!this.captureReady) this.reportCapture(true);
         meter.measure(mono16);
         this.consumeSamples16k(mono16, meter);
       };
@@ -2560,11 +2578,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
               cutoff !== null && firstFrame < cutoff
                 ? samples.subarray(cutoff - firstFrame)
                 : samples;
-            if (!raw?.length) return;
-            const mono16 = resampler.process(raw);
-            if (mono16.length > 0) {
-              consumeCapture(mono16);
-            }
+            consumeCapture(raw);
           };
           this.workletNode = worklet;
           source.connect(worklet);
@@ -2584,10 +2598,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         processor.onaudioprocess = (ev: AudioProcessingEvent) => {
           if (isStale()) return;
           const raw = ev.inputBuffer.getChannelData(0);
-          const mono16 = resampler.process(raw);
-          if (mono16.length > 0) {
-            consumeCapture(mono16);
-          }
+          consumeCapture(raw);
         };
         source.connect(processor);
         processor.connect(silentGain);
@@ -2618,6 +2629,24 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       this.onerror?.({ error: isDenied ? "not-allowed" : "audio-capture" });
       this.onend?.();
       return false;
+    }
+  }
+
+  private stoppedOnTone(combined: Float32Array): boolean {
+    if (!this.nativeToneWindow) return isStoppedTone(combined);
+    const rate = this.audioCtx?.sampleRate;
+    if (!rate) return false;
+    const input = this.nativeToneWindow.drain();
+    try {
+      // Never classify a turn from just its tail. The ring can include
+      // extra quiet lead-in, but it must cover all samples in this turn.
+      if (
+        Math.ceil((input.length * TARGET_SAMPLE_RATE) / rate) < combined.length
+      )
+        return false;
+      return isStoppedTone(input, rate);
+    } finally {
+      input.fill(0);
     }
   }
 
@@ -2932,7 +2961,10 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       total - this.segmentPreRollSamples,
     );
     const ctx = this.getContext?.() ?? {};
-    if (ctx.matchesRecentPlayback?.(combined)) {
+    if (
+      ctx.matchesRecentPlayback?.(combined) ||
+      isSteadyTonePreview16k(combined)
+    ) {
       parentSignal?.removeEventListener("abort", forwardAbort);
       if (this.interimAbortController === interimCtrl)
         this.interimAbortController = null;
@@ -3143,7 +3175,15 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         ),
         continuesNoise,
       ) ||
-      (!carryOverlap && !continuesNoise && isBoundedNoiseBurst16k(combined));
+      (!carryOverlap &&
+        !continuesNoise &&
+        (isBoundedNoiseBurst16k(combined) ||
+          (this.stopping &&
+            sharedSamples === 0 &&
+            this.stoppedOnTone(combined)) ||
+          (sliceStart === 0 &&
+            silenceTailSamples > 0 &&
+            isInitialToneBurst16k(combined))));
     this.resetSegmentState();
     this.overlapEndSample = emitsWithOverlapCarry ? this.capturedSamples : null;
     this.overlapWasNoise = emitsWithOverlapCarry && noiseOnly;

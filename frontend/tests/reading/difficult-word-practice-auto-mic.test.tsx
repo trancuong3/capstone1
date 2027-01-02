@@ -2839,6 +2839,48 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
     );
   }
 
+  it("does not upload separated competing sounds as a difficult-word attempt", async () => {
+    prepareDeviceRecognition();
+    const wav = Object.assign(new Blob(["mixed"], { type: "audio/wav" }), {
+      pcm16k: new Float32Array(8000).fill(0.05),
+      competingAudio: true,
+    });
+    vi.mocked(shortWordAudio.prepareShortWordAudio).mockResolvedValueOnce(
+      wav as never,
+    );
+    const transcribeSamples = vi.fn(async () => ({ text: "ô", decodeMs: 4 }));
+    vi.spyOn(browserWasmStt, "getBrowserWasmSttClient").mockReturnValue({
+      isReady: () => true,
+      transcribeSamples,
+    } as unknown as browserWasmStt.BrowserWasmSttClient);
+    const saved = vi.fn(async () => {});
+    const user = userEvent.setup();
+    render(
+      <DifficultWordPracticePanel
+        child={childFixture}
+        onClose={vi.fn()}
+        onProgressSaved={saved}
+        onSelectWord={vi.fn()}
+        word={wordItem}
+        words={[wordItem]}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Bắt đầu luyện/ }));
+    await user.click(
+      await screen.findByRole("button", { name: /Dừng ghi âm/ }),
+    );
+    await waitFor(() =>
+      expect(shortWordAudio.prepareShortWordAudio).toHaveBeenCalled(),
+    );
+    expect(transcribeSamples).not.toHaveBeenCalled();
+    expect(evaluatePracticeWordMock).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
+    expect(
+      await screen.findByRole("button", { name: /Tiếp tục thử/ }),
+    ).toBeEnabled();
+    expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     "does not upload or grade missing speech and stops after one retry (cloud allowed: %s)",
     async (cloud) => {

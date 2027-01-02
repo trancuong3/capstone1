@@ -1,6 +1,9 @@
 import {
   isBoundedNoiseBurst16k,
+  isIsolatedRecorderTone16k,
+  isInitialToneBurst16k,
   isStationaryNonSpeech16k,
+  quietLeadingRecorderTone16k,
 } from "./stationary-non-speech";
 import { preserveRecordingPolicy } from "@/lib/reading/device-stt-policy";
 
@@ -100,16 +103,20 @@ function encodeMonoWav(
 export type PreparedShortWordAudio = Blob & {
   readonly blob: Blob;
   readonly pcm16k: Float32Array | null;
+  /** Two separated sounds with very different levels. No reliable speaker attribution. */
+  readonly competingAudio?: boolean;
 };
 
 function attachShortWordAudioMeta(
   blob: Blob,
   pcm16k: Float32Array | null,
+  competingAudio = false,
 ): PreparedShortWordAudio {
   try {
     Object.defineProperties(blob, {
       blob: { value: blob, enumerable: true, configurable: true },
       pcm16k: { value: pcm16k, enumerable: true, configurable: true },
+      competingAudio: { value: competingAudio, configurable: true },
     });
     return blob as PreparedShortWordAudio;
   } catch {
@@ -117,6 +124,7 @@ function attachShortWordAudioMeta(
     Object.defineProperties(copy, {
       blob: { value: copy, enumerable: true, configurable: true },
       pcm16k: { value: pcm16k, enumerable: true, configurable: true },
+      competingAudio: { value: competingAudio, configurable: true },
     });
     return copy as PreparedShortWordAudio;
   }
@@ -336,10 +344,17 @@ export async function prepareShortWordAudio(
 
   const frameLength = sampleRate / 50; // 20ms (320 samples)
   const frameRms: number[] = [];
-  const input = repairShortClicks(audio.samples, sampleRate);
+  const recorder = blob.type.split(";")[0] === "audio/webm";
+  const decoded = repairShortClicks(audio.samples, sampleRate);
+  const input = recorder ? quietLeadingRecorderTone16k(decoded) : decoded;
   // A brief beep surrounded by silence can look like a word to the level
   // meter. Check the unamplified capture before adding synthetic padding.
-  if (isBoundedNoiseBurst16k(input, true)) return null;
+  if (
+    isBoundedNoiseBurst16k(input, true) ||
+    isInitialToneBurst16k(input) ||
+    (recorder && isIsolatedRecorderTone16k(input))
+  )
+    return null;
   // Recorder codecs ring at abrupt starts and stops. Check the original
   // signal before padding, filtering and gain change those edges further.
   // Check the full window first. Removing codec edges up front would
@@ -429,6 +444,52 @@ export async function prepareShortWordAudio(
       ? Math.min(filteredSamples.length, lastActiveSample + trailMargin)
       : filteredSamples.length;
 
+  // Keep separate, quieter answers before or after a much louder sound.
+  // Require 60 ms of quiet followed by 60 ms of sustained energy, looking
+  // outwards from the loud part. Do not extend an ordinary decaying vowel.
+  const quietLevel = Math.max(0.0006, floor * 1.8);
+  let competingAudio = false;
+  if (recorder && quietLevel < activeThresh) {
+    const separatedEdge = (index: number, step: -1 | 1) => {
+      let pause = 0;
+      let voiced = 0;
+      let edge: number | undefined;
+      let secondaryLevel = 0;
+      const quietFloor = Math.max(0.00015, floor * 1.15);
+      for (let i = index; i >= 0 && i < frameRms.length; i += step) {
+        if (pause < 3) {
+          pause = frameRms[i] < quietFloor ? pause + 1 : 0;
+          continue;
+        }
+        secondaryLevel = Math.max(secondaryLevel, frameRms[i]);
+        voiced = frameRms[i] >= quietLevel ? voiced + 1 : 0;
+        if (voiced >= 3) edge = i;
+      }
+      // With about 30 dB of separation the decoder can report only the
+      // louder sound, even after keeping both. This is a reason to abstain,
+      // never to discard either sound or infer what the child actually said.
+      if (edge !== undefined && secondaryLevel * 32 < refLevel)
+        competingAudio = true;
+      return edge;
+    };
+    if (sliceStart > 0) {
+      const first = separatedEdge(activeIndices[0] - 1, -1);
+      if (first !== undefined && first * frameLength < sliceStart)
+        sliceStart = Math.max(0, first * frameLength - onsetMargin);
+    }
+    if (sliceEnd < filteredSamples.length) {
+      const last = separatedEdge(
+        activeIndices[activeIndices.length - 1] + 1,
+        1,
+      );
+      if (last !== undefined && (last + 1) * frameLength > sliceEnd)
+        sliceEnd = Math.min(
+          filteredSamples.length,
+          (last + 1) * frameLength + trailMargin,
+        );
+    }
+  }
+
   // In a practice turn a loud narration can dominate the level estimate.
   // Do not let trimming erase a quieter answer and turn the rest into an
   // apparent playback-only recording.
@@ -464,7 +525,7 @@ export async function prepareShortWordAudio(
   const wavBlob = encodeConditionedMonoWav(conditioned, sampleRate);
   return preserveRecordingPolicy(
     blob,
-    attachShortWordAudioMeta(wavBlob, conditioned),
+    attachShortWordAudioMeta(wavBlob, conditioned, competingAudio),
   );
 }
 

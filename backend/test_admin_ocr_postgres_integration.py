@@ -455,8 +455,65 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[get_current_parent_id] = lambda: ACTOR
         return app
 
+    @staticmethod
+    def _seed_superseded_print_review(session, revision, page):
+        """The old input lookup finds a stale dispute, while the latest review only checked text."""
+        value = revision.VerifiedText
+        digest = safety_content_hash(value)
+        source = revision.ProcessingMeta["source_image_sha256"]
+        edited = "Ngày xưa có be."
+        earlier = datetime.now(timezone.utc) - timedelta(days=2)
+        later = earlier + timedelta(days=1)
+        held = {
+            "page_review_status": "REVIEW_REQUIRED", "page_review_reason": "READERS_DISAGREE",
+            "content_hash": digest, "page_review_context_sha256": safety_content_hash("Test book"),
+        }
+        shared = dict(
+            PageId=page.Id, BookId=BOOK_ID, PageRevisionId=revision.Id, ActorId=ACTOR,
+            ImagePath=page.ImagePath, SourceImageSha256=source, OriginalText=value, OriginalOcrHash=digest,
+            ProofreadText=value, ProofreadOutputHash=digest, CandidateText=value, CandidateHash=digest,
+            CandidateVersion=1, Status="READY_FOR_ADMIN_REVIEW", Stage="READY_FOR_ADMIN_REVIEW",
+            CompletedChunks=1, TotalChunks=1,
+        )
+        archived = dict(
+            metadata=held, content_hash=digest, status="PROVISIONAL", suitability="SUITABLE", findings=[],
+        )
+        stale = AdminAiWorkflow(
+            **shared, Id=uuid4(), IdempotencyKey=uuid4(), CreatedAt=earlier, UpdatedAt=earlier,
+            InputText=value, AdminInputHash=digest, SafetyStatus="STALE", SafetyMetadata=held,
+            SafetyHistory=[{**archived, "reason": "DRAFT_EDITED_OUTSIDE_WORKFLOW", "archived_at": earlier.isoformat()}],
+            ReviewEvents=[{"event": "WORKFLOW_STAGE_FAILED"}, {
+                "event": "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT", "created_at": earlier.isoformat(),
+                "candidate_version": 1, "draft_hash": safety_content_hash(edited), "actor_id": str(ACTOR),
+            }],
+        )
+        receipt = {
+            "policy": "viread-final-text-1", "status": "APPROVED", "spelling": "CORRECT",
+            "text_safety": "SUITABLE", "text_sha256": digest, "text_chunks": 1, "text_model": "fixture",
+            "image_safety": "NOT_CHECKED", "image_sha256": source, "context_sha256": safety_content_hash("Test book"),
+        }
+        latest = AdminAiWorkflow(
+            **shared, Id=uuid4(), IdempotencyKey=uuid4(), CreatedAt=later, UpdatedAt=later,
+            InputText=edited, AdminInputHash=safety_content_hash(edited), SafetyInputHash=digest,
+            SafetyStatus="AUTO_CONFIRMED", Suitability="SUITABLE", OcrApprovedAt=later,
+            OcrApprovedBy=ACTOR, FinalApprovedTextHash=digest,
+            SafetyMetadata={**admin_report(receipt), "image_safety_status": "NOT_CHECKED"},
+            SafetyHistory=[{**archived, "archived_at": later.isoformat()}],
+            ReviewEvents=[{"event": "BOOK_LEVEL_SAFETY_RESCAN_QUEUED", "created_at": later.isoformat(),
+                           "reason": "Review stored print with corrected text"}],
+        )
+        revision.ProcessingMeta = {
+            **revision.ProcessingMeta, "page_review": receipt,
+            "admin_ai_workflow": {
+                "workflow_id": str(latest.Id), "candidate_hash": digest, "safety_input_hash": digest,
+                "source_image_sha256": source, "safety_status": "AUTO_CONFIRMED", "image_safety_status": "NOT_CHECKED",
+            },
+        }
+        session.add_all([stale, latest])
+        return str(stale.Id), str(latest.Id)
+
     async def _run_http_worker(
-        self, *, image_safe=True, verified=False, source_warning=False, final_text=False,
+        self, *, image_safe=True, verified=False, source_warning=False, final_text=False, stale_print=False,
     ):
         """Use real HTTP, SQL claims, two-stage worker and catalog. Stub only external inference and storage."""
         from hashlib import sha256
@@ -474,7 +531,7 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             revision = await session.get(PageRevision, R1_ID)
             if verified:
                 # Legacy immutable editions may retain their earlier OCR draft.
-                revision.DraftText = revision.OriginalOcrText = "Ngày xưa có be."
+                revision.DraftText = revision.OriginalOcrText = corrected if stale_print else "Ngày xưa có be."
             else:
                 page.CurrentVerifiedRevisionId = None
                 revision.VerificationStatus = "NEEDS_REVIEW"
@@ -488,6 +545,9 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "source_image_path": page.ImagePath, "source_image_width": page.Width,
                 "source_image_height": page.Height,
             }
+            if stale_print:
+                stale_id, latest_id = self._seed_superseded_print_review(session, revision, page)
+                original = (revision.VerifiedText, revision.VerifiedAt, revision.VerifiedBy, revision.ContentHash)
             await session.commit()
             self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
             if verified:
@@ -530,13 +590,22 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 detail = await client.get(f"{path}/revisions/{R1_ID}")
                 self.assertEqual(detail.status_code, 200, detail.text)
                 self.assertEqual(detail.json()["draft_text"], raw)
-                self.assertEqual(detail.json()["original_ocr_text"], "Ngày xưa có be.")
+                self.assertEqual(detail.json()["original_ocr_text"], corrected if stale_print else "Ngày xưa có be.")
+                if stale_print:
+                    previous = (await client.get(f"{path}/revisions/{R1_ID}/ai-workflows/latest")).json()
+                    self.assertEqual(previous["workflow_id"], latest_id)
+                    self.assertFalse(previous["page_review_complete"])
                 body = {
                     "page_revision_id": str(R1_ID), "idempotency_key": str(uuid4()),
                     "draft_text": detail.json()["draft_text"], "words": detail.json()["words"],
                 }
                 post = await client.post(f"{path}/ai-workflows", json=body)
                 self.assertEqual(post.status_code, 202, post.text)
+                if stale_print:
+                    self.assertEqual(post.json()["status"], "QUEUED")
+                    self.assertNotIn(post.json()["workflow_id"], {stale_id, latest_id})
+                    duplicate = await client.post(f"{path}/ai-workflows", json={**body, "idempotency_key": str(uuid4())})
+                    self.assertEqual(duplicate.json()["workflow_id"], post.json()["workflow_id"])
                 wake.assert_called_once()
                 status_url = f"{path}/ai-workflows/{post.json()['workflow_id']}"
                 for stage in (["PROOFREADING"] if verified or final_text else ["PROOFREADING", "CHILD_SAFETY_SCANNING"]):
@@ -553,6 +622,12 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 async with self.sessions() as session:
                     visible = await CatalogRepository(session).is_eligible(BOOK_ID)
                     preview = (await AdminCatalogService(session).pages(BOOK_ID))[0].processing.ocr_preview_metadata
+                    if stale_print:
+                        edition = await session.get(PageRevision, R1_ID)
+                        self.assertEqual((edition.VerifiedText, edition.VerifiedAt, edition.VerifiedBy, edition.ContentHash), original)
+                        self.assertEqual((await session.get(AdminAiWorkflow, UUID(stale_id))).SafetyStatus, "STALE")
+                        old = await session.get(AdminAiWorkflow, UUID(latest_id))
+                        self.assertEqual(old.SafetyMetadata["page_review"]["image_safety"], "NOT_CHECKED")
                 if not image_safe or source_warning:
                     self.assertFalse(visible)
                     self.assertIs(preview.get("ai_review_warning"), True)
@@ -583,6 +658,34 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(receipt["transcription_matches"], verified)
                 self.assertEqual(saved["ocr_metadata"]["admin_ai_workflow"]["workflow_id"], post.json()["workflow_id"])
                 vision.proofread.assert_awaited_once_with(corrected, "Test book")
+
+    async def test_http_worker_rechecks_verified_text_despite_superseded_stale_print_dispute(self):
+        await self._run_http_worker(verified=True, final_text=True, stale_print=True)
+
+    async def test_stale_print_recheck_cannot_override_a_sibling_image_objection(self):
+        async with self.sessions() as session:
+            edition = await session.get(PageRevision, R1_ID)
+            page = await session.get(BookPage, PAGE_ID)
+            edition.ProcessingMeta = {
+                **edition.ProcessingMeta, "source_image_path": page.ImagePath, "source_image_sha256": "e" * 64,
+            }
+            stale_id, _ = self._seed_superseded_print_review(session, edition, page)
+            await self._flag_image(session, image_sha="e" * 64)
+            await session.commit()
+        path = f"/books/admin/pages/{PAGE_ID}"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self._test_app()), base_url="http://test") as client:
+            detail = (await client.get(f"{path}/revisions/{R1_ID}")).json()
+            with patch("app.jobs.admin_ai_workflow_worker.schedule_admin_ai_workflow") as wake:
+                post = await client.post(f"{path}/ai-workflows", json={
+                    "page_revision_id": str(R1_ID), "idempotency_key": str(uuid4()),
+                    "draft_text": detail["draft_text"], "words": detail["words"],
+                })
+                self.assertEqual(post.status_code, 202, post.text)
+                self.assertEqual(post.json()["workflow_id"], stale_id)
+                self.assertFalse(post.json()["page_review_complete"])
+                wake.assert_not_called()
+        async with self.sessions() as session:
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
 
     async def test_http_worker_requires_full_image_review_even_with_the_legacy_switch_off(self):
         await self._run_http_worker(final_text=True)
@@ -1080,6 +1183,62 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edited_legacy_candidate_does_not_mask_a_new_typo(self):
         await self._resolve_old_print_disagreement(edit=True, uncertain=True, warning="CHECK_SPELLING")
+
+    @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
+    async def test_admin_preview_only_exposes_a_current_review_reason_for_its_exact_draft(self):
+        from app.services.book_service import AdminCatalogService
+
+        snapshot = (await self._seed_batch_review(count=1))["pages"][0]
+        async with self.sessions() as session:
+            row = await session.get(AdminAiWorkflow, UUID(snapshot["workflow_id"]))
+            revision = await session.get(PageRevision, R1_ID)
+            revision.ProcessingMeta = {
+                **revision.ProcessingMeta,
+                "ai_review_conflict": True,
+                "ai_review_reason": "CHECK_SPELLING",
+            }
+            original = revision.DraftText
+
+            async def preview():
+                await session.flush()
+                result = (await AdminCatalogService(session).pages(BOOK_ID))[0]
+                return result.processing.ocr_preview_metadata
+
+            held = {
+                "page_review_status": "REVIEW_REQUIRED", "content_hash": row.CandidateHash,
+                "full_page_review_attempted": True,
+            }
+            for reason in (
+                "CHECK_SPELLING", "READERS_DISAGREE", "CHECK_DETAIL_TEXT",
+                "PRINT_DIFFERS", "CHECK_FRAMING", "CONTENT_CONFLICT", "CHECK_TEXT",
+            ):
+                row.SafetyMetadata = {**held, "page_review_reason": reason}
+                metadata = await preview()
+                self.assertIs(metadata.get("ai_review_conflict"), True)
+                self.assertEqual(metadata.get("ai_review_reason"), reason)
+                self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+            row.SafetyMetadata = {**held, "page_review_reason": "CHECK_SPELLING"}
+            previous_status = row.SafetyStatus
+            for state in ("STALE", "PENDING", "FAILED"):
+                row.SafetyStatus = state
+                with self.subTest(status=state):
+                    metadata = await preview()
+                    self.assertNotIn("ai_review_conflict", metadata)
+                    self.assertNotIn("ai_review_reason", metadata)
+                    self.assertIs(metadata.get("ai_review_recheck"), True)
+                    self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+            row.SafetyStatus = previous_status
+            revision.DraftText = "Bản nháp đã sửa."
+            self.assertNotIn("ai_review_reason", await preview())
+            revision.DraftText = original
+            row.SafetyMetadata = {**held, "page_review_reason": "CHECK_SPELLING", "content_hash": "b" * 64}
+            self.assertNotIn("ai_review_reason", await preview())
+            row.SafetyMetadata = {**held, "page_review_reason": "UNKNOWN_PROVIDER_DETAIL"}
+            self.assertNotIn("ai_review_reason", await preview())
+            row.SafetyMetadata = {**held, "page_review_reason": "CHECK_SPELLING"}
+            row.SourceImageSha256 = "d" * 64
+            self.assertNotIn("ai_review_reason", await preview())
+            self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
 
     @patch.dict(os.environ, {"VIREAD_BOOK_IMAGE_REVIEW_ENABLED": "true"})
     async def test_reader_mismatch_cached_hold_can_run_once_on_its_original_page(self):

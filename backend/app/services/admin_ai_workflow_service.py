@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AdminAiWorkflow
+from app.models import AdminAiWorkflow, PageRevision
 from app.repositories.admin_ai_workflow_repository import AdminAiWorkflowRepository
 from app.repositories.admin_ocr_repository import AdminOcrRepository
 from app.schemas.admin_ai_workflow import (
@@ -21,8 +21,11 @@ from app.schemas.admin_ai_workflow import (
     AdminAiWorkflowRead,
 )
 from app.services.admin_ocr_service import AdminOcrService
-from app.services.ocr_ai.page_review import admin_page_review, book_context
-from app.services.ocr_ai.review_mode import PROOFREAD_PROMPT_VERSION, final_text_only, no_review_objection, preserve_draft_text
+from app.services.ocr_ai.page_review import admin_page_review, book_context, original_ocr_warning
+from app.services.ocr_ai.review_mode import (
+    FINAL_TEXT_POLICY, IMAGE_NOT_CHECKED, PROOFREAD_PROMPT_VERSION, final_text_only,
+    no_review_objection, preserve_draft_text,
+)
 from app.services.ocr_ai.child_safety import (
     NON_RETRYABLE_SAFETY_ERRORS,
     compact_finding_text,
@@ -413,6 +416,117 @@ class AdminAiWorkflowService:
             "text_recheck_available": final_text_only() and self.can_recheck_legacy_print(row),
         })
 
+    @staticmethod
+    def _obsolete_print_history(row: AdminAiWorkflow, digest: str) -> bool:
+        """Accept only pre-migration print disputes and clean text scans."""
+        history = row.SafetyHistory
+        if not isinstance(history, list):
+            return False
+        for entry in history:
+            if (
+                not isinstance(entry, dict) or entry.get("suitability") != "SUITABLE"
+                or entry.get("findings") != [] or not isinstance(entry.get("metadata"), dict)
+                or entry.get("reason") not in (None, "PROOFREADING_CHANGED_CONTENT_HASH", "DRAFT_EDITED_OUTSIDE_WORKFLOW")
+            ):
+                return False
+            meta = entry["metadata"]
+            if meta.get("page_review_status") == "REVIEW_REQUIRED":
+                invalidated = entry.get("reason") == "DRAFT_EDITED_OUTSIDE_WORKFLOW"
+                expected_event = (
+                    "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT" if invalidated else "BOOK_LEVEL_SAFETY_RESCAN_QUEUED"
+                )
+                if (
+                    entry.get("content_hash") != digest or meta.get("content_hash") != digest
+                    or not AdminAiWorkflowService._legacy_print_only(meta, [])
+                    or not no_review_objection({**meta, "page_review_reason": None})
+                    or not entry.get("archived_at")
+                    or not any(
+                        isinstance(event, dict) and event.get("created_at") == entry["archived_at"]
+                        and event.get("event") == expected_event
+                        and (invalidated or event.get("reason") == "Review stored print with corrected text")
+                        for event in row.ReviewEvents or []
+                    )
+                ):
+                    return False
+            elif meta.get("page_review_status") is not None or not no_review_objection(meta):
+                return False
+        return True
+
+    async def _can_upgrade_text_receipt(
+        self, matched: AdminAiWorkflow, revision: PageRevision, text: str, digest: str, image_sha: str | None,
+    ) -> bool:
+        """An explicit POST may queue a full review, never promote the old text verdict.
+
+        A corrected page's final text may match an invalidated draft's input
+        rather than the input of the workflow that actually verified it.
+        Keep both rows intact and use the revision's own audit as provenance.
+        """
+        source = revision.ProcessingMeta
+        if not isinstance(source, dict):
+            return False
+        receipt, audit = source.get("page_review"), source.get("admin_ai_workflow")
+        if not (
+            revision.VerificationStatus == "VERIFIED" and revision.VerifiedText == text
+            and image_sha and source.get("source_image_path") == matched.ImagePath
+            and matched.Status == matched.Stage == "READY_FOR_ADMIN_REVIEW"
+            and matched.SafetyStatus in {"STALE", "AUTO_CONFIRMED", "CONFIRMED"}
+            and isinstance(receipt, dict) and isinstance(audit, dict)
+            and receipt.get("policy") == FINAL_TEXT_POLICY and receipt.get("status") == "APPROVED"
+            and receipt.get("image_safety") == audit.get("image_safety_status") == IMAGE_NOT_CHECKED
+            and receipt.get("spelling") == "CORRECT" and receipt.get("text_safety") == "SUITABLE"
+            and receipt.get("image_sha256") == audit.get("source_image_sha256") == image_sha
+            and receipt.get("text_sha256") == audit.get("candidate_hash") == audit.get("safety_input_hash") == digest
+            and no_review_objection(receipt) and no_review_objection(audit)
+        ):
+            return False
+        rows = await self.repo.lock_batch_workflows([revision.Id])
+        approved = next((row for row in rows if str(row.Id) == audit.get("workflow_id")), None)
+        if approved is None or not isinstance(approved.SafetyMetadata, dict) or matched not in rows:
+            return False
+        for row in rows:
+            if (
+                row.HasUnsafeImageFlag is not False or row.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE"
+                or row.ErrorCode == "PROVIDER_SAFETY_HOLD" or original_ocr_warning(row)
+            ):
+                return False
+            if row.Id not in (matched.Id, approved.Id):
+                if (
+                    row.Status in {"QUEUED", "PROOFREADING", "CHILD_SAFETY_SCANNING"}
+                    or (row.CreatedAt >= approved.CreatedAt and row.Status != "FAILED")
+                    or row.Findings or row.Suitability not in (None, "SUITABLE")
+                    or self.has_review_hold(row, candidate_hash=digest)
+                ):
+                    return False
+                continue
+            if (
+                row.ErrorCode or row.Findings != [] or row.UncertainWordIndices != []
+                or row.PageId != revision.PageId or row.BookId != matched.BookId
+                or row.SourceImageSha256 != image_sha or row.ImagePath != matched.ImagePath
+                or row.CandidateText != text or row.CandidateHash != digest
+                or row.ProofreadText != text or row.ProofreadOutputHash != digest
+                or not self._obsolete_print_history(row, digest)
+            ):
+                return False
+        if not (
+            approved.Status == approved.Stage == "READY_FOR_ADMIN_REVIEW" and approved.OcrApprovedAt
+            and approved.SafetyStatus == audit.get("safety_status") in {"CONFIRMED", "AUTO_CONFIRMED"}
+            and approved.Suitability == "SUITABLE" and approved.FinalApprovedTextHash == digest
+            and approved.SafetyInputHash == approved.SafetyMetadata.get("content_hash") == digest
+            and approved.SafetyMetadata.get("page_review_status") == "APPROVED"
+            and approved.SafetyMetadata.get("page_review") == receipt and no_review_objection(approved.SafetyMetadata)
+        ):
+            return False
+        if matched.Id == approved.Id:
+            return True
+        history = matched.SafetyHistory
+        return bool(
+            matched.CreatedAt < approved.CreatedAt and matched.SafetyStatus == "STALE"
+            and matched.SafetyInputHash is None and matched.Suitability is None and matched.OcrApprovedAt is None
+            and history and history[-1].get("reason") == "DRAFT_EDITED_OUTSIDE_WORKFLOW"
+            and history[-1].get("metadata") == matched.SafetyMetadata
+            and self._legacy_print_only(matched.SafetyMetadata, [])
+        )
+
     async def start(
         self, actor_id: UUID, page_id: UUID, payload: AdminAiWorkflowCreate
     ) -> AdminAiWorkflowRead:
@@ -495,6 +609,8 @@ class AdminAiWorkflowService:
                 or existing_snapshot.ImageSafetyStatus == "ADMIN_FLAGGED_UNSAFE"
                 or existing_snapshot.ErrorCode == "PROVIDER_SAFETY_HOLD"
                 or previous.safety_metadata.get("page_review_status") == "REVIEW_REQUIRED"
+            ) and not await self._can_upgrade_text_receipt(
+                existing_snapshot, revision, input_text, input_hash, source_image_sha256,
             ):
                 # The worker commits its receipt before promoting the page. If it
                 # was interrupted between those commits, reuse that exact receipt

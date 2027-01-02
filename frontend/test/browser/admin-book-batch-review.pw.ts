@@ -46,14 +46,20 @@ function snapshot(row: (typeof rows)[number]) {
 type ReviewCase =
   | "finding"
   | "missing-review"
+  | "invalid-words"
   | "conflict"
+  | "spelling"
   | "changed-meaning"
   | "timeout"
   | "legacy-verified"
   | "legacy-correction"
   | "rights-pending";
 
-async function installReview(page: Page, issue?: ReviewCase) {
+async function installReview(
+  page: Page,
+  issue?: ReviewCase,
+  waitForPageRefresh?: Promise<void>,
+) {
   const api = await installApiFixture(page);
   await setRole(page, "admin");
   const scans: number[] = [];
@@ -64,6 +70,8 @@ async function installReview(page: Page, issue?: ReviewCase) {
   const verified = new Set<number>(legacy ? [1, 2] : []);
   const receipts = new Set<number>(legacy ? [1] : []);
   const detailReads: number[] = [];
+  let latestFinding: Record<string, unknown> =
+    issue === "invalid-words" ? { ai_review_recheck: true } : {};
   let rightsReady = issue !== "rights-pending";
   const respond = (route: Route, json: unknown) =>
     route.fulfill({ headers, json });
@@ -83,6 +91,7 @@ async function installReview(page: Page, issue?: ReviewCase) {
             issue === "finding" &&
             scans.includes(row.number) &&
             row.number === 2,
+          ...(row.number === 2 ? latestFinding : {}),
         },
     verified_at: verified.has(row.number) ? stamp : null,
     current_verified_revision_id: verified.has(row.number)
@@ -108,6 +117,7 @@ async function installReview(page: Page, issue?: ReviewCase) {
       ]);
     }
     if (url.pathname === catalog + "/pages") {
+      if (scans.length === rows.length) await waitForPageRefresh;
       return respond(
         route,
         rows.map((row) => ({
@@ -161,6 +171,9 @@ async function installReview(page: Page, issue?: ReviewCase) {
           normalized_text: text.toLocaleLowerCase("vi").replace(/\.$/u, ""),
           bbox: [0.1 + index * 0.18, 0.2, 0.15, 0.05],
           ocr_confidence: 0.91,
+          ...(issue === "invalid-words" && row.number === 2 && index === 0
+            ? { geometry_quality: "invalid" }
+            : {}),
         })),
         ocr_metadata:
           approved || corrected
@@ -207,9 +220,14 @@ async function installReview(page: Page, issue?: ReviewCase) {
       scans.push(row.number);
       const hash = expected.expected_candidate_hash;
       const flagged = issue === "finding" && row.number === 2;
-      const conflict =
-        (issue === "conflict" || issue === "changed-meaning") &&
-        row.number === 2;
+      const reviewReason =
+        row.number === 2 && issue === "changed-meaning"
+          ? "CONTENT_CONFLICT"
+          : row.number === 2 && issue === "conflict"
+            ? "PRINT_DIFFERS"
+            : row.number === 2 && issue === "spelling"
+              ? "CHECK_SPELLING"
+              : null;
       const timeout = issue === "timeout" && row.number === 2;
       const approved =
         !issue || legacy || issue === "rights-pending" || row.number === 1;
@@ -244,14 +262,10 @@ async function installReview(page: Page, issue?: ReviewCase) {
                 page_review_status: "APPROVED",
                 image_safety_status: "AI_CONFIRMED_SAFE",
               }
-            : flagged || conflict
+            : flagged || reviewReason
               ? {
                   page_review_status: "REVIEW_REQUIRED",
-                  page_review_reason: flagged
-                    ? "CHECK_CONTENT"
-                    : issue === "changed-meaning"
-                      ? "CONTENT_CONFLICT"
-                      : "PRINT_DIFFERS",
+                  page_review_reason: flagged ? "CHECK_CONTENT" : reviewReason,
                 }
               : {}),
         },
@@ -332,6 +346,9 @@ async function installReview(page: Page, issue?: ReviewCase) {
     decisions,
     start,
     detailReads,
+    updateFinding: (metadata: Record<string, unknown>) => {
+      latestFinding = metadata;
+    },
     allowPublication: () => {
       rightsReady = true;
     },
@@ -566,6 +583,7 @@ test("Batch renews only the expired correction without asking for a manual appro
 for (const issue of [
   "finding",
   "conflict",
+  "spelling",
   "changed-meaning",
   "missing-review",
   "timeout",
@@ -579,6 +597,7 @@ for (const issue of [
     const manual = dialog.getByRole("link", { name: "Kiểm tra riêng" });
     if (
       issue === "finding" ||
+      issue === "spelling" ||
       issue === "conflict" ||
       issue === "changed-meaning"
     ) {
@@ -591,21 +610,37 @@ for (const issue of [
           animations: "disabled",
         });
       }
-      await expect(
-        dialog.getByText(
-          issue === "finding"
-            ? "Cảnh báo nội dung hoặc hình ảnh"
-            : "Xung đột nội dung",
-          { exact: true },
-        ),
-      ).toBeVisible();
+      const labels = {
+        finding: "Cảnh báo nội dung hoặc hình ảnh",
+        conflict: "Đối chiếu ảnh và chữ",
+        spelling: "Chính tả · Cần xem",
+        "changed-meaning": "Xung đột nội dung",
+      };
+      for (const [key, label] of Object.entries(labels)) {
+        const badge = dialog.getByText(label, { exact: true });
+        if (key === issue) await expect(badge).toBeVisible();
+        else await expect(badge).toHaveCount(0);
+      }
+      if (issue === "conflict") {
+        await expect(
+          dialog.getByText(/Chữ nhận dạng khác bản in.*ảnh đã lưu/),
+        ).toBeVisible();
+      } else if (issue === "spelling") {
+        await expect(
+          dialog.getByText(
+            /Kiểm tra chính tả trên trang.*Kiểm tra lại và duyệt/,
+          ),
+        ).toBeVisible();
+      }
       await expect(manual).toHaveAttribute(
         "href",
         `/admin/books/${ids.book}/pages/${rows[1].page}`,
       );
     } else {
       await expect(
-        dialog.getByText(/Cảnh báo nội dung hoặc hình ảnh|Xung đột nội dung/),
+        dialog.getByText(
+          /Cảnh báo nội dung hoặc hình ảnh|Xung đột nội dung|Đối chiếu ảnh và chữ|Chính tả · Cần xem/,
+        ),
       ).toHaveCount(0);
       await expect(manual).toHaveCount(0);
       await expect(
@@ -620,6 +655,14 @@ for (const issue of [
       0,
     );
     if (issue === "timeout" || issue === "missing-review") {
+      await expect(
+        dialog.getByRole("link", { name: "Xem trang" }),
+      ).toHaveAttribute(
+        "href",
+        `/admin/books/${ids.book}/pages/${rows[1].page}`,
+      );
+      if (issue === "timeout")
+        await expect(dialog.getByText(/không tải được ảnh/i)).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
       await page
@@ -634,3 +677,123 @@ for (const issue of [
     expect(api.unexpected).toEqual([]);
   });
 }
+
+test("A delayed list never shows old page totals beside a new batch decision", async ({
+  page,
+}) => {
+  const refresh = Promise.withResolvers<void>();
+  const approved = page
+    .getByText("Đã duyệt trang", { exact: true })
+    .locator("..");
+  try {
+    const { scans } = await installReview(page, "spelling", refresh.promise);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("Đã duyệt 1/2 trang")).toBeVisible();
+    await expect(dialog.getByText("Chính tả · Cần xem")).toBeVisible();
+    expect(scans).toEqual([1, 2]);
+    await expect(approved).toHaveText(/Đã duyệt trang\s*—/, { timeout: 5_000 });
+  } finally {
+    refresh.resolve();
+  }
+  await expect(approved).toHaveText(/Đã duyệt trang\s*1/);
+});
+
+test("The page correction link survives a list refresh when word positions block the batch", async ({
+  page,
+}, testInfo) => {
+  const { api, scans, decisions, updateFinding } = await installReview(
+    page,
+    "invalid-words",
+  );
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/Có vùng OCR không hợp lệ/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  const card = page.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "Trang 2", exact: true }),
+  });
+  await expect(card.getByText("Kiểm tra từ và vị trí")).toBeVisible();
+  updateFinding({
+    ai_review_conflict: true,
+    ai_review_reason: "CHECK_SPELLING",
+  });
+  const loaded = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === catalog + "/pages" &&
+      response.ok(),
+  );
+  await page.getByRole("button", { name: "Tải lại", exact: true }).click();
+  await loaded;
+  await page
+    .getByRole("button", { name: "Kiểm tra từ và vị trí", exact: true })
+    .click();
+  await expect(dialog.getByText(/Có vùng OCR không hợp lệ/)).toBeVisible();
+  await expect(dialog.getByText(/Chính tả · Cần xem/)).toHaveCount(0);
+  await expect(
+    dialog.getByRole("link", { name: "Kiểm tra riêng" }),
+  ).toHaveAttribute(
+    "href",
+    "/admin/books/" + ids.book + "/pages/" + rows[1].page,
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("word-position-guidance.png"),
+    animations: "disabled",
+  });
+  expect(scans).toEqual([1]);
+  expect(decisions).toEqual([]);
+  expect(api.unexpected).toEqual([]);
+});
+
+test("A refreshed draft on the same revision replaces the previous batch instructions", async ({
+  page,
+}, testInfo) => {
+  const { api, scans, decisions, updateFinding } = await installReview(
+    page,
+    "spelling",
+  );
+  const dialog = page.getByRole("dialog");
+  const card = page.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "Trang 2", exact: true }),
+  });
+  await expect(dialog.getByText("Chính tả · Cần xem")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(card.getByText("Chính tả · Cần xem")).toBeVisible();
+  const refresh = page.getByRole("button", { name: "Tải lại", exact: true });
+  updateFinding({
+    ai_review_conflict: true,
+    ai_review_reason: "CONTENT_CONFLICT",
+  });
+  await refresh.click();
+  await expect(card.getByText("Xung đột nội dung")).toBeVisible();
+  await expect(page.getByText("Chính tả · Cần xem")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Xung đột nội dung", exact: true })
+    .click();
+  await expect(dialog.getByText(/Đối chiếu tên riêng/)).toBeVisible();
+  await expect(
+    dialog.getByRole("link", { name: "Kiểm tra riêng" }),
+  ).toHaveAttribute("href", `/admin/books/${ids.book}/pages/${rows[1].page}`);
+  await page.screenshot({
+    path: testInfo.outputPath("refreshed-batch.png"),
+    animations: "disabled",
+  });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  updateFinding({ ai_review_recheck: true });
+  await refresh.click();
+  await expect(card.getByRole("link", { name: "Xem trang" })).toBeVisible();
+  await expect(
+    page.getByText(/Xung đột nội dung|Chính tả · Cần xem/),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /AI rà soát hàng loạt/ }),
+  ).toBeEnabled();
+  await expect(
+    page.getByText(/Sách đã có trong thư viện phụ huynh/),
+  ).toHaveCount(0);
+  expect(scans).toEqual([1, 2]);
+  expect(decisions).toEqual([]);
+  expect(api.unexpected).toEqual([]);
+});

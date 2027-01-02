@@ -3,6 +3,7 @@ import {
   completeReadingReview,
   installReadingExperience,
 } from "./reading-experience-fixture";
+import { allowSyntheticSpeechUpload } from "./synthetic-speech-consent";
 
 test.describe.configure({ mode: "serial" });
 
@@ -18,6 +19,8 @@ async function openScenario(page: Page, scenario = "single") {
       })
     ).ok(),
   ).toBe(true);
+  // This opt-in harness discards synthetic audio and returns scripted transcripts.
+  await allowSyntheticSpeechUpload(page);
   await installReadingExperience(page, { persistedReading: true });
   await page.route("http://127.0.0.1:8000/reading/**", (route) =>
     route.continue(),
@@ -55,33 +58,9 @@ async function evidence(page: Page) {
 test("Phase 7: native capture, real reading API and PostgreSQL preserve the first pass across retry and reload", async ({
   page,
 }) => {
-  test.skip(
-    process.env.VIREAD_PHASE7_POSTGRES_E2E !== "1",
-    "Requires the disposable Phase 7 backend/PostgreSQL harness",
-  );
-  const reset = await page.request.post("http://127.0.0.1:8000/phase7/reset");
-  expect(reset.ok()).toBe(true);
-  await installReadingExperience(page, { persistedReading: true });
-  await page.route("http://127.0.0.1:8000/reading/**", (route) =>
-    route.continue(),
-  );
-  await page.route("http://127.0.0.1:8000/voice/speech-to-text", (route) =>
-    route.continue(),
-  );
-  await page.reload();
-  await page
-    .getByRole("button", { name: "Bé đọc với nhận diện giọng nói" })
-    .click();
-  await expect(
-    page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
-  ).toBeVisible();
-  await page.waitForTimeout(3300);
-  await page.getByRole("button", { name: "Dừng nhận diện giọng nói" }).click();
-  await page.getByRole("button", { name: "Kết thúc buổi đọc" }).click();
-  await page.getByRole("button", { name: "Lưu và dừng", exact: true }).click();
-  await expect(
-    page.getByRole("dialog", { name: "Mình đọc lại những từ này nhé?" }),
-  ).toBeVisible();
+  await openScenario(page);
+  await capture(page);
+  await save(page);
   const before = await (
     await page.request.get("http://127.0.0.1:8000/phase7/evidence")
   ).json();

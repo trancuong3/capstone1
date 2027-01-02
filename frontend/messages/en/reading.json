@@ -626,6 +626,6 @@
     "photoLabel": "Original page photo",
     "title": "Read a printed book",
     "recognize": "Send a photo for text recognition",
-    "upload": "Photograph only the page. ViRead checks spelling and whether the text is suitable for children."
+    "upload": "Photograph only the page. ViRead checks spelling and whether the text and images are suitable for children."
   }
 }

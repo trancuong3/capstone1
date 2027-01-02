@@ -1733,10 +1733,10 @@ test("review in child mode offers a single approved route and never displays fil
     .getByTestId("local-ocr-file-input")
     .setInputFiles(await pageFile(page));
   await expect(page.getByTestId("scan-review-wait")).toContainText(
-    "ViRead đang kiểm tra chính tả và nội dung",
+    "ViRead đang kiểm tra chính tả, nội dung và hình ảnh",
   );
   await expect(page.getByTestId("scan-review-wait")).not.toContainText(
-    "hình ảnh",
+    "private-filename.jpg",
   );
   await expect(page.getByTestId("continue-reviewed-reading")).toHaveAttribute(
     "href",

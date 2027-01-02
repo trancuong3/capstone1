@@ -19,7 +19,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -46,7 +46,6 @@ from parent_private_book_pg_fixture import (  # noqa: E402
     CHILD_A,
     CHILD_B,
     LEGACY_CATALOG_BOOK_ADMIN_CREATED,
-    LEGACY_CATALOG_PAGE_ID,
     PARENT_A,
     PARENT_B,
     DisposablePrivateBookDatabase,
@@ -283,7 +282,7 @@ def _create_local_supabase_auth_app(sync_db_url: str) -> FastAPI:
         authorization: str | None = Header(default=None),
         accept: str | None = Header(default=None),
     ) -> Response:
-        _verify_bearer(authorization)
+        actor = _verify_bearer(authorization)
         qs = parse_qs(str(request.url.query))
         id_filter = (qs.get("id") or [""])[0]
         target_id = id_filter.removeprefix("eq.").strip()
@@ -291,15 +290,15 @@ def _create_local_supabase_auth_app(sync_db_url: str) -> FastAPI:
         conn = psycopg2.connect(sync_db_url)
         try:
             with conn.cursor() as cur:
-                if target_id:
+                # Mirror the current profile contract and the caller's own-row policy.
+                if not target_id or target_id == actor["id"]:
                     cur.execute(
-                        "SELECT id::text, role, displayname FROM public.profiles WHERE id = %s::uuid AND active = 1",
-                        (target_id,),
+                        "SELECT id::text, role, displayname, active FROM public.profiles "
+                        "WHERE id = %s::uuid AND active = 1",
+                        (actor["id"],),
                     )
-                else:
-                    cur.execute("SELECT id::text, role, displayname FROM public.profiles WHERE active = 1")
-                for rid, role, displayname in cur.fetchall():
-                    rows.append({"id": rid, "role": role, "displayname": displayname})
+                    for rid, role, displayname, active in cur.fetchall():
+                        rows.append({"id": rid, "role": role, "displayname": displayname, "active": active})
         finally:
             conn.close()
 
@@ -326,24 +325,73 @@ class E2EController:
     stale_started_event: asyncio.Event | None = None
 
 
+def _remove_stack_info(path: Path, payload: bytes) -> None:
+    # Another local test run may have replaced the shared discovery file.
+    if path.is_file() and not path.is_symlink() and path.read_bytes() == payload:
+        path.unlink(missing_ok=True)
+
+
+def _shutdown_on_term(signum: int, _frame: Any) -> None:
+    # Unwind the stack once, after uvicorn has closed its event loop.
+    raise SystemExit(128 + signum)
+
+
 def main() -> None:
     fixture = DisposablePrivateBookDatabase()
-    fixture.setup()
+    # Seed the shared sample at its reviewed path before the approval fixture
+    # is created. Moving just the page afterwards invalidates its receipt.
+    os.environ["APP_ENVIRONMENT"] = "test"
+    os.environ["SUPABASE_STORAGE_BUCKET"] = "viread-books"
+    fixture.setup(render_catalog_page=_render_vietnamese_png)
+    with ExitStack() as cleanup:
+        cleanup.callback(lambda: asyncio.run(fixture.teardown()))
+        if threading.current_thread() is threading.main_thread():
+            previous = signal.signal(signal.SIGTERM, _shutdown_on_term)
+            cleanup.callback(signal.signal, signal.SIGTERM, previous)
+        _serve(fixture, cleanup)
+
+
+def _serve(fixture: DisposablePrivateBookDatabase, cleanup: ExitStack) -> None:
     print(f"[E2E] Disposable PostgreSQL DB ready: {fixture.db_name}", flush=True)
     print(f"[E2E] Isolated local Storage dir: {fixture.storage_dir}", flush=True)
 
-    # Seed legacy catalog book page image in isolated storage so preview renders
-    legacy_png_path = fixture.storage_dir / "viread-books" / "legacy-p1.png"
-    legacy_png_path.parent.mkdir(parents=True, exist_ok=True)
-    _render_vietnamese_png(["Chú mèo nhỏ đi học buổi sáng."], legacy_png_path)
+    # The mobile scanner and parent task drawer use a queue not covered by
+    # the smaller repository fixture. Install its schema only in this run's
+    # disposable database. Do not start any training or remote worker.
+    migrations = BACKEND_DIR.parent / "supabase" / "migrations"
+    if not fixture.db_name.startswith("viread_ppb_test_"):
+        raise RuntimeError("A disposable private-book database is required.")
     conn = psycopg2.connect(fixture.sync_url)
     try:
         with conn.cursor() as cur:
+            cur.execute("SELECT current_database(), host(inet_server_addr())")
+            db_name, host = cur.fetchone()
+            if db_name != fixture.db_name or host not in {"::1", "127.0.0.1"}:
+                raise RuntimeError("Expected the local private-book test database.")
+            # The repository fixture omits mobile-only fields and feature
+            # tables. Use the real schemas here so progress and reminders
+            # cannot appear to work by silently swallowing SQL failures.
             cur.execute(
-                "UPDATE public.bookpages SET imagepath = 'legacy-p1.png' WHERE id = %s::uuid",
-                (str(LEGACY_CATALOG_PAGE_ID),),
+                "ALTER TABLE public.readingreminderoccurrences "
+                "ADD COLUMN IF NOT EXISTS createdat timestamptz NOT NULL DEFAULT now()"
             )
-            conn.commit()
+            for migration in (
+                "20261112110945_viread_vietocr_v2.sql",
+                "20261113120000_sentence_shooter.sql",
+                "20261114130000_add_karaoke.sql",
+                "20261115120000_picture_description.sql",
+                "20261118090000_difficult_word_practice.sql",
+                "20261121210000_flow2_google_drive_storage.sql",
+                "20261122100000_flow2_sample_quarantine_and_archive.sql",
+                "20261122120000_parent_private_book_flow2_contribution.sql",
+                "20261124010000_ocr_inference_jobs.sql",
+                "20261125150000_smart_book_studio_v2.sql",
+                "20261126130000_entertainment_v4_ecosystem.sql",
+                "20261128150000_feat6_vocabulary_notebook.sql",
+                "20261129010000_ocr_queue_indexes.sql",
+            ):
+                cur.execute((migrations / migration).read_text(encoding="utf-8"))
+        conn.commit()
     finally:
         conn.close()
 
@@ -379,9 +427,16 @@ def main() -> None:
     os.environ["SUPABASE_SERVICE_ROLE_KEY"] = "sb_secret_local_e2e_key"
     os.environ["VIREAD_LOCAL_STORAGE_DIR"] = str(fixture.storage_dir)
     os.environ["PARENT_BOOK_WORKER_POLL_SECONDS"] = "0.35"
-    os.environ["VIREAD_PRIVATE_BOOK_ALLOW_CLOUD_AI"] = "false"
-    os.environ["OCR_AI_OLLAMA_BASE_URL"] = os.getenv("OCR_AI_OLLAMA_BASE_URL", "http://127.0.0.1:11434")
-    os.environ["OCR_AI_OLLAMA_MODEL"] = os.getenv("OCR_AI_OLLAMA_MODEL", "qwen3-vl:4b-instruct-q4_K_M")
+    # Use the same configuration keys as the private review pipeline. LocalOcrConfig
+    # rejects non-loopback endpoints. A missing local model must never fall back to cloud.
+    os.environ["PRIVATE_BOOK_ALLOW_CLOUD_AI"] = "false"
+    os.environ["LOCAL_OCR_ENABLED"] = "true"
+    os.environ["VIREAD_OCR_MODE"] = "local_inprocess"
+    os.environ["OCR_CLOUD_CORRECTION_ENABLED"] = "false"
+    os.environ.setdefault("LOCAL_OCR_BASE_URL", os.getenv("OCR_AI_OLLAMA_BASE_URL", "http://127.0.0.1:11434"))
+    if legacy_model := os.getenv("OCR_AI_OLLAMA_MODEL"):
+        os.environ.setdefault("LOCAL_OCR_MODEL", legacy_model)
+        os.environ.setdefault("LOCAL_PAGE_REVIEW_MODEL", legacy_model)
 
     # 1. Start local Supabase Auth server on background daemon thread
     auth_app = _create_local_supabase_auth_app(fixture.sync_url)
@@ -389,6 +444,8 @@ def main() -> None:
     auth_server = uvicorn.Server(auth_config)
     auth_thread = threading.Thread(target=auth_server.run, daemon=True)
     auth_thread.start()
+    cleanup.callback(auth_thread.join, timeout=5)
+    cleanup.callback(setattr, auth_server, "should_exit", True)
     time.sleep(0.8)
     print(f"[E2E] Local Test Supabase Auth running at http://127.0.0.1:{AUTH_PORT}", flush=True)
 
@@ -406,6 +463,18 @@ def main() -> None:
         process_submission_stages,
     )
 
+    # A missing print reader must fail the test setup before a family uploads
+    # a page. The application itself continues to fail closed during outages.
+    from app.services.ocr_ai.printed_text import installed_data
+    from tests.page_review_fixtures import text_report
+    try:
+        import tesserocr  # noqa: F401
+        import zxingcpp  # noqa: F401
+    except (ImportError, OSError) as exc:
+        raise RuntimeError("Install the backend print and image review dependencies before running the book tests.") from exc
+    if not installed_data():
+        raise RuntimeError("The pinned Vietnamese print-review data is missing. Check TESSDATA_PREFIX.")
+
     controller = E2EController()
 
     class _PassthroughProofreader:
@@ -416,7 +485,7 @@ def main() -> None:
         async def analyze(self, text_value: str) -> dict[str, Any]:
             excerpt = text_value[: min(60, len(text_value))]
             return {
-                "target": "GRADE_1_TO_5",
+                **text_report(text_value),
                 "status": "PROVISIONAL",
                 "suitability": "REVIEW_REQUIRED",
                 "findings": [
@@ -430,17 +499,6 @@ def main() -> None:
                         "recommendation": "Gửi Admin xem xét đúng phiên bản này.",
                     }
                 ],
-                "provider_events": [
-                    {
-                        "provider": "ollama_local",
-                        "model": "qwen3-vl:4b-instruct-q4_K_M",
-                        "stage": "CHILD_SAFETY_SCANNING",
-                        "chunk_id": 0,
-                        "availability": True,
-                        "error_code": None,
-                        "duration_ms": 42,
-                    }
-                ],
             }
 
     class _FailOnceThenRealSafety:
@@ -451,12 +509,11 @@ def main() -> None:
             if self.sub_id not in controller.failed_once_ids:
                 controller.failed_once_ids.add(self.sub_id)
                 raise ChildSafetyError(
-                    "Simulated transient Ollama timeout for E2E stage retry",
                     code="OLLAMA_TIMEOUT",
                     provider_events=[
                         {
-                            "provider": "ollama_local",
-                            "model": "qwen3-vl:4b-instruct-q4_K_M",
+                            "provider": "fixture-local",
+                            "model": "simulated-timeout",
                             "stage": "CHILD_SAFETY_SCANNING",
                             "chunk_id": 0,
                             "availability": False,
@@ -473,23 +530,9 @@ def main() -> None:
             if controller.stale_started_event is not None:
                 controller.stale_started_event.set()
             await asyncio.sleep(controller.slow_delay_seconds or 2.5)
-            return {
-                "target": "GRADE_1_TO_5",
-                "status": "PROVISIONAL",
-                "suitability": "SUITABLE",
-                "findings": [],
-                "provider_events": [
-                    {
-                        "provider": "ollama_local",
-                        "model": "qwen3-vl:4b-instruct-q4_K_M",
-                        "stage": "CHILD_SAFETY_SCANNING",
-                        "chunk_id": 0,
-                        "availability": True,
-                        "error_code": None,
-                        "duration_ms": 2500,
-                    }
-                ],
-            }
+            # A late failure is distinguishable from the replacement's flagged
+            # verdict. It must never be applied to the replacement image.
+            raise ChildSafetyError(code="OLLAMA_TIMEOUT", provider_events=[])
 
     def _run_real_tesseract_ocr(image_bytes: bytes) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
         """Run real Tesseract Vietnamese OCR with word bounding boxes on uploaded image."""
@@ -563,10 +606,13 @@ def main() -> None:
                             safety_orchestrator_factory=build_private_book_child_safety_orchestrator,
                         )
                     async with AsyncSessionLocal() as db:
-                        result = await process_submission_stages(db, sub_id, hooks=hooks)
+                        result = await process_submission_stages(db, sub_id, hooks=hooks, worker_id=worker_name)
                         if result is not None and mode in ("real_ollama", "fail_tool_check_once"):
                             events = list(result.ToolCheckProviderEventsJson or [])
-                            if result.ToolCheckWorkflowId and events:
+                            if result.ToolCheckWorkflowId and any(
+                                event.get("provider") == "ollama_local" and event.get("availability") is True
+                                for event in events if isinstance(event, dict)
+                            ):
                                 controller.last_real_ollama_proof = {
                                     "submission_id": str(result.Id),
                                     "tool_check_workflow_id": str(result.ToolCheckWorkflowId),
@@ -613,6 +659,14 @@ def main() -> None:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # Match the verified image/audio headers exposed by app.sever.
+        expose_headers=[
+            "X-Request-ID", "X-ViRead-Version", "X-Resolved-Voice-Id",
+            "X-Voice-Provider", "X-Voice-Region", "X-Voice-Gender",
+            "X-Voice-Model-Version", "X-Voice-Fallback", "X-Voice-Fallback-Reason",
+            "X-TTS-Cache", "X-TTS-Provider", "X-TTS-Scope", "X-TTS-Cached-Speed",
+            "X-ViRead-Audio-SHA256", "X-ViRead-Image-SHA256", "X-ViRead-Page-Revision",
+        ],
     )
     api_app.include_router(api_router)
 
@@ -640,6 +694,7 @@ def main() -> None:
         if next_mode not in ("real_ollama", "flagged_medium", "fail_tool_check_once", "slow_then_stale"):
             raise HTTPException(status_code=400, detail="Unsupported E2E mode")
         controller.mode = next_mode
+        controller.last_real_ollama_proof = None
         if "slow_delay_seconds" in body:
             controller.slow_delay_seconds = float(body["slow_delay_seconds"])
         if body.get("reset_fail_once"):
@@ -675,24 +730,11 @@ def main() -> None:
             "replaced_png": str(replaced_png),
         },
     }
-    STACK_INFO_PATH.write_text(json.dumps(stack_info, indent=2), encoding="utf-8")
+    payload = json.dumps(stack_info, indent=2).encode("utf-8")
+    STACK_INFO_PATH.write_bytes(payload)
+    cleanup.callback(_remove_stack_info, STACK_INFO_PATH, payload)
     print(f"[E2E] Stack info written to {STACK_INFO_PATH}", flush=True)
-
-    def _cleanup(*_args: Any) -> None:
-        print("[E2E] Shutting down and cleaning disposable DB & storage...", flush=True)
-        auth_server.should_exit = True
-        try:
-            fixture.teardown()
-        except Exception as exc:
-            print(f"[E2E] Teardown warning: {exc!r}", flush=True)
-
-    signal.signal(signal.SIGINT, _cleanup)
-    signal.signal(signal.SIGTERM, _cleanup)
-
-    try:
-        uvicorn.run(api_app, host="127.0.0.1", port=API_PORT, log_level="warning")
-    finally:
-        _cleanup()
+    uvicorn.run(api_app, host="127.0.0.1", port=API_PORT, log_level="warning")
 
 
 if __name__ == "__main__":

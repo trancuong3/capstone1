@@ -1331,9 +1331,8 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       await user.click(await screen.findByRole("button", { name: text }));
       expect(speechPlayerMock.play).not.toHaveBeenCalled();
       expect(speechRecorderMock.start).not.toHaveBeenCalled();
-      expect(
-        await screen.findByTestId("phonics-lesson-unsupported"),
-      ).toBeVisible();
+      // Unreadable text must not wait for the audio and glossary bundle.
+      expect(screen.getByTestId("phonics-lesson-unsupported")).toBeVisible();
       expect(screen.queryByRole("button", { name: "Nghe từ" })).toBeNull();
       await user.click(screen.getByRole("button", { name: "mèo" }));
       await waitFor(() =>

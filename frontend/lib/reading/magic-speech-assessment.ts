@@ -143,6 +143,7 @@ export async function assessMagicSpeech(
       return unclear("unusable_capture");
     recording = await prepareShortWordAudio(capture.audio);
     signal.throwIfAborted();
+    if (recording?.competingAudio) return unclear("unusable_capture");
     // An unsupported codec can return the original blob without verified PCM.
     if (!recording?.size || (silentMeter && !recording.pcm16k?.length))
       return unclear("empty_capture");

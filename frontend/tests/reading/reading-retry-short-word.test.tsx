@@ -652,7 +652,35 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
     expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
   });
 
-  it.each(["có", "nhà"])(
+  function installBrowserGuess(
+    transcript: string,
+    timing: "live" | "stop",
+    confidence = 0.99,
+  ) {
+    let deliver: (event: unknown) => void;
+    const send = vi.fn(() => {
+      const result = Object.assign([{ transcript, confidence }], {
+        isFinal: true,
+      });
+      deliver({ resultIndex: 0, results: [result] });
+    });
+    class Recognition {
+      onresult: ((result: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      start() {
+        deliver = (event) => this.onresult?.(event);
+      }
+      abort = vi.fn();
+      stop() {
+        if (timing === "stop") send();
+        this.onend?.();
+      }
+    }
+    vi.stubGlobal("SpeechRecognition", Recognition);
+    return send;
+  }
+
+  it.each(["có", "nhà", "bỏ qua từ này"])(
     "does not grade a confident browser guess %s when decoded audio is silence",
     async (transcript) => {
       const decoded = vi.fn(async () => ({
@@ -669,22 +697,7 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
         arrayBuffer: async () => new ArrayBuffer(32),
       });
       speechRecorderMock.stop.mockResolvedValueOnce(file);
-      const sent = vi.fn();
-      class GuessAtStop {
-        onresult: ((result: unknown) => void) | null = null;
-        onend: (() => void) | null = null;
-        start = vi.fn();
-        abort = vi.fn();
-        stop() {
-          const result = Object.assign([{ transcript, confidence: 0.99 }], {
-            isFinal: true,
-          });
-          sent();
-          this.onresult?.({ resultIndex: 0, results: [result] });
-          this.onend?.();
-        }
-      }
-      vi.stubGlobal("SpeechRecognition", GuessAtStop);
+      const sent = installBrowserGuess(transcript, "stop");
       renderReading();
       await acceptRetry();
       await userEvent.click(await screen.findByRole("button", stopMic));
@@ -695,6 +708,131 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
       expect(
         screen.getByRole("button", { name: "Nghe lại và thử" }),
       ).toBeEnabled();
+    },
+  );
+
+  function mockRetryTake(signal: "mixed" | "playback" | "missing" | "clear") {
+    const samples = new Float32Array(22_400);
+    for (let i = 0; i < 4_000; i++) {
+      const phase = (2 * Math.PI * 440 * i) / 16_000;
+      samples[i] = 0.08 * Math.sin(phase) + 0.012 * Math.sin(2 * phase);
+      if (signal === "mixed")
+        samples[i + 12_800] =
+          0.0018 * Math.sin(phase / 2) + 0.0006 * Math.sin(phase);
+    }
+    const decoded = vi.fn(async () => ({
+      numberOfChannels: 1,
+      getChannelData: () => samples,
+    }));
+    vi.stubGlobal(
+      "OfflineAudioContext",
+      class {
+        decodeAudioData = decoded;
+      },
+    );
+    speechRecorderMock.stop.mockResolvedValueOnce(
+      signal === "missing"
+        ? null
+        : Object.assign(new Blob(["take"], { type: "audio/webm" }), {
+            arrayBuffer: async () => new ArrayBuffer(32),
+          }),
+    );
+    speechPlayerMock.matchesRecentPlayback.mockReturnValue(
+      signal === "playback",
+    );
+    return decoded;
+  }
+
+  async function expectOneUnscoredSkip() {
+    const submit = services.readingService.createRetryEvent;
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        wordId: coWord.word_id,
+        status: "UNCERTAIN",
+        metadata: expect.objectContaining({ resolution_status: "UNRESOLVED" }),
+      }),
+    );
+  }
+
+  it.each([
+    ["live", 0.55, false],
+    ["stop", 0.55, false],
+    ["live", 0.99, true],
+    ["stop", 0.99, true],
+  ] as const)(
+    "handles a %s browser-only skip at confidence %s (skip=%s)",
+    async (timing, confidence, shouldSkip) => {
+      speechRecorderMock.start.mockRejectedValue(new Error("No MediaRecorder"));
+      const send = installBrowserGuess("bỏ qua từ này", timing, confidence);
+      renderReading();
+      await acceptRetry();
+      const stop = await screen.findByRole("button", stopMic);
+      if (timing === "live") await act(async () => send());
+      else await userEvent.click(stop);
+      expect(send).toHaveBeenCalledOnce();
+      if (shouldSkip) {
+        await expectOneUnscoredSkip();
+      } else {
+        expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+        expect(
+          await screen.findByRole("button", { name: "Bỏ qua từ này" }),
+        ).toBeEnabled();
+      }
+      expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["live", "mixed"],
+    ["stop", "mixed"],
+    ["live", "playback"],
+    ["stop", "missing"],
+    ["live", "clear"],
+    ["stop", "clear"],
+  ] as const)(
+    "checks a %s browser skip command against a %s recording before moving on",
+    async (timing, signal) => {
+      mockRetryTake(signal);
+      const send = installBrowserGuess("bỏ qua từ này", timing);
+      renderReading();
+      await acceptRetry();
+      const stop = await screen.findByRole("button", stopMic);
+      if (timing === "live") await act(async () => send());
+      else await userEvent.click(stop);
+      expect(send).toHaveBeenCalledOnce();
+      if (signal === "clear") {
+        await expectOneUnscoredSkip();
+      } else {
+        expect(
+          await screen.findByRole("button", { name: "Nghe lại và thử" }),
+        ).toBeEnabled();
+        expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+      }
+      expect(speechRecorderMock.stop).toHaveBeenCalledOnce();
+      expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["có", "ô"])(
+    "does not grade separated competing sounds as %s on a retry",
+    async (heard) => {
+      const decoded = mockRetryTake("mixed");
+      speechServiceMock.transcribe.mockResolvedValue({
+        text: heard,
+        language_code: "vie",
+        words: [{ text: heard, start: 0, end: 0.22, logprob: -0.04 }],
+      });
+      renderReading();
+      await acceptRetry();
+      await userEvent.click(await screen.findByRole("button", stopMic));
+      await waitFor(() => expect(decoded).toHaveBeenCalledOnce());
+      expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+      expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+      expect(
+        await screen.findByRole("button", { name: "Nghe lại và thử" }),
+      ).toBeEnabled();
+      expect(screen.queryByText("Đọc sai")).not.toBeInTheDocument();
     },
   );
 

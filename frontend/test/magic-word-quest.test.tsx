@@ -680,6 +680,45 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
     );
   });
 
+  it("keeps separated competing sounds out of game rewards and word history", async () => {
+    const user = userEvent.setup();
+    shortWordMock.prepare.mockResolvedValueOnce(
+      Object.assign(new Blob(["mixed"], { type: "audio/wav" }), {
+        pcm16k: new Float32Array(8000).fill(0.05),
+        competingAudio: true,
+      }),
+    );
+    shortWordMock.warm.mockResolvedValue({ handled: true, text: "lung linh" });
+    const evaluate = vi.fn(async () => buildPracticeAttempt("CORRECT"));
+    const transcribe = vi.fn();
+    render(
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        difficultWordService={{ evaluatePracticeWord: evaluate }}
+        speechService={{ transcribe }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-word-quest-panel");
+    await user.click(screen.getByTestId("magic-choice-" + CHOICE_IDS.r1Target));
+    await user.click(screen.getByTestId("magic-speak-btn"));
+    await user.click(await screen.findByTestId("magic-stop-speak-btn"));
+    await waitFor(() => expect(shortWordMock.prepare).toHaveBeenCalledOnce());
+    expect(shortWordMock.warm).not.toHaveBeenCalled();
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("magic-round-cleared")).not.toBeInTheDocument();
+    expect(await screen.findByTestId("magic-speak-btn")).toBeEnabled();
+  });
+
   it("uses conditioned on-device speech for weak words instead of requiring server STT", async () => {
     const user = userEvent.setup();
     const conditioned = new Blob(["conditioned-16khz-pcm"], {

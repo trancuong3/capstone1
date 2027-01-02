@@ -1736,6 +1736,7 @@ export function DifficultWordPracticePanel({
         };
         if (
           playbackOnly ||
+          (!readerVoice && preparedRaw?.competingAudio) ||
           (livePlayback && !readerVoice) ||
           (!readerVoice &&
             !matchedLiveSamples &&

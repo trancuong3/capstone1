@@ -60,7 +60,7 @@ describe("admin page image preview", () => {
     expect(replaceImageAndReprocess).toHaveBeenCalledWith("page-1", file);
     expect(onReplaced).toHaveBeenCalledOnce();
     expect(await screen.findByText(/Đã nhận trang mới/)).toHaveTextContent(
-      "Bé chỉ đọc được bản mới sau khi phần chữ đạt kiểm tra chính tả và nội dung.",
+      "Bé chỉ đọc được bản mới khi chính tả, nội dung và hình ảnh đều đạt.",
     );
     expect(screen.queryByText(/Ảnh mới đang chờ duyệt/)).toBeNull();
   });

@@ -1,5 +1,5 @@
 // After sign-in a fresh device may still need to choose a child. Carry only
-// these two identifiers, never a profile, a user-provided redirect or a token.
+// validated book/page IDs or a fixed library flag, never a redirect or token.
 const idPattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 
 function validTarget(book: string | null, page: string | null): book is string {
@@ -25,14 +25,23 @@ export function qrSelectionPath(
   if (query.get("qr") === "1" && validTarget(book, page)) {
     params.set("qrBook", book);
     if (page) params.set("qrPage", page);
+  } else if (
+    reason === "missing" &&
+    /^\/books\/?$/.test(location.pathname) &&
+    !location.search
+  ) {
+    params.set("openLibrary", "1");
   }
   return `/dashboard?${params}`;
 }
 
-export function selectedQrBookPath(params: Pick<URLSearchParams, "get">) {
+export function bookPathAfterSelection(params: Pick<URLSearchParams, "get">) {
+  if (params.get("focus") !== "child-selection") return null;
   const book = params.get("qrBook");
   const page = params.get("qrPage");
-  return params.get("focus") === "child-selection" && validTarget(book, page)
-    ? qrBookPath(book, page)
+  if (book !== null || page !== null)
+    return validTarget(book, page) ? qrBookPath(book, page) : null;
+  return params.get("reason") === "missing" && params.get("openLibrary") === "1"
+    ? "/books"
     : null;
 }

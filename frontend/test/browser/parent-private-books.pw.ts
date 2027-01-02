@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -86,6 +87,13 @@ async function getAccessToken(
   return json.access_token;
 }
 
+async function openPrivateLibrary(page: Page) {
+  await page.getByRole("button", { name: "Chọn sách", exact: true }).click();
+  await page.waitForURL(/\/books$/);
+  await page.getByRole("link", { name: "Sách của tôi", exact: true }).click();
+  await page.waitForURL(/\/my-books$/);
+}
+
 async function loginParent(
   page: Page,
   email: string,
@@ -94,7 +102,7 @@ async function loginParent(
 ) {
   await page.goto("/login");
   await page.getByLabel("Email của ba mẹ").fill(email);
-  await page.getByLabel("Mật khẩu").fill(password);
+  await page.getByLabel("Mật khẩu", { exact: true }).fill(password);
   const submitBtn = page.getByRole("button", { name: /^Đăng nhập$/ });
   await expect(submitBtn).toBeEnabled();
   await submitBtn.click();
@@ -102,11 +110,10 @@ async function loginParent(
     timeout: 25_000,
   });
   if (childAlias) {
-    const childBtn = page.getByRole("button", {
-      name: new RegExp(`^${childAlias}, lớp`, "i"),
-    });
-    await expect(childBtn).toBeVisible({ timeout: 15_000 });
-    await childBtn.click();
+    // A family with one eligible profile goes straight to that child's desk.
+    await expect(
+      page.getByRole("button", { name: "Chọn sách", exact: true }),
+    ).toBeEnabled();
     await expect(
       page.getByTestId("header-child-switcher"),
     ).toHaveAccessibleName(new RegExp(childAlias));
@@ -121,7 +128,7 @@ async function loginAdmin(page: Page, email: string, password: string) {
   await emailInput.fill("");
   await emailInput.fill(email);
   await expect(emailInput).toHaveValue(email);
-  await page.getByLabel("Mật khẩu").fill(password);
+  await page.getByLabel("Mật khẩu", { exact: true }).fill(password);
   await page.getByRole("button", { name: /^Đăng nhập$/ }).click();
   await page.waitForURL(
     (url) =>
@@ -153,7 +160,30 @@ async function openNewContext(
   return { ctx, page };
 }
 
+async function expectReviewedThumbnail(page: Page) {
+  const thumbnail = page
+    .getByRole("img", { name: "Ảnh xem trước trang 1", exact: true })
+    .first();
+  await thumbnail.scrollIntoViewIfNeeded();
+  await expect(thumbnail).toBeVisible();
+  await expect
+    .poll(() =>
+      thumbnail.evaluate(
+        (element) =>
+          element instanceof HTMLImageElement &&
+          element.complete &&
+          element.naturalWidth > 0,
+      ),
+    )
+    .toBe(true);
+  await expect(
+    page.getByRole("button", { name: "Chuẩn bị đọc", exact: true }),
+  ).toBeEnabled();
+}
+
 test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
+  // Full-page review runs sequential local text and vision checks on CPU.
+  test.describe.configure({ timeout: 480_000 });
   test.beforeEach(() => {
     test.skip(
       Boolean(process.env.PLAYWRIGHT_AUTH_FIXTURE_TOKEN) ||
@@ -174,15 +204,14 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
 
     await setE2EMode(info.api_url, "real_ollama");
 
-    // 1. Parent A logs in via real /login UI, selects Bé An, & opens Sách của tôi via nav link
+    // 1. Sign in, verify the selected child and open the private shelf via the library.
     await loginParent(
       page,
       info.users.parent_a.email,
       info.users.parent_a.password,
       info.users.parent_a.child_alias,
     );
-    await page.getByRole("link", { name: "Sách của tôi" }).first().click();
-    await page.waitForURL(/\/my-books$/);
+    await openPrivateLibrary(page);
     await expect(
       page.getByRole("heading", { name: "Sách của tôi" }),
     ).toBeVisible();
@@ -190,7 +219,9 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     await expect(page.getByText(/Chỉ bạn và các hồ sơ trẻ/)).toBeVisible();
 
     // 2. Create private book
-    await page.getByRole("button", { name: /Tạo sách riêng/ }).click();
+    await page
+      .getByRole("button", { name: "Tạo sách riêng", exact: true })
+      .click();
     await page.getByLabel(/Tên sách/).fill(bookTitle);
     await page.getByLabel(/Tác giả/).fill("Gia đình bé An");
     await page.getByRole("button", { name: "Lưu và thêm trang" }).click();
@@ -200,7 +231,7 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     expect(bookId).toBeTruthy();
     await expect(page.getByRole("heading", { name: bookTitle })).toBeVisible();
 
-    // 3. Upload real Vietnamese PNG -> REAL OCR + Proofread + REAL local Ollama Tool Check
+    // 3. Upload real Vietnamese PNG -> Tesseract + passthrough draft + real local safety review
     await page
       .getByLabel(/Chọn tệp trang sách hoặc tài liệu/)
       .setInputFiles(info.assets.clean_png);
@@ -210,7 +241,14 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     const addPageBtn = page.getByRole("button", {
       name: /Thêm trang vào sách/,
     });
-    await expect(addPageBtn).toBeEnabled({ timeout: 90_000 });
+    const completedPage = page.locator(
+      'article[data-workflow-status]:not([data-workflow-status="CHECKING"])',
+    );
+    await expect(completedPage).toBeVisible({ timeout: 300_000 });
+    expect(await completedPage.getAttribute("data-workflow-status")).toBe(
+      "PASSED_READY_TO_ADD",
+    );
+    await expect(addPageBtn).toBeEnabled();
     await expect(page.getByText("Đạt — có thể thêm trang")).toBeVisible();
 
     // Verify real local Ollama proof recorded by backend
@@ -246,6 +284,7 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     await expect(
       page.getByRole("button", { name: "Chuẩn bị đọc" }),
     ).toBeEnabled();
+    await expectReviewedThumbnail(page);
     await saveShot(page, `s1_child_a_book_detail_${tag}`);
 
     // 6. Live Cross-Session Image Isolation Proof
@@ -275,17 +314,35 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     );
     expect(previewRes.status).toBe(200);
     const previews = (await previewRes.json()) as Array<{
+      page_id: string;
+      current_verified_revision_id: string;
       preview_url: string;
     }>;
     expect(previews.length).toBeGreaterThan(0);
-    const exactImageUrl = previews[0].preview_url;
-    expect(exactImageUrl).toContain(`/books/my-books/${bookId}/pages/`);
+    const exactImageUrl = new URL(previews[0].preview_url, info.api_url).href;
+    expect(new URL(exactImageUrl).origin).toBe(new URL(info.api_url).origin);
+    const proxy = new URL(exactImageUrl);
+    expect(proxy.pathname).toBe(
+      `/books/catalog/${bookId}/pages/${previews[0].page_id}/image`,
+    );
+    expect(proxy.searchParams.get("revision_id")).toBe(
+      previews[0].current_verified_revision_id,
+    );
 
     // A gets 200 PNG with Cache-Control: private, no-store
     const imgA = await fetch(exactImageUrl, {
       headers: { Authorization: `Bearer ${tokenA}` },
     });
     expect(imgA.status).toBe(200);
+    expect(imgA.headers.get("content-type")).toMatch(/^image\//);
+    expect(imgA.headers.get("x-viread-page-revision")).toBe(
+      previews[0].current_verified_revision_id,
+    );
+    expect(imgA.headers.get("x-viread-image-sha256")).toBe(
+      createHash("sha256")
+        .update(new Uint8Array(await imgA.arrayBuffer()))
+        .digest("hex"),
+    );
     expect(imgA.headers.get("cache-control")?.toLowerCase()).toContain(
       "no-store",
     );
@@ -319,8 +376,18 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
         .first()
         .click();
       await pageB.waitForURL(/\/books$/);
-      await expect(pageB.getByText("Chú Mèo Nhỏ")).toBeVisible();
+      // A title can appear on both the cover and the heading. Confirm
+      // the shared entry loaded before checking for private-book leaks.
+      await expect(
+        pageB.getByRole("heading", { name: "Chú Mèo Nhỏ", exact: true }),
+      ).toBeVisible();
+      await expect(
+        pageB
+          .locator(`a[href="/books/${info.legacy_catalog_book_id}"]`)
+          .filter({ visible: true }),
+      ).toBeVisible();
       await expect(pageB.getByText(bookTitle)).toHaveCount(0);
+      await expect(pageB.locator(`a[href^="/books/${bookId}"]`)).toHaveCount(0);
 
       // Direct fixture URL /my-books/{bookId} -> blocked (404 empty state)
       await pageB.goto(`/my-books/${bookId}`);
@@ -339,7 +406,7 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     }
   });
 
-  test("Scenario 2: Flagged Tool Check locks Add (UI+API) -> Admin Sách người dùng Request Changes -> Revised -> Admin Approve -> Add & Read", async ({
+  test("Scenario 2: Flagged page blocks both parent and admin -> request changes -> verified replacement -> Add & Read", async ({
     browser,
     page,
     baseURL,
@@ -358,9 +425,10 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       info.users.parent_a.password,
       info.users.parent_a.child_alias,
     );
-    await page.getByRole("link", { name: "Sách của tôi" }).first().click();
-    await page.waitForURL(/\/my-books$/);
-    await page.getByRole("button", { name: /Tạo sách riêng/ }).click();
+    await openPrivateLibrary(page);
+    await page
+      .getByRole("button", { name: "Tạo sách riêng", exact: true })
+      .click();
     await page.getByLabel(/Tên sách/).fill(bookTitle);
     await page.getByRole("button", { name: "Lưu và thêm trang" }).click();
     await page.waitForURL(/\/my-books\/[0-9a-f-]+$/i);
@@ -372,9 +440,13 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     await page.getByRole("button", { name: /Tải lên & kiểm tra/ }).click();
 
     // Wait for NEEDS_ADMIN_REVIEW
-    await expect(page.getByText("Cần Admin duyệt").first()).toBeVisible({
-      timeout: 45_000,
-    });
+    const heldPage = page.locator(
+      'article[data-workflow-status="NEEDS_ADMIN_REVIEW"]',
+    );
+    await expect(heldPage).toBeVisible({ timeout: 45_000 });
+    await expect(
+      heldPage.getByText("Cần Admin duyệt", { exact: true }),
+    ).toBeVisible();
     const addBtn = page.getByRole("button", { name: /Thêm trang vào sách/ });
     await expect(addBtn).toBeDisabled();
     await saveShot(page, `s2_parent_flagged_locked_${tag}`);
@@ -441,7 +513,9 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       await itemCard.getByRole("button", { name: "Mở để duyệt" }).click();
 
       // Sensitive excerpt collapsed by default
-      const summary = adminPage.getByText("Xem đoạn nhạy cảm bị gắn cờ");
+      const summary = adminPage
+        .getByText("Xem đoạn nhạy cảm bị gắn cờ")
+        .first();
       await expect(summary).toBeVisible();
       const isOpen = await summary.evaluate(
         (el) =>
@@ -449,6 +523,45 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       );
       expect(isOpen).toBe(false);
       await saveShot(adminPage, `s2_admin_user_books_review_${tag}`);
+
+      // The disabled control must match the API decision on the same version.
+      await expect(
+        adminPage.getByRole("button", { name: "Duyệt bản này", exact: true }),
+      ).toBeDisabled();
+      const tokenAdmin = await getAccessToken(
+        info.auth_url,
+        info.users.admin.email,
+        info.users.admin.password,
+      );
+      const reviewPath = `${info.api_url}/books/admin/quality/user-books/submissions/${subV1.id}`;
+      const review = await fetch(reviewPath, {
+        headers: { Authorization: `Bearer ${tokenAdmin}` },
+      });
+      expect(review.status).toBe(200);
+      const state = (await review.json()) as {
+        can_approve: boolean;
+        submission_version: number;
+        optimistic_lock_version: number;
+        snapshot_hash: string;
+      };
+      expect(state.can_approve).toBe(false);
+      expect(state.submission_version).toBe(1);
+      expect(state.snapshot_hash).toBe(subV1.candidate_hash);
+      const forbiddenApproval = await fetch(`${reviewPath}/decision`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokenAdmin}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          decision: "APPROVE",
+          reason: "Kiểm tra chốt chặn khi ảnh và chữ chưa đạt.",
+          expected_submission_version: state.submission_version,
+          expected_lock_version: state.optimistic_lock_version,
+          expected_snapshot_hash: state.snapshot_hash,
+        }),
+      });
+      expect(forbiddenApproval.status).toBe(409);
 
       // Admin requests changes on v1
       await adminPage
@@ -460,58 +573,50 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       await expect(
         adminPage.getByText(/Đã gửi yêu cầu chỉnh sửa/),
       ).toBeVisible();
-
-      // 4. Parent A refreshes -> still blocked -> edits text to create v2 -> sends v2 to Admin
-      await page.getByRole("button", { name: /Làm mới trạng thái/ }).click();
-      await expect(page.getByText(/Đoạn văn v1 hơi bí ẩn/)).toBeVisible();
-      await expect(
-        page.getByRole("button", { name: /Thêm trang vào sách/ }),
-      ).toBeDisabled();
-
-      await page.getByRole("button", { name: /Sửa nội dung/ }).click();
-      await page
-        .getByLabel("Chỉnh sửa văn bản trang")
-        .fill("Câu chuyện khu rừng sáng sủa với các bạn nhỏ vui vẻ đọc sách.");
-      await page
-        .getByRole("button", { name: /Lưu phiên bản mới & kiểm tra lại/ })
-        .click();
-
-      // v2 runs flagged_medium -> NEEDS_ADMIN_REVIEW -> Parent A sends v2 to Admin
-      await expect(page.getByText(/Phiên bản v2/)).toBeVisible({
-        timeout: 30_000,
-      });
-      await expect(page.getByText("Cần Admin duyệt").first()).toBeVisible({
-        timeout: 45_000,
-      });
-      await page.getByRole("button", { name: /Nhờ ViRead xem xét/ }).click();
-      await page
-        .getByLabel("Lời nhắn cho Admin")
-        .fill("Đã chỉnh sửa v2 cho nhẹ nhàng, nhờ Admin duyệt.");
-      await page.getByRole("button", { name: /Gửi yêu cầu/ }).click();
-      await expect(page.getByText("Đang chờ Admin").first()).toBeVisible();
-
-      // 5. Admin approves exact v2
-      await adminPage.getByRole("button", { name: /Tải lại hàng đợi/ }).click();
-      const v2Card = adminPage.locator("li", { hasText: bookTitle });
-      await expect(v2Card).toContainText("v2");
-      await v2Card.getByRole("button", { name: "Mở để duyệt" }).click();
-      await expect(adminPage.getByText(/Phiên bản v2/)).toBeVisible();
-      await adminPage
-        .getByLabel("Lý do quyết định Admin")
-        .fill("Phiên bản v2 đã phù hợp cho bé đọc cùng phụ huynh.");
-      await adminPage.getByRole("button", { name: /Duyệt bản này/ }).click();
-      await expect(
-        adminPage.getByText(/Đã phê duyệt đúng phiên bản v2/),
-      ).toBeVisible();
     } finally {
       await adminCtx.close();
     }
 
-    // 6. Parent A refreshes -> Add button is NOW ENABLED -> adds v2 -> Child A reads!
+    // Replace the flagged page. The parent's new file needs its own complete review.
     await page.getByRole("button", { name: /Làm mới trạng thái/ }).click();
+    const needsEdit = page.locator(
+      'article[data-workflow-status="NEEDS_RECHECK"]',
+    );
+    await expect(needsEdit).toBeVisible();
+    await expect(addBtn).toBeDisabled();
+    await setE2EMode(info.api_url, "real_ollama");
+    await needsEdit
+      .getByLabel(/Thay ảnh cho trang nguồn/)
+      .setInputFiles(info.assets.clean_png);
     await expect(
-      page.getByText("Đã duyệt — có thể thêm trang").first(),
-    ).toBeVisible();
+      page.locator('article[data-workflow-status="PASSED_READY_TO_ADD"]'),
+    ).toBeVisible({ timeout: 300_000 });
+    const current = await fetch(`${info.api_url}/books/my-books/${bookId}`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(current.status).toBe(200);
+    const latest = (await current.json()) as typeof detailJson;
+    expect(latest.submissions).toHaveLength(1);
+    expect(latest.submissions[0].id).toBe(subV1.id);
+    expect(latest.submissions[0].submission_version).toBe(2);
+    expect(latest.submissions[0].candidate_hash).not.toBe(subV1.candidate_hash);
+    // A previously held version cannot be committed after a new page passes.
+    const staleAdd = await fetch(
+      `${info.api_url}/books/my-books/${bookId}/submissions/${subV1.id}/add-page`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokenA}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          expected_submission_version: subV1.submission_version,
+          expected_candidate_hash: subV1.candidate_hash,
+        }),
+      },
+    );
+    expect(staleAdd.status).toBe(409);
+
     const unlockedAddBtn = page.getByRole("button", {
       name: /Thêm trang vào sách/,
     });
@@ -525,6 +630,8 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     await expect(
       page.getByRole("button", { name: "Chuẩn bị đọc" }),
     ).toBeEnabled();
+
+    await expectReviewedThumbnail(page);
 
     // Parent B is STILL rejected with 404
     const tokenB = await getAccessToken(
@@ -556,9 +663,10 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       info.users.parent_a.password,
       info.users.parent_a.child_alias,
     );
-    await page.getByRole("link", { name: "Sách của tôi" }).first().click();
-    await page.waitForURL(/\/my-books$/);
-    await page.getByRole("button", { name: /Tạo sách riêng/ }).click();
+    await openPrivateLibrary(page);
+    await page
+      .getByRole("button", { name: "Tạo sách riêng", exact: true })
+      .click();
     await page.getByLabel(/Tên sách/).fill(bookTitle);
     await page.getByRole("button", { name: "Lưu và thêm trang" }).click();
     await page.waitForURL(/\/my-books\/[0-9a-f-]+$/i);
@@ -566,30 +674,48 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     // 1. Upload page -> Stage 1 OCR + Stage 2 Proofreading pass, Stage 3 fails ONCE -> CHECK_FAILED
     await page
       .getByLabel(/Chọn tệp trang sách hoặc tài liệu/)
-      .setInputFiles(info.assets.retry_png);
+      .setInputFiles(info.assets.clean_png);
     await page.getByRole("button", { name: /Tải lên & kiểm tra/ }).click();
 
     await expect(
       page.getByText("Kiểm tra lỗi — có thể thử lại").first(),
     ).toBeVisible({ timeout: 45_000 });
-    // Stage 1 & Stage 2 preserved as Hoàn tất!
-    await expect(page.getByText("Hoàn tất").first()).toBeVisible();
+    const failedPage = page.locator(
+      'article[data-workflow-status="CHECK_FAILED"]',
+    );
+    await expect(failedPage).toBeVisible();
+    // Stage details are collapsed by default. Check both retained stages
+    // on this submission, not a hidden label elsewhere on the page.
+    await failedPage
+      .locator("summary")
+      .filter({ hasText: "Chi tiết kiểm tra" })
+      .click();
+    const retained = failedPage.getByText("Hoàn tất", { exact: true });
+    await expect(retained).toHaveCount(2);
+    await expect(retained.first()).toBeVisible();
+    await expect(retained.last()).toBeVisible();
     await expect(
-      page.getByRole("button", { name: /Thêm trang vào sách/ }),
+      failedPage.getByRole("button", { name: /Thêm trang vào sách/ }),
     ).toBeDisabled();
 
-    // 2. Click Thử lại kiểm tra -> Stage 3 retries via REAL local Ollama -> PASSED_READY_TO_ADD
-    await page.getByRole("button", { name: /Thử lại kiểm tra/ }).click();
-    await expect(page.getByText("Đạt — có thể thêm trang").first()).toBeVisible(
-      { timeout: 90_000 },
+    // 2. Retry only the failed safety check on the original submission.
+    const retryId = await failedPage.getAttribute("data-submission-id");
+    expect(retryId).toBeTruthy();
+    await failedPage
+      .getByRole("button", { name: "Thử lại kiểm tra", exact: true })
+      .click();
+    const readyPage = page.locator(
+      'article[data-workflow-status="PASSED_READY_TO_ADD"]',
     );
+    await expect(readyPage).toBeVisible({ timeout: 300_000 });
+    expect(await readyPage.getAttribute("data-submission-id")).toBe(retryId);
     await expect(
       page.getByRole("button", { name: /Thêm trang vào sách/ }),
     ).toBeEnabled();
 
     // 3. Stale worker discard when Parent A replaces file while v1 worker is in-flight!
     await setE2EMode(info.api_url, "slow_then_stale", {
-      slow_delay_seconds: 3.0,
+      slow_delay_seconds: 9,
     });
     await page
       .getByLabel(/Chọn tệp trang sách hoặc tài liệu/)
@@ -609,19 +735,53 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       'article[data-workflow-status="CHECKING"]',
     );
     await expect(checkingCard).toBeVisible();
+    const checkingId = await checkingCard.getAttribute("data-submission-id");
+    expect(checkingId).toBeTruthy();
+    expect(checkingId).not.toBe(retryId);
     await checkingCard
-      .locator('input[type="file"]')
+      .getByLabel(/Thay ảnh cho trang nguồn/)
       .setInputFiles(info.assets.replaced_png);
 
-    // Wait > 4s so the old slow v1 worker finishes AND v2 worker finishes
-    await expect(
-      checkingCard.or(page.locator("article", { hasText: "Phiên bản v2" })),
-    ).toContainText("Phiên bản v2", { timeout: 45_000 });
-    const v2Card = page.locator("article", { hasText: "Phiên bản v2" });
-    await expect(v2Card.getByText("Cần Admin duyệt")).toBeVisible({
-      timeout: 45_000,
+    // This worker is serial. Reaching the new verdict also means the old worker returned.
+    const v2Card = page.locator(
+      'article[data-workflow-status="NEEDS_ADMIN_REVIEW"]',
+    );
+    await expect(v2Card).toBeVisible({ timeout: 45_000 });
+    expect(await v2Card.getAttribute("data-submission-id")).toBe(checkingId);
+    const token = await getAccessToken(
+      info.auth_url,
+      info.users.parent_a.email,
+      info.users.parent_a.password,
+    );
+    const bookId = new URL(page.url()).pathname.split("/").pop();
+    const latest = await fetch(`${info.api_url}/books/my-books/${bookId}`, {
+      headers: { Authorization: `Bearer ${token}` },
     });
-    // Stale v1 PASSED result MUST NOT have overwritten v2!
+    expect(latest.status).toBe(200);
+    const detail = (await latest.json()) as {
+      submissions: {
+        id: string;
+        submission_version: number;
+        workflow_status: string;
+        tool_check_error_code: string | null;
+      }[];
+    };
+    expect(
+      detail.submissions.find((item) => item.id === checkingId),
+    ).toMatchObject({
+      submission_version: 2,
+      workflow_status: "NEEDS_ADMIN_REVIEW",
+      tool_check_error_code: null,
+    });
+    expect(
+      detail.submissions.find((item) => item.id === retryId),
+    ).toMatchObject({
+      submission_version: 1,
+      workflow_status: "PASSED_READY_TO_ADD",
+    });
+    await expect(
+      readyPage.getByRole("button", { name: /Thêm trang vào sách/ }),
+    ).toBeEnabled();
     await expect(
       v2Card.getByRole("button", { name: /Thêm trang vào sách/ }),
     ).toBeDisabled();

@@ -626,6 +626,6 @@
     "photoLabel": "Photo originale de la page",
     "title": "Lire un livre papier",
     "recognize": "Envoyer une photo pour lire le texte",
-    "upload": "Photographiez uniquement la page. ViRead vérifie l’orthographe et si le texte convient aux enfants."
+    "upload": "Photographiez uniquement la page. ViRead vérifie l’orthographe et si le texte et les images conviennent aux enfants."
   }
 }

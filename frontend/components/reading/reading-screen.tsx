@@ -36,6 +36,8 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
+import type { PhonicsLessonCardProps } from "@/components/reading/phonics-lesson-card";
+import { PhonicsUnavailableNotice } from "@/components/reading/phonics-unavailable-notice";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { ReadingProfileBoundary } from "@/components/reading/reading-profile-boundary";
 import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
@@ -629,7 +631,7 @@ function SessionComplete(
   );
 }
 
-const PhonicsLessonCard = dynamic(
+const LazyPhonicsLessonCard = dynamic(
   () =>
     import("@/components/reading/phonics-lesson-card").then(
       (mod) => mod.PhonicsLessonCard,
@@ -639,6 +641,26 @@ const PhonicsLessonCard = dynamic(
     loading: (loadingProps) => <ReadingPhonicsFallback {...loadingProps} />,
   },
 );
+
+function PhonicsLessonCard(props: PhonicsLessonCardProps) {
+  const { lesson, compact, onClose } = props;
+  if (
+    !lesson.supported &&
+    !lesson.canPlayWholeWord &&
+    !props.isPlayingPhonics &&
+    !props.isAutoHiding &&
+    !props.isAnalyzingAi
+  ) {
+    return (
+      <PhonicsUnavailableNotice
+        lesson={lesson}
+        compact={compact}
+        onClose={onClose}
+      />
+    );
+  }
+  return <LazyPhonicsLessonCard {...props} />;
+}
 
 const ReadingPagePickerModal = dynamic(
   () =>
@@ -8961,8 +8983,9 @@ function ReadingSessionScreen({
   function handleRetryVoiceCommand(
     text: string,
     candidate: RetryWordCandidate,
-    isLiveMic: boolean,
+    source: "live" | "browser-final" | "transcribed",
   ): boolean {
+    const isLiveMic = source === "live";
     const intent = parseVoiceIntent(text, { upcomingText: candidate.text });
     if (
       intent.type === "SPELL" ||
@@ -8985,7 +9008,20 @@ function ReadingSessionScreen({
       return true;
     }
     if (intent.type === "SKIP") {
-      skipRetryWord(!isLiveMic);
+      // Only browser results report confidence on the command parser's
+      // scale. A skip writes a durable event, unlike a request to stop.
+      if (
+        source !== "transcribed" &&
+        parseVoiceIntent(text, {
+          confidence: retryBrowserConfidenceRef.current,
+        }).reason === "low-confidence"
+      ) {
+        showRetryChoice(candidate);
+      } else if (isLiveMic && retryRecorderActiveRef.current) {
+        void stopRetryListeningAndTranscribe(candidate, text);
+      } else {
+        skipRetryWord(!isLiveMic);
+      }
       return true;
     }
     if (intent.type === "STOP") {
@@ -9407,6 +9443,12 @@ function ReadingSessionScreen({
         browserTranscript ??= retryBrowserFinalRef.current;
         if (
           browserTranscript &&
+          handleRetryVoiceCommand(browserTranscript, candidate, "browser-final")
+        ) {
+          return;
+        }
+        if (
+          browserTranscript &&
           classifyRetryTranscript(
             candidate.text,
             browserTranscript,
@@ -9455,9 +9497,14 @@ function ReadingSessionScreen({
       }
 
       browserTranscript ??= retryBrowserFinalRef.current;
+      const pendingSkip =
+        browserTranscript &&
+        parseVoiceIntent(browserTranscript, { upcomingText: candidate.text })
+          .type === "SKIP";
       if (
         browserTranscript &&
-        handleRetryVoiceCommand(browserTranscript, candidate, false)
+        !pendingSkip &&
+        handleRetryVoiceCommand(browserTranscript, candidate, "browser-final")
       ) {
         return;
       }
@@ -9497,6 +9544,8 @@ function ReadingSessionScreen({
         return;
       if (
         (rawRecording?.size && !recording) ||
+        (pendingSkip && !recording?.pcm16k?.length) ||
+        recording?.competingAudio ||
         (recording && speechPlayer.matchesRecentPlayback?.(recording.pcm16k))
       ) {
         // Decoded silence, noise or our own sample cannot support a grade,
@@ -9505,6 +9554,10 @@ function ReadingSessionScreen({
         setRetryRecording(null);
         setLatestTranscript(null);
         setRetryFeedback("input-noise");
+        return;
+      }
+      if (browserTranscript && pendingSkip) {
+        handleRetryVoiceCommand(browserTranscript, candidate, "browser-final");
         return;
       }
       if (!recording) {
@@ -9684,7 +9737,7 @@ function ReadingSessionScreen({
 
       if (
         hasUsableTranscript(transcription) &&
-        handleRetryVoiceCommand(transcript, candidate, false)
+        handleRetryVoiceCommand(transcript, candidate, "transcribed")
       ) {
         return;
       }
@@ -10250,7 +10303,7 @@ function ReadingSessionScreen({
 
       setLatestTranscript(finalText);
 
-      if (handleRetryVoiceCommand(finalText, candidate, true)) {
+      if (handleRetryVoiceCommand(finalText, candidate, "live")) {
         return;
       }
       // Keep the recorded tail even when speech recognition finalizes early.
