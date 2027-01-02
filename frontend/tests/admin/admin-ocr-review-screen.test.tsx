@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -1140,6 +1147,148 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     expect(
       screen.queryByText(/Màu đỏ theo ngưỡng điểm thấp/),
     ).not.toBeInTheDocument();
+  });
+
+  it("lets an Admin remove the extra OCR region from the normal words panel after editing draft text", async () => {
+    const services = createAdminServiceFixture();
+    const source = makeEditableDetail();
+    const extra = {
+      ...source.words[0]!,
+      word_index: 0,
+      text: "O-",
+      normalized_text: "o",
+      bbox: [0.02, 0.1, 0.03, 0.04] as const,
+    };
+    services.ocr.getRevision.mockResolvedValue({
+      ...source,
+      draft_text: `O- ${source.draft_text}`,
+      words: [
+        extra,
+        ...source.words.map((word, index) => ({
+          ...word,
+          word_index: index + 1,
+        })),
+      ],
+    });
+    const user = userEvent.setup();
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    const pageText = await screen.findByLabelText("N\u1ed9i dung trang");
+    fireEvent.change(pageText, { target: { value: source.draft_text } });
+    expect(
+      screen.getByRole("button", { name: /L\u01b0u b\u1ea3n nh\u00e1p/ }),
+    ).toBeDisabled();
+    const wordTab = document.getElementById("ocr-workbench-tab-words");
+    if (wordTab) await user.click(wordTab);
+    const extraCard = document.getElementById("ocr-word-0");
+    expect(extraCard).not.toBeNull();
+    await user.click(
+      within(extraCard!).getByRole("button", { name: "X\u00f3a t\u1eeb" }),
+    );
+    expect(pageText).toHaveValue(source.draft_text);
+    expect(
+      screen
+        .getAllByLabelText(/^Ch\u1ec9nh t\u1eeb OCR - T\u1eeb \d+$/)
+        .map((input) => (input as HTMLInputElement).value),
+    ).toEqual(source.words.map((word) => word.text));
+    expect(
+      screen.getByRole("button", { name: /L\u01b0u b\u1ea3n nh\u00e1p/ }),
+    ).toBeEnabled();
+    expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("saves corrected draft once even if the old workflow candidate update is pending, without restoring stale text", async () => {
+    const services = createAdminServiceFixture();
+    const source = makeEditableDetail();
+    const editedWord = "Lan";
+    const draft = [
+      editedWord,
+      ...source.words.slice(1).map((word) => word.text),
+    ].join(" ");
+    const stale = {
+      ...makeReadyWorkflow(source.draft_text ?? ""),
+      candidate_version: 2,
+      safety_status: "STALE" as const,
+      safety_input_hash: null,
+      hash_match: false,
+      review_history: [{ event: "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT" }],
+    };
+    services.ocr.getRevision.mockResolvedValue(source);
+    services.ocr.getLatestWorkflow
+      .mockResolvedValueOnce(makeReadyWorkflow(source.draft_text ?? ""))
+      .mockResolvedValue(stale);
+    services.ocr.updateWorkflowCandidate.mockImplementation(
+      () => new Promise(() => {}),
+    );
+    services.ocr.saveDraft.mockResolvedValue({
+      ...source,
+      draft_text: draft,
+      words: source.words.map((word, index) =>
+        index === 0
+          ? { ...word, text: editedWord, normalized_text: "lan" }
+          : word,
+      ),
+    });
+    const user = userEvent.setup();
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    const pageText = await screen.findByLabelText("N\u1ed9i dung trang");
+    fireEvent.change(pageText, { target: { value: draft } });
+    await user.click(
+      screen.getByRole("button", { name: /L\u01b0u b\u1ea3n nh\u00e1p/ }),
+    );
+    await waitFor(() =>
+      expect(services.ocr.saveDraft).toHaveBeenCalledTimes(1),
+    );
+    expect(
+      await screen.findByText(/\u0110\u00e3 l\u01b0u b\u1ea3n nh\u00e1p/),
+    ).toBeInTheDocument();
+    expect(pageText).toHaveValue(draft);
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  });
+
+  it("allows magnifying the original full page and temporarily hiding OCR boxes for inspection", async () => {
+    const user = userEvent.setup();
+    const services = createAdminServiceFixture();
+    services.ocr.getRevision.mockResolvedValue(makeEditableDetail());
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Ph\u00f3ng l\u1edbn \u1ea3nh",
+      }),
+    );
+    const modal = screen.getByRole("dialog");
+    const zoom = within(modal).getByRole("slider", {
+      name: "Ph\u00f3ng l\u1edbn \u1ea3nh",
+    });
+    fireEvent.change(zoom, { target: { value: "3" } });
+    expect(within(modal).getByText("300%")).toBeInTheDocument();
+    const overlay = within(modal).getByRole("checkbox", {
+      name: /Bounding box/,
+    });
+    await user.click(overlay);
+    expect(
+      within(modal).queryByRole("group", { name: /Bounding box/ }),
+    ).not.toBeInTheDocument();
+    expect(within(modal).getByRole("img")).toBeInTheDocument();
+    await user.click(overlay);
+    expect(
+      within(modal).getByRole("group", { name: /Bounding box/ }),
+    ).toBeInTheDocument();
   });
 
   it("synchronizes one-to-one text edits with words without changing bbox and blocks unsafe token-count changes", async () => {

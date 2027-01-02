@@ -1,5 +1,11 @@
 import { createHash, webcrypto } from "node:crypto";
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -115,6 +121,107 @@ describe("Books UI with real service HTTP test doubles", () => {
     ).toBeInTheDocument();
   });
 
+  it("finds an accentless title or name against a fresh authorized catalog even if server search misses", async () => {
+    const privateBook = {
+      ...book,
+      title: "Mầm xanh nhỏ",
+      name: "Đậu nảy mầm",
+      visibility_scope: "PARENT_PRIVATE",
+    };
+    let available = true;
+    fetchMock.mockImplementation(async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === `/profiles/children/${childId}`)
+        return Response.json(child);
+      if (parsed.pathname === "/books/catalog") {
+        // Simulate an older deployed server that uses accent-sensitive SQL.
+        return Response.json(
+          available && !parsed.searchParams.get("search")?.trim()
+            ? [privateBook]
+            : [],
+        );
+      }
+      return Response.json([]);
+    });
+    renderWithChild(<BookLibraryScreen />);
+    await screen.findByRole("heading", { name: privateBook.title });
+    const searchbox = screen.getByRole("searchbox");
+    const fullCatalogReads = () =>
+      fetchMock.mock.calls.filter(([url]) => {
+        const parsed = new URL(url);
+        return (
+          parsed.pathname === "/books/catalog" &&
+          !parsed.searchParams.has("search")
+        );
+      }).length;
+    async function search(text: string) {
+      const before = fullCatalogReads();
+      fireEvent.change(searchbox, { target: { value: text } });
+      await waitFor(() => expect(fullCatalogReads()).toBeGreaterThan(before));
+    }
+    await search("mam xanh nho");
+    expect(
+      await screen.findByRole("heading", { name: privateBook.title }),
+    ).toBeInTheDocument();
+    await search("dau nay mam");
+    expect(
+      await screen.findByRole("heading", { name: privateBook.title }),
+    ).toBeInTheDocument();
+    // A previous successful result is not a permission grant for a later search.
+    available = false;
+    await search("mam xanh");
+    expect(
+      await screen.findByRole("heading", {
+        name: "Thư viện đang được cập nhật",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: privateBook.title }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("ends a stalled catalog load within 15 seconds and permits retry", async () => {
+    vi.useFakeTimers();
+    try {
+      let stalled = true;
+      fetchMock.mockImplementation(async (url: string) => {
+        const path = new URL(url).pathname;
+        if (path === `/profiles/children/${childId}`)
+          return Response.json(child);
+        if (path === "/books/catalog") {
+          return stalled
+            ? new Promise<Response>(() => {})
+            : Response.json([book]);
+        }
+        return Response.json([]);
+      });
+      renderWithChild(<BookLibraryScreen />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(screen.getByTestId("library-loading-books")).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(
+        screen.getByText("Chưa tải được thư viện sách"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("heading", { name: book.title }),
+      ).not.toBeInTheDocument();
+      stalled = false;
+      fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(
+        screen.getByRole("heading", { name: book.title }),
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("recovers from a catalog failure through retry", async () => {
     const user = userEvent.setup();
     let failed = true;
@@ -203,6 +310,56 @@ describe("Books UI with real service HTTP test doubles", () => {
       await screen.findByRole("heading", { name: book.title }),
     ).toBeInTheDocument();
     expect(screen.queryByText("Chú Mèo Nhỏ")).not.toBeInTheDocument();
+  });
+
+  it("bounds a hung detail load, cancels pending reads and retries without exposing stale book data", async () => {
+    vi.useFakeTimers();
+    try {
+      let stalled = true;
+      const detailSignals: AbortSignal[] = [];
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const pathname = new URL(url).pathname;
+        if (pathname === `/profiles/children/${childId}`)
+          return Response.json(child);
+        if (
+          pathname.endsWith(`/catalog/${bookId}`) ||
+          pathname.endsWith("/preview")
+        ) {
+          if (stalled) {
+            if (init?.signal) detailSignals.push(init.signal);
+            return new Promise<Response>(() => {});
+          }
+          return Response.json(pathname.endsWith("/preview") ? [page] : book);
+        }
+        return Response.json([]);
+      });
+      renderWithChild(<BookDetailScreen bookId={bookId} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(screen.getByTestId("book-loading-detail")).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(
+        screen.getByText("Chưa tải được chi tiết sách"),
+      ).toBeInTheDocument();
+      expect(detailSignals.length).toBeGreaterThanOrEqual(2);
+      expect(detailSignals.every((signal) => signal.aborted)).toBe(true);
+      expect(
+        screen.queryByRole("heading", { name: book.title }),
+      ).not.toBeInTheDocument();
+      stalled = false;
+      fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(
+        screen.getByRole("heading", { level: 1, name: book.title }),
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps metadata visible when preview images have not been provided", async () => {

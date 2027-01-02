@@ -500,7 +500,10 @@ async function fetchRevisionForCompletedJob(
 }
 
 export interface AdminPageService {
-  list(bookId: string): Promise<readonly AdminPageListItemUI[]>;
+  list(
+    bookId: string,
+    signal?: AbortSignal,
+  ): Promise<readonly AdminPageListItemUI[]>;
   listOcrJobs?(
     bookId: string,
     signal?: AbortSignal,
@@ -631,7 +634,7 @@ export function createAdminPageService(options?: {
     return id;
   }
   return {
-    list: (bookId) =>
+    list: (bookId, signal) =>
       requestApi(
         `/books/admin/catalog/${encodeURIComponent(bookId)}/pages`,
         z
@@ -644,6 +647,8 @@ export function createAdminPageService(options?: {
             }),
           )
           .refine((items) => items.every((item) => item.book_id === bookId)),
+        signal,
+        { bypassCache: true },
       ),
     listOcrJobs: (bookId, signal) => listAdminBookOcrJobs(bookId, signal),
     cancelOcrJob: (jobId, signal) => cancelAdminOcrJob(jobId, signal),

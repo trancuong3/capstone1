@@ -285,6 +285,34 @@ class DocumentRasterizerTests(unittest.TestCase):
             )
         self.assertEqual(raised_spoof.exception.status_code, 415)
 
+    def test_docx_spooled_stream_tries_full_renderer_before_font_fallback(self):
+        from app.services.document_rasterizer_service import _iter_docx_pages
+
+        source = BytesIO(_make_docx_bytes(paragraphs=["\U0001f331 Toi doc sach."]))
+        converted = _make_pdf_bytes(["Rendered PDF page"])
+        with patch(
+            "app.services.document_rasterizer_service._try_libreoffice_docx_to_pdf",
+            return_value=converted,
+        ) as convert:
+            pages = list(_iter_docx_pages(source))
+        self.assertEqual(len(pages), 1)
+        convert.assert_called_once_with(source)
+
+    def test_docx_fallback_refuses_emoji_it_cannot_faithfully_render(self):
+        # Symbols are visible in the original Word document but may be lost or
+        # misread after single-font fallback rasterization. Never send such a
+        # changed source to OCR or content safety checks as though it were exact.
+        for symbol in ("\U0001f331", "\u2600\ufe0f", "\U0001f33f"):
+            with self.subTest(symbol=symbol), patch(
+                "app.services.document_rasterizer_service._try_libreoffice_docx_to_pdf",
+                return_value=None,
+            ):
+                source = _make_docx_bytes(paragraphs=[f"{symbol} Toi doc sach."])
+                with self.assertRaises(HTTPException) as raised:
+                    rasterize_uploaded_document(filename="emoji.docx", content_type="", data=source)
+                self.assertEqual(raised.exception.status_code, 422)
+                self.assertIn("Export to PDF", str(raised.exception.detail))
+
     def test_rasterizes_vietnamese_nfc_docx_and_enforces_security_checks(self):
         raw_docx = _make_docx_bytes(
             paragraphs=[

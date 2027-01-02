@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "Die hochgeladene Datei ist leer oder beschädigt und kann nicht gelesen werden.",
     "uploadedDocumentNoText": "Im hochgeladenen Dokument wurde kein Text erkannt. Bitte überprüfen Sie die Scanqualität oder den Dateinhalt.",
     "uploadedDocumentNoPages": "Aus diesem Dokument konnten keine lesbaren Seiten erstellt werden.",
+    "docxEmojiRenderingUnavailable": "Diese DOCX-Datei enthält Emojis, die nicht originalgetreu gerendert werden können. Exportieren Sie sie als PDF oder laden Sie Seitenbilder hoch.",
     "serverDocxFontMissing": "Dokumentexport ist vorübergehend nicht verfügbar. Bitte später erneut versuchen.",
     "serverPdfEngineUnavailable": "Die PDF-Verarbeitung ist derzeit nicht bereit. Lade gerne Seitenfotos hoch oder versuche es später erneut.",
     "difficultWordStorageUnavailable": "Speichern des Wortübungsverlaufs ist derzeit nicht verfügbar. Bitte später erneut versuchen.",

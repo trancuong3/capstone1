@@ -635,6 +635,12 @@ class GlobalTasksRepository:
                         AdminAiWorkflow.Attempts,
                         AdminAiWorkflow.ErrorCode,
                         AdminAiWorkflow.OcrApprovedAt,
+                        # WAITING_FOR_REVIEW cards validate the current safety
+                        # verdict against the exact candidate before describing
+                        # the review hold. Keep those inputs loaded, not OCR
+                        # text/images or provider payloads.
+                        AdminAiWorkflow.SafetyMetadata,
+                        AdminAiWorkflow.CandidateHash,
                         raiseload=True,
                     )
                 )

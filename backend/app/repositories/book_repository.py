@@ -281,7 +281,7 @@ class CatalogRepository:
 
     @classmethod
     def parent_search_condition(cls, search: str):
-        """ASCII input also matches folded Vietnamese; explicit accents stay precise.
+        """Shared catalog search: ASCII matches folded Vietnamese; accents stay precise.
 
         PostgreSQL normalize(text) defaults to NFC and translate() is built in.
         The map and escaped LIKE pattern are bound values, not SQL fragments.
@@ -418,8 +418,7 @@ class AdminCatalogRepository(CatalogRepository):
     async def books(self, search: str | None, lifecycle_status: str | None):
         query = select(Book).where(is_catalog_book(), Book.IsDeleted.is_(False))
         if search and search.strip():
-            pattern = self.search_pattern(search)
-            query = query.where(or_(Book.Name.ilike(pattern, escape="\\"), Book.Title.ilike(pattern, escape="\\"), Book.Author.ilike(pattern, escape="\\")))
+            query = query.where(self.parent_search_condition(search))
         if lifecycle_status is not None:
             query = query.where(Book.LifecycleStatus == lifecycle_status)
         result = await self.db.execute(query.order_by(Book.Title, Book.Id))
@@ -488,14 +487,7 @@ class AdminCatalogRepository(CatalogRepository):
             .where(is_catalog_book(), Book.IsDeleted.is_(False))
         )
         if search and search.strip():
-            pattern = self.search_pattern(search)
-            query = query.where(
-                or_(
-                    Book.Name.ilike(pattern, escape="\\"),
-                    Book.Title.ilike(pattern, escape="\\"),
-                    Book.Author.ilike(pattern, escape="\\"),
-                )
-            )
+            query = query.where(self.parent_search_condition(search))
         if lifecycle_status is not None:
             query = query.where(Book.LifecycleStatus == lifecycle_status)
         result = await self.db.execute(query.order_by(Book.Title, Book.Id))

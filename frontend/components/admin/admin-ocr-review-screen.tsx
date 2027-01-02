@@ -72,6 +72,7 @@ import {
 } from "@/lib/api/ocr-review-service";
 import {
   normalizeVietnameseWord,
+  removePageWord,
   syncPageTextToWords,
   syncWordsToPageText,
   tokenizePageText,
@@ -700,6 +701,8 @@ function OcrImageViewer({
   const t = useTranslations("admin");
   const { formatNumber } = useI18n();
   const [isExpanded, setIsExpanded] = useState(false);
+  const [expandedZoom, setExpandedZoom] = useState(1);
+  const [expandedOverlay, setExpandedOverlay] = useState(true);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
   const restoreExpandFocusRef = useRef(true);
 
@@ -714,7 +717,9 @@ function OcrImageViewer({
   }, [isExpanded]);
 
   function renderImageFrame(expanded = false) {
-    const maxExpandedWidth = `${(image.width / image.height) * 86}dvh`;
+    const maxExpandedWidth = `${(image.width / image.height) * 54 * expandedZoom}dvh`;
+    const expandedWidth = `min(${80 * expandedZoom}vw, ${maxExpandedWidth})`;
+    const showOverlay = !expanded || expandedOverlay;
     return (
       <div
         className={`ocr-review-image-frame relative mx-auto overflow-hidden rounded-control bg-desk ${
@@ -724,8 +729,8 @@ function OcrImageViewer({
         style={
           {
             aspectRatio: `${image.width} / ${image.height}`,
-            maxWidth: expanded ? `min(92vw, ${maxExpandedWidth})` : undefined,
-            width: expanded ? `min(92vw, ${maxExpandedWidth})` : undefined,
+            maxWidth: expanded ? "none" : undefined,
+            width: expanded ? expandedWidth : undefined,
             "--ocr-image-frame-max-width": `${(image.width / image.height) * 50}dvh`,
           } as CSSProperties
         }
@@ -741,80 +746,85 @@ function OcrImageViewer({
           src={image.preview_url}
           unoptimized
         />
-        <div
-          aria-label={t("ocrReview.canvas.bboxOverlayAria", {
-            count: formatNumber(words.length),
-          })}
-          className="absolute inset-0"
-          dir="ltr"
-          role="group"
-        >
-          {words.map((word) => {
-            const currentDraftToken = draftTokens[word.word_index];
-            const reviewStatus = getWordReviewStatus(word, verificationStatus);
-            const paddleLineScore = getPaddleLineScoreForWord(
-              ocrMetadata,
-              word,
-            );
-            const reviewLabel = getWordReviewLabel(
-              reviewStatus,
-              word,
-              paddleLineScore,
-              t,
-            );
-            const scoreLabel = getWordScoreLabel(word, ocrMetadata, t);
-            const selectedClass =
-              word.word_index === selectedWord
-                ? "z-10 border-2 ring-2 ring-white"
-                : "border";
-            const geometryQuality = getWordGeometryQuality(word);
-            const geometryNeedsRepair =
-              geometryQuality === "weak" || geometryQuality === "invalid";
-            const geometryNote = geometryNeedsRepair
-              ? ` ${getWordGeometryLabel(word, t)}.`
-              : "";
-            const boxLabel = t("ocrReview.canvas.wordAriaLabel", {
-              num: formatNumber(word.word_index + 1),
-              text: word.text,
-              reviewLabel,
-              scoreLabel,
-              geometryNote,
-            });
-            const boxTitle = t("ocrReview.canvas.wordTitle", {
-              num: formatNumber(word.word_index + 1),
-              text: word.text,
-              reviewLabel,
-              scoreLabel,
-              draftToken:
-                currentDraftToken ?? t("ocrReview.canvas.draftMissing"),
-            });
+        {showOverlay ? (
+          <div
+            aria-label={t("ocrReview.canvas.bboxOverlayAria", {
+              count: formatNumber(words.length),
+            })}
+            className="absolute inset-0"
+            dir="ltr"
+            role="group"
+          >
+            {words.map((word) => {
+              const currentDraftToken = draftTokens[word.word_index];
+              const reviewStatus = getWordReviewStatus(
+                word,
+                verificationStatus,
+              );
+              const paddleLineScore = getPaddleLineScoreForWord(
+                ocrMetadata,
+                word,
+              );
+              const reviewLabel = getWordReviewLabel(
+                reviewStatus,
+                word,
+                paddleLineScore,
+                t,
+              );
+              const scoreLabel = getWordScoreLabel(word, ocrMetadata, t);
+              const selectedClass =
+                word.word_index === selectedWord
+                  ? "z-10 border-2 ring-2 ring-white"
+                  : "border";
+              const geometryQuality = getWordGeometryQuality(word);
+              const geometryNeedsRepair =
+                geometryQuality === "weak" || geometryQuality === "invalid";
+              const geometryNote = geometryNeedsRepair
+                ? ` ${getWordGeometryLabel(word, t)}.`
+                : "";
+              const boxLabel = t("ocrReview.canvas.wordAriaLabel", {
+                num: formatNumber(word.word_index + 1),
+                text: word.text,
+                reviewLabel,
+                scoreLabel,
+                geometryNote,
+              });
+              const boxTitle = t("ocrReview.canvas.wordTitle", {
+                num: formatNumber(word.word_index + 1),
+                text: word.text,
+                reviewLabel,
+                scoreLabel,
+                draftToken:
+                  currentDraftToken ?? t("ocrReview.canvas.draftMissing"),
+              });
 
-            return (
-              <button
-                aria-label={boxLabel}
-                aria-pressed={word.word_index === selectedWord}
-                className={`absolute box-border cursor-pointer rounded-[2px] p-0 ${getWordReviewColor(reviewStatus, word, paddleLineScore)} ${selectedClass}${geometryNeedsRepair ? " border-dashed" : ""}`}
-                data-geometry-quality={geometryQuality}
-                key={`${word.line_index}-${word.word_index}`}
-                onClick={() => {
-                  onSelectWord(word.word_index);
-                  if (expanded) {
-                    restoreExpandFocusRef.current = false;
-                    setIsExpanded(false);
-                  }
-                }}
-                style={{
-                  height: `${word.bbox[3] * 100}%`,
-                  left: `${word.bbox[0] * 100}%`,
-                  top: `${word.bbox[1] * 100}%`,
-                  width: `${word.bbox[2] * 100}%`,
-                }}
-                title={boxTitle}
-                type="button"
-              />
-            );
-          })}
-        </div>
+              return (
+                <button
+                  aria-label={boxLabel}
+                  aria-pressed={word.word_index === selectedWord}
+                  className={`absolute box-border cursor-pointer rounded-[2px] p-0 ${getWordReviewColor(reviewStatus, word, paddleLineScore)} ${selectedClass}${geometryNeedsRepair ? " border-dashed" : ""}`}
+                  data-geometry-quality={geometryQuality}
+                  key={`${word.line_index}-${word.word_index}`}
+                  onClick={() => {
+                    onSelectWord(word.word_index);
+                    if (expanded) {
+                      restoreExpandFocusRef.current = false;
+                      setIsExpanded(false);
+                    }
+                  }}
+                  style={{
+                    height: `${word.bbox[3] * 100}%`,
+                    left: `${word.bbox[0] * 100}%`,
+                    top: `${word.bbox[1] * 100}%`,
+                    width: `${word.bbox[2] * 100}%`,
+                  }}
+                  title={boxTitle}
+                  type="button"
+                />
+              );
+            })}
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -834,7 +844,11 @@ function OcrImageViewer({
           </span>
           <button
             className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-border bg-white px-2.5 text-xs font-bold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-primary"
-            onClick={() => setIsExpanded(true)}
+            onClick={() => {
+              setExpandedZoom(1);
+              setExpandedOverlay(true);
+              setIsExpanded(true);
+            }}
             ref={expandButtonRef}
             type="button"
           >
@@ -860,6 +874,7 @@ function OcrImageViewer({
           </div>
         }
         isOpen={isExpanded}
+        maxWidth="lg"
         onClose={() => setIsExpanded(false)}
         title={t("ocrReview.canvas.zoomModalTitle", {
           pageNumber: formatNumber(image.page_number),
@@ -867,8 +882,44 @@ function OcrImageViewer({
         })}
         tone="paper"
       >
-        <div className="grid justify-items-center gap-3">
-          {renderImageFrame(true)}
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-sm text-ink">
+            <label className="flex flex-wrap items-center gap-2 font-semibold">
+              {t("ocrReview.canvas.zoomImage")}
+              <input
+                aria-label={t("ocrReview.canvas.zoomImage")}
+                className="w-32 accent-primary sm:w-44"
+                type="range"
+                min={1}
+                max={6}
+                step={0.5}
+                value={expandedZoom}
+                onChange={(event) =>
+                  setExpandedZoom(Number(event.target.value))
+                }
+              />
+              <span className="tabular-nums">
+                {formatNumber(expandedZoom * 100)}%
+              </span>
+            </label>
+            <label className="inline-flex items-center gap-2">
+              <input
+                checked={expandedOverlay}
+                className="size-4 accent-primary"
+                onChange={(event) => setExpandedOverlay(event.target.checked)}
+                type="checkbox"
+              />
+              {t("ocrReview.canvas.bboxOverlayAria", {
+                count: formatNumber(words.length),
+              })}
+            </label>
+          </div>
+          <div
+            className="max-h-[54dvh] w-full overflow-auto rounded-control border border-border bg-canvas p-1"
+            tabIndex={0}
+          >
+            {renderImageFrame(true)}
+          </div>
         </div>
       </Modal>
     </>
@@ -1083,6 +1134,20 @@ export function AdminOcrReviewScreen({
     ) => {
       if (!workflow?.candidate_text || !workflow.proofread_text) return;
       const savedDraft = revision.draft_text ?? "";
+      const latestCandidateEdit = [...workflow.review_history]
+        .reverse()
+        .find(
+          (event) =>
+            event.event === "CANDIDATE_UPDATED" ||
+            event.event === "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT",
+        );
+      // An explicitly saved draft invalidates the old candidate. Never restore
+      // stale text over the saved document after reload, even when token counts match.
+      if (
+        latestCandidateEdit?.event === "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT" &&
+        workflow.candidate_text !== savedDraft
+      )
+        return;
       if (workflow.candidate_version <= 1) {
         if (workflow.candidate_text !== savedDraft) {
           setAiSuggestion(workflow.candidate_text);
@@ -1245,6 +1310,8 @@ export function AdminOcrReviewScreen({
   useEffect(() => {
     if (
       !candidateEditPending ||
+      busy === "save" ||
+      wordSyncError !== null ||
       !aiWorkflow ||
       !detail ||
       detail.page_revision_id !== aiWorkflow.page_revision_id ||
@@ -1332,6 +1399,7 @@ export function AdminOcrReviewScreen({
   }, [
     aiWorkflow,
     bookId,
+    busy,
     candidateEditPending,
     detail,
     draftText,
@@ -1339,6 +1407,7 @@ export function AdminOcrReviewScreen({
     pageId,
     setNotice,
     t,
+    wordSyncError,
   ]);
 
   const activeWorkflowId = aiWorkflow?.workflow_id ?? null;
@@ -1596,6 +1665,24 @@ export function AdminOcrReviewScreen({
         }),
       );
     }
+  }
+
+  function removeWord(wordIndex: number) {
+    if (detail?.verification_status !== "NEEDS_REVIEW" || busy !== null) return;
+    const result = removePageWord(draftText, words, wordIndex);
+    if (result.status !== "synchronized") {
+      setWordSyncError(t("ocrReview.notices.wordDeleteSyncError"));
+      return;
+    }
+    draftEditVersionRef.current += 1;
+    setAiSuggestion(null);
+    setAiAcceptedChanges(new Set());
+    setProofreadAudit(null);
+    setWords([...result.words]);
+    setDraftText(result.text);
+    setCandidateEditPending(true);
+    setSelectedWord(result.words[0]?.word_index ?? null);
+    setWordSyncError(null);
   }
 
   function updateBbox(index: number, coordinate: number, value: number) {
@@ -2106,14 +2193,15 @@ export function AdminOcrReviewScreen({
     if (
       !detail ||
       detail.verification_status !== "NEEDS_REVIEW" ||
-      busy !== null
+      busy !== null ||
+      wordSyncError !== null
     ) {
       return;
     }
-    if (candidateEditPending && aiWorkflow?.proofread_text) {
-      setNotice(t("ocrReview.notices.candidateSyncingNotice"));
-      return;
-    }
+    // Saving an aligned draft is independent of the previous AI candidate.
+    // The backend atomically invalidates stale safety receipts on this edit.
+    // Cancel/supersede local candidate sync rather than silently dropping Save.
+    candidateSyncRequestRef.current += 1;
     const requestedRevisionId = detail.page_revision_id;
     const requestedVersion = draftEditVersionRef.current;
     setBusy("save");
@@ -2135,11 +2223,19 @@ export function AdminOcrReviewScreen({
       const latestWorkflow = aiWorkflow
         ? await ocr
             .getLatestWorkflow(pageId, requestedRevisionId)
-            .catch(() => aiWorkflow)
+            .catch(() => null)
         : null;
       applyDetail(saved);
       setAiWorkflow(latestWorkflow);
-      restoreWorkflowReview(latestWorkflow, saved);
+      // Explicit Save must display its server-confirmed text, not an older
+      // text-only AI candidate that is now stale or has not been rescanned.
+      if (latestWorkflow?.candidate_text === saved.draft_text) {
+        restoreWorkflowReview(latestWorkflow, saved);
+      } else if (latestWorkflow?.proofread_text) {
+        // If the superseded preview never reached the server, schedule only the
+        // just-saved candidate once the explicit save is finished.
+        setCandidateEditPending(true);
+      }
       if (latestWorkflow) {
         taskCenter?.markTaskAlertSeen(latestWorkflow.workflow_id, {
           includeNextSync: true,
@@ -2753,6 +2849,11 @@ export function AdminOcrReviewScreen({
       aiWorkflow.stage !== "READY_FOR_ADMIN_REVIEW" ||
       aiWorkflow.error_code ||
       !aiWorkflow.hash_match ||
+      aiWorkflow.candidate_text
+        ?.replace(/\r\n?/gu, "\n")
+        .trim()
+        .normalize("NFC") !==
+        draftText.replace(/\r\n?/gu, "\n").trim().normalize("NFC") ||
       aiWorkflow.all_chunks_completed !== true ||
       aiWorkflow.suitability !== "SUITABLE" ||
       aiWorkflow.findings.length ||
@@ -2959,35 +3060,7 @@ export function AdminOcrReviewScreen({
           draftEditVersionRef.current += 1;
         }}
         onComplete={() => router.push(viewHref("review"))}
-        onRemoveWord={(wordIndex) => {
-          if (detail.verification_status !== "NEEDS_REVIEW") return;
-          const removedOrdinal = words.findIndex(
-            (word) => word.word_index === wordIndex,
-          );
-          const range = getWordRangeInText(draftText, removedOrdinal);
-          if (!range) return;
-          let [start, end] = range;
-          if (end < draftText.length && /\s/u.test(draftText[end] ?? "")) {
-            end += 1;
-          } else if (start > 0 && /\s/u.test(draftText[start - 1] ?? "")) {
-            start -= 1;
-          }
-          const nextText = draftText.slice(0, start) + draftText.slice(end);
-          const nextWords = words
-            .filter((word) => word.word_index !== wordIndex)
-            .map((word, index) => ({ ...word, word_index: index }));
-          const synced = syncPageTextToWords(nextText, nextWords);
-          if (synced.status !== "synchronized") {
-            setWordSyncError(t("ocrReview.notices.wordDeleteSyncError"));
-            return;
-          }
-          setWords([...synced.words]);
-          setDraftText(nextText.normalize("NFC"));
-          setCandidateEditPending(true);
-          setSelectedWord(nextWords[0]?.word_index ?? null);
-          setWordSyncError(null);
-          draftEditVersionRef.current += 1;
-        }}
+        onRemoveWord={removeWord}
         onSelectWord={setSelectedWord}
         onUpdateBbox={updateBbox}
         onUpdateWord={updateWord}
@@ -4683,6 +4756,16 @@ export function AdminOcrReviewScreen({
                             value={word.text}
                           />
                         </label>
+                        <Button
+                          className="mt-2"
+                          disabled={verified || busy !== null}
+                          onClick={() => removeWord(word.word_index)}
+                          size="admin"
+                          type="button"
+                          variant="destructive-outline"
+                        >
+                          {t("ocrReview.bboxView.deleteWord")}
+                        </Button>
                         <details className="mt-2 rounded-control border border-border bg-white">
                           <summary className="cursor-pointer rounded-control px-3 py-2 text-sm font-semibold text-primary hover:bg-canvas focus-visible:outline-3 focus-visible:outline-primary">
                             {t("ocrReview.wordsPanel.advancedBboxSummary")}

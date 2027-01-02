@@ -464,9 +464,7 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
       page.getByRole("heading", { name: "Trung tâm tác vụ AI" }),
     ).toBeVisible();
     await expect(
-      page.getByText(
-        "Máy xử lý AI / OCR đang trực tuyến và sẵn sàng nhận tác vụ.",
-      ),
+      page.getByText("Máy xử lý OCR đang trực tuyến."),
     ).toBeVisible();
     const studioRefreshBtn = page.getByRole("button", { name: "Làm mới" });
     await expect(studioRefreshBtn).toBeEnabled();

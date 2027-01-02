@@ -35,6 +35,7 @@ import { useBookService } from "@/hooks/use-book-service";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
+import { withRequestDeadline } from "@/lib/api/request-deadline";
 import { invalidatesOfflineCopy } from "@/lib/offline/review-proof";
 import {
   watchCatalogAccess,
@@ -43,6 +44,8 @@ import {
 import { verifiedReadingRange } from "@/lib/reading/quiet-reading";
 import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
+
+const BOOK_DETAIL_DEADLINE_MS = 20_000;
 
 type DetailState =
   | { status: "loading" }
@@ -120,9 +123,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
 
   useEffect(() => {
     let isActive = true;
+    const controller = new AbortController();
     const unsubscribe = watchCatalogAccess(currentUserId, bookId, () => {
       if (!isActive) return;
       isActive = false;
+      controller.abort();
       setState({ status: "unavailable" });
       setOfflineSession(null);
       setQuietKey(null);
@@ -144,17 +149,26 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       const selectedChild = childState.child;
 
       try {
-        const bookPromise = bookService.get(bookId);
-        const pagesPromise = bookService
-          .listPages(bookId)
-          .then((result) => ({ ok: true as const, pages: result }))
-          .catch((error: unknown) => ({ ok: false as const, error }));
-
-        const book = await bookPromise;
-
+        // Bound the parallel authorization and preview reads together. A
+        // reload/child change cancels both; a timeout exposes the existing
+        // retry state, never an unverified page or previous authorization.
+        const { book, pagesOutcome } = await withRequestDeadline(
+          async (signal) => {
+            const bookPromise = bookService.get(bookId, signal);
+            const pagesPromise = bookService
+              .listPages(bookId, signal)
+              .then((result) => ({ ok: true as const, pages: result }))
+              .catch((error: unknown) => ({ ok: false as const, error }));
+            return {
+              book: await bookPromise,
+              pagesOutcome: await pagesPromise,
+            };
+          },
+          controller.signal,
+          BOOK_DETAIL_DEADLINE_MS,
+        );
         let pages: BookPagePreviewDTO[] = [];
         let previewUnavailable = false;
-        const pagesOutcome = await pagesPromise;
         if (pagesOutcome.ok) {
           pages = [...pagesOutcome.pages].sort(
             (left, right) => left.page_number - right.page_number,
@@ -231,6 +245,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     void loadDetail();
     return () => {
       isActive = false;
+      controller.abort();
       unsubscribe();
     };
   }, [
