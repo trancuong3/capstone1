@@ -9,9 +9,15 @@ import { z } from "zod";
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 
 export interface BookService {
-  list(query?: BookCatalogQuery): Promise<BookListItemDTO[]>;
-  get(bookId: string): Promise<BookDetailDTO>;
-  listPages(bookId: string): Promise<BookPagePreviewDTO[]>;
+  list(
+    query?: BookCatalogQuery,
+    signal?: AbortSignal,
+  ): Promise<BookListItemDTO[]>;
+  get(bookId: string, signal?: AbortSignal): Promise<BookDetailDTO>;
+  listPages(
+    bookId: string,
+    signal?: AbortSignal,
+  ): Promise<BookPagePreviewDTO[]>;
 }
 
 // Kiểm dữ liệu hiển thị của sách, gồm thông tin lớp, phạm vi truy cập và ảnh bìa tùy chọn.
@@ -20,6 +26,7 @@ export const bookDtoSchema = z.object({
   // Keep the canonical hex format and the stored ID without rewriting it.
   id: z.guid(),
   title: z.string(),
+  name: z.string().nullable().optional(),
   author: z.string().nullable(),
   min_grade: z.number().int().min(1).max(5),
   max_grade: z.number().int().min(1).max(5),
@@ -58,7 +65,7 @@ const previewSchema = z.object({
 // Đóng gói tìm kiếm, lấy chi tiết và tải trang xem trước qua API thư viện.
 export function createBookService(): BookService {
   return {
-    list: (query) =>
+    list: (query, signal) =>
       requestApi(
         `/books/catalog${apiQuery({
           search: query?.search,
@@ -67,16 +74,19 @@ export function createBookService(): BookService {
           include_private: query?.include_private ? "true" : undefined,
         })}`,
         z.array(parentBookSchema),
+        signal,
       ),
-    get: (bookId) =>
+    get: (bookId, signal) =>
       requestApi(
         `/books/catalog/${encodeURIComponent(bookId)}`,
         parentBookSchema,
+        signal,
       ),
-    listPages: (bookId) =>
+    listPages: (bookId, signal) =>
       requestApi(
         `/books/catalog/${encodeURIComponent(bookId)}/preview`,
         z.array(previewSchema),
+        signal,
       ),
   };
 }

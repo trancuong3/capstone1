@@ -884,6 +884,8 @@ describe("Wave 2 & Wave 3 Admin / Media / UI / Games fixes", () => {
         ),
       );
 
+      fireEvent.click(await screen.findByTestId("review-advanced-toggle"));
+      fireEvent.click(screen.getByRole("tab", { name: /Vùng chữ/i }));
       const reviewFilterBtn = await screen.findByRole("button", {
         name: /Cần xem \(1\)/i,
       });
@@ -977,7 +979,7 @@ describe("Wave 2 & Wave 3 Admin / Media / UI / Games fixes", () => {
       );
 
       fireEvent.click(
-        screen.getByRole("button", { name: /Chạy AI duyệt hàng loạt/i }),
+        screen.getByRole("button", { name: /AI rà soát hàng loạt/i }),
       );
 
       await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));

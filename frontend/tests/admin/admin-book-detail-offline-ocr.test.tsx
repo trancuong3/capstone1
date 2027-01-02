@@ -1,4 +1,10 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -104,6 +110,148 @@ afterEach(() => {
 });
 
 describe("Admin offline OCR API & UI hardening", () => {
+  it("only shows a persistent safety warning for a flagged page, not an OCR or AI provenance flag", async () => {
+    const pages = [true, false, false].map((warning, index) => ({
+      ...existingPageFixture,
+      page_number: index + 1,
+      processing: {
+        ...existingPageFixture.processing,
+        page_id: PAGE_ID.slice(0, -1) + index,
+        ocr_preview_metadata: {
+          ai_review_required: true,
+          ai_review_warning: warning,
+          ai_review_conflict: index === 2,
+        },
+      },
+    }));
+    const services = {
+      books: { get: vi.fn().mockResolvedValue(bookFixture) },
+      pages: {
+        list: vi.fn().mockResolvedValue(pages),
+        listOcrJobs: vi.fn().mockResolvedValue([]),
+        getImage: vi.fn(),
+      },
+    } as unknown as AdminServices;
+    render(
+      <AdminServicesContext.Provider value={services}>
+        <AdminBookDetailScreen bookId={BOOK_ID} />
+      </AdminServicesContext.Provider>,
+    );
+    const warning = await screen.findByText("Cảnh báo nội dung hoặc hình ảnh");
+    expect(warning.closest("article")).toHaveTextContent("Trang 1");
+    const conflict = screen.getByText("Xung đột nội dung");
+    expect(conflict.closest("article")).toHaveTextContent("Trang 3");
+    expect(
+      screen.getAllByRole("link", { name: "Kiểm tra riêng" }),
+    ).toHaveLength(2);
+    expect(
+      screen.getByRole("link", { name: "Xem trang" }).closest("article"),
+    ).toHaveTextContent("Trang 2");
+  });
+
+  it("shows retrieved pages while optional OCR job status is pending, without enabling review until status is verified", async () => {
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers<readonly AdminOcrJobDTO[]>();
+    const listJobs = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue([]);
+    const services = {
+      books: { get: vi.fn().mockResolvedValue(bookFixture) },
+      pages: {
+        list: vi.fn().mockResolvedValue([existingPageFixture]),
+        listOcrJobs: listJobs,
+        getImage: vi.fn(),
+      },
+    } as unknown as AdminServices;
+    render(
+      <AdminServicesContext.Provider value={services}>
+        <AdminBookDetailScreen bookId={BOOK_ID} />
+      </AdminServicesContext.Provider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(
+      screen.getByRole("heading", { name: bookFixture.title }),
+    ).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Trang 1" })).toBeVisible();
+    const batch = () =>
+      screen.getByRole("button", { name: /AI rà soát hàng loạt/ });
+    expect(batch()).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(12_000));
+    expect(
+      screen.getByText("Chưa tải được danh sách tác vụ AI."),
+    ).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Trang 1" })).toBeVisible();
+    expect(batch()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Tải lại" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(
+      screen.queryByText("Chưa tải được danh sách tác vụ AI."),
+    ).not.toBeInTheDocument();
+    expect(batch()).toBeEnabled();
+    // A response from the timed-out read must not override the fresh job status.
+    await act(async () => {
+      pending.resolve([]);
+    });
+    expect(batch()).toBeEnabled();
+  });
+
+  it("locks actions on the old revision when jobs recover before pages and the refresh fails", async () => {
+    vi.useFakeTimers();
+    let ready = false;
+    apiFetchFixture.mockImplementation(async (input) =>
+      new URL(String(input)).pathname === "/health"
+        ? Response.json({ ocr: { mode: "remote_worker", ready } })
+        : Response.json({}, { status: 404 }),
+    );
+    const pending = Promise.withResolvers<readonly AdminPageListItemUI[]>();
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce([existingPageFixture])
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue([{ ...existingPageFixture, page_number: 2 }]);
+    const services = {
+      books: { get: vi.fn().mockResolvedValue(bookFixture) },
+      pages: {
+        list,
+        listOcrJobs: vi.fn().mockResolvedValue([]),
+        getImage: vi.fn(),
+        retire: vi.fn(),
+      },
+    } as unknown as AdminServices;
+    render(
+      <AdminServicesContext.Provider value={services}>
+        <AdminBookDetailScreen bookId={BOOK_ID} />
+      </AdminServicesContext.Provider>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const batch = () =>
+      screen.getByRole("button", { name: /AI rà soát hàng loạt/ });
+    expect(batch()).toBeEnabled();
+    expect(screen.getByRole("link", { name: "Xem trang" })).toBeVisible();
+    fireEvent.click(screen.getByText("Nếu sách chưa được duyệt"));
+    expect(screen.getByText(/kiểm tra tiếp bằng ảnh đã lưu/i)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Xóa trang" }));
+    expect(screen.getByRole("alertdialog")).toBeVisible();
+    ready = true;
+    await act(() => vi.advanceTimersByTimeAsync(12_000));
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(batch()).toBeDisabled();
+    expect(screen.queryByRole("link", { name: "Xem trang" })).toBeNull();
+    await act(async () => pending.reject(new Error("offline")));
+    expect(
+      screen.getByText("Không thể làm mới trạng thái trang"),
+    ).toBeVisible();
+    expect(batch()).toBeDisabled();
+    expect(services.pages.retire).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Tải lại" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByRole("heading", { name: "Trang 2" })).toBeVisible();
+    expect(batch()).toBeEnabled();
+    expect(screen.queryByRole("heading", { name: "Trang 1" })).toBeNull();
+  });
+
   it("loads the book and retains refreshed pages when OCR recovers during the initial load", async () => {
     vi.useFakeTimers();
     let workerReady = false;
@@ -140,7 +288,10 @@ describe("Admin offline OCR API & UI hardening", () => {
     );
 
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(getBook).toHaveBeenCalledExactlyOnceWith(BOOK_ID);
+    expect(getBook).toHaveBeenCalledExactlyOnceWith(
+      BOOK_ID,
+      expect.any(AbortSignal),
+    );
     expect(listPages).toHaveBeenCalledOnce();
     workerReady = true;
     await act(() => vi.advanceTimersByTimeAsync(12_000));

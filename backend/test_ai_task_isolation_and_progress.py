@@ -500,13 +500,113 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
         }
         detail = client.get(f"/studio/admin/tasks/{workflow.Id}").json()
         self.assertEqual(detail["status"], "WAITING_FOR_REVIEW")
-        self.assertIn("bốn mép ảnh gốc", detail["error_message_vi"])
+        self.assertIn("ảnh đã lưu", detail["error_message_vi"])
+        self.assertIn("Chỉ thay ảnh nếu chữ bị cắt", detail["error_message_vi"])
         self.assertNotIn("Bộ đọc chữ độc lập", detail["error_message_vi"])
         self.assertFalse(detail["can_retry"])
 
         workflow.CandidateHash = "b" * 64
         stale = client.get(f"/studio/admin/tasks/{workflow.Id}").json()
         self.assertIsNone(stale["error_message_vi"])
+
+    def test_admin_review_instructions_use_the_saved_image_and_match_the_current_hold(self) -> None:
+        workflow = self.wf_admin_a
+        workflow.Status = workflow.Stage = "READY_FOR_ADMIN_REVIEW"
+        workflow.CandidateHash = "a" * 64
+        client = _build_test_app(self.state, {"id": self.admin_a})
+        compare = ("Đối chiếu", "ảnh đã lưu", "sửa bản nháp")
+        for reason, fragments in {
+            "CHECK_FRAMING": ("ảnh đã lưu", "Chỉ thay ảnh nếu chữ bị cắt"),
+            "CONTENT_CONFLICT": compare,
+            "READERS_DISAGREE": compare,
+            "PRINT_DIFFERS": compare,
+            "CHECK_DETAIL_TEXT": compare,
+            "CHECK_CONTENT": ("nội dung", "không phù hợp", "kiểm tra lại"),
+            "CHECK_IMAGE": ("ảnh đã lưu", "an toàn", "kiểm tra lại"),
+            "CHECK_SPELLING": ("chính tả", "sửa bản nháp", "kiểm tra lại"),
+            "unknown private provider output": ("Xem chi tiết trang",),
+        }.items():
+            with self.subTest(reason=reason):
+                workflow.SafetyMetadata = {
+                    "page_review_status": "REVIEW_REQUIRED", "page_review_reason": reason,
+                    "content_hash": workflow.CandidateHash,
+                }
+                detail = client.get(f"/studio/admin/tasks/{workflow.Id}").json()
+                feed = client.get("/studio/admin/tasks").json()["tasks"]
+                item = next(task for task in feed if task["id"] == str(workflow.Id))
+                message = detail["error_message_vi"]
+                self.assertEqual(item["error_message_vi"], message)
+                self.assertEqual(detail["status"], "WAITING_FOR_REVIEW")
+                for fragment in fragments:
+                    self.assertIn(fragment, message)
+                for excluded in ("bốn mép", "chụp lại", "private provider output"):
+                    self.assertNotIn(excluded, message)
+
+    def test_only_committed_current_admin_approval_finishes_the_task(self) -> None:
+        from app.services.ocr_ai.page_review import ADMIN_CORRECTION_POLICY
+        from tests.page_review_fixtures import admin_report, receipt_for
+
+        wf = self.wf_admin_a
+        client = _build_test_app(self.state, {"id": self.admin_a})
+        wf.Status = wf.Stage = "READY_FOR_ADMIN_REVIEW"
+        wf.SourceImageSha256 = "d" * 64
+        receipt = receipt_for("Bé đi học.", wf.SourceImageSha256, "Tập đọc")
+        wf.CandidateHash = wf.SafetyInputHash = receipt["text_sha256"]
+        wf.CandidateVersion = 1
+        wf.SafetyMetadata = admin_report(receipt)
+        wf.CompletedChunks = wf.TotalChunks = 1
+        wf.Suitability = "SUITABLE"
+        wf.SafetyStatus = "PROVISIONAL"
+        wf.ImageSafetyStatus = "UNASSESSED_NO_VISION_MODEL"
+        wf.Findings, wf.UncertainWordIndices, wf.SafetyHistory = [], [], []
+
+        def detail():
+            return client.get(f"/studio/admin/tasks/{wf.Id}").json()
+
+        waiting = client.get("/studio/admin/tasks").json()
+        self.assertEqual(detail()["status"], "WAITING_FOR_REVIEW")
+        wf.OcrApprovedBy = self.admin_a
+        wf.OcrApprovedAt = wf.SafetyConfirmedAt = self.now
+        wf.FinalApprovedTextHash = wf.CandidateHash
+        wf.SafetyStatus = "AUTO_CONFIRMED"
+        feed = client.get("/studio/admin/tasks").json()
+        self.assertEqual(feed["waiting_review_count"], waiting["waiting_review_count"] - 1)
+        self.assertEqual(feed["completed_count"], waiting["completed_count"] + 1)
+        for row in (detail(), next(t for t in feed["tasks"] if t["id"] == str(wf.Id))):
+            self.assertEqual((row["status"], row["stage"]), ("SUCCEEDED", "COMPLETED"))
+            self.assertIsNotNone(row["completed_at"])
+            self.assertIsNone(row["error_message_vi"])
+            self.assertEqual(row["progress_pct"], 100)
+        for field, changed in (
+            ("OcrApprovedAt", None), ("SafetyConfirmedAt", None), ("OcrApprovedBy", None),
+            ("SafetyStatus", "PROVISIONAL"), ("Suitability", "NOT_RECOMMENDED"),
+            ("Findings", [{"severity": "HIGH"}]), ("ImageSafetyStatus", "ADMIN_FLAGGED_UNSAFE"),
+            ("SafetyHistory", [{"reason": "PROOFREADING_CHANGED_CONTENT_HASH", "findings": [{"severity": "HIGH"}]}]),
+            ("CandidateVersion", 0), ("UncertainWordIndices", [0]), ("ErrorCode", "PROVIDER_SAFETY_HOLD"),
+            ("CandidateHash", "f" * 64), ("SafetyInputHash", "f" * 64), ("FinalApprovedTextHash", "f" * 64),
+            ("SourceImageSha256", "f" * 64), ("CompletedChunks", 0),
+            ("SafetyMetadata", {**wf.SafetyMetadata, "page_review_status": "REVIEW_REQUIRED"}),
+            ("SafetyMetadata", {**wf.SafetyMetadata, "page_review": {**receipt, "spelling": "ERROR"}}),
+        ):
+            with self.subTest(field=field):
+                previous = getattr(wf, field)
+                setattr(wf, field, changed)
+                row = detail()
+                self.assertEqual(row["status"], "WAITING_FOR_REVIEW")
+                self.assertIsNone(row["completed_at"])
+                setattr(wf, field, previous)
+        wf.SafetyStatus, wf.SafetyConfirmedBy = "CONFIRMED", self.admin_a
+        self.assertEqual(detail()["status"], "SUCCEEDED")
+        corrected = {
+            **receipt, "policy": ADMIN_CORRECTION_POLICY, "transcription_matches": False,
+            "correction": "ORTHOGRAPHY_ONLY", "source_safety": "SAFE",
+        }
+        wf.SafetyMetadata = admin_report(corrected)
+        self.assertEqual(detail()["status"], "SUCCEEDED")
+        for changed in ({"source_safety": "UNSAFE"}, {"correction": "DIFFERENT_MEANING"},
+                        {"policy": "obsolete"}, {"views": 0}, {"matrix_check": None}):
+            wf.SafetyMetadata = admin_report({**corrected, **changed})
+            self.assertEqual(detail()["status"], "WAITING_FOR_REVIEW")
 
     def test_strict_four_actor_and_portal_isolation(self) -> None:
         active_actor = {"id": self.admin_a}

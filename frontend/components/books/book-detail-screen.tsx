@@ -35,6 +35,7 @@ import { useBookService } from "@/hooks/use-book-service";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
+import { withRequestDeadline } from "@/lib/api/request-deadline";
 import { invalidatesOfflineCopy } from "@/lib/offline/review-proof";
 import {
   watchCatalogAccess,
@@ -43,6 +44,8 @@ import {
 import { verifiedReadingRange } from "@/lib/reading/quiet-reading";
 import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
+
+const BOOK_DETAIL_DEADLINE_MS = 20_000;
 
 type DetailState =
   | { status: "loading" }
@@ -76,7 +79,9 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const currentUserId = authRuntime.session?.user?.id ?? "";
   const actorGeneration = useApiActorGeneration();
   const bookService = useBookService();
-  const { state: childState, retry: retryChild } = useValidatedSelectedChild();
+  const { state: childState, retry: retryChild } = useValidatedSelectedChild(
+    BOOK_DETAIL_DEADLINE_MS,
+  );
   const router = useRouter();
   const searchParams = useSearchParams();
   const targetPageId = searchParams.get("pageId");
@@ -120,9 +125,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
 
   useEffect(() => {
     let isActive = true;
+    const controller = new AbortController();
     const unsubscribe = watchCatalogAccess(currentUserId, bookId, () => {
       if (!isActive) return;
       isActive = false;
+      controller.abort();
       setState({ status: "unavailable" });
       setOfflineSession(null);
       setQuietKey(null);
@@ -144,30 +151,53 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       const selectedChild = childState.child;
 
       try {
-        const bookPromise = bookService.get(bookId);
-        const pagesPromise = bookService
-          .listPages(bookId)
-          .then((result) => ({ ok: true as const, pages: result }))
-          .catch((error: unknown) => ({ ok: false as const, error }));
-
-        const book = await bookPromise;
-
-        let pages: BookPagePreviewDTO[] = [];
-        let previewUnavailable = false;
-        const pagesOutcome = await pagesPromise;
-        if (pagesOutcome.ok) {
-          pages = [...pagesOutcome.pages].sort(
-            (left, right) => left.page_number - right.page_number,
-          );
-          previewUnavailable = pages.length === 0;
-        } else if (
-          isServiceError(pagesOutcome.error) &&
-          pagesOutcome.error.status === 503
-        ) {
-          previewUnavailable = true;
-        } else {
-          throw pagesOutcome.error;
-        }
+        // Bound the parallel authorization and preview reads together. A
+        // reload/child change cancels both; a timeout exposes the existing
+        // retry state, never an unverified page or previous authorization.
+        const { book, previews } = await withRequestDeadline(
+          async (signal) => {
+            // A definitive refusal on either endpoint retires offline access
+            // immediately, even if the other read is slow or fails first.
+            function withdrawIfDenied(error: unknown) {
+              if (
+                isActive &&
+                !signal.aborted &&
+                currentUserId &&
+                invalidatesOfflineCopy(error)
+              ) {
+                withholdEdition(currentUserId, bookId);
+                if (
+                  isServiceError(error) &&
+                  error.code === "RESOURCE_NOT_FOUND"
+                )
+                  setState({ status: "not-found" });
+              }
+            }
+            const bookRequest = bookService.get(bookId, signal);
+            const previewRequest = bookService
+              .listPages(bookId, signal)
+              .then((data) => ({ ok: true as const, data }))
+              .catch((error: unknown) => {
+                withdrawIfDenied(error);
+                return { ok: false as const, error };
+              });
+            const book = await bookRequest.catch((error: unknown) => {
+              withdrawIfDenied(error);
+              throw error;
+            });
+            const result = await previewRequest;
+            if (result.ok) return { book, previews: result.data };
+            if (isServiceError(result.error) && result.error.status === 503)
+              return { book, previews: [] };
+            throw result.error;
+          },
+          controller.signal,
+          BOOK_DETAIL_DEADLINE_MS,
+        );
+        const pages = [...previews].sort(
+          (left, right) => left.page_number - right.page_number,
+        );
+        const previewUnavailable = pages.length === 0;
 
         if (isActive) {
           setState({
@@ -207,13 +237,6 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           return;
         }
 
-        if (currentUserId && invalidatesOfflineCopy(error)) {
-          withholdEdition(currentUserId, bookId);
-          if (isServiceError(error) && error.code === "RESOURCE_NOT_FOUND")
-            setState({ status: "not-found" });
-          return;
-        }
-
         if (isServiceError(error) && error.code === "RESOURCE_NOT_FOUND") {
           setState({ status: "not-found" });
           return;
@@ -231,6 +254,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     void loadDetail();
     return () => {
       isActive = false;
+      controller.abort();
       unsubscribe();
     };
   }, [

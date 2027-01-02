@@ -21,6 +21,36 @@ export interface PreparedBatchPage {
   }[];
 }
 
+// Older catalogs only marked the OCR text VERIFIED. Include the current
+// revision for inspection, then read its receipt before starting any AI work.
+export function hasUnknownReview(item: AdminPageListItemUI): boolean {
+  const page = item.processing;
+  return (
+    page.verification_status === "VERIFIED" &&
+    page.current_verified_revision_id === page.page_revision_id &&
+    page.ocr_preview_metadata.ai_review_missing === undefined &&
+    page.ocr_preview_metadata.ai_review_warning !== true
+  );
+}
+
+export function needsBatchReview(item: AdminPageListItemUI): boolean {
+  const page = item.processing;
+  const { ai_review_warning: warning, ai_review_missing: missing } =
+    page.ocr_preview_metadata;
+  return (
+    page.lifecycle_status === "ACTIVE" &&
+    // A corrected draft may inherit a warning on the previous publication.
+    // Only the server can clear it after checking the replacement in full.
+    (page.verification_status === "NEEDS_REVIEW" ||
+      (page.verification_status === "VERIFIED" &&
+        (warning === undefined || warning === false) &&
+        page.current_verified_revision_id === page.page_revision_id &&
+        (missing === true || hasUnknownReview(item))))
+  );
+}
+
+export class BatchTextConflict extends Error {}
+
 export function readBatchDraft(
   item: AdminPageListItemUI,
   detail: AdminPageRevisionDetailDTO,
@@ -29,7 +59,8 @@ export function readBatchDraft(
   if (
     detail.page_id !== item.processing.page_id ||
     detail.page_revision_id !== item.processing.page_revision_id ||
-    detail.verification_status !== "NEEDS_REVIEW" ||
+    !needsBatchReview(item) ||
+    detail.verification_status !== item.processing.verification_status ||
     detail.lifecycle_status !== "ACTIVE"
   ) {
     throw new Error(t("books.aiBatch.errors.revisionChanged"));
@@ -47,10 +78,10 @@ export function readBatchDraft(
         normalizeVietnameseWord(tokens[index]) !== word.normalized_text,
     )
   ) {
-    throw new Error(t("books.aiBatch.errors.wordMismatch"));
+    throw new BatchTextConflict(t("books.aiBatch.errors.wordMismatch"));
   }
   if (detail.words.some((word) => word.geometry_quality === "invalid")) {
-    throw new Error(t("books.aiBatch.errors.invalidWordBox"));
+    throw new BatchTextConflict(t("books.aiBatch.errors.invalidWordBox"));
   }
   return { draft, tokens };
 }

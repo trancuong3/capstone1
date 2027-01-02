@@ -1361,6 +1361,7 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
         .click();
       await admin.page.getByRole("button", { name: "Loại bỏ" }).first().click();
       await admin.page.getByTestId("apply-ocr-to-draft-btn").click();
+      await admin.page.getByRole("tab", { name: /An toàn/ }).click();
       await admin.page
         .getByRole("button", { name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG" })
         .click();
@@ -1465,6 +1466,7 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
       );
       await admin.page.locator("#ocr-text").fill("Chú mèo đi hia đã sửa dấu.");
       await admin.page.getByRole("button", { name: "Lưu bản nháp" }).click();
+      await admin.page.getByRole("tab", { name: /An toàn/ }).click();
       await admin.page
         .getByRole("button", { name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG" })
         .click();

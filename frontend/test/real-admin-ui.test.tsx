@@ -171,6 +171,7 @@ function readyResponse(url: string): Response {
         text_preview: "Nội dung OCR hiển thị cho Admin",
       },
     ]);
+  if (url.endsWith("/ocr-jobs")) return Response.json([]);
   if (url.endsWith(`/catalog/${bookId}`)) return Response.json(book);
   if (url.includes("/books/admin/catalog"))
     return Response.json([
@@ -534,7 +535,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     expect(
       await screen.findByText("Nội dung OCR hiển thị cho Admin"),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Xóa trang" }));
+    await user.click(await screen.findByRole("button", { name: "Xóa trang" }));
     const dialog = screen.getByRole("alertdialog");
     expect(dialog).toHaveTextContent("Xóa Trang 2?");
     await user.click(within(dialog).getByRole("button", { name: "Hủy" }));
@@ -584,6 +585,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
         <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
       </AdminServicesProvider>,
     );
+    await user.click(await screen.findByTestId("review-advanced-toggle"));
     await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
     expect(screen.getByLabelText("Nội dung trang")).toBeDisabled();
     await user.click(
@@ -611,7 +613,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     { accept: false, expectedText: "Xin chao", decision: "REJECTED" },
     { accept: true, expectedText: "Xin chào", decision: "ACCEPTED" },
   ])(
-    "requires Admin to review combined AI suggestions before VERIFIED (accept=$accept)",
+    "allows manual review of legacy suggestions before VERIFIED (accept=$accept)",
     async ({ accept, expectedText, decision }) => {
       aiReviewDraftEnabled = true;
       const user = userEvent.setup();
@@ -620,6 +622,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
           <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
         </AdminServicesProvider>,
       );
+      await user.click(await screen.findByTestId("review-advanced-toggle"));
       await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
       await user.click(
         screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
@@ -628,7 +631,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       await waitFor(() => expect(textArea).toHaveValue("Xin chao"));
 
       await user.click(
-        screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+        screen.getByRole("button", { name: "AI rà soát và duyệt trang" }),
       );
       expect(await screen.findByText("Rà soát đề xuất AI")).toBeInTheDocument();
       expect(textArea).toHaveValue("Xin chao");
@@ -648,6 +651,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       await user.click(
         screen.getByRole("button", { name: /Xác nhận lựa chọn gợi ý/ }),
       );
+      await user.click(screen.getByRole("tab", { name: /An toàn/i }));
       expect(
         screen.getByRole("button", {
           name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
@@ -724,15 +728,17 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
         <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
       </AdminServicesProvider>,
     );
+    await user.click(await screen.findByTestId("review-advanced-toggle"));
     await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
     await user.click(
       screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
     );
     await screen.findByLabelText("Nội dung trang");
     await user.click(
-      screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+      screen.getByRole("button", { name: "AI rà soát và duyệt trang" }),
     );
 
+    await user.click(await screen.findByRole("button", { name: "Xem lý do" }));
     expect(await screen.findByText("Nội dung nhạy cảm")).toBeInTheDocument();
     expect(screen.getByText("Nghiêm trọng", { exact: true })).toHaveClass(
       "bg-red-700",
@@ -778,7 +784,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     ).toBeDisabled();
   }, 25_000);
 
-  it("reports a clean AI check but still waits for final Admin confirmation", async () => {
+  it("requires explicit manual confirmation for legacy data without an automatic approval receipt", async () => {
     aiReviewDraftEnabled = true;
     aiCorrectionResult = "Xin chao";
     const user = userEvent.setup();
@@ -787,6 +793,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
         <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
       </AdminServicesProvider>,
     );
+    await user.click(await screen.findByTestId("review-advanced-toggle"));
     await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
     await user.click(
       screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
@@ -795,7 +802,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Xin chao"),
     );
     await user.click(
-      screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+      screen.getByRole("button", { name: "AI rà soát và duyệt trang" }),
     );
     expect(
       await screen.findByText(/AI chưa phát hiện lỗi chính tả cần chỉnh sửa/),
@@ -807,6 +814,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
           (init as RequestInit | undefined)?.method === "POST",
       ),
     ).toBe(false);
+    await user.click(screen.getByRole("tab", { name: /An toàn/i }));
     await user.click(
       screen.getByRole("button", { name: "Xác nhận kết quả Safety" }),
     );
@@ -839,15 +847,17 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
         <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
       </AdminServicesProvider>,
     );
+    await user.click(await screen.findByTestId("review-advanced-toggle"));
     await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
     await user.click(
       screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
     );
     await screen.findByLabelText("Nội dung trang");
     await user.click(
-      screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+      screen.getByRole("button", { name: "AI rà soát và duyệt trang" }),
     );
 
+    await user.click(await screen.findByRole("tab", { name: /An toàn/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "AI trả về bằng chứng không khớp chính xác với nội dung hiện tại",
     );
@@ -879,6 +889,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
         <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
       </AdminServicesProvider>,
     );
+    await user.click(await screen.findByTestId("review-advanced-toggle"));
     await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
     await user.click(
       screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
@@ -887,13 +898,25 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Xin chao"),
     );
     await user.click(
-      screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+      screen.getByRole("button", { name: "AI rà soát và duyệt trang" }),
     );
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
-      ).toBeEnabled();
+    const refresh = await screen.findByRole("button", {
+      name: "Tải lại kết quả",
     });
+    expect(refresh).toBeEnabled();
+    const callsBeforeRefresh = fetchMock.mock.calls.length;
+    await user.click(refresh);
+    const reads = fetchMock.mock.calls.slice(callsBeforeRefresh);
+    expect(
+      reads.some(([url]) => String(url).endsWith("/ai-workflows/latest")),
+    ).toBe(true);
+    expect(
+      reads.every(
+        ([, init]) =>
+          ((init as RequestInit | undefined)?.method ?? "GET") === "GET",
+      ),
+    ).toBe(true);
+    expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Xin chao");
     expect(
       screen.queryByRole("button", { name: "Tiếp tục xác minh thủ công" }),
     ).toBeNull();
@@ -978,6 +1001,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
         <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
       </AdminServicesProvider>,
     );
+    await userEvent.click(await screen.findByTestId("review-advanced-toggle"));
     await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
     expect(screen.getByLabelText("Nội dung trang")).toHaveValue(
       "Văn bản đã lưu thật",

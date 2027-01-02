@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "업로드된 파일이 비어 있거나 손상되어 읽을 수 없습니다.",
     "uploadedDocumentNoText": "업로드된 문서에서 텍스트를 감지할 수 없습니다. 스캔 품질이나 파일 내용을 확인해 주세요.",
     "uploadedDocumentNoPages": "이 문서에서 읽을 수 있는 페이지를 만들지 못했습니다.",
+    "docxEmojiRenderingUnavailable": "이 DOCX에는 원본과 동일하게 렌더링할 수 없는 이모지가 포함되어 있습니다. PDF로 내보내거나 페이지 이미지를 업로드하세요.",
     "serverDocxFontMissing": "문서 파일 생성이 일시적으로 지원되지 않습니다. 잠시 후 다시 시도해 주세요.",
     "serverPdfEngineUnavailable": "PDF 처리가 일시적으로 어렵습니다. 페이지 사진을 올리거나 잠시 후 다시 시도해 주세요.",
     "difficultWordStorageUnavailable": "단어 연습 기록 저장이 일시적으로 어렵습니다. 잠시 후 다시 시도해 주세요.",

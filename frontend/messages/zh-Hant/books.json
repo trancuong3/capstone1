@@ -22,7 +22,7 @@
     "loadErrorBody": "發生錯誤。請家長稍後再試。",
     "retry": "重試",
     "updatingTitle": "圖書庫更新中",
-    "updatingDescription": "準備就緒的故事將顯示在這裡。",
+    "updatingDescription": "這裡只會顯示已核准供孩子閱讀的書。請到「我的書籍」查看已上傳書籍的審核狀態。",
     "emptyFilteredTitle": "找不到符合的書籍",
     "emptyFilteredDescription": "請嘗試其他書名、作者或年級。",
     "clearFilter": "清除篩選條件",

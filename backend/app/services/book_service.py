@@ -606,7 +606,7 @@ class AdminCatalogService:
                 ) in rows:
                     if revision_id is None or revision_no is None or verification_status is None:
                         raise HTTPException(status_code=501, detail="Page has no revision yet")
-                    text_value = draft_text or verified_text
+                    text_value = verified_text if verification_status == "VERIFIED" else draft_text
                     text_preview = None
                     if isinstance(text_value, str) and text_value.strip():
                         compact = " ".join(text_value.split())
@@ -621,6 +621,21 @@ class AdminCatalogService:
                         isinstance(ai_audit, dict)
                         and ai_audit.get("mode") == "AI_AUTO_VERIFIED"
                     )
+                    review_preview = (
+                        {"ai_review_required": True, "ai_review_mode": "AI_AUTO_VERIFIED"}
+                        if ai_review_required else {}
+                    )
+                    if revision_metadata.get("ai_review_warning") is True:
+                        review_preview["ai_review_warning"] = True
+                    elif revision_metadata.get("ai_review_conflict") is True:
+                        review_preview["ai_review_conflict"] = True
+                    elif (
+                        verification_status == "VERIFIED"
+                        and page.CurrentVerifiedRevisionId == revision_id
+                        and verified_text and verified_text.strip()
+                        and isinstance(revision_metadata.get("ai_review_missing"), bool)
+                    ):
+                        review_preview["ai_review_missing"] = revision_metadata["ai_review_missing"]
                     output.append(
                         AdminPageListRead(
                             book_id=page.BookId,
@@ -631,14 +646,7 @@ class AdminCatalogService:
                                 revision_no=self.revision_number_value(revision_no),
                                 verification_status=verification_status,
                                 lifecycle_status=page.LifecycleStatus,
-                                ocr_preview_metadata=(
-                                    {
-                                        "ai_review_required": True,
-                                        "ai_review_mode": "AI_AUTO_VERIFIED",
-                                    }
-                                    if ai_review_required
-                                    else {}
-                                ),
+                                ocr_preview_metadata=review_preview,
                                 verified_at=verified_at,
                                 current_verified_revision_id=page.CurrentVerifiedRevisionId,
                             ),

@@ -1,0 +1,207 @@
+import {
+  waitForJobPoll,
+  type AdminAiWorkflowDTO,
+  type OcrReviewService,
+} from "@/lib/api/ocr-review-service";
+import { withRequestDeadline } from "@/lib/api/request-deadline";
+import type { AdminPageRevisionDetailDTO } from "@/types/admin";
+
+type ReviewOutcome = "warning" | "attention" | "failed" | "pending" | "clean";
+
+// A service outage or a discrepancy with the printed page is not an
+// inappropriate-content verdict. No outcome here authorizes publication.
+export function pageReviewOutcome(w: AdminAiWorkflowDTO): ReviewOutcome {
+  const meta = w.safety_metadata;
+  if (
+    w.image_safety_status === "ADMIN_FLAGGED_UNSAFE" ||
+    w.error_code === "PROVIDER_SAFETY_HOLD"
+  )
+    return "warning";
+  if (w.status === "FAILED" || w.safety_status === "FAILED" || w.error_code)
+    return "failed";
+  if (w.status !== "READY_FOR_ADMIN_REVIEW") return "pending";
+  if (
+    w.safety_status === "STALE" ||
+    !w.hash_match ||
+    !w.candidate_hash ||
+    w.candidate_hash !== w.safety_input_hash ||
+    (meta.content_hash != null && meta.content_hash !== w.candidate_hash)
+  )
+    return "attention";
+  if (
+    w.suitability === "NOT_RECOMMENDED" ||
+    w.suitability === "SUITABLE_WITH_GUIDANCE" ||
+    w.findings.length > 0 ||
+    meta.page_review_reason === "CHECK_CONTENT" ||
+    meta.page_review_reason === "CHECK_IMAGE"
+  )
+    return "warning";
+  if (
+    w.stage !== "READY_FOR_ADMIN_REVIEW" ||
+    w.suitability !== "SUITABLE" ||
+    w.uncertain_word_indices.length > 0 ||
+    w.all_chunks_completed !== true ||
+    !w.candidate_text?.trim() ||
+    w.candidate_version < 1 ||
+    w.proofread_text !== w.candidate_text ||
+    w.proofread_output_hash !== w.candidate_hash ||
+    !w.source_image_sha256 ||
+    !w.page_review_complete ||
+    (w.image_safety_status !== "UNASSESSED_NO_VISION_MODEL" &&
+      w.image_safety_status !== "ADMIN_CONFIRMED_SAFE") ||
+    (w.image_safety_status === "ADMIN_CONFIRMED_SAFE" &&
+      w.image_safety_image_sha256 !== w.source_image_sha256) ||
+    !["PROVISIONAL", "CONFIRMED", "AUTO_CONFIRMED"].includes(w.safety_status) ||
+    (w.text_safety_status && w.text_safety_status !== w.safety_status) ||
+    w.progress.total_chunks < 1 ||
+    w.progress.completed_chunks !== w.progress.total_chunks ||
+    meta.page_review_status !== "APPROVED" ||
+    meta.image_safety_status !== "AI_CONFIRMED_SAFE" ||
+    meta.content_hash !== w.candidate_hash ||
+    meta.all_chunks_completed !== true ||
+    typeof meta.chunks_total !== "number" ||
+    !Number.isInteger(meta.chunks_total) ||
+    meta.chunks_total < 1 ||
+    meta.chunks_completed !== meta.chunks_total ||
+    (w.final_approved_text_hash != null &&
+      w.final_approved_text_hash !== w.candidate_hash)
+  )
+    return "attention";
+  return "clean";
+}
+
+// Only an actual discrepancy should ask a person to open a page. An old
+// result, missing receipt or unavailable provider can be retried in bulk.
+export function hasReviewConflict(w: AdminAiWorkflowDTO): boolean {
+  const meta = w.safety_metadata;
+  return (
+    pageReviewOutcome(w) === "attention" &&
+    w.hash_match &&
+    !!w.candidate_hash &&
+    w.safety_status !== "STALE" &&
+    w.safety_input_hash === w.candidate_hash &&
+    (meta.content_hash == null || meta.content_hash === w.candidate_hash) &&
+    (w.uncertain_word_indices.length > 0 ||
+      (meta.page_review_status === "REVIEW_REQUIRED" &&
+        [
+          "CONTENT_CONFLICT",
+          "READERS_DISAGREE",
+          "PRINT_DIFFERS",
+          "CHECK_DETAIL_TEXT",
+          "CHECK_SPELLING",
+          "CHECK_TEXT",
+          "CHECK_FRAMING",
+        ].includes(String(meta.page_review_reason))))
+  );
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+export function hasApprovedPageReceipt(detail: AdminPageRevisionDetailDTO) {
+  const receipt = record(detail.ocr_metadata.page_review);
+  const audit = record(detail.ocr_metadata.admin_ai_workflow);
+  return (
+    detail.verification_status === "VERIFIED" &&
+    detail.lifecycle_status === "ACTIVE" &&
+    receipt?.status === "APPROVED" &&
+    receipt.spelling === "CORRECT" &&
+    receipt.image_safety === "SAFE" &&
+    receipt.text_safety === "SUITABLE" &&
+    typeof receipt.text_sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(receipt.text_sha256) &&
+    typeof receipt.image_sha256 === "string" &&
+    /^[a-f0-9]{64}$/.test(receipt.image_sha256) &&
+    !!audit?.workflow_id &&
+    audit.candidate_hash === receipt.text_sha256 &&
+    audit.safety_input_hash === receipt.text_sha256 &&
+    audit.source_image_sha256 === receipt.image_sha256 &&
+    audit.image_safety_status === "AI_CONFIRMED_SAFE" &&
+    (audit.safety_status === "AUTO_CONFIRMED" ||
+      audit.safety_status === "CONFIRMED")
+  );
+}
+
+function storedReceiptState(
+  detail: AdminPageRevisionDetailDTO,
+  workflow: AdminAiWorkflowDTO,
+): "approved" | "waiting" | "conflict" {
+  if (
+    detail.page_id !== workflow.page_id ||
+    detail.page_revision_id !== workflow.page_revision_id ||
+    detail.lifecycle_status !== "ACTIVE"
+  )
+    return "conflict";
+  if (detail.verification_status === "NEEDS_REVIEW") return "waiting";
+  if (detail.verification_status !== "VERIFIED") return "conflict";
+  const audit = record(detail.ocr_metadata.admin_ai_workflow);
+  if (audit?.workflow_id !== workflow.workflow_id) return "waiting";
+  if (
+    (audit.candidate_hash != null &&
+      audit.candidate_hash !== workflow.candidate_hash) ||
+    (audit.safety_input_hash != null &&
+      audit.safety_input_hash !== workflow.candidate_hash) ||
+    (audit.source_image_sha256 != null &&
+      audit.source_image_sha256 !== workflow.source_image_sha256) ||
+    audit.image_safety_status === "ADMIN_FLAGGED_UNSAFE"
+  )
+    return "conflict";
+  if (detail.ocr_metadata.page_review == null) return "waiting";
+  const stored = record(detail.ocr_metadata.page_review);
+  if (!stored || !hasApprovedPageReceipt(detail)) return "conflict";
+  // A rescan can keep the same ID and hashes while the book context or
+  // moderation policy changes. Match all fields of the worker's flat JSON
+  // receipt, independently of the order in which PostgreSQL returns them.
+  if (workflow.safety_metadata.page_review === undefined) return "approved";
+  const expected = record(workflow.safety_metadata.page_review);
+  if (
+    !expected ||
+    expected.text_sha256 !== workflow.candidate_hash ||
+    expected.image_sha256 !== workflow.source_image_sha256
+  )
+    return "conflict";
+  return Object.keys(expected).length === Object.keys(stored).length &&
+    Object.entries(expected).every(([key, value]) => stored[key] === value)
+    ? "approved"
+    : "waiting";
+}
+
+export function receiptMatchesWorkflow(
+  detail: AdminPageRevisionDetailDTO,
+  workflow: AdminAiWorkflowDTO,
+): boolean {
+  return storedReceiptState(detail, workflow) === "approved";
+}
+
+// READY can be visible just before the worker commits the verified revision.
+// Read the server's receipt instead of submitting a manual confirmation.
+export async function awaitPageApproval(
+  ocr: Pick<OcrReviewService, "getRevision">,
+  workflow: AdminAiWorkflowDTO,
+  signal: AbortSignal,
+): Promise<AdminPageRevisionDetailDTO | null> {
+  if (pageReviewOutcome(workflow) !== "clean") return null;
+  return withRequestDeadline(
+    async (bounded) => {
+      for (const delay of [0, 350, 750, 1500, 2500]) {
+        if (delay) await waitForJobPoll(bounded, delay);
+        bounded.throwIfAborted();
+        const detail = await ocr.getRevision(
+          workflow.page_id,
+          workflow.page_revision_id,
+          bounded,
+        );
+        bounded.throwIfAborted();
+        const state = storedReceiptState(detail, workflow);
+        if (state === "approved") return detail;
+        if (state === "conflict") return null;
+      }
+      return null;
+    },
+    signal,
+    15_000,
+  );
+}

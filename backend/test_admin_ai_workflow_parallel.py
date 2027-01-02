@@ -14,7 +14,7 @@ os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 from app.jobs import admin_ai_workflow_worker as worker
-from tests.page_review_fixtures import text_report
+from tests.page_review_fixtures import receipt_for, text_report
 
 
 class _Session:
@@ -47,6 +47,72 @@ class _Repository:
 
 
 class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reader_mismatch_rechecks_entire_stored_page_once(self):
+        import hashlib
+
+        photo = b"stored fixture page"
+        sha = hashlib.sha256(photo).hexdigest()
+        text, context = "Bé đọc sách.", "Nhà em"
+        report = text_report(text)
+        snapshot = {"image_path": "book/page.png", "image_sha256": sha, "book_context": context}
+        row = SimpleNamespace(
+            SourceImageSha256=sha, ImagePath=snapshot["image_path"], UncertainWordIndices=[],
+            ImageSafetyStatus="UNASSESSED_NO_VISION_MODEL",
+        )
+        mismatch = worker.PageDecision("REVIEW_REQUIRED", "READERS_DISAGREE")
+        for second in (
+            worker.PageDecision("APPROVED", "COMPLETE", receipt_for(text, sha, context)),
+            mismatch,
+            worker.PageDecision("REVIEW_REQUIRED", "CHECK_IMAGE"),
+            worker.PageDecision("REVIEW_REQUIRED", "CHECK_CONTENT"),
+            worker.PageDecision("REVIEW_REQUIRED", "CHECK_SPELLING"),
+            worker.PageDecision("UNAVAILABLE", "AI_UNAVAILABLE"),
+        ):
+            with (
+                self.subTest(second=second.reason),
+                patch.object(worker, "download_object", return_value=photo) as download,
+                patch.object(worker, "review_page", new=AsyncMock(side_effect=[mismatch, second])) as review,
+                patch.object(worker.OcrCorrectionConfig, "for_page_review", return_value=worker.OcrCorrectionConfig()),
+            ):
+                decision = await worker._review_snapshot(snapshot, text, report)
+                download.assert_called_once_with("book/page.png")
+                self.assertEqual(review.await_count, 2)
+                first_call, repeated_call = review.await_args_list
+                self.assertEqual(first_call, repeated_call)
+                self.assertIs(first_call.kwargs["image_bytes"], photo)
+                self.assertEqual(first_call.kwargs["expected_sha256"], sha)
+                self.assertIs(first_call.kwargs["text_report"], report)
+                self.assertIs(first_call.kwargs["admin_correction"], True)
+                self.assertIs(first_call.kwargs["private"], False)
+                self.assertIs(decision, mismatch if second.status == "UNAVAILABLE" else second)
+                metadata = worker._review_metadata(row, snapshot, decision)
+                if decision.approved:
+                    self.assertEqual(metadata["page_review"], second.receipt)
+                else:
+                    self.assertNotIn("page_review", metadata)
+                    self.assertEqual(metadata["page_review_reason"], decision.reason)
+                    if decision.reason == "READERS_DISAGREE":
+                        self.assertIs(metadata["readers_rechecked"], True)
+
+    async def test_reader_mismatch_does_not_retry_another_hold_or_an_already_queued_recheck(self):
+        text = "Bé đọc sách."
+        sha = "e" * 64
+        snapshot = {"image_path": "book/page.png", "image_sha256": sha, "book_context": "Nhà em"}
+        for reason in ("CHECK_IMAGE", "CHECK_CONTENT", "CHECK_SPELLING", "PRINT_DIFFERS",
+                       "CHECK_DETAIL_TEXT", "IMAGE_CHANGED", "READERS_DISAGREE"):
+            if reason == "READERS_DISAGREE":
+                snapshot["legacy_review_reason"] = reason
+            held = worker.PageDecision("REVIEW_REQUIRED", reason)
+            with (
+                self.subTest(reason=reason),
+                patch.object(worker, "download_object", return_value=b"stored fixture page"),
+                patch.object(worker, "review_page", new=AsyncMock(return_value=held)) as review,
+                patch.object(worker.OcrCorrectionConfig, "for_page_review", return_value=worker.OcrCorrectionConfig()),
+            ):
+                result = await worker._review_snapshot(snapshot, text, text_report(text))
+                review.assert_awaited_once()
+                self.assertIs(result, held)
+
     async def test_cancelled_stage_releases_its_durable_claim(self):
         workflow_id = uuid4()
         _Repository.released = []
@@ -266,9 +332,14 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_safety_hold_survives_a_simultaneous_proofreading_timeout_or_a_separate_scan(self):
         from app.services.admin_ai_workflow_service import AdminAiWorkflowService
+        from tests.page_review_fixtures import text_report
 
-        for stage in ("PROOFREADING", "CHILD_SAFETY_SCANNING"):
-            with self.subTest(stage=stage):
+        for stage, verdict in (
+            ("PROOFREADING", None), ("CHILD_SAFETY_SCANNING", None),
+            ("PROOFREADING", {"suitability": "NOT_RECOMMENDED"}),
+            ("PROOFREADING", {"findings": [{"severity": "HIGH"}]}),
+        ):
+            with self.subTest(stage=stage, verdict=verdict):
                 source = "Bé học đọc."
                 digest = worker.content_hash(source)
                 row = SimpleNamespace(
@@ -285,7 +356,10 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
                     "candidate_text": source, "candidate_hash": digest,
                 }
                 safety = AsyncMock()
-                safety.analyze.side_effect = worker.ChildSafetyError("PROVIDER_SAFETY_HOLD", [])
+                if verdict:
+                    safety.analyze.return_value = {**text_report(source), **verdict}
+                else:
+                    safety.analyze.side_effect = worker.ChildSafetyError("PROVIDER_SAFETY_HOLD", [])
                 with (
                     patch.object(worker, "_load", new=AsyncMock(return_value=snapshot)),
                     patch.object(worker, "AsyncSessionLocal", _Session),
@@ -301,6 +375,9 @@ class ParallelWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 retry.assert_not_called()
                 self.assertEqual((row.Status, row.SafetyStatus), ("FAILED", "FAILED"))
                 self.assertEqual((row.Stage, row.ErrorCode), ("CHILD_SAFETY_SCANNING", "PROVIDER_SAFETY_HOLD"))
+                if verdict:
+                    self.assertEqual(row.Findings, verdict.get("findings", []))
+                    self.assertEqual(row.Suitability, verdict.get("suitability", "SUITABLE"))
                 self.assertIsNone(row.RetryAfter)
                 self.assertEqual(row.SafetyInputHash, digest)
                 self.assertTrue(AdminAiWorkflowService.has_review_hold(row))

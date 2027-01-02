@@ -181,6 +181,7 @@
     "uploadedDocumentEmpty": "Uploaded file is empty or corrupted and cannot be read.",
     "uploadedDocumentNoText": "No text detected in the uploaded document. Please check the scan quality or file content.",
     "uploadedDocumentNoPages": "Could not extract any readable pages from this document.",
+    "docxEmojiRenderingUnavailable": "This DOCX contains emoji that cannot be rendered faithfully. Export to PDF or upload page images.",
     "serverDocxFontMissing": "Document export is temporarily unavailable. Please try again later.",
     "serverPdfEngineUnavailable": "PDF processing is temporarily unavailable. Please try uploading page photos or try again later.",
     "difficultWordStorageUnavailable": "Word practice history saving is temporarily unavailable. Please try again later.",

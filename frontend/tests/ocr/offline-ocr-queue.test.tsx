@@ -34,6 +34,14 @@ import {
 } from "@/lib/api/global-tasks-service";
 import { createRevisionService } from "@/lib/api/revision-service";
 import {
+  ADMIN_BOOK_ID,
+  ADMIN_PAGE_ID,
+  adminR2Fixture,
+  createAdminServiceFixture,
+  withAdminFixture,
+  workflowFixture,
+} from "@/test/fixtures/admin-service-fixture";
+import {
   apiFetchFixture,
   installApiFetchFixture,
 } from "@/test/fixtures/api-test-fixture";
@@ -752,6 +760,125 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       /Đã lưu 1 trang trong hàng chờ xử lý — Tự động xử lý ngay khi dịch vụ nhận diện chữ hoạt động trở lại/i,
     );
     expect(REV_2_ID).toBeTruthy();
+  });
+
+  it("auto-polls a stored-image reread, waits for its slow revision and follows the existing AI review", async () => {
+    const services = createAdminServiceFixture();
+    const queued: AdminOcrJobDTO = {
+      id: ADMIN_JOB_2_ID,
+      job_kind: "ADMIN_PAGE_REPROCESS",
+      status: "QUEUED",
+      book_id: ADMIN_BOOK_ID,
+      page_id: ADMIN_PAGE_ID,
+      worker_online: false,
+    };
+    const draft: AdminPageRevisionDetailDTO = {
+      ...adminR2Fixture,
+      verification_status: "NEEDS_REVIEW",
+      verified_at: null,
+      verified_by: null,
+      draft_text: "Be",
+      words: [
+        { ...adminR2Fixture.words[0], text: "Be", normalized_text: "be" },
+      ],
+    };
+    const next = {
+      ...draft,
+      page_revision_id: "84000000-0000-4000-8000-000000000003",
+      revision_no: 3,
+      draft_text: "Bé",
+      words: [{ ...draft.words[0], text: "Bé", normalized_text: "bé" }],
+    };
+    const delayed = Promise.withResolvers<AdminPageRevisionDetailDTO>();
+    services.ocr.getRevision.mockImplementation(async (_, revisionId) =>
+      revisionId === next.page_revision_id ? delayed.promise : draft,
+    );
+    services.revisions.list
+      .mockResolvedValueOnce([{ ...draft, is_current_verified: false }])
+      .mockResolvedValue([
+        { ...next, is_current_verified: false },
+        { ...draft, is_current_verified: false },
+      ]);
+    services.revisions.reprocess.mockRejectedValue(
+      new AdminOcrJobQueuedSignal(queued, "Đang chờ OCR"),
+    );
+    services.ocr.getLatestWorkflow.mockImplementation(async (_, revisionId) =>
+      revisionId === next.page_revision_id
+        ? {
+            ...workflowFixture,
+            workflow_id: "85000000-0000-4000-8000-000000000003",
+            page_revision_id: next.page_revision_id,
+            status: "PROOFREADING",
+            stage: "PROOFREADING",
+            safety_status: "PENDING",
+            progress: { completed_chunks: 0, total_chunks: 1 },
+            candidate_text: null,
+            candidate_hash: null,
+            proofread_text: null,
+            proofread_output_hash: null,
+            safety_input_hash: null,
+            hash_match: false,
+            suitability: null,
+          }
+        : {
+            ...workflowFixture,
+            proofread_text: draft.draft_text,
+            candidate_text: draft.draft_text,
+            page_review_complete: false,
+            safety_metadata: {
+              content_hash: workflowFixture.candidate_hash,
+              page_review_status: "REVIEW_REQUIRED",
+              page_review_reason: "READERS_DISAGREE",
+              readers_rechecked: true,
+            },
+          },
+    );
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/health")
+        return Response.json({ status: "ok", ocr: { ready: false } });
+      if (path !== `/books/admin/ocr-jobs/${queued.id}`)
+        throw new Error(`Unexpected OCR request: ${path}`);
+      return Response.json({
+        ...queued,
+        status: "SUCCEEDED",
+        revision_id: next.page_revision_id,
+        worker_online: true,
+      });
+    });
+
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Đọc lại ảnh đã lưu" }),
+    );
+    await screen.findByTestId("admin-review-ocr-queued-banner");
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(
+      () =>
+        expect(services.ocr.getRevision).toHaveBeenCalledWith(
+          ADMIN_PAGE_ID,
+          next.page_revision_id,
+        ),
+      { timeout: 3000 },
+    );
+    // Let React commit the polling update before the delayed HTTP result arrives.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => delayed.resolve(next));
+    expect(await screen.findByDisplayValue("Bé")).toBeDisabled();
+    expect(screen.queryByTestId("admin-review-ocr-queued-banner")).toBeNull();
+    expect(screen.getByTestId("quick-page-review")).toHaveTextContent(
+      "Đang rà soát trang",
+    );
+    expect(services.revisions.reprocess).toHaveBeenCalledTimes(1);
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+    expect(services.revisions.verify).not.toHaveBeenCalled();
   });
 
   it("Flow 4: GlobalTaskCenter renders calm amber 'Hàng chờ OCR' pill and clear offline sub-status without infinite spinner", async () => {

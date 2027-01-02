@@ -56,6 +56,8 @@ interface Props {
   readonly vocabularyService?: VocabularyNotebookService;
 }
 
+const PRACTICE_LOAD_DEADLINE_MS = 12_000;
+
 const ONBOARDING_STEP_KEYS = [
   {
     titleKey: "hub.onboardingStep1Title",
@@ -110,7 +112,7 @@ export function EntertainmentScreen(props: Props = {}) {
 type EntryProps = Props & { onExitDirect: () => void };
 
 function ValidatedHub(props: EntryProps) {
-  const { state, retry } = useValidatedSelectedChild();
+  const { state, retry } = useValidatedSelectedChild(PRACTICE_LOAD_DEADLINE_MS);
   const child = state.status === "ready" ? state.child : null;
   return (
     <PlayHub
@@ -211,6 +213,19 @@ function PlayHub({
       pending?.abort();
       const controller = new AbortController();
       pending = controller;
+      // Chặn cả thời gian chờ xác thực và các lần thử lại của API.
+      // Không suy ra hàng đợi trống khi máy chủ chưa trả lời.
+      const deadline = globalThis.setTimeout(() => {
+        if (controller.signal.aborted) return;
+        controller.abort();
+        setRecommendations(null);
+        setFailed(true);
+      }, PRACTICE_LOAD_DEADLINE_MS);
+      controller.signal.addEventListener(
+        "abort",
+        () => globalThis.clearTimeout(deadline),
+        { once: true },
+      );
       void createAdaptiveLearningService()
         .getRecommendations(activeChildId, teacherPersona.gender, {
           bypassCache: true,
@@ -230,7 +245,8 @@ function PlayHub({
           if (controller.signal.aborted) return;
           setRecommendations(null);
           setFailed(true);
-        });
+        })
+        .finally(() => globalThis.clearTimeout(deadline));
     };
     if (!initialRecommendations || attempt) refresh();
     const onVisible = () => {
@@ -541,7 +557,10 @@ function PlayHub({
           </>
         ) : (
           <>
-            <h2 className={styles.sectionTitle}>{t("hub.emptyPractice")}</h2>
+            <h2 className={styles.sectionTitle}>
+              {tNavigation("parent.quickPractice")}
+            </h2>
+            <p className="text-base font-semibold">{t("hub.emptyPractice")}</p>
             {canStartSample ? (
               <button
                 ref={playButton}

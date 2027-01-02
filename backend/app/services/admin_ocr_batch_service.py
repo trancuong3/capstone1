@@ -180,6 +180,7 @@ class AdminOcrBatchService:
 
     async def verify_reviewed_page(
         self, *, page_id: UUID, book_id: UUID, revision_id: UUID, workflow_id: UUID,
+        pending_only: bool = False,
     ) -> bool:
         """Promote one exact, clean server snapshot. Never accept an actor or verdict from a client."""
         try:
@@ -191,6 +192,8 @@ class AdminOcrBatchService:
                 return False
             revision = await self.ocr.repo.revision(page_id, revision_id, lock=True)
             if revision is None or revision.VerificationStatus not in {"NEEDS_REVIEW", "VERIFIED"}:
+                return False
+            if pending_only and revision.VerificationStatus != "NEEDS_REVIEW":
                 return False
             revisions = await self.ocr.repo.revisions(page_id)
             if not revisions or revisions[0].Id != revision_id:

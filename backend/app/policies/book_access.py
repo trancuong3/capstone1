@@ -16,7 +16,9 @@ from uuid import UUID
 from sqlalchemy import String, and_, cast, exists, func, literal, not_, or_, select, true
 from sqlalchemy.orm import aliased
 
-from app.services.ocr_ai.page_review import ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES
+from app.services.ocr_ai.page_review import (
+    ADMIN_CORRECTION_POLICY, ILLUSTRATED_POLICY, MATRIX_CHECK, POLICY, STORY_SOURCES,
+)
 from app.services.ocr_ai.printed_text import ARTWORK_READER, PRINT_READER
 
 from app.database.config import APP_ENVIRONMENT, SUPABASE_PRIVATE_BOOKS_BUCKET
@@ -159,6 +161,14 @@ def has_current_page_review():
                     func.jsonb_contains(review, func.jsonb_build_object(
                         "policy", POLICY, "transcription_matches", True, "print_reader", PRINT_READER,
                     )),
+                    and_(
+                        checked_book.VisibilityScope == VISIBILITY_CATALOG,
+                        func.jsonb_contains(review, func.jsonb_build_object(
+                            "policy", ADMIN_CORRECTION_POLICY, "transcription_matches", False,
+                            "print_reader", PRINT_READER, "correction", "ORTHOGRAPHY_ONLY",
+                            "source_safety", "SAFE",
+                        )),
+                    ),
                     and_(
                         checked_book.VisibilityScope == VISIBILITY_PARENT_PRIVATE,
                         review["story_sha256"].as_string().regexp_match("^[0-9a-f]{64}$"),

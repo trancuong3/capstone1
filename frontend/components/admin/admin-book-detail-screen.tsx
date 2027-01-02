@@ -14,7 +14,10 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { AdminBookAiBatchReview } from "@/components/admin/admin-book-ai-batch-review";
+import {
+  AdminBookAiBatchReview,
+  useBookReviewResult,
+} from "@/components/admin/admin-book-ai-batch-review";
 import { AdminPageImagePreview } from "@/components/admin/admin-page-image-preview";
 import { AdminPageUploader } from "@/components/admin/admin-page-uploader";
 import {
@@ -46,8 +49,16 @@ import {
 import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
 import { clearApiReadCache } from "@/lib/api/read-cache";
 import { isServiceError } from "@/lib/api/service-error";
+import { withRequestDeadline } from "@/lib/api/request-deadline";
+import {
+  hasUnknownReview,
+  needsBatchReview,
+} from "@/lib/ocr/prepare-batch-review";
 import type { AdminBookDTO, AdminPageListItemUI } from "@/types/admin";
 import type { AssetSourceType } from "@/types/book-assets";
+
+const BOOK_DETAIL_DEADLINE_MS = 20_000;
+const OCR_JOB_LIST_DEADLINE_MS = 12_000;
 
 // Tải tổng quan của sách và các trang để quản trị viên theo dõi nội dung đang chờ OCR hoặc đã
 // duyệt.
@@ -57,6 +68,11 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
   const t = useTranslations("admin");
   const tCommon = useTranslations("common");
   const { formatDateTime, formatNumber } = useI18n();
+  const { issues: batchIssues, reviewed } = useBookReviewResult(bookId);
+  const issueByRevision = useMemo(
+    () => new Map(batchIssues.map((issue) => [issue.revisionId, issue])),
+    [batchIssues],
+  );
   const pageSize = 12;
   const ocrJobsPageSize = 5;
   const [pageNumber, setPageNumber] = useState(1);
@@ -67,8 +83,13 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
     null,
   );
   const [ocrJobs, setOcrJobs] = useState<readonly AdminOcrJobDTO[]>([]);
+  const [ocrJobsStatus, setOcrJobsStatus] = useState<
+    "loading" | "ready" | "unavailable"
+  >("loading");
   const [error, setError] = useState<"not-found" | "safe" | null>(null);
-  const [pagesUnavailable, setPagesUnavailable] = useState(false);
+  const [pagesStatus, setPagesStatus] = useState<
+    "loading" | "ready" | "unavailable"
+  >("loading");
   const [pendingRetire, setPendingRetire] =
     useState<AdminPageListItemUI | null>(null);
   const [retiringPageId, setRetiringPageId] = useState<string | null>(null);
@@ -84,62 +105,102 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
   const mountedRef = useRef(true);
   const bookRequestIdRef = useRef(0);
   const requestIdRef = useRef(0);
-  const fetchBookOcrJobs = useCallback(async () => {
-    if (typeof pages.listOcrJobs !== "function") return [];
-    try {
-      return await pages.listOcrJobs(bookId);
-    } catch {
-      return [];
-    }
-  }, [bookId, pages]);
+  const loadController = useRef<AbortController | null>(null);
+  const fetchBookOcrJobs = useCallback(
+    async (parentSignal?: AbortSignal) => {
+      const listJobs = pages.listOcrJobs;
+      if (typeof listJobs !== "function") return [];
+      try {
+        return await withRequestDeadline(
+          (signal) => listJobs(bookId, signal),
+          parentSignal,
+          OCR_JOB_LIST_DEADLINE_MS,
+        );
+      } catch {
+        // Unknown is not an empty queue: batch review must remain blocked.
+        return null;
+      }
+    },
+    [bookId, pages],
+  );
+  const receiveJobSnapshot = useCallback(
+    (requestId: number, nextJobs: readonly AdminOcrJobDTO[] | null) => {
+      if (requestId !== requestIdRef.current) return;
+      if (nextJobs === null) {
+        setOcrJobsStatus("unavailable");
+        return;
+      }
+      setOcrJobs(nextJobs);
+      setOcrJobsStatus("ready");
+    },
+    [],
+  );
   const load = useCallback(
     async (options?: { resetPage?: boolean }) => {
+      loadController.current?.abort();
+      const controller = new AbortController();
+      loadController.current = controller;
       const bookRequestId = ++bookRequestIdRef.current;
       const requestId = ++requestIdRef.current;
       if (options?.resetPage) setPageNumber(1);
       setError(null);
       setBook(null);
       setItems(null);
-      setPagesUnavailable(false);
+      setPagesStatus("loading");
+      setPendingRetire(null);
+      setOcrJobs([]);
+      setOcrJobsStatus("loading");
+      // OCR-job status is optional for showing current metadata/pages, not
+      // optional for batch actions. Its independent deadline cannot hold up
+      // the page list or turn an unknown queue into an empty queue.
+      void fetchBookOcrJobs(controller.signal).then((jobs) =>
+        receiveJobSnapshot(requestId, jobs),
+      );
+      let metadataLoaded = false;
       try {
-        const bookPromise = books.get(bookId);
-        const pagesPromise = pages
-          .list(bookId)
-          .then((list) => ({ ok: true as const, list }))
-          .catch((cause: unknown) => ({ ok: false as const, cause }));
-        const jobsPromise = fetchBookOcrJobs();
-
-        const nextBook = await bookPromise;
-        // The OCR worker can refresh pages while the book request is pending.
-        if (bookRequestId !== bookRequestIdRef.current) return;
-        setBook(nextBook);
-
-        const [pagesOutcome, nextJobs] = await Promise.all([
-          pagesPromise,
-          jobsPromise,
-        ]);
-        if (requestId !== requestIdRef.current) return;
-        setOcrJobs(nextJobs);
-        if (!pagesOutcome.ok) {
-          if (
-            isServiceError(pagesOutcome.cause) &&
-            [501, 503].includes(pagesOutcome.cause.status)
-          ) {
-            setPagesUnavailable(true);
-            setItems([]);
-            return;
-          }
-          throw pagesOutcome.cause;
-        }
-
-        const nextPages = pagesOutcome.list.filter(
-          (item) => item.processing.lifecycle_status === "ACTIVE",
+        await withRequestDeadline(
+          async (signal) => {
+            const bookPromise = books.get(bookId, signal);
+            const pagesPromise = pages
+              .list(bookId, signal)
+              .then((list) => ({ ok: true as const, list }))
+              .catch((cause: unknown) => ({ ok: false as const, cause }));
+            const nextBook = await bookPromise;
+            if (signal.aborted || bookRequestId !== bookRequestIdRef.current)
+              return;
+            setBook(nextBook);
+            metadataLoaded = true;
+            const pagesOutcome = await pagesPromise;
+            if (signal.aborted || requestId !== requestIdRef.current) return;
+            if (!pagesOutcome.ok) {
+              if (
+                isServiceError(pagesOutcome.cause) &&
+                [501, 503].includes(pagesOutcome.cause.status)
+              ) {
+                setPagesStatus("unavailable");
+                setItems([]);
+                return;
+              }
+              throw pagesOutcome.cause;
+            }
+            const nextPages = pagesOutcome.list.filter(
+              (item) => item.processing.lifecycle_status === "ACTIVE",
+            );
+            const maxPage = Math.max(1, Math.ceil(nextPages.length / pageSize));
+            setPageNumber((current) => Math.min(current, maxPage));
+            setItems(nextPages);
+            setPagesStatus("ready");
+          },
+          controller.signal,
+          BOOK_DETAIL_DEADLINE_MS,
         );
-        const maxPage = Math.max(1, Math.ceil(nextPages.length / pageSize));
-        setPageNumber((current) => Math.min(current, maxPage));
-        setItems(nextPages);
       } catch (cause) {
-        if (bookRequestId !== bookRequestIdRef.current) return;
+        if (
+          controller.signal.aborted ||
+          bookRequestId !== bookRequestIdRef.current ||
+          (metadataLoaded && requestId !== requestIdRef.current)
+        )
+          return;
         setError(
           isServiceError(cause) && cause.code === "RESOURCE_NOT_FOUND"
             ? "not-found"
@@ -148,24 +209,32 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
         setItems([]);
       }
     },
-    [bookId, books, fetchBookOcrJobs, pageSize, pages],
+    [bookId, books, fetchBookOcrJobs, pageSize, pages, receiveJobSnapshot],
   );
 
   const refreshPages = useCallback(async () => {
     const requestId = ++requestIdRef.current;
+    // A refreshed queue alone cannot validate an earlier page revision.
+    setPagesStatus("loading");
+    setPendingRetire(null);
+    setOcrJobsStatus("loading");
+    const jobsPromise = fetchBookOcrJobs().then((jobs) =>
+      receiveJobSnapshot(requestId, jobs),
+    );
     try {
-      const [rawPages, nextJobs] = await Promise.all([
-        pages.list(bookId),
-        fetchBookOcrJobs(),
-      ]);
+      const rawPages = await withRequestDeadline(
+        (signal) => pages.list(bookId, signal),
+        undefined,
+        BOOK_DETAIL_DEADLINE_MS,
+      );
       const nextPages = rawPages.filter(
         (item) => item.processing.lifecycle_status === "ACTIVE",
       );
       if (requestId !== requestIdRef.current) return;
       const maxPage = Math.max(1, Math.ceil(nextPages.length / pageSize));
       setPageNumber((current) => Math.min(current, maxPage));
+      setPagesStatus("ready");
       setItems(nextPages);
-      setOcrJobs(nextJobs);
     } catch {
       if (requestId !== requestIdRef.current) return;
       setPageActionNotice({
@@ -173,8 +242,14 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
         title: t("books.detail.refreshErrorTitle"),
         message: t("books.detail.refreshErrorDesc"),
       });
+      // A failed refresh racing the initial load must not leave its skeleton
+      // indefinitely. Keep previously loaded pages; missing pages stay blocked.
+      setItems((current) => current ?? []);
+      setPagesStatus("unavailable");
+    } finally {
+      await jobsPromise;
     }
-  }, [bookId, fetchBookOcrJobs, pages, t]);
+  }, [bookId, fetchBookOcrJobs, pages, receiveJobSnapshot, t]);
 
   const ocrWorkerStatus = useOcrWorkerStatus({
     onRecovered: () => {
@@ -334,6 +409,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
     const timeout = globalThis.setTimeout(() => void load(), 0);
     return () => {
       mountedRef.current = false;
+      loadController.current?.abort();
       globalThis.clearTimeout(timeout);
       bookRequestIdRef.current += 1;
       requestIdRef.current += 1;
@@ -346,9 +422,19 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
     let needsReview = 0;
     let processing = 0;
     for (const item of list) {
-      if (item.processing.verification_status === "VERIFIED") verified += 1;
-      else if (item.processing.verification_status === "NEEDS_REVIEW")
+      if (
+        (needsBatchReview(item) &&
+          !(
+            hasUnknownReview(item) &&
+            reviewed?.get(item.processing.page_id) ===
+              item.processing.page_revision_id
+          )) ||
+        item.processing.ocr_preview_metadata.ai_review_warning === true ||
+        item.processing.ocr_preview_metadata.ai_review_conflict === true
+      )
         needsReview += 1;
+      else if (item.processing.verification_status === "VERIFIED")
+        verified += 1;
       else if (item.processing.verification_status === "PROCESSING")
         processing += 1;
     }
@@ -358,7 +444,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
       needsReview,
       processing,
     };
-  }, [items]);
+  }, [items, reviewed]);
 
   const activeOcrJobs = useMemo(
     () => ocrJobs.filter((job) => isActiveAdminOcrJobStatus(job.status)),
@@ -448,8 +534,19 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
       ) {
         return;
       }
+      const pollRequestId = requestIdRef.current;
       const nextJobs = await fetchBookOcrJobs();
       if (!active) return;
+      if (requestIdRef.current !== pollRequestId) {
+        schedule(delayMs);
+        return;
+      }
+      if (nextJobs === null) {
+        setOcrJobsStatus("unavailable");
+        schedule(delayMs);
+        return;
+      }
+      setOcrJobsStatus("ready");
       const nextActiveCount = nextJobs.filter((job) =>
         isActiveAdminOcrJobStatus(job.status),
       ).length;
@@ -585,6 +682,21 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
     (safeDeadLetterPage - 1) * ocrJobsPageSize,
     safeDeadLetterPage * ocrJobsPageSize,
   );
+  const reloadAction = (
+    <Button
+      disabled={items === null || retiringPageId !== null}
+      onClick={() => {
+        clearApiReadCache();
+        void load();
+      }}
+      size="admin"
+      type="button"
+      variant="outline"
+    >
+      <RefreshCw aria-hidden="true" className="size-4 shrink-0" />
+      {t("common.reload")}
+    </Button>
+  );
 
   return (
     <div className="space-y-4">
@@ -704,7 +816,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
             </div>
             <div className="rounded-lg border border-emerald-200 bg-success-surface/60 px-3 py-1.5 text-center tabular-nums">
               <span className="block text-[11px] font-semibold text-success-ink">
-                {t("books.detail.statVerified", undefined, "Đã xác minh chữ")}
+                {t("ocrReview.quick.approved")}
               </span>
               <span className="text-sm font-extrabold text-success-ink">
                 {items ? formatNumber(pageStats.verified) : "—"}
@@ -712,7 +824,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
             </div>
             <div className="rounded-lg border border-amber-200 bg-warning-surface/60 px-3 py-1.5 text-center tabular-nums">
               <span className="block text-[11px] font-semibold text-warning">
-                {t("books.detail.statNeedsReview", undefined, "Cần duyệt")}
+                {t("books.detail.aiPending")}
               </span>
               <span className="text-sm font-extrabold text-warning">
                 {items ? formatNumber(pageStats.needsReview) : "—"}
@@ -743,20 +855,14 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
         <details className="mt-3 border-t border-border pt-2.5 text-xs text-muted">
           <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-primary">
             <Info aria-hidden="true" className="size-3.5 shrink-0" />
-            <span>
-              {t(
-                "books.detail.publishRuleToggle",
-                undefined,
-                "Quy tắc mở cho thư viện trẻ em",
-              )}
-            </span>
+            <span>{t("books.aiBatch.helpTitle")}</span>
           </summary>
-          <p className="mt-2 leading-relaxed text-muted">
-            <strong className="text-ink">
-              {t("books.detail.notPublishedTitle")}:
-            </strong>{" "}
-            {t("books.detail.notPublishedDesc")}
-          </p>
+          <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm leading-relaxed text-ink">
+            <li>{t("books.aiBatch.helpRetry")}</li>
+            <li>{t("books.aiBatch.helpConflict")}</li>
+            <li>{t("books.aiBatch.helpSafety")}</li>
+            <li>{t("books.aiBatch.helpRights")}</li>
+          </ul>
         </details>
       </section>
 
@@ -792,32 +898,34 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
             {items && items.length > 0 ? (
               <AdminBookAiBatchReview
                 bookId={book.id}
+                bookTitle={book.title}
                 disabled={
                   book.lifecycle_status !== "ACTIVE" ||
                   retiringPageId !== null ||
+                  pagesStatus !== "ready" ||
+                  ocrJobsStatus !== "ready" ||
                   activeOcrJobsCount > 0
                 }
                 items={items}
                 onCompleted={() => void refreshPages()}
+                onReloadPages={() => void refreshPages()}
+                reloadAction={reloadAction}
               />
-            ) : null}
-
-            <Button
-              disabled={items === null || retiringPageId !== null}
-              onClick={() => {
-                clearApiReadCache();
-                void load();
-              }}
-              size="admin"
-              type="button"
-              variant="outline"
-            >
-              <RefreshCw aria-hidden="true" className="size-4 shrink-0" />
-              {t("common.reload")}
-            </Button>
+            ) : (
+              reloadAction
+            )}
           </div>
         </div>
 
+        {ocrJobsStatus === "loading" ? (
+          <p role="status" className="text-sm text-muted">
+            {tCommon("states.loading")}
+          </p>
+        ) : ocrJobsStatus === "unavailable" ? (
+          <StatusMessage title={tCommon("taskCenter.loadError")} tone="warning">
+            {t("books.detail.genericErrorDesc")}
+          </StatusMessage>
+        ) : null}
         {activeOcrJobs.length > 0 ? (
           <div
             className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50/85 p-4 text-amber-950"
@@ -1094,9 +1202,9 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
           </StatusMessage>
         ) : null}
 
-        {!items ? (
+        {!items || pagesStatus === "loading" ? (
           <AdminLoading variant="skeleton" />
-        ) : pagesUnavailable ? (
+        ) : pagesStatus === "unavailable" ? (
           <StatusMessage
             title={t("books.detail.pageDataPendingTitle")}
             tone="info"
@@ -1104,6 +1212,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
             {t("books.detail.pageDataPendingDesc")}
           </StatusMessage>
         ) : items.length === 0 &&
+          ocrJobsStatus === "ready" &&
           activeOcrJobs.length === 0 &&
           deadLetterOcrJobs.length === 0 ? (
           <EmptyState
@@ -1125,6 +1234,21 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
             <div className="grid gap-3.5 md:grid-cols-2 xl:grid-cols-3">
               {visibleItems?.map((item) => {
                 const active = item.processing.lifecycle_status === "ACTIVE";
+                const issue = issueByRevision.get(
+                  item.processing.page_revision_id,
+                );
+                const currentIssue =
+                  issue?.pageId === item.processing.page_id &&
+                  needsBatchReview(item)
+                    ? issue.kind
+                    : undefined;
+                const warning =
+                  item.processing.ocr_preview_metadata.ai_review_warning ===
+                    true || currentIssue === "warning";
+                const conflict =
+                  currentIssue === "conflict" ||
+                  item.processing.ocr_preview_metadata.ai_review_conflict ===
+                    true;
                 const queuedPageJob = activeJobByPageId.get(
                   item.processing.page_id,
                 );
@@ -1145,13 +1269,45 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <AdminStatusBadge
-                          status={
-                            active
-                              ? item.processing.verification_status
-                              : "RETIRED"
-                          }
-                        />
+                        {active && (warning || conflict) ? (
+                          <AdminBadge
+                            tone={warning ? "danger" : "warning"}
+                            icon={
+                              <AlertTriangle
+                                aria-hidden="true"
+                                className="size-4 shrink-0"
+                              />
+                            }
+                          >
+                            {t(
+                              warning
+                                ? "books.aiBatch.warningTitle"
+                                : "books.aiBatch.conflictTitle",
+                            )}
+                          </AdminBadge>
+                        ) : active &&
+                          needsBatchReview(item) &&
+                          !(
+                            hasUnknownReview(item) &&
+                            reviewed?.get(item.processing.page_id) ===
+                              item.processing.page_revision_id
+                          ) ? (
+                          <AdminBadge tone="neutral">
+                            {t(
+                              hasUnknownReview(item)
+                                ? "books.detail.textVerified"
+                                : "books.detail.aiPending",
+                            )}
+                          </AdminBadge>
+                        ) : (
+                          <AdminStatusBadge
+                            status={
+                              active
+                                ? item.processing.verification_status
+                                : "RETIRED"
+                            }
+                          />
+                        )}
                         {queuedPageJob ? (
                           <span
                             className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-extrabold text-amber-950"
@@ -1165,14 +1321,6 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                         ) : null}
                       </div>
                     </div>
-
-                    {item.processing.verification_status === "VERIFIED" &&
-                    item.processing.ocr_preview_metadata.ai_review_required ===
-                      true ? (
-                      <AdminBadge tone="neutral">
-                        {t("books.detail.aiAutoVerifiedWarning")}
-                      </AdminBadge>
-                    ) : null}
 
                     <p className="line-clamp-2 break-words rounded-lg bg-surface-subtle/70 px-3 py-2 text-xs leading-5 text-ink">
                       {item.text_preview?.trim() ? (
@@ -1190,73 +1338,77 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                       )}
                     </p>
 
-                    <AdminPageImagePreview
-                      key={`${item.processing.page_id}:${item.processing.page_revision_id}`}
-                      onReplaced={({ queued, message }) => {
-                        if (queued) {
-                          setPageActionNotice({
-                            tone: "info",
-                            title: t(
-                              "books.detail.queuedReuploadTitle",
-                              undefined,
-                              "Ảnh mới đã vào hàng chờ OCR",
-                            ),
-                            message:
-                              message ||
-                              t("books.detail.pageQueuedOfflineBadge"),
-                          });
-                        } else {
-                          setPageActionNotice({
-                            tone: "info",
-                            title: t("books.detail.pendingImageTitle"),
-                            message: t("books.detail.pendingImageDesc"),
-                          });
-                        }
-                        clearApiReadCache();
-                        void refreshPages();
-                      }}
-                      pageId={item.processing.page_id}
-                      pageNumber={item.page_number}
-                      revisionId={item.processing.page_revision_id}
-                    />
-
-                    <div className="mt-auto grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-t border-border pt-3">
-                      <ButtonLink
-                        className="w-full whitespace-nowrap"
-                        href={`/admin/books/${book.id}/pages/${item.processing.page_id}`}
-                        size="admin"
-                        variant="secondary"
-                      >
-                        {active
-                          ? t(
-                              "books.detail.openOcrShort",
-                              undefined,
-                              "Mở duyệt OCR",
-                            )
-                          : t("books.detail.openHistoryAction")}
-                      </ButtonLink>
-                      {active ? (
-                        <Button
-                          disabled={retiringPageId !== null}
-                          onClick={() => {
-                            setPageActionNotice(null);
-                            setPendingRetire(item);
+                    {ocrJobsStatus === "ready" ? (
+                      <>
+                        <AdminPageImagePreview
+                          key={`${item.processing.page_id}:${item.processing.page_revision_id}`}
+                          onReplaced={({ queued, message }) => {
+                            if (queued) {
+                              setPageActionNotice({
+                                tone: "info",
+                                title: t(
+                                  "books.detail.queuedReuploadTitle",
+                                  undefined,
+                                  "Ảnh mới đã vào hàng chờ OCR",
+                                ),
+                                message:
+                                  message ||
+                                  t("books.detail.pageQueuedOfflineBadge"),
+                              });
+                            } else {
+                              setPageActionNotice({
+                                tone: "info",
+                                title: t("books.detail.pendingImageTitle"),
+                                message: t("books.detail.pendingImageDesc"),
+                              });
+                            }
+                            clearApiReadCache();
+                            void refreshPages();
                           }}
-                          size="admin"
-                          variant="destructive-outline"
-                        >
-                          <Trash2
-                            aria-hidden="true"
-                            className="size-3.5 shrink-0"
-                          />
-                          {t("books.detail.deletePage")}
-                        </Button>
-                      ) : (
-                        <AdminBadge tone="neutral">
-                          {t("books.detail.retiredBadge")}
-                        </AdminBadge>
-                      )}
-                    </div>
+                          pageId={item.processing.page_id}
+                          pageNumber={item.page_number}
+                          revisionId={item.processing.page_revision_id}
+                        />
+
+                        <div className="mt-auto grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-t border-border pt-3">
+                          <ButtonLink
+                            className="w-full whitespace-nowrap"
+                            href={`/admin/books/${book.id}/pages/${item.processing.page_id}`}
+                            size="admin"
+                            variant="secondary"
+                          >
+                            {active
+                              ? t(
+                                  warning || conflict
+                                    ? "books.aiBatch.openPageForVerify"
+                                    : "books.detail.viewPage",
+                                )
+                              : t("books.detail.openHistoryAction")}
+                          </ButtonLink>
+                          {active ? (
+                            <Button
+                              disabled={retiringPageId !== null}
+                              onClick={() => {
+                                setPageActionNotice(null);
+                                setPendingRetire(item);
+                              }}
+                              size="admin"
+                              variant="destructive-outline"
+                            >
+                              <Trash2
+                                aria-hidden="true"
+                                className="size-3.5 shrink-0"
+                              />
+                              {t("books.detail.deletePage")}
+                            </Button>
+                          ) : (
+                            <AdminBadge tone="neutral">
+                              {t("books.detail.retiredBadge")}
+                            </AdminBadge>
+                          )}
+                        </div>
+                      </>
+                    ) : null}
                   </article>
                 );
               })}

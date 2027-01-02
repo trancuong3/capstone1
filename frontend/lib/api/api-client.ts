@@ -351,6 +351,8 @@ const safeBackendMessageKeys: Record<string, string> = {
     "errors.backend.uploadedDocumentNoText",
   "Document upload failed to produce any valid OCR page":
     "errors.backend.uploadedDocumentNoPages",
+  "DOCX emoji rendering is not available. Export to PDF or upload page images.":
+    "errors.backend.docxEmojiRenderingUnavailable",
   "Server Unicode font for DOCX rendering is unavailable":
     "errors.backend.serverDocxFontMissing",
   "PDF rendering engine is not available on the server":

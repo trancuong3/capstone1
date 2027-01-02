@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AdminBookContentQualityScreen } from "@/components/admin/admin-book-content-quality-screen";
+import { AdminUserBooksQualitySection } from "@/components/admin/admin-user-books-quality-section";
 import { ServiceError } from "@/lib/api/service-error";
 import {
   createAdminServiceFixture,
@@ -141,6 +142,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function reviewedDetail(): AdminUserBookSubmissionDetailDTO {
+  return makeDetail({
+    tool_check_status: "PASSED",
+    tool_check_suitability: "SUITABLE",
+    tool_check_findings: [],
+    tool_check_scope: {
+      ...makeDetail().tool_check_scope,
+      modality: "TEXT_AND_FULL_PAGE_IMAGE",
+      image_visual_safety_checked: true,
+    },
+  });
+}
+
 describe("Admin Chất lượng sách -> Sách người dùng tab", () => {
   it("supports all 6 status filters, collapses sensitive excerpts by default, validates reason, and submits decisions", async () => {
     const services = createAdminServiceFixture();
@@ -175,7 +189,7 @@ describe("Admin Chất lượng sách -> Sách người dùng tab", () => {
     });
     vi.mocked(
       services.bookContentQuality.getUserBookSubmission!,
-    ).mockResolvedValue(makeDetail());
+    ).mockResolvedValue(reviewedDetail());
     vi.mocked(
       services.bookContentQuality.decideUserBookSubmission!,
     ).mockResolvedValue({
@@ -239,12 +253,6 @@ describe("Admin Chất lượng sách -> Sách người dùng tab", () => {
         name: /Phê duyệt toàn bộ sách|Xuất bản/i,
       }),
     ).not.toBeInTheDocument();
-
-    // Sensitive excerpt MUST be collapsed by default
-    const excerptSummary = screen.getByText("Xem đoạn nhạy cảm bị gắn cờ");
-    const detailsEl = excerptSummary.closest("details");
-    expect(detailsEl).not.toBeNull();
-    expect(detailsEl?.open).toBe(false);
 
     // Reason validation (< 5 chars blocked)
     await user.click(screen.getByRole("button", { name: /Duyệt bản này/ }));
@@ -348,6 +356,9 @@ describe("Admin Chất lượng sách -> Sách người dùng tab", () => {
       name: /Duyệt bản này/,
     });
     expect(approveBtn).toBeDisabled();
+    expect(approveBtn).toHaveAccessibleDescription(
+      "Nội dung vi phạm mức chặn an toàn trẻ em (HIGH) không thể duyệt bỏ qua.",
+    );
     expect(
       screen.getByText(/Nội dung bị chặn theo chính sách an toàn trẻ em/),
     ).toBeInTheDocument();
@@ -357,13 +368,172 @@ describe("Admin Chất lượng sách -> Sách người dùng tab", () => {
       screen.getByLabelText("Lý do quyết định Admin"),
       "Từ chối do vi phạm mức chặn.",
     );
+    await user.click(approveBtn);
+    expect(
+      services.bookContentQuality.decideUserBookSubmission,
+    ).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: /Từ chối/ }));
 
     expect(
-      await screen.findByText(/Xung đột phiên bản \(409\)/),
+      await within(screen.getByTestId("user-book-decision-panel")).findByText(
+        /Xung đột phiên bản \(409\)/,
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /Tải lại phiên bản mới nhất/ }),
     ).toBeInTheDocument();
   });
+
+  it.each([
+    ["a failed spelling check", { proofread_status: "FAILED" }],
+    ["a remaining uncertain word", { uncertain_word_indices: [0] }],
+    [
+      "an incomplete image review",
+      {
+        tool_check_scope: {
+          ...reviewedDetail().tool_check_scope,
+          image_visual_safety_checked: false,
+        },
+      },
+    ],
+    [
+      "a pending visual review",
+      {
+        tool_check_scope: {
+          ...reviewedDetail().tool_check_scope,
+          requires_admin_visual_review: true,
+        },
+      },
+    ],
+    [
+      "an incomplete text review",
+      {
+        tool_check_scope: {
+          ...reviewedDetail().tool_check_scope,
+          covers_all_chunks: false,
+        },
+      },
+    ],
+    [
+      "an open safety finding",
+      { tool_check_findings: makeDetail().tool_check_findings },
+    ],
+    ["a flagged decision", { tool_check_status: "FLAGGED" }],
+  ] as const)(
+    "does not enable approval on a contradictory positive flag with %s",
+    async (_name, overrides) => {
+      const services = createAdminServiceFixture();
+      vi.mocked(services.bookContentQuality.listUserBooks!).mockResolvedValue({
+        items: [makeQueueItem()],
+        total: 1,
+        summary: { PENDING_ADMIN: 1 },
+        limit: 30,
+        offset: 0,
+      });
+      vi.mocked(
+        services.bookContentQuality.getUserBookSubmission!,
+      ).mockResolvedValue({
+        ...reviewedDetail(),
+        ...overrides,
+        uncertain_word_indices:
+          "uncertain_word_indices" in overrides
+            ? [...overrides.uncertain_word_indices]
+            : [],
+      });
+      const user = userEvent.setup();
+      render(withAdminFixture(<AdminUserBooksQualitySection />, services));
+      await user.click(
+        await screen.findByRole("button", { name: "Mở để duyệt" }),
+      );
+      expect(
+        await screen.findByRole("button", { name: "Duyệt bản này" }),
+      ).toBeDisabled();
+      expect(
+        services.bookContentQuality.decideUserBookSubmission,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { policyBlocked: false, canApprove: false },
+    { policyBlocked: true, canApprove: true },
+    { policyBlocked: false, canApprove: true },
+  ])(
+    "explains incomplete approval and fails closed despite conflicting flags ($policyBlocked, $canApprove)",
+    async ({ policyBlocked, canApprove }) => {
+      const services = createAdminServiceFixture();
+      vi.mocked(services.bookContentQuality.listUserBooks!).mockResolvedValue({
+        items: [makeQueueItem({ policy_blocked: policyBlocked })],
+        total: 1,
+        summary: { FLAGGED: 1 },
+        limit: 30,
+        offset: 0,
+      });
+      const blockedReason =
+        "Trang cần được AI kiểm tra lại chính tả, nội dung và hình ảnh.";
+      vi.mocked(
+        services.bookContentQuality.getUserBookSubmission!,
+      ).mockResolvedValue(
+        makeDetail({
+          can_approve: canApprove,
+          tool_check_policy_blocked: policyBlocked,
+          approve_blocked_reason: blockedReason,
+          tool_check_status: "FLAGGED",
+          tool_check_scope: {
+            ...makeDetail().tool_check_scope,
+            modality: "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD",
+            covers_all_chunks: false,
+            chunks_checked: 0,
+            total_chunks: 1,
+            image_visual_safety_checked: false,
+          },
+        }),
+      );
+      const user = userEvent.setup();
+      render(withAdminFixture(<AdminUserBooksQualitySection />, services));
+      await user.click(
+        await screen.findByRole("button", { name: "Mở để duyệt" }),
+      );
+      const approve = await screen.findByRole("button", {
+        name: "Duyệt bản này",
+      });
+      expect(approve).toBeDisabled();
+      expect(approve).toHaveAccessibleDescription(blockedReason);
+      const detailsEl = screen
+        .getByText("Xem đoạn nhạy cảm bị gắn cờ")
+        .closest("details");
+      expect(detailsEl).not.toBeNull();
+      expect(detailsEl?.open).toBe(false);
+      const panel = screen.getByTestId("user-book-decision-panel");
+      expect(within(panel).getByText(blockedReason)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Kết quả kiểm tra tự động.*Có cảnh báo/),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("An toàn hình ảnh: chưa xác minh đầy đủ."),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Kiểm tra văn bản: chưa đủ các đoạn."),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText(
+          /Phạm vi: Kiểm tra nội dung văn bản và ảnh trang sách/,
+        ),
+      ).not.toBeInTheDocument();
+      await user.type(
+        within(panel).getByLabelText("Lý do quyết định Admin"),
+        "Đã xem trang QA, chưa xác minh.",
+      );
+      await user.click(approve);
+      expect(
+        services.bookContentQuality.decideUserBookSubmission,
+      ).not.toHaveBeenCalled();
+      expect(
+        within(panel).getByRole("button", { name: "Yêu cầu sửa" }),
+      ).toBeEnabled();
+      expect(
+        within(panel).getByRole("button", { name: "Từ chối" }),
+      ).toBeEnabled();
+    },
+  );
 });

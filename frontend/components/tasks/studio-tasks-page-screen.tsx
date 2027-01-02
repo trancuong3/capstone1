@@ -154,7 +154,6 @@ function TaskWorkspace({
   const loadLocalFeed = useCallback(
     async (signal?: AbortSignal) => {
       setLocalLoading(true);
-      setLocalError(null);
       try {
         const data = await fallbackService.listTasks({
           portal: viewMode,
@@ -170,6 +169,7 @@ function TaskWorkspace({
           return;
         }
         setLocalFeed(data);
+        setLocalError(null);
       } catch (err) {
         if (signal?.aborted) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
@@ -325,6 +325,17 @@ function TaskWorkspace({
   const errorMessage = useProviderData
     ? (taskCenter?.errorMessage ?? null)
     : localError;
+  // An empty array is also the initial/error fallback. Only a successful
+  // actor-scoped snapshot can establish a real count or an empty feed.
+  const hasLoadedFeed = useProviderData
+    ? taskCenter?.hasLoadedFeed === true
+    : localFeed !== null;
+  const feedKnown = hasLoadedFeed && !errorMessage;
+  const unavailableCountLabel = feedKnown
+    ? undefined
+    : errorMessage
+      ? t("states.unavailable", undefined, "Không thể tải thông tin")
+      : t("states.loading", undefined, "Đang tải…");
   const pendingActionIds = useProviderData
     ? (taskCenter?.pendingActionJobIds ?? new Set<string>())
     : localBusyIds;
@@ -592,37 +603,49 @@ function TaskWorkspace({
           <p className="text-xs font-semibold text-muted">
             {t("taskCenter.processing", undefined, "Đang xử lý")}
           </p>
-          <p className="mt-1 text-2xl font-black tabular-nums text-primary">
-            {activeCount}
+          <p
+            aria-label={unavailableCountLabel}
+            className="mt-1 text-2xl font-black tabular-nums text-primary"
+          >
+            {feedKnown ? activeCount : "—"}
           </p>
         </Card>
         <Card className="bg-white p-4">
           <p className="text-xs font-semibold text-muted">
             {t("taskCenter.metrics.waitingReview", undefined, "Cần xác minh")}
           </p>
-          <p className="mt-1 text-2xl font-black tabular-nums text-amber-700">
-            {waitingReviewCount}
+          <p
+            aria-label={unavailableCountLabel}
+            className="mt-1 text-2xl font-black tabular-nums text-amber-700"
+          >
+            {feedKnown ? waitingReviewCount : "—"}
           </p>
         </Card>
         <Card className="bg-white p-4">
           <p className="text-xs font-semibold text-muted">
             {t("taskCenter.metrics.failed", undefined, "Thất bại")}
           </p>
-          <p className="mt-1 text-2xl font-black tabular-nums text-danger">
-            {failedCount}
+          <p
+            aria-label={unavailableCountLabel}
+            className="mt-1 text-2xl font-black tabular-nums text-danger"
+          >
+            {feedKnown ? failedCount : "—"}
           </p>
         </Card>
         <Card className="bg-white p-4">
           <p className="text-xs font-semibold text-muted">
             {t("taskCenter.metrics.completed", undefined, "Hoàn tất")}
           </p>
-          <p className="mt-1 text-2xl font-black tabular-nums text-emerald-700">
-            {completedCount}
+          <p
+            aria-label={unavailableCountLabel}
+            className="mt-1 text-2xl font-black tabular-nums text-emerald-700"
+          >
+            {feedKnown ? completedCount : "—"}
           </p>
         </Card>
       </div>
 
-      {workerOnline !== null ? (
+      {feedKnown && workerOnline !== null ? (
         <div
           className={cn(
             "flex items-center gap-2 rounded-control border px-3.5 py-2.5 text-xs font-semibold",
@@ -642,12 +665,12 @@ function TaskWorkspace({
               ? t(
                   "taskCenter.workerOnlineBanner",
                   undefined,
-                  "Máy xử lý AI / OCR đang trực tuyến và sẵn sàng nhận tác vụ.",
+                  "Máy xử lý OCR đang trực tuyến.",
                 )
               : t(
                   "taskCenter.workerOfflineBanner",
                   undefined,
-                  "Máy chủ OCR đang tạm tắt — Các tác vụ của bạn đã lưu trong hàng chờ và sẽ tự tiếp tục khi máy chủ bật lại.",
+                  "Máy xử lý OCR đang tạm ngoại tuyến. Các tác vụ cần OCR đang chờ xử lý.",
                 )}
           </span>
         </div>
@@ -660,7 +683,18 @@ function TaskWorkspace({
       ) : null}
 
       {errorMessage ? (
-        <StatusMessage tone="error">{errorMessage}</StatusMessage>
+        <StatusMessage tone="error">
+          <p>{errorMessage}</p>
+          {hasLoadedFeed && tasks.length > 0 ? (
+            <p>
+              {t(
+                "taskCenter.staleFeedNotice",
+                undefined,
+                "Đang hiển thị dữ liệu từ lần tải thành công trước; trạng thái có thể đã thay đổi.",
+              )}
+            </p>
+          ) : null}
+        </StatusMessage>
       ) : null}
 
       <Card className="flex flex-col gap-3 bg-white p-4">
@@ -698,11 +732,11 @@ function TaskWorkspace({
                       : "bg-canvas text-muted",
                   )}
                 >
-                  {
-                    matchingTasks.filter((task) =>
-                      matchesStatusFilter(task.status, option.value),
-                    ).length
-                  }
+                  {feedKnown
+                    ? matchingTasks.filter((task) =>
+                        matchesStatusFilter(task.status, option.value),
+                      ).length
+                    : "—"}
                 </span>
               </button>
             );
@@ -711,7 +745,19 @@ function TaskWorkspace({
       </Card>
 
       {/* Task Cards */}
-      {filteredTasks.length === 0 ? (
+      {filteredTasks.length === 0 && !feedKnown ? (
+        errorMessage ? null : (
+          <Card className="bg-white px-6 py-10 text-center" role="status">
+            <Loader2
+              aria-hidden="true"
+              className="mx-auto size-8 animate-spin text-muted"
+            />
+            <p className="mt-3 text-sm text-muted">
+              {t("states.loading", undefined, "Đang tải…")}
+            </p>
+          </Card>
+        )
+      ) : filteredTasks.length === 0 ? (
         <Card className="border-dashed bg-white px-6 py-10 text-center">
           <CheckCircle2
             aria-hidden="true"

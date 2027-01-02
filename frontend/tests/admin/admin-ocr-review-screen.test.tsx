@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -76,6 +83,16 @@ function verifiedReferenceEvidence(
 }
 
 describe("AdminOcrReviewScreen safety boundaries", () => {
+  async function openAdvancedTools() {
+    const toggle = await screen.findByTestId("review-advanced-toggle");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("review-advanced-toggle")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  }
+
   function makeEditableDetail(): AdminPageRevisionDetailDTO {
     const tokens = ["Nội", "dung", "revision", "hiện", "hành"];
     return {
@@ -133,6 +150,32 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       updated_at: "2026-10-01T00:00:00Z",
     };
   }
+
+  it("keeps unsaved text when showing and hiding word overlays and advanced controls", async () => {
+    const services = createAdminServiceFixture();
+    services.ocr.getRevision.mockResolvedValue(makeEditableDetail());
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    const draft = await screen.findByLabelText("Nội dung trang");
+    expect(draft).toBeEnabled();
+    expect(screen.getByRole("img", { name: /Ảnh trang 1/ })).toBeVisible();
+    expect(screen.queryByRole("group", { name: /Bounding box/ })).toBeNull();
+    const edited = "Nội dung revision mới hành";
+    fireEvent.change(draft, { target: { value: edited } });
+    await openAdvancedTools();
+    expect(screen.getByRole("group", { name: /Bounding box/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: /Lưu bản nháp/ })).toBeEnabled();
+    expect(screen.getByLabelText("Nội dung trang")).toHaveValue(edited);
+    fireEvent.click(screen.getByTestId("review-advanced-toggle"));
+    expect(screen.queryByRole("group", { name: /Bounding box/ })).toBeNull();
+    expect(screen.getByLabelText("Nội dung trang")).toHaveValue(edited);
+    expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+  });
 
   it("never infers a verified word from a score, missing status, or matching text", () => {
     const word = {
@@ -457,6 +500,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     await user.click(
       await screen.findByRole("button", { name: "Từ #0 · Dòng 0" }),
     );
@@ -523,6 +567,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     await user.click(
       await screen.findByRole("button", { name: "Từ #0 · Dòng 0" }),
     );
@@ -608,6 +653,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     const accentDifference = await screen.findByRole("button", {
       name: /Từ 1: đừng\. Hai OCR chỉ khác dấu tiếng Việt · cần đối chiếu ảnh/,
     });
@@ -659,6 +705,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
         services,
       ),
     );
+    await openAdvancedTools();
     expect(
       await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ }),
     ).toBeInTheDocument();
@@ -718,6 +765,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
         services,
       ),
     );
+    await openAdvancedTools();
     expect(
       await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ }),
     ).toBeInTheDocument();
@@ -815,6 +863,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
         services,
       ),
     );
+    await openAdvancedTools();
     const mismatch = await screen.findByRole("button", {
       name: /Từ 1: Cao\. Sai so với văn bản đã xác minh/,
     });
@@ -822,7 +871,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       name: /Từ 2: Vừa\. Chưa đủ bằng chứng OCR · cần Admin đối chiếu ảnh/,
     });
     const verified = screen.getByRole("button", {
-      name: /Từ 3: Thấp\. Admin đã xác minh từ/,
+      name: /Từ 3: Thấp\. Từ đã được xác minh/,
     });
     const unknown = screen.getByRole("button", {
       name: /Từ 4: Chưa rõ\. Chưa đủ bằng chứng OCR · cần Admin đối chiếu ảnh/,
@@ -992,6 +1041,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
         services,
       ),
     );
+    await openAdvancedTools();
     const wordButtons = await screen.findAllByRole("button", {
       name: /^Từ \d+:/,
     });
@@ -1002,7 +1052,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       }),
     ).toHaveClass("border-green-600");
     expect(
-      screen.getByRole("button", { name: /Từ 9: từ9\. Admin đã xác minh từ/ }),
+      screen.getByRole("button", { name: /Từ 9: từ9\. Từ đã được xác minh/ }),
     ).toHaveClass("border-green-600");
     expect(
       screen.getByRole("button", {
@@ -1062,6 +1112,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
         services,
       ),
     );
+    await openAdvancedTools();
     const matchedWord = await screen.findByRole("button", {
       name: /Từ 1: Nội\. Hai lượt nhận diện đồng thuận · chưa đối chiếu bản mẫu/,
     });
@@ -1117,6 +1168,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     const overlay = await screen.findByRole("group", {
       name: /Bounding box từ OCR: 3 từ/,
     });
@@ -1140,6 +1192,279 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     expect(
       screen.queryByText(/Màu đỏ theo ngưỡng điểm thấp/),
     ).not.toBeInTheDocument();
+  });
+
+  it("lets an Admin remove the extra OCR region from the normal words panel after editing draft text", async () => {
+    const services = createAdminServiceFixture();
+    const source = makeEditableDetail();
+    const extra = {
+      ...source.words[0]!,
+      word_index: 0,
+      text: "O-",
+      normalized_text: "o",
+      bbox: [0.02, 0.1, 0.03, 0.04] as const,
+    };
+    services.ocr.getRevision.mockResolvedValue({
+      ...source,
+      draft_text: `O- ${source.draft_text}`,
+      words: [
+        extra,
+        ...source.words.map((word, index) => ({
+          ...word,
+          word_index: index + 1,
+        })),
+      ],
+    });
+    const user = userEvent.setup();
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await openAdvancedTools();
+    const pageText = await screen.findByLabelText("N\u1ed9i dung trang");
+    fireEvent.change(pageText, { target: { value: source.draft_text } });
+    expect(
+      screen.getByRole("button", { name: /L\u01b0u b\u1ea3n nh\u00e1p/ }),
+    ).toBeDisabled();
+    const wordTab = document.getElementById("ocr-workbench-tab-words");
+    if (wordTab) await user.click(wordTab);
+    const extraCard = document.getElementById("ocr-word-0");
+    expect(extraCard).not.toBeNull();
+    await user.click(
+      within(extraCard!).getByRole("button", { name: "X\u00f3a t\u1eeb" }),
+    );
+    expect(pageText).toHaveValue(source.draft_text);
+    expect(
+      screen
+        .getAllByLabelText(/^Ch\u1ec9nh t\u1eeb OCR - T\u1eeb \d+$/)
+        .map((input) => (input as HTMLInputElement).value),
+    ).toEqual(source.words.map((word) => word.text));
+    expect(
+      screen.getByRole("button", { name: /L\u01b0u b\u1ea3n nh\u00e1p/ }),
+    ).toBeEnabled();
+    expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+    expect(services.ocr.runCombinedWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("saves corrected draft once even if the old workflow candidate update is pending, without restoring stale text", async () => {
+    const services = createAdminServiceFixture();
+    const source = makeEditableDetail();
+    const editedWord = "Lan";
+    const draft = [
+      editedWord,
+      ...source.words.slice(1).map((word) => word.text),
+    ].join(" ");
+    const stale = {
+      ...makeReadyWorkflow(source.draft_text ?? ""),
+      candidate_version: 2,
+      safety_status: "STALE" as const,
+      safety_input_hash: null,
+      hash_match: false,
+      review_history: [{ event: "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT" }],
+    };
+    services.ocr.getRevision.mockResolvedValue(source);
+    services.ocr.getLatestWorkflow
+      .mockResolvedValueOnce(makeReadyWorkflow(source.draft_text ?? ""))
+      .mockResolvedValue(stale);
+    services.ocr.updateWorkflowCandidate.mockImplementation(
+      () => new Promise(() => {}),
+    );
+    services.ocr.saveDraft.mockResolvedValue({
+      ...source,
+      draft_text: draft,
+      words: source.words.map((word, index) =>
+        index === 0
+          ? { ...word, text: editedWord, normalized_text: "lan" }
+          : word,
+      ),
+    });
+    const user = userEvent.setup();
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await openAdvancedTools();
+    const pageText = await screen.findByLabelText("N\u1ed9i dung trang");
+    fireEvent.change(pageText, { target: { value: draft } });
+    await user.click(
+      screen.getByRole("button", { name: /L\u01b0u b\u1ea3n nh\u00e1p/ }),
+    );
+    await waitFor(() =>
+      expect(services.ocr.saveDraft).toHaveBeenCalledTimes(1),
+    );
+    expect(
+      await screen.findByText(/\u0110\u00e3 l\u01b0u b\u1ea3n nh\u00e1p/),
+    ).toBeInTheDocument();
+    expect(pageText).toHaveValue(draft);
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  });
+
+  it("finishes an in-flight candidate write before saving a newer draft and reloading the page", async () => {
+    const services = createAdminServiceFixture();
+    const source = makeEditableDetail();
+    const initial = makeReadyWorkflow(source.draft_text ?? "");
+    const first = "Hoa dung revision hiện hành";
+    const second = "Lan dung revision hiện hành";
+    let persisted = source;
+    let workflow = initial;
+    const pending = Promise.withResolvers<void>();
+    services.ocr.getRevision.mockImplementation(async () => persisted);
+    services.ocr.getLatestWorkflow.mockImplementation(async () => workflow);
+    services.ocr.updateWorkflowCandidate.mockImplementation(
+      async (_page, _workflow, _version, candidate) => {
+        await pending.promise;
+        workflow = {
+          ...initial,
+          candidate_text: candidate,
+          candidate_version: 2,
+          review_history: [{ event: "CANDIDATE_UPDATED" }],
+        };
+        return workflow;
+      },
+    );
+    services.ocr.saveDraft.mockImplementation(
+      async (_page, _revision, text, words) => {
+        persisted = { ...source, draft_text: text, words: [...words] };
+        workflow = {
+          ...workflow,
+          safety_status: "STALE",
+          safety_input_hash: null,
+          hash_match: false,
+          review_history: [{ event: "WORKFLOW_INVALIDATED_BY_DRAFT_EDIT" }],
+        };
+        return persisted;
+      },
+    );
+    const mount = () =>
+      render(
+        withAdminFixture(
+          <AdminOcrReviewScreen
+            bookId={ADMIN_BOOK_ID}
+            pageId={ADMIN_PAGE_ID}
+          />,
+          services,
+        ),
+      );
+    const view = mount();
+    const text = await screen.findByLabelText("Nội dung trang");
+    fireEvent.change(text, { target: { value: first } });
+    await waitFor(
+      () =>
+        expect(services.ocr.updateWorkflowCandidate).toHaveBeenCalledTimes(1),
+      { timeout: 3000 },
+    );
+    fireEvent.change(text, { target: { value: second } });
+    await openAdvancedTools();
+    fireEvent.click(screen.getByRole("button", { name: /Lưu bản nháp/ }));
+    expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+    await act(async () => pending.resolve());
+    await screen.findByText(/Đã lưu bản nháp/);
+    expect(services.ocr.saveDraft).toHaveBeenCalledTimes(1);
+    expect(persisted.draft_text).toBe(second);
+    view.unmount();
+    mount();
+    expect(await screen.findByLabelText("Nội dung trang")).toHaveValue(second);
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  });
+
+  it("removes orphan OCR boxes after an image error and retries only this revision without losing the draft", async () => {
+    const services = createAdminServiceFixture();
+    const detail = makeEditableDetail();
+    services.ocr.getRevision.mockResolvedValue(detail);
+    const source = {
+      page_id: ADMIN_PAGE_ID,
+      page_revision_id: detail.page_revision_id,
+      page_number: 1,
+      width: 600,
+      height: 800,
+      preview_url: "https://example.com/expired.png",
+    };
+    services.pages.getImage.mockResolvedValue(source);
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await openAdvancedTools();
+    const text = await screen.findByLabelText("Nội dung trang");
+    fireEvent.change(text, { target: { value: "Nội dung chưa lưu" } });
+    fireEvent.click(screen.getByRole("button", { name: "Phóng lớn ảnh" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("group", { name: /Bounding box/ })).toBeVisible();
+    fireEvent.error(dialog.getByRole("img"));
+    expect(dialog.getByText("Không tải được ảnh trang")).toBeVisible();
+    expect(dialog.queryByRole("group", { name: /Bounding box/ })).toBeNull();
+    services.pages.getImage.mockResolvedValueOnce({
+      ...source,
+      page_revision_id: ADMIN_R1_ID,
+      preview_url: "https://example.com/other-revision.png",
+    });
+    const retry = () => dialog.getByRole("button", { name: "Thử tải lại" });
+    await act(async () => {
+      fireEvent.click(retry());
+    });
+    expect(dialog.queryByRole("img")).toBeNull();
+    expect(retry()).toBeEnabled();
+    services.pages.getImage.mockResolvedValueOnce({
+      ...source,
+      preview_url: "https://example.com/current.png",
+    });
+    await act(async () => {
+      fireEvent.click(retry());
+    });
+    expect(services.pages.getImage).toHaveBeenLastCalledWith(
+      ADMIN_PAGE_ID,
+      detail.page_revision_id,
+      expect.any(AbortSignal),
+    );
+    expect(dialog.getByRole("img")).toHaveAttribute(
+      "src",
+      "https://example.com/current.png",
+    );
+    expect(text).toHaveValue("Nội dung chưa lưu");
+    expect(services.ocr.saveDraft).not.toHaveBeenCalled();
+    expect(services.revisions.verify).not.toHaveBeenCalled();
+  });
+
+  it("allows magnifying the original full page and temporarily hiding OCR boxes for inspection", async () => {
+    const user = userEvent.setup();
+    const services = createAdminServiceFixture();
+    services.ocr.getRevision.mockResolvedValue(makeEditableDetail());
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    await openAdvancedTools();
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Ph\u00f3ng l\u1edbn \u1ea3nh",
+      }),
+    );
+    const modal = screen.getByRole("dialog");
+    const zoom = within(modal).getByRole("slider", {
+      name: "Ph\u00f3ng l\u1edbn \u1ea3nh",
+    });
+    fireEvent.change(zoom, { target: { value: "3" } });
+    expect(within(modal).getByText("300%")).toBeInTheDocument();
+    const overlay = within(modal).getByRole("checkbox", {
+      name: /Bounding box/,
+    });
+    await user.click(overlay);
+    expect(
+      within(modal).queryByRole("group", { name: /Bounding box/ }),
+    ).not.toBeInTheDocument();
+    expect(within(modal).getByRole("img")).toBeInTheDocument();
+    await user.click(overlay);
+    expect(
+      within(modal).getByRole("group", { name: /Bounding box/ }),
+    ).toBeInTheDocument();
   });
 
   it("synchronizes one-to-one text edits with words without changing bbox and blocks unsafe token-count changes", async () => {
@@ -1184,6 +1509,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     const pageText = await screen.findByLabelText("Nội dung trang");
     expect(pageText).toHaveValue("Tôi đi học.");
     await user.click(screen.getByRole("button", { name: "Tất cả (3)" }));
@@ -1223,7 +1549,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     );
     expect(screen.getByRole("button", { name: /Lưu bản nháp/ })).toBeDisabled();
     expect(
-      screen.getByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }),
+      screen.getByRole("button", { name: /AI rà soát và duyệt trang/ }),
     ).toBeDisabled();
 
     await user.clear(pageText);
@@ -1268,6 +1594,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
           services,
         ),
       );
+      await openAdvancedTools();
       await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
       await user.click(
         screen.getByRole("button", { name: /Đi tới từ cần kiểm tra/ }),
@@ -1309,6 +1636,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     );
 
     await screen.findByDisplayValue(source.draft_text ?? "");
+    await openAdvancedTools();
     await user.click(
       screen.getAllByText("Tọa độ vùng ảnh · chỉnh sửa nâng cao")[0]!,
     );
@@ -1322,7 +1650,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       (label) => (screen.getByLabelText(label) as HTMLInputElement).value,
     );
     await user.click(
-      screen.getByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }),
+      screen.getByRole("button", { name: /AI rà soát và duyệt trang/ }),
     );
 
     const textarea = screen.getByLabelText("Nội dung trang");
@@ -1421,6 +1749,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
     expect(
       screen.getByRole("button", {
@@ -1432,11 +1761,12 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }),
+      screen.getByRole("button", { name: /AI rà soát và duyệt trang/ }),
     );
     expect(
       await screen.findByText(/AI chưa phát hiện lỗi chính tả cần chỉnh sửa/),
     ).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /An toàn/i }));
     await user.click(
       screen.getByRole("button", { name: "Xác nhận kết quả Safety" }),
     );
@@ -1447,7 +1777,8 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     );
 
     expect(
-      (await screen.findAllByText(/Đã xác minh bản chữ/)).length,
+      (await screen.findAllByText(/Chưa có kết quả đầy đủ cho ảnh và chữ/))
+        .length,
     ).toBeGreaterThan(0);
     expect(screen.getByLabelText("Nội dung trang")).toBeDisabled();
     expect(screen.getByLabelText("Nội dung trang")).toHaveValue(
@@ -1455,7 +1786,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     );
     expect(
       screen.getByRole("button", {
-        name: /Từ 1: Nội\. Admin đã xác minh từ/,
+        name: /Từ 1: Nội\. Từ đã được xác minh/,
       }),
     ).toHaveClass("border-green-600");
     expect(services.revisions.verify).toHaveBeenCalledWith(ADMIN_PAGE_ID, {
@@ -1491,12 +1822,13 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     const textarea = await screen.findByLabelText("Nội dung trang");
     await user.click(
       screen.getAllByText("Tọa độ vùng ảnh · chỉnh sửa nâng cao")[0]!,
     );
     await user.click(
-      screen.getByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }),
+      screen.getByRole("button", { name: /AI rà soát và duyệt trang/ }),
     );
     await screen.findByRole("heading", { name: "Rà soát đề xuất AI" });
     expect(textarea).toHaveValue(source.draft_text);
@@ -1526,7 +1858,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
 
     const textarea = await screen.findByLabelText("Nội dung trang");
     await user.click(
-      screen.getByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }),
+      screen.getByRole("button", { name: /AI rà soát và duyệt trang/ }),
     );
 
     expect(
@@ -1535,6 +1867,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     ).toBeInTheDocument();
     expect(textarea).toHaveValue(source.draft_text);
+    await openAdvancedTools();
     expect(
       screen
         .getAllByLabelText(/^Chỉnh từ OCR - Từ \d+$/)
@@ -1569,9 +1902,10 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     const textarea = await screen.findByLabelText("Nội dung trang");
     await user.click(
-      screen.getByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }),
+      screen.getByRole("button", { name: /AI rà soát và duyệt trang/ }),
     );
     await waitFor(() =>
       expect(services.ocr.runCombinedWorkflow).toHaveBeenCalled(),
@@ -1622,12 +1956,13 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     const textarea = await screen.findByLabelText("Nội dung trang");
     await user.click(
-      screen.getByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }),
+      screen.getByRole("button", { name: /AI rà soát và duyệt trang/ }),
     );
     expect(
-      await screen.findByText(/Proofreading · đoạn 1\/3/i),
+      await screen.findByText(/Kiểm tra chính tả · đoạn 1\/3/i),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Dừng theo dõi/ }));
 
@@ -1658,6 +1993,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
     await user.click(
       screen.getByRole("button", { name: /Tạo bản nháp để sửa nội dung/ }),
@@ -1719,6 +2055,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     await screen.findByRole("heading", { name: /Kiểm tra OCR · R3/ });
     await user.click(screen.getByRole("button", { name: /R2/ }));
     await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
@@ -1745,7 +2082,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
         services,
       ),
     );
-    await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
+    await screen.findByRole("heading", { name: "Duyệt trang 1" });
     expect(
       screen.getByText(
         "Chưa có kết quả đầy đủ cho ảnh và chữ trên trang này. Bé chưa thể đọc trang này.",
@@ -1754,6 +2091,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     expect(
       screen.queryByText(/Bản này đang được dùng làm nội dung đọc chính thức/),
     ).not.toBeInTheDocument();
+    await openAdvancedTools();
     expect(
       screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
     ).toBeEnabled();
@@ -1766,7 +2104,24 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     const services = createAdminServiceFixture();
     services.ocr.getRevision.mockResolvedValue({
       ...adminR2Fixture,
-      ocr_metadata: { page_review: { status: "APPROVED" } },
+      ocr_metadata: {
+        page_review: {
+          status: "APPROVED",
+          spelling: "CORRECT",
+          text_safety: "SUITABLE",
+          image_safety: "SAFE",
+          text_sha256: "c".repeat(64),
+          image_sha256: "d".repeat(64),
+        },
+        admin_ai_workflow: {
+          workflow_id: "workflow",
+          candidate_hash: "c".repeat(64),
+          safety_input_hash: "c".repeat(64),
+          source_image_sha256: "d".repeat(64),
+          safety_status: "AUTO_CONFIRMED",
+          image_safety_status: "AI_CONFIRMED_SAFE",
+        },
+      },
     });
     render(
       withAdminFixture(
@@ -1774,10 +2129,10 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
         services,
       ),
     );
-    await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
+    await screen.findByRole("heading", { name: "Duyệt trang 1" });
     expect(
       screen.getByText(
-        "Sách chỉ xuất hiện trong thư viện của bé khi tất cả trang thuộc phạm vi xuất bản đáp ứng điều kiện kiểm duyệt hiện hành.",
+        "Chỉ khi tất cả trang đạt và sách đủ điều kiện, trẻ mới xem được sách.",
       ),
     ).toBeInTheDocument();
     expect(
@@ -1801,6 +2156,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
     await screen.findByRole("heading", { name: /Kiểm tra OCR · R2/ });
     await user.click(screen.getByRole("button", { name: /R1/ }));
     await screen.findByRole("heading", { name: /Kiểm tra OCR · R1/ });
@@ -1822,7 +2178,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
 
   it.each([
     ["CHECK_IMAGE", "Chưa xác nhận được toàn bộ hình ảnh"],
-    ["CHECK_FRAMING", "Kiểm tra bốn mép ảnh gốc"],
+    ["CHECK_FRAMING", "Phóng lớn ảnh đã lưu để xem chữ có bị cắt không"],
     ["READERS_DISAGREE", "Hai lần đọc ảnh không khớp"],
     ["PRINT_DIFFERS", "Chữ nhận dạng khác bản in"],
     ["CHECK_SPELLING", "Kiểm tra chính tả trên trang"],
@@ -1853,8 +2209,12 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
           services,
         ),
       );
+      await openAdvancedTools();
+      await userEvent.click(
+        await screen.findByRole("tab", { name: /An toàn/i }),
+      );
       await screen.findByTestId("image-safety-status");
-      expect(screen.getByText(new RegExp(copy, "i"))).toBeInTheDocument();
+      expect(screen.getAllByText(new RegExp(copy, "i"))[0]).toBeInTheDocument();
       expect(
         screen.queryByText(reason, { exact: false }),
       ).not.toBeInTheDocument();
@@ -1885,8 +2245,12 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
         services,
       ),
     );
+    await openAdvancedTools();
+    await userEvent.click(await screen.findByRole("tab", { name: /An toàn/i }));
     await screen.findByTestId("image-safety-status");
-    expect(screen.getByText(/Chưa có kết quả đầy đủ/i)).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/Chưa có kết quả đầy đủ/i)[0],
+    ).toBeInTheDocument();
     expect(
       screen.queryByText(/Kiểm tra chính tả trên trang/i),
     ).not.toBeInTheDocument();
@@ -1919,6 +2283,8 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       ),
     );
 
+    await openAdvancedTools();
+    await user.click(await screen.findByRole("tab", { name: /An toàn/i }));
     expect(await screen.findByTestId("image-safety-status")).toHaveTextContent(
       /Chưa xác nhận an toàn/i,
     );
@@ -2068,6 +2434,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
         ),
       );
       await user.click(await screen.findByTestId("admin-review-check-ocr-now"));
+      await openAdvancedTools();
       expect(
         await screen.findByRole("heading", { name: /Kiểm tra OCR · R3/ }),
       ).toBeInTheDocument();
@@ -2287,7 +2654,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
     // 1) Run combined workflow directly on this page -> old FAILED alert & brand-new WF_ID T1 are acknowledged!
     // Only OTHER_PAGE_ID's WAITING_FOR_REVIEW remains unread -> "Cần xác minh (1)" (not 2!).
     await user.click(
-      await screen.findByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }),
+      await screen.findByRole("button", { name: /AI rà soát và duyệt trang/ }),
     );
     await waitFor(() =>
       expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledTimes(1),
@@ -2296,6 +2663,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
 
     // 2) Acknowledge a complete, clean text and image check ->
     // bumps updated_at to T2; current page stays suppressed, otherPage remains 1!
+    await openAdvancedTools();
     const safetyTab = screen.queryByRole("tab", { name: /An toàn/i });
     if (safetyTab) {
       await user.click(safetyTab);
@@ -2487,7 +2855,9 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
 
       // 1) Start runCombinedWorkflow, then hide the tab before it finishes!
       await user.click(
-        await screen.findByRole("button", { name: /XÁC NHẬN & CHẠY AI/ }),
+        await screen.findByRole("button", {
+          name: /AI rà soát và duyệt trang/,
+        }),
       );
       await waitFor(() =>
         expect(services.ocr.runCombinedWorkflow).toHaveBeenCalledTimes(1),
