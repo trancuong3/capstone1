@@ -675,6 +675,12 @@ describe("ReadingScreen presentation with typed test-local service responses", (
           name: "Bé đọc với nhận diện giọng nói",
         });
         vi.useFakeTimers();
+        // Verify the 300ms boundary using the same integer clock as the fake
+        // intervals: a fractional monotonic origin can subtract to 299.99999999999994.
+        const fakeClockOrigin = Date.now();
+        vi.spyOn(performance, "now").mockImplementation(
+          () => Date.now() - fakeClockOrigin,
+        );
         try {
           await act(async () => fireEvent.click(start));
           const rec = Recognition.instances[0]!;
