@@ -28,6 +28,9 @@ import {
   needsAttention,
   taskBookHref,
   taskDuration,
+  taskAttemptLabel,
+  taskFailureMessage,
+  taskRecoveryMessage,
   taskPageHref,
   taskResultHref,
 } from "@/lib/tasks/task-presentation";
@@ -106,10 +109,12 @@ export function TaskDrawerCard({
             ? Clock
             : XCircle;
   const hasActions = task.can_cancel || task.can_retry || Boolean(targetHref);
-  const showAttempt =
-    task.attempt_count > 0 &&
-    (task.can_retry || task.attempt_count > 1) &&
-    task.max_attempts > 0;
+  const attemptLabel = taskAttemptLabel(task, t);
+  const showAttempt = Boolean(
+    attemptLabel && (failed || task.can_retry || task.attempt_count > 1),
+  );
+  const failureMessage = taskFailureMessage(task, t);
+  const recoveryMessage = taskRecoveryMessage(task, t);
   const pinLabel = tracked
     ? t("taskCenter.unpin", undefined, "Bỏ ghim")
     : t("taskCenter.pin", undefined, "Ghim theo dõi");
@@ -203,7 +208,7 @@ export function TaskDrawerCard({
         <TaskProgressView t={t} task={task} />
       ) : null}
 
-      {task.error_message_vi ? (
+      {failureMessage ? (
         <p
           className={cn(
             "mt-2.5 rounded-control px-3 py-2 text-xs font-medium wrap-anywhere",
@@ -212,7 +217,12 @@ export function TaskDrawerCard({
               : "bg-amber-50 text-amber-900",
           )}
         >
-          {task.error_message_vi}
+          {failureMessage}
+        </p>
+      ) : null}
+      {recoveryMessage ? (
+        <p className="mt-1.5 text-xs text-muted wrap-anywhere">
+          {recoveryMessage}
         </p>
       ) : null}
       {actionError ? (
@@ -260,18 +270,7 @@ export function TaskDrawerCard({
                     : elapsed}
                 </span>
               ) : null}
-              {showAttempt ? (
-                <span>
-                  {t(
-                    "taskCenter.attemptLabel",
-                    {
-                      attempt: task.attempt_count,
-                      maxAttempts: task.max_attempts,
-                    },
-                    "Lần thử {attempt}/{maxAttempts}",
-                  )}
-                </span>
-              ) : null}
+              {showAttempt ? <span>{attemptLabel}</span> : null}
             </span>
           ) : null}
         </div>
