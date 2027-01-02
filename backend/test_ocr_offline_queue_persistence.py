@@ -496,6 +496,23 @@ class OfflineOcrQueueBackendTests(unittest.TestCase):
                 self.assertFalse(task.can_cancel)
                 self.assertEqual(sub.WorkflowStatus, workflow)
 
+    def test_duplicate_confirmation_task_does_not_ask_for_admin_review(self) -> None:
+        from app.services.private_duplicate_consent import pause_for_duplicate
+        svc = GlobalTasksService(FakeAsyncSession(self.state))
+        sub = ParentBookPageSubmission(
+            Id=uuid4(), BookId=self.book_id, OwnerParentId=self.parent_a,
+            WorkflowStatus="CHECKING", OcrStatus="PENDING", ProofreadStatus="PENDING",
+            ToolCheckStatus="PENDING", SourceSha256="a" * 64, SubmissionVersion=1,
+            OptimisticLockVersion=1, SourcePageNumber=1, TargetPageNumber=1,
+            CreatedAt=self.now, UpdatedAt=self.now,
+        )
+        pause_for_duplicate(sub, "SOURCE_IMAGE", 1, self.now)
+        task = svc._map_parent_submission(sub, worker_online=False, book_titles={self.book_id: "Sách thử"})
+        self.assertEqual(task.status, "WAITING_FOR_REVIEW")
+        self.assertEqual(task.status_label_vi, "Cần xác nhận trang trùng")
+        self.assertEqual(task.stage_label_vi, "Mở trang để giữ cả hai hoặc thay ảnh")
+        self.assertFalse(task.can_retry)
+
     def test_durable_queue_hygiene_preserves_queued_jobs_and_images_over_72_hours(self) -> None:
         """Flow 5: Cron cleanup and lease reaper NEVER delete or expire QUEUED jobs/images even after 72h offline."""
         db = FakeAsyncSession(self.state)

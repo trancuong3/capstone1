@@ -50,6 +50,7 @@ from app.schemas.global_tasks import (
     ReconcileTasksResponse,
 )
 from app.services.ai_capability_router import AiCapabilityRouter, get_default_ai_router
+from app.services.private_duplicate_consent import pending_duplicate
 from app.services.ai_task_progress import (
     compute_admin_workflow_progress,
     compute_ocr_job_progress,
@@ -1749,8 +1750,12 @@ class GlobalTasksService:
                 status_label_vi = "Đang chờ Admin duyệt"
                 stage_label_vi = "Yêu cầu đang chờ Admin duyệt"
             elif wf_status == "NEEDS_RECHECK":
-                status_label_vi = "Cần kiểm tra lại"
-                stage_label_vi = "Mở trang để kiểm tra lại"
+                if pending_duplicate(sub):
+                    status_label_vi = "Cần xác nhận trang trùng"
+                    stage_label_vi = "Mở trang để giữ cả hai hoặc thay ảnh"
+                else:
+                    status_label_vi = "Cần kiểm tra lại"
+                    stage_label_vi = "Mở trang để kiểm tra lại"
         elif mapped_status == "CANCELLED":
             stage_label_vi = status_label_vi
         created_at = sub.CreatedAt or datetime.now(timezone.utc)

@@ -340,6 +340,11 @@
     }
   },
   "privateManager": {
+    "duplicateWarning": "Page en double détectée",
+    "duplicateMatchedPage": "Correspond à la page {page} de ce livre.",
+    "duplicateExplanation": "Remplacez ou annulez la page, ou confirmez la conservation des deux pour poursuivre les vérifications de texte et de sécurité. La page n’a pas encore été ajoutée au livre.",
+    "confirmDuplicateAction": "Conserver les deux et continuer la numérisation",
+    "duplicateConfirmed": "Doublon confirmé. Les vérifications restantes vont continuer.",
     "backToMyBooks": "Retour à Mes livres",
     "backLink": "Retour à Mes livres",
     "notFoundTitle": "Livre personnalisé introuvable",

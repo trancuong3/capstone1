@@ -238,6 +238,14 @@ export const parentPageSubmissionSchema = z.object({
   can_add_to_book: z.boolean(),
   can_request_admin_review: z.boolean(),
   can_retry: z.boolean(),
+  duplicate_warning: z
+    .object({
+      warning_id: z.string(),
+      kind: z.enum(["SOURCE_IMAGE", "TEXT"]),
+      matched_page_number: z.number().int().positive().nullable(),
+    })
+    .nullable()
+    .optional(),
   admin_decision: z.string().nullable(),
   admin_decision_reason: z.string().nullable(),
   approved_snapshot_hash: z.string().nullable(),

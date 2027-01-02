@@ -21,8 +21,6 @@ from typing import Any, Sequence
 
 from app.services.book_quality_analyzer import (
     analyse_verified_text,
-    content_fingerprint,
-    duplicate_page_finding,
 )
 from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
 from app.services.ocr_text_utils import normalize_word
@@ -314,11 +312,8 @@ def build_empty_text_findings(source_sha256: str) -> list[dict[str, Any]]:
     ]
 
 
-def build_rule_and_duplicate_findings(
+def build_rule_findings(
     text_to_check: str,
-    *,
-    candidate_page_num: int,
-    committed_texts: Sequence[tuple[int, str]],
 ) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     for rule_finding in analyse_verified_text(text_to_check):
@@ -339,30 +334,6 @@ def build_rule_and_duplicate_findings(
             }
         )
 
-    cand_fp = content_fingerprint(text_to_check)
-    if cand_fp:
-        for existing_page_num, existing_text in committed_texts:
-            if content_fingerprint(existing_text) == cand_fp:
-                dup = duplicate_page_finding(
-                    text_to_check, candidate_page_num, existing_page_num
-                )
-                findings.append(
-                    {
-                        "finding_id": hashlib.sha256(
-                            f"DUP:{existing_page_num}:{cand_fp}".encode("utf-8")
-                        ).hexdigest()[:32],
-                        "source": "RULE",
-                        "category": dup.issue_type,
-                        "severity": dup.severity,
-                        "content_type": "DESCRIPTION",
-                        "excerpt": dup.original_excerpt,
-                        "explanation": dup.explanation,
-                        "recommendation": (
-                            "Kiểm tra xem trang này có bị tải trùng với trang đã có trong sách không."
-                        ),
-                    }
-                )
-                break
     return findings
 
 

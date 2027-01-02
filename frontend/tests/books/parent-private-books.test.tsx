@@ -1764,6 +1764,85 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     );
   });
 
+  it("holds duplicates for explicit parent consent and resumes without requesting Admin review", async () => {
+    const held = makeSubmission({
+      workflow_status: "NEEDS_RECHECK",
+      workflow_status_label: "Cần xác nhận trang trùng",
+      ocr_status: "PENDING",
+      proofread_status: "PENDING",
+      tool_check_status: "PENDING",
+      can_add_to_book: false,
+      can_request_admin_review: false,
+      can_retry: false,
+      duplicate_warning: {
+        warning_id: "a".repeat(64),
+        kind: "SOURCE_IMAGE",
+        matched_page_number: 2,
+      },
+    });
+    let current = held;
+    const confirm = vi.fn();
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/image"))
+        return new Response(new Blob(["png"], { type: "image/png" }));
+      if (path === `/books/my-books/${BOOK_ID}`)
+        return Response.json({
+          book: makeBookSummary({ pending_submission_count: 1 }),
+          pages: [],
+          submissions: [current],
+        });
+      if (path.endsWith("/confirm-duplicate") && init?.method === "POST") {
+        confirm(JSON.parse(String(init.body)));
+        current = {
+          ...held,
+          workflow_status: "CHECKING",
+          workflow_status_label: "Đang kiểm tra",
+          duplicate_warning: null,
+        };
+        return Response.json(current);
+      }
+      throw new Error(`Unexpected ${path}`);
+    });
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+        <AppServicesProvider>
+          <ParentPrivateBookManager bookId={BOOK_ID} />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>,
+    );
+    expect(
+      await screen.findByText("Trùng với trang 2 trong sách."),
+    ).toBeInTheDocument();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Lỗi kiểm tra (0)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Chờ xem xét (0)" }),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Phát hiện trang trùng lặp (1)" }),
+    );
+    const button = screen.getByRole("button", {
+      name: "Vẫn giữ và tiếp tục quét",
+    });
+    await userEvent.click(button);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalledWith({
+      expected_submission_version: held.submission_version,
+      warning_id: held.duplicate_warning?.warning_id,
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Vẫn giữ và tiếp tục quét" }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Phát hiện trang trùng lặp (1)" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("paginates committed pages inside ParentPrivateBookManager and preserves returnPage back link", async () => {
     const pages = Array.from({ length: 15 }, (_, idx) => ({
       page_id: `dd000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,

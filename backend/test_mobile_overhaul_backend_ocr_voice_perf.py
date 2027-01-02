@@ -636,12 +636,28 @@ class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
                     AsyncMock(return_value=[(1, "Con meo nhỏ" if text_only else "Con mèo nhỏ")]),
                 ),
             ):
+                safety = _Safety()
+                safety.analyze = AsyncMock(wraps=safety.analyze)
                 res = await run_parent_submission_post_ocr(
                     sub_id,
                     proofread_orchestrator=_Proofread(),
-                    safety_orchestrator=_Safety(),
+                    safety_orchestrator=safety,
                     download_bytes=lambda _p: img_bytes,
                 )
+                from app.services.private_duplicate_consent import accept_duplicate, pending_duplicate
+                self.assertEqual(res["status"], "NEEDS_RECHECK")
+                self.assertIsNotNone(pending_duplicate(sub))
+                self.assertEqual(sub.ProofreadStatus, "COMPLETED")
+                self.assertEqual(sub.ToolCheckStatus, "PENDING")
+                safety.analyze.assert_not_awaited()
+                accept_duplicate(sub, now)
+                res = await run_parent_submission_post_ocr(
+                    sub_id,
+                    proofread_orchestrator=_Proofread(),
+                    safety_orchestrator=safety,
+                    download_bytes=lambda _p: img_bytes,
+                )
+                safety.analyze.assert_awaited_once()
 
             self.assertEqual(res["status"], "NEEDS_ADMIN_REVIEW")
             if text_only:
@@ -662,9 +678,9 @@ class TestParentPrivateBookRemoteFixesAndAdminDocJobs(unittest.TestCase):
             self.assertIs(sub.ToolCheckScopeJson["requires_admin_visual_review"], True)
             self.assertTrue(sub.ToolCheckScopeJson["covers_all_chunks"])
             self.assertEqual(sub.ToolCheckScopeJson["copyright_scanner_status"], "NOT_CONFIGURED")
-            # Duplicate page & OTHER rights declaration findings present
+            # Duplicate is consent, not a safety/rules finding. Rights still applies.
             categories = {f["category"] for f in sub.ToolCheckFindingsJson}
-            self.assertIn("POSSIBLE_DUPLICATE_PAGE", categories)
+            self.assertNotIn("POSSIBLE_DUPLICATE_PAGE", categories)
             self.assertIn("RIGHTS_BASIS_UNSPECIFIED", categories)
             # Worker lease cleared!
             self.assertIsNone(sub.WorkerId)

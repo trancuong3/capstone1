@@ -343,6 +343,7 @@ function lockReasonForSubmission(
   t: BooksTranslateFn,
   ocrWorkerOffline = false,
 ): string | null {
+  if (sub.duplicate_warning) return t("privateManager.duplicateWarning");
   if (canAddPrivatePage(sub)) return null;
   if (sub.workflow_status === "ADDED_TO_BOOK") {
     return t("privateManager.reasonAdded");
@@ -395,11 +396,12 @@ function lockReasonForSubmission(
 }
 
 type SubmissionFilterGroup =
-  "ALL" | "CHECKING" | "READY" | "ADMIN" | "FAILED" | "ADDED";
+  "ALL" | "CHECKING" | "READY" | "ADMIN" | "DUPLICATE" | "FAILED" | "ADDED";
 
 function submissionFilterGroup(
   sub: ParentPageSubmissionDTO,
 ): Exclude<SubmissionFilterGroup, "ALL"> {
+  if (sub.duplicate_warning) return "DUPLICATE";
   if (sub.workflow_status === "ADDED_TO_BOOK") return "ADDED";
   if (sub.workflow_status === "CHECKING") return "CHECKING";
   if (
@@ -1233,6 +1235,48 @@ function ParentPrivateBookManagerContent({
     }
   }
 
+  async function handleConfirmDuplicate(sub: ParentPageSubmissionDTO) {
+    if (
+      !sub.duplicate_warning ||
+      !service.confirmDuplicate ||
+      isSuspended ||
+      busyKey
+    )
+      return;
+    setBusyKey(`duplicate:${sub.id}`);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      const updated = await service.confirmDuplicate(
+        bookId,
+        sub.id,
+        sub.submission_version,
+        sub.duplicate_warning.warning_id,
+      );
+      setDetail((current) =>
+        current
+          ? {
+              ...current,
+              submissions: current.submissions.map((item) =>
+                item.id === sub.id ? updated : item,
+              ),
+            }
+          : current,
+      );
+      setActionNotice(t("privateManager.duplicateConfirmed"));
+      setStatusFilter((current) => (current === "DUPLICATE" ? "ALL" : current));
+      taskCenter?.markTaskAlertSeen(sub.id);
+      emitStudioTasksChanged({ portal: "parent" });
+      await loadDetail(true);
+    } catch (error) {
+      setActionError(
+        formatActionError(error, t("privateManager.retryErrorFallback"), t),
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   async function handleRetry(sub: ParentPageSubmissionDTO) {
     if (!sub.can_retry || requiresParentEdit(sub) || isSuspended) return;
     setBusyKey(`retry:${sub.id}`);
@@ -1741,7 +1785,7 @@ function ParentPrivateBookManagerContent({
       acc[group] += 1;
       return acc;
     },
-    { CHECKING: 0, READY: 0, ADMIN: 0, FAILED: 0, ADDED: 0 },
+    { CHECKING: 0, READY: 0, ADMIN: 0, DUPLICATE: 0, FAILED: 0, ADDED: 0 },
   );
   const pendingOcrCount = activeSubmissions.filter(
     (item) =>
@@ -2566,6 +2610,14 @@ function ParentPrivateBookManagerContent({
                       count: submissionCounts.ADMIN,
                     }),
                   },
+                  ...(submissionCounts.DUPLICATE > 0
+                    ? [
+                        {
+                          key: "DUPLICATE" as const,
+                          label: `${t("privateManager.duplicateWarning")} (${submissionCounts.DUPLICATE})`,
+                        },
+                      ]
+                    : []),
                   {
                     key: "FAILED",
                     label: t("privateManager.filterFailed", {
@@ -2623,9 +2675,11 @@ function ParentPrivateBookManagerContent({
                         ? "border-amber-300 bg-amber-50 text-amber-950"
                         : (WORKFLOW_BADGE_STYLES[sub.workflow_status] ??
                           "border-border bg-canvas text-ink");
-                      const chipLabel = isChipQueuedOffline
-                        ? t("privateManager.queuedWaitingWorkerBadge")
-                        : sub.workflow_status_label;
+                      const chipLabel = sub.duplicate_warning
+                        ? t("privateManager.duplicateWarning")
+                        : isChipQueuedOffline
+                          ? t("privateManager.queuedWaitingWorkerBadge")
+                          : sub.workflow_status_label;
                       return (
                         <button
                           key={`map-${sub.id}`}
@@ -2681,9 +2735,11 @@ function ParentPrivateBookManagerContent({
                         ? "border-amber-300 bg-amber-50 text-amber-950"
                         : (WORKFLOW_BADGE_STYLES[sub.workflow_status] ??
                           "border-border bg-canvas text-ink");
-                      const chipLabel = isChipQueuedOffline
-                        ? t("privateManager.queuedWaitingWorkerBadge")
-                        : sub.workflow_status_label;
+                      const chipLabel = sub.duplicate_warning
+                        ? t("privateManager.duplicateWarning")
+                        : isChipQueuedOffline
+                          ? t("privateManager.queuedWaitingWorkerBadge")
+                          : sub.workflow_status_label;
                       return (
                         <button
                           key={`map-${sub.id}`}
@@ -2830,9 +2886,11 @@ function ParentPrivateBookManagerContent({
                   ? "border-amber-300 bg-amber-50 text-amber-950"
                   : (WORKFLOW_BADGE_STYLES[sub.workflow_status] ??
                     "border-border bg-canvas text-ink");
-                const badgeLabel = isQueuedOffline
-                  ? t("privateManager.queuedWaitingWorkerBadge")
-                  : sub.workflow_status_label;
+                const badgeLabel = sub.duplicate_warning
+                  ? t("privateManager.duplicateWarning")
+                  : isQueuedOffline
+                    ? t("privateManager.queuedWaitingWorkerBadge")
+                    : sub.workflow_status_label;
                 const lockReason = lockReasonForSubmission(
                   sub,
                   t,
@@ -2856,9 +2914,10 @@ function ParentPrivateBookManagerContent({
                   sub.tool_check_status === "PASSED" &&
                   !!lockReason;
                 const parentNotice =
-                  reviewGap ||
-                  sub.tool_check_parent_notice ||
-                  sub.tool_check_findings_count > 0
+                  !sub.duplicate_warning &&
+                  (reviewGap ||
+                    sub.tool_check_parent_notice ||
+                    sub.tool_check_findings_count > 0)
                     ? parentNoticeMeta(sub, t)
                     : null;
                 const retryInNotice =
@@ -3098,6 +3157,42 @@ function ParentPrivateBookManagerContent({
                                 </Button>
                               </div>
                             ) : null}
+                          </div>
+                        ) : null}
+
+                        {sub.duplicate_warning ? (
+                          <div
+                            role="alert"
+                            className="rounded-control border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+                          >
+                            <p className="font-bold">
+                              {t("privateManager.duplicateWarning")}
+                            </p>
+                            {sub.duplicate_warning.matched_page_number ? (
+                              <p className="mt-1">
+                                {t("privateManager.duplicateMatchedPage", {
+                                  page: sub.duplicate_warning
+                                    .matched_page_number,
+                                })}
+                              </p>
+                            ) : null}
+                            <p className="mt-1">
+                              {t("privateManager.duplicateExplanation")}
+                            </p>
+                            <Button
+                              className="mt-3 min-h-11"
+                              disabled={
+                                isSubBusy ||
+                                isSuspended ||
+                                !service.confirmDuplicate
+                              }
+                              isLoading={busyKey === `duplicate:${sub.id}`}
+                              onClick={() => void handleConfirmDuplicate(sub)}
+                              type="button"
+                              variant="secondary"
+                            >
+                              {t("privateManager.confirmDuplicateAction")}
+                            </Button>
                           </div>
                         ) : null}
 
@@ -3454,7 +3549,7 @@ function ParentPrivateBookManagerContent({
                             <>
                               <Button
                                 className="min-h-11 w-full px-3 py-2 text-xs sm:w-auto"
-                                disabled={isSubBusy}
+                                disabled={isSubBusy || !!sub.duplicate_warning}
                                 onClick={() => {
                                   setEditingSubId(sub.id);
                                   setEditText(sub.candidate_text ?? "");
@@ -3501,6 +3596,7 @@ function ParentPrivateBookManagerContent({
 
                         {lockReason &&
                         !reviewGap &&
+                        !sub.duplicate_warning &&
                         sub.workflow_status !== "ADDED_TO_BOOK" ? (
                           <p className="text-xs font-medium text-amber-900">
                             <Lock

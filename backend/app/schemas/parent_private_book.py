@@ -177,6 +177,19 @@ class ParentAcceptSpellingRequest(BaseModel):
     expected_candidate_hash: str = Field(..., min_length=8, max_length=128)
 
 
+class ParentDuplicateWarningRead(BaseModel):
+    warning_id: str
+    kind: Literal["SOURCE_IMAGE", "TEXT"]
+    matched_page_number: int | None = None
+
+
+class ParentConfirmDuplicateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_submission_version: int = Field(..., ge=1)
+    warning_id: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
 class ParentRetrySubmissionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -318,6 +331,7 @@ class ParentPageSubmissionRead(BaseModel):
     can_add_to_book: bool = False
     can_request_admin_review: bool = False
     can_retry: bool = False
+    duplicate_warning: ParentDuplicateWarningRead | None = None
 
     admin_decision: str | None = None
     admin_decision_reason: str | None = None

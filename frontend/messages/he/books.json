@@ -340,6 +340,11 @@
     }
   },
   "privateManager": {
+    "duplicateWarning": "זוהה עמוד כפול",
+    "duplicateMatchedPage": "תואם לעמוד {page} בספר זה.",
+    "duplicateExplanation": "אפשר להחליף או לבטל עמוד זה, או לאשר שמירה של שני העמודים והמשך בדיקות הטקסט והבטיחות. העמוד טרם נוסף לספר.",
+    "confirmDuplicateAction": "שמירת שני העמודים והמשך הסריקה",
+    "duplicateConfirmed": "הכפילות אושרה. יתר הבדיקות יימשכו.",
     "backToMyBooks": "חזרה לספריי",
     "backLink": "חזרה לספריי",
     "notFoundTitle": "לא נמצא ספר מותאם אישית",

@@ -48,6 +48,7 @@ from app.schemas.parent_private_book import (
     ParentPrivatePageEditRequest,
     ParentRequestAdminReviewRequest,
     ParentRetrySubmissionRequest,
+    ParentConfirmDuplicateRequest,
     ParentSaveFromScanResponse,
     ParentStoryweaverPreviewResponse,
     ParentStoryweaverRequest,
@@ -529,6 +530,25 @@ async def retry_my_submission(
 ):
     _apply_no_store(response)
     return await ParentPrivateBookService(db).retry_submission(
+        actor_id, book_id, submission_id, payload, base_url=str(request.base_url)
+    )
+
+
+@router.post(
+    "/my-books/{book_id}/submissions/{submission_id}/confirm-duplicate",
+    response_model=ParentPageSubmissionRead,
+)
+async def confirm_my_submission_duplicate(
+    book_id: UUID,
+    submission_id: UUID,
+    payload: ParentConfirmDuplicateRequest,
+    request: Request,
+    response: Response,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    _apply_no_store(response)
+    return await ParentPrivateBookService(db).confirm_duplicate(
         actor_id, book_id, submission_id, payload, base_url=str(request.base_url)
     )
 

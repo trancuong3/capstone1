@@ -1279,6 +1279,9 @@ class TestM2DocumentRasterizerStreamingAndCleanup(unittest.IsolatedAsyncioTestCa
         after_pdfs = {p.name for p in Path(tempfile.gettempdir()).glob("viread_pdf_*.pdf")}
         self.assertEqual(after_pdfs - before_pdfs, set())
 
+        svc.repo.list_committed_pages = AsyncMock(return_value=[])
+        svc.repo.list_submissions_for_book = AsyncMock(return_value=[])
+
         # Single-page upload succeeds and triggers delete_object rollback cleanup on DB commit failure
         with (
             patch("app.services.parent_private_book_service.upload_object") as upload_mock,
@@ -1754,6 +1757,8 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
             svc.repo.get_submissions_by_idempotency = AsyncMock(  # type: ignore[method-assign]
                 side_effect=[[], [s2_replayed]]
             )
+            svc.repo.list_committed_pages = AsyncMock(return_value=[])
+            svc.repo.list_submissions_for_book = AsyncMock(return_value=[])
             svc.repo.add_submissions = AsyncMock(  # type: ignore[method-assign]
                 side_effect=IntegrityError("dup", {}, Exception("unique"))
             )

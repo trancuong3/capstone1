@@ -160,6 +160,7 @@ export function AppServicesProvider({
           "acceptSpelling",
           "editSubmission",
           "replaceSubmissionFile",
+          "confirmDuplicate",
           "retrySubmission",
           "retryAllFailedSubmissions",
           "cancelSubmission",

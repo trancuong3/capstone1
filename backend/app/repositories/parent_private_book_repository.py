@@ -254,6 +254,24 @@ class ParentPrivateBookRepository:
         )
         return [(int(num), str(txt or "")) for num, txt in result.all()]
 
+    async def list_staged_duplicate_texts(
+        self, book_id: UUID, owner_id: UUID, submission_id: UUID,
+    ) -> list[tuple[int | None, str]]:
+        result = await self.db.execute(
+            select(ParentBookPageSubmission.TargetPageNumber, ParentBookPageSubmission.CandidateText)
+            .where(
+                ParentBookPageSubmission.BookId == book_id,
+                ParentBookPageSubmission.OwnerParentId == owner_id,
+                ParentBookPageSubmission.Id != submission_id,
+                ParentBookPageSubmission.CommittedPageId.is_(None),
+                ParentBookPageSubmission.WorkflowStatus.not_in(("CANCELLED", "REJECTED", "ADDED_TO_BOOK")),
+                ParentBookPageSubmission.ProofreadStatus == "COMPLETED",
+                ParentBookPageSubmission.CandidateText.is_not(None),
+            )
+            .order_by(ParentBookPageSubmission.CreatedAt.asc(), ParentBookPageSubmission.Id.asc())
+        )
+        return [(int(number) if number is not None else None, str(value or "")) for number, value in result.all()]
+
     # ------------------------------------------------------------------
     # Staged Page Submissions
     # ------------------------------------------------------------------

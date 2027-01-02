@@ -348,7 +348,17 @@ class AuditPrivateBookIsolationAndModerationTests(unittest.IsolatedAsyncioTestCa
             p1 = await process_submission_stages(db, UUID(sub_pending_id), hooks=flagged_hooks)
             assert p1 is not None
             p1_ver, p1_hash = int(p1.SubmissionVersion), p1.CandidateHash
-            p2 = await process_submission_stages(db, UUID(sub_approved_id), hooks=flagged_hooks)
+            # The two distinct fixture photos must not produce identical OCR text.
+            def second_page_ocr(image):
+                text_value, words, metadata = _clean_ocr(image)
+                return text_value.replace("Na", "An"), [
+                    {**word, "text": word["text"].replace("Na", "An")} for word in words
+                ], metadata
+            p2 = await process_submission_stages(db, UUID(sub_approved_id), hooks=PipelineHooks(
+                ocr_fn=second_page_ocr,
+                proofread_orchestrator_factory=_CleanProofreader,
+                safety_orchestrator_factory=_FlaggedLowSafety,
+            ))
             assert p2 is not None
             p2_ver, p2_hash = int(p2.SubmissionVersion), p2.CandidateHash
             # Simulate active worker lease on sub_checking_id

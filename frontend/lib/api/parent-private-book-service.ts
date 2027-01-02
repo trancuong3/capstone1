@@ -209,6 +209,12 @@ export interface ParentPrivateBookService {
     sourceType?: SourceUsageType,
     sourceNote?: string | null,
   ): Promise<ParentPageSubmissionDTO>;
+  confirmDuplicate?(
+    bookId: string,
+    submissionId: string,
+    expectedSubmissionVersion: number,
+    warningId: string,
+  ): Promise<ParentPageSubmissionDTO>;
   retrySubmission(
     bookId: string,
     submissionId: string,
@@ -462,6 +468,24 @@ export function createParentPrivateBookService(): ParentPrivateBookService {
         { method: "PUT", body: form },
       );
     },
+    confirmDuplicate: (
+      bookId,
+      submissionId,
+      expectedSubmissionVersion,
+      warningId,
+    ) =>
+      requestApi(
+        `/books/my-books/${encodeURIComponent(bookId)}/submissions/${encodeURIComponent(submissionId)}/confirm-duplicate`,
+        parentPageSubmissionSchema,
+        undefined,
+        {
+          method: "POST",
+          body: {
+            expected_submission_version: expectedSubmissionVersion,
+            warning_id: warningId,
+          },
+        },
+      ),
     retrySubmission: (bookId, submissionId, stage = "AUTO") =>
       requestApi(
         `/books/my-books/${encodeURIComponent(bookId)}/submissions/${encodeURIComponent(submissionId)}/retry`,

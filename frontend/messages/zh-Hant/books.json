@@ -340,6 +340,11 @@
     }
   },
   "privateManager": {
+    "duplicateWarning": "偵測到重複頁面",
+    "duplicateMatchedPage": "與本書第 {page} 頁相符。",
+    "duplicateExplanation": "你可以替換或取消此頁，也可確認保留兩頁並繼續文字與安全檢查。此頁尚未加入書中。",
+    "confirmDuplicateAction": "保留兩頁並繼續掃描",
+    "duplicateConfirmed": "已確認重複。將繼續其餘檢查。",
     "backToMyBooks": "返回我的書櫃",
     "backLink": "返回我的書櫃",
     "notFoundTitle": "找不到自訂書",
