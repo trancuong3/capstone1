@@ -1555,8 +1555,9 @@ class GlobalTasksService:
             pct = completed = total = unit = None
             progress_mode = "staged"
         attempts = int(wf.Attempts or 0)
-        # The worker may already have consumed the extended quota budget.
-        max_attempts = max(attempts, effective_admin_workflow_max_attempts(wf.ErrorCode))
+        # Preserve actual attempts and the current budget separately. A historical
+        # retry may exceed today's limit; do not silently increase that limit.
+        max_attempts = effective_admin_workflow_max_attempts(wf.ErrorCode)
         print_errors = {
             "PRINT_READER_UNAVAILABLE", "PRINT_READER_DEPENDENCY_UNAVAILABLE",
             "PRINT_MODEL_UNAVAILABLE", "PRINT_READER_INIT_FAILED",

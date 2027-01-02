@@ -91,6 +91,133 @@ export function taskMatchesFilter(task: GlobalTaskItem, filter: TaskFilter) {
   }
 }
 
+// Report actual attempts separately from their current limit; historic attempts
+// can legitimately exceed a revised retry budget.
+export function taskAttemptLabel(
+  task: GlobalTaskItem,
+  t: TranslateFn,
+): string | null {
+  if (task.attempt_count <= 0) return null;
+  if (task.max_attempts <= 0)
+    return t(
+      "taskCenter.attemptCountOnly",
+      { attempt: task.attempt_count },
+      "Đã thử {attempt} lần",
+    );
+  const values = {
+    attempt: task.attempt_count,
+    maxAttempts: task.max_attempts,
+  };
+  return task.attempt_count > task.max_attempts
+    ? t(
+        "taskCenter.attemptExceeded",
+        values,
+        "Đã thử {attempt} lần (giới hạn hiện tại: {maxAttempts})",
+      )
+    : t("taskCenter.attemptLabel", values, "Lần thử {attempt}/{maxAttempts}");
+}
+
+export function taskFailedAdminReview(task: GlobalTaskItem) {
+  return task.source === "admin_ai_workflow" && task.status === "FAILED";
+}
+
+export function taskFailureMessage(
+  task: GlobalTaskItem,
+  t: TranslateFn,
+): string | null {
+  if (!taskFailedAdminReview(task)) return task.error_message_vi;
+  // Never echo arbitrary provider text, even if its code is familiar.
+  const code = task.error_code ?? "";
+  if (
+    (code.startsWith("PRINT_READER_") &&
+      [
+        "PRINT_READER_UNAVAILABLE",
+        "PRINT_READER_DEPENDENCY_UNAVAILABLE",
+        "PRINT_READER_INIT_FAILED",
+        "PRINT_READER_RECOGNITION_FAILED",
+        "PRINT_READER_BUSY",
+      ].includes(code)) ||
+    code === "PRINT_MODEL_UNAVAILABLE"
+  )
+    return t(
+      "taskCenter.adminFailurePrint",
+      undefined,
+      "Bộ đọc chữ độc lập chưa hoàn tất kiểm tra. Trang chưa được duyệt.",
+    );
+  if (
+    [
+      "ALL_PROVIDERS_SKIPPED",
+      "PROVIDER_QUOTA",
+      "QUOTA_EXHAUSTED",
+      "RATE_LIMIT",
+    ].includes(code)
+  )
+    return t(
+      "taskCenter.adminFailureQuota",
+      undefined,
+      "Hạn mức hoặc dịch vụ AI đang bị giới hạn. Trang chưa được duyệt.",
+    );
+  if (
+    [
+      "PROVIDER_TIMEOUT",
+      "PROVIDER_UNAVAILABLE",
+      "AI_UNAVAILABLE",
+      "INVALID_AI_CONFIGURATION",
+    ].includes(code)
+  )
+    return t(
+      "taskCenter.adminFailureProvider",
+      undefined,
+      "Dịch vụ AI chưa trả được kết quả hợp lệ. Trang chưa được duyệt.",
+    );
+  if (
+    [
+      "INVALID_EVIDENCE",
+      "INVALID_JSON",
+      "MISSING_REQUIRED_FIELDS",
+      "INVALID_OUTPUT_SCHEMA",
+      "INCOMPLETE_TEXT_CHECK",
+      "PAGE_IMAGE_UNAVAILABLE",
+      "INVALID_WORKFLOW_STAGE",
+      "PROVIDER_SAFETY_HOLD",
+    ].includes(code)
+  )
+    return t(
+      "taskCenter.adminFailureEvidence",
+      undefined,
+      "Chưa có đủ bằng chứng kiểm tra. Trang chưa được duyệt.",
+    );
+  return t(
+    "taskCenter.adminFailureUnknown",
+    undefined,
+    "Máy chủ chưa cung cấp nguyên nhân cụ thể. Trang chưa được duyệt.",
+  );
+}
+
+export function taskRecoveryMessage(
+  task: GlobalTaskItem,
+  t: TranslateFn,
+): string | null {
+  if (!taskFailedAdminReview(task)) return null;
+  if (task.can_retry)
+    return t(
+      "taskCenter.adminRecoveryRetry",
+      undefined,
+      "Kiểm tra bước lỗi rồi thử lại. Không duyệt trang khi kiểm tra an toàn chưa hoàn tất.",
+    );
+  if (task.max_attempts > 0 && task.attempt_count >= task.max_attempts)
+    return t(
+      "taskCenter.adminRecoveryExhausted",
+      undefined,
+      "Đã đến giới hạn thử hiện tại. Kiểm tra worker, dịch vụ AI và hạn mức; mở bản nháp để xem bước lỗi. Chỉ duyệt khi kiểm tra an toàn hoàn tất.",
+    );
+  return t(
+    "taskCenter.adminRecoveryReview",
+    undefined,
+    "Kiểm tra worker, dịch vụ AI và hạn mức; mở bản nháp để xác định bước lỗi. Chỉ duyệt khi kiểm tra an toàn hoàn tất.",
+  );
+}
+
 export function taskProgressData(task: GlobalTaskItem) {
   const hasCounts =
     task.progress_completed !== null &&
