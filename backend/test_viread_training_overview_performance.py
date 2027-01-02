@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 from sqlalchemy import text
 
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@127.0.0.1:1/test")
@@ -97,8 +98,8 @@ class RegistryOverviewTests(unittest.IsolatedAsyncioTestCase):
 
 
 # SQL parity fixture uses only the columns of the six original read queries.
-# Explicit test DSN, local hostname, dedicated fixture DB required; no migrations
-# or server connections arise from the default unit test invocation.
+# Explicit test DSN or CI's existing disposable Admin OCR fixture, loopback only.
+# Create a fresh named database; never run fixture DDL in the supplied base DB.
 OVERVIEW_DDL = (
     """CREATE TABLE public.viread_ocr_outbox (status text)""",
     """CREATE TABLE public.viread_ocr_samples (source_flow text, split text, image_sha256 text)""",
@@ -150,17 +151,36 @@ OVERVIEW_SEED = (
 )
 
 
-@unittest.skipUnless(os.getenv("VIREAD_OVERVIEW_TEST_DATABASE_URL"), "disposable training-overview PostgreSQL not configured")
+_OVERVIEW_TEST_BASE_URL = (
+    os.getenv("VIREAD_OVERVIEW_TEST_DATABASE_URL")
+    or os.getenv("ADMIN_OCR_TEST_DATABASE_URL")
+)
+
+
+@unittest.skipUnless(_OVERVIEW_TEST_BASE_URL, "disposable training-overview PostgreSQL not configured")
 class RegistryOverviewPostgresTests(unittest.IsolatedAsyncioTestCase):
     async def test_bounded_ordered_registry_and_distinct_sample_counts(self):
-        url = make_url(os.environ["VIREAD_OVERVIEW_TEST_DATABASE_URL"])
+        url = make_url(_OVERVIEW_TEST_BASE_URL)
         self.assertIn(url.host, ("127.0.0.1", "localhost"))
         self.assertEqual(url.drivername, "postgresql+asyncpg")
-        self.assertTrue(url.database.startswith("viread_overview_test_"))
-        engine = create_async_engine(url)
+        self.assertFalse(url.query, "Fixture URL must not override the checked host")
+        self.assertTrue(
+            url.database == "test" or url.database.startswith("viread_overview_test_")
+        )
+        # CI already provisions the 'test' database. Follow its disposable
+        # database pattern, not the application DATABASE_URL or public schema.
+        database = f"viread_overview_test_{uuid4().hex}"
+        admin = create_async_engine(
+            url, poolclass=NullPool, isolation_level="AUTOCOMMIT"
+        )
+        created = False
+        engine = None
         try:
-            # Tables and rows exist only inside a transaction on a dedicated
-            # empty test database; rollback leaves no persistent fixture state.
+            async with admin.connect() as conn:
+                await conn.execute(text(f'CREATE DATABASE "{database}"'))
+                created = True
+            engine = create_async_engine(url.set(database=database), poolclass=NullPool)
+            # Tables and rows exist only inside the new isolated test database.
             async with engine.connect() as conn:
                 transaction = await conn.begin()
                 try:
@@ -196,4 +216,12 @@ class RegistryOverviewPostgresTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await transaction.rollback()
         finally:
-            await engine.dispose()
+            try:
+                if engine is not None:
+                    await engine.dispose()
+                if created:
+                    # Drop only the fresh random fixture database we created.
+                    async with admin.connect() as conn:
+                        await conn.execute(text(f'DROP DATABASE "{database}"'))
+            finally:
+                await admin.dispose()
