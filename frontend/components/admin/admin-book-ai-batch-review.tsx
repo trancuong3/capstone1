@@ -33,6 +33,7 @@ import {
   hasApprovedPageReceipt,
   incompleteReviewHint,
   isExactReviewCopy,
+  needsFreshReviewCopy,
   pageReviewOutcome,
   receiptMatchesWorkflow,
 } from "@/lib/ocr/await-page-approval";
@@ -67,6 +68,10 @@ export function reviewIssueForReason(reason: unknown): PageReviewIssue {
     case "PRINT_DIFFERS":
     case "CHECK_DETAIL_TEXT":
     case "CHECK_FRAMING":
+    case "CHECK_SOURCE":
+    case "MISSING_SOURCE":
+    case "INVALID_IMAGE":
+    case "IMAGE_CHANGED":
       return "comparison";
     default:
       return "conflict";
@@ -97,6 +102,11 @@ function reviewIssueHint(reason: unknown, t: TranslateFn) {
   switch (reason) {
     case "CHECK_SPELLING":
       return t("ocrReview.draft.reviewSpelling");
+    case "CHECK_SOURCE":
+    case "MISSING_SOURCE":
+    case "INVALID_IMAGE":
+    case "IMAGE_CHANGED":
+      return t("ocrReview.draft.reviewImage");
     case "CHECK_FRAMING":
       return t("ocrReview.draft.reviewFraming");
     case "READERS_DISAGREE":
@@ -126,11 +136,11 @@ export function currentBatchIssue(
   t: TranslateFn,
 ): BatchIssue | undefined {
   const page = item.processing;
-  if (
-    page.page_id !== issue.pageId ||
-    page.page_revision_id !== issue.revisionId
-  )
-    return undefined;
+  if (page.page_id !== issue.pageId) return undefined;
+  // A batch may create a review copy before the list refreshes. Keep its
+  // result on the original row only until a new list establishes the revision.
+  if (page.page_revision_id !== issue.revisionId)
+    return issue.startedWith.has(item) ? issue : undefined;
   const meta = page.ocr_preview_metadata;
   if (meta.ai_review_warning === true) return { ...issue, kind: "warning" };
   if (
@@ -539,21 +549,34 @@ function BatchReview({
           );
         let workflow = await runReview(detail);
         if (!isCurrent() || controller.signal.aborted) break;
-        // Never overwrite an immutable verified edition. For a genuine AI
-        // correction, ask the server for a copy of that exact edition, then
-        // let the normal draft worker review it once with the original image.
+        // A verified edition stays immutable. A legacy server may reply with
+        // the obsolete comparison instead of starting the requested review.
+        const recover =
+          item.processing.ocr_preview_metadata.ai_review_warning !== true &&
+          (await needsFreshReviewCopy(
+            ocr,
+            bookId,
+            detail,
+            workflow,
+            controller.signal,
+          ));
+        if (!isCurrent() || controller.signal.aborted) break;
         if (
-          detail.verification_status === "VERIFIED" &&
-          workflow.book_id === bookId &&
-          workflow.page_id === pageId &&
-          workflow.page_revision_id === revisionId &&
-          !workflow.ocr_approved_at &&
-          pageReviewOutcome(workflow) === "clean" &&
-          workflow.candidate_text?.normalize("NFC").trim() !== draft
+          recover ||
+          (detail.verification_status === "VERIFIED" &&
+            workflow.book_id === bookId &&
+            workflow.page_id === pageId &&
+            workflow.page_revision_id === revisionId &&
+            !workflow.ocr_approved_at &&
+            pageReviewOutcome(workflow) === "clean" &&
+            workflow.candidate_text?.normalize("NFC").trim() !== draft)
         ) {
           const next = await revisions.createDraft(pageId, revisionId);
           if (!isCurrent() || controller.signal.aborted) break;
-          if (!isExactReviewCopy(detail, next)) {
+          if (
+            !isExactReviewCopy(detail, next) ||
+            (recover && next.ocr_metadata.source_revision_id !== revisionId)
+          ) {
             hold(t("books.aiBatch.errors.revisionChanged"));
             continue;
           }

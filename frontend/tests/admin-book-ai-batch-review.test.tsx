@@ -172,6 +172,10 @@ describe("Admin book batch safety review", () => {
   it.each([
     [{ safety_status: "STALE" as const, hash_match: false }, /hết hiệu lực/i],
     [
+      { status: "FAILED" as const, error_code: "PAGE_IMAGE_UNAVAILABLE" },
+      /không tải được ảnh/i,
+    ],
+    [
       { status: "FAILED" as const, error_code: "PROVIDER_TIMEOUT" },
       /hết thời gian chờ/i,
     ],
@@ -201,6 +205,26 @@ describe("Admin book batch safety review", () => {
   );
 
   it.each([
+    [
+      "INVALID_IMAGE",
+      "Đối chiếu ảnh và chữ",
+      /Chưa xác nhận được toàn bộ hình ảnh/,
+    ],
+    [
+      "MISSING_SOURCE",
+      "Đối chiếu ảnh và chữ",
+      /Chưa xác nhận được toàn bộ hình ảnh/,
+    ],
+    [
+      "IMAGE_CHANGED",
+      "Đối chiếu ảnh và chữ",
+      /Chưa xác nhận được toàn bộ hình ảnh/,
+    ],
+    [
+      "CHECK_SOURCE",
+      "Đối chiếu ảnh và chữ",
+      /Chưa xác nhận được toàn bộ hình ảnh/,
+    ],
     ["CHECK_SPELLING", "Chính tả · Cần xem", /Kiểm tra chính tả trên trang/],
     ["READERS_DISAGREE", "Đối chiếu ảnh và chữ", /Không cần chụp lại/],
     ["PRINT_DIFFERS", "Đối chiếu ảnh và chữ", /Chữ nhận dạng khác bản in/],

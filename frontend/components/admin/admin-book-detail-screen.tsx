@@ -424,6 +424,9 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
     };
   }, [load]);
 
+  // A batch can finish before its refreshed list arrives. Never show the
+  // previous revision's totals alongside the new review decision.
+  const pageCountsReady = items !== null && pagesStatus === "ready";
   const pageStats = useMemo(() => {
     const list = items ?? [];
     let verified = 0;
@@ -849,6 +852,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
           undefined,
           "Tóm tắt sách",
         )}
+        aria-busy={pagesStatus === "loading"}
         className="rounded-xl border border-border bg-white p-4 shadow-2xs"
       >
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -882,7 +886,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                 {t("books.detail.statTotalPages", undefined, "Tổng trang")}
               </span>
               <span className="text-sm font-extrabold text-ink">
-                {items ? formatNumber(pageStats.total) : "—"}
+                {pageCountsReady ? formatNumber(pageStats.total) : "—"}
               </span>
             </div>
             <div className="rounded-lg border border-emerald-200 bg-success-surface/60 px-3 py-1.5 text-center tabular-nums">
@@ -890,7 +894,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                 {t("ocrReview.quick.approved")}
               </span>
               <span className="text-sm font-extrabold text-success-ink">
-                {items ? formatNumber(pageStats.verified) : "—"}
+                {pageCountsReady ? formatNumber(pageStats.verified) : "—"}
               </span>
             </div>
             {pageStats.firstProblem && pagesStatus === "ready" ? (
@@ -922,7 +926,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                   {t("books.detail.aiPending")}
                 </span>
                 <span className="text-sm font-extrabold text-warning">
-                  {items ? formatNumber(pageStats.needsReview) : "—"}
+                  {pageCountsReady ? formatNumber(pageStats.needsReview) : "—"}
                 </span>
               </div>
             ) : null}
@@ -938,7 +942,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                 className="text-sm font-extrabold text-primary-hover"
                 data-testid="admin-book-kpi-processing-count"
               >
-                {items && pagesStatus === "ready" && ocrJobsStatus === "ready"
+                {pageCountsReady && ocrJobsStatus === "ready"
                   ? formatNumber(
                       pageStats.processing + pendingNewPageJobs.length,
                     )

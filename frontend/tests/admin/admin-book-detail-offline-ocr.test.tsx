@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -423,6 +424,13 @@ describe("Admin offline OCR API & UI hardening", () => {
       screen.getByRole("button", { name: /AI rà soát hàng loạt/ });
     expect(batch()).toBeEnabled();
     expect(screen.getByRole("link", { name: "Xem trang" })).toBeVisible();
+    const counts = () =>
+      within(screen.getByRole("region", { name: "Tóm tắt sách" }));
+    const approved = () => counts().getByText("Đã duyệt trang").parentElement;
+    const pendingCount = () =>
+      counts().getByText("Chờ AI rà soát").parentElement;
+    expect(approved()).toHaveTextContent("0");
+    expect(pendingCount()).toHaveTextContent("1");
     fireEvent.click(screen.getByText("Nếu sách chưa được duyệt"));
     expect(screen.getByText(/kiểm tra tiếp bằng ảnh đã lưu/i)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Xóa trang" }));
@@ -433,14 +441,20 @@ describe("Admin offline OCR API & UI hardening", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(batch()).toBeDisabled();
     expect(screen.queryByRole("link", { name: "Xem trang" })).toBeNull();
+    expect(approved()).toHaveTextContent("—");
+    expect(pendingCount()).toHaveTextContent("—");
     await act(async () => pending.reject(new Error("offline")));
     expect(
       screen.getByText("Không thể làm mới trạng thái trang"),
     ).toBeVisible();
     expect(batch()).toBeDisabled();
     expect(services.pages.retire).not.toHaveBeenCalled();
+    expect(approved()).toHaveTextContent("—");
+    expect(pendingCount()).toHaveTextContent("—");
     fireEvent.click(screen.getByRole("button", { name: "Tải lại" }));
     await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(approved()).toHaveTextContent("0");
+    expect(pendingCount()).toHaveTextContent("1");
     expect(screen.getByRole("heading", { name: "Trang 2" })).toBeVisible();
     expect(batch()).toBeEnabled();
     expect(screen.queryByRole("heading", { name: "Trang 1" })).toBeNull();
