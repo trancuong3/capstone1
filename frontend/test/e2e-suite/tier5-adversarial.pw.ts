@@ -13,6 +13,29 @@ import {
   waitForRouteSettled,
 } from "./geometry-audit";
 
+async function openParentTasks(page: Page, stacked = false) {
+  const avatar = page.locator("[data-ai-task-return]");
+  const action = page.getByTestId("menu-ai-tasks-trigger");
+  if (stacked) {
+    // Exercise stacking in isolation while a modal intentionally blocks pointer input.
+    await avatar.dispatchEvent("click");
+    await action.dispatchEvent("click");
+  } else {
+    await page.getByRole("button", { name: "Mở menu tài khoản" }).click();
+    await expect(action).toBeVisible();
+    await auditMinTouchHeight(
+      page,
+      '[data-testid="menu-ai-tasks-trigger"]',
+      "Parent tasks",
+      44,
+    );
+    await action.click();
+  }
+  await expect(page.getByTestId("global-task-center-panel")).toBeVisible();
+  await expect(page.locator("#parent-account-menu")).toHaveCount(0);
+  return avatar;
+}
+
 async function auditMinTouchHeight(
   page: Page,
   selector: string,
@@ -692,15 +715,7 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     // 1. GlobalTaskCenter trigger >= 44px, scroll-lock, Tab trap, Escape focus restore & LIFO stacking with Modal
     await page.goto(`/children/${ids.child1}`);
     await waitForRouteSettled(page);
-    await auditMinTouchHeight(
-      page,
-      '[data-testid="global-task-center-trigger"]',
-      "GlobalTaskCenter trigger",
-      44,
-    );
-
-    const gtcTrigger = page.getByTestId("global-task-center-trigger");
-    await gtcTrigger.click();
+    const gtcTrigger = await openParentTasks(page);
     const gtcPanel = page.getByTestId("global-task-center-panel");
     await expect(gtcPanel).toBeVisible();
     expect(await page.evaluate(() => document.body.style.overflow)).toBe(
@@ -739,13 +754,7 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     });
     await expect(confirmModal).toBeVisible();
 
-    await page.evaluate(() => {
-      document
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="global-task-center-trigger"]',
-        )
-        ?.click();
-    });
+    await openParentTasks(page, true);
     await expect(gtcPanel).toBeVisible();
 
     await page.keyboard.press("Escape");
@@ -868,7 +877,7 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     // backdrop covers full viewport height (not 56px), panel stays inside [0, innerHeight], and elementFromPoint hits panel/Close
     await page.goto("/dashboard");
     await waitForRouteSettled(page);
-    await page.getByTestId("global-task-center-trigger").click();
+    await openParentTasks(page);
 
     const gtcBackdrop = page.getByTestId("global-task-center-backdrop");
     const gtcPanel = page.getByTestId("global-task-center-panel");
@@ -943,13 +952,7 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
       name: "Xóa hồ sơ bé?",
     });
     await expect(confirmModal).toBeVisible();
-    await page.evaluate(() => {
-      document
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="global-task-center-trigger"]',
-        )
-        ?.click();
-    });
+    await openParentTasks(page, true);
     await expect(gtcPanel).toBeVisible();
     const stackedHit = await page.evaluate(() => {
       const panel = document.querySelector<HTMLElement>(
@@ -1104,7 +1107,7 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     // Back to /reading-preparation (client-side Next.js router preserves AiTaskCenterProvider)
     await page.goBack();
     await expect(page).toHaveURL(/\/reading-preparation\?/);
-    await page.getByTestId("global-task-center-trigger").click();
+    await openParentTasks(page);
     await expect(gtcPanel).toBeVisible();
     expect(await page.evaluate(() => document.body.style.overflow)).toBe(
       "hidden",

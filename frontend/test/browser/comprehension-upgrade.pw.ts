@@ -284,6 +284,178 @@ test.describe("Tier 1 — Comprehension Feature Coverage (Touch, Voice, Highligh
 });
 
 test.describe("Tier 2 — Boundary & Corner Cases (Guards, Double-Tap, Recovery & Responsive Geometry)", () => {
+  test("A paused answer C replays on demand from zero, with no D, answer submission or microphone", async ({
+    page,
+  }) => {
+    const source = DEFAULT_COMPREHENSION_QUESTIONS[0]!;
+    const question = {
+      ...source,
+      choices: [
+        ...source.choices,
+        { id: "D" as const, label: "Một đám mây", value: "Một đám mây" },
+      ],
+    };
+    const lengths = [140, 180, 220, 1200, 260];
+    const labels = [
+      source.prompt,
+      ...question.choices.map(({ id, label }) => "Đáp án " + id + ": " + label),
+    ];
+    // Preloads include D, so HTTP calls alone cannot tell us which clips played.
+    const played: Array<{ start: number; length: number }> = [];
+    await page.exposeFunction(
+      "trackQuizClip",
+      (clip: { start: number; length: number }) => {
+        played.push(clip);
+      },
+    );
+    await page.addInitScript(() => {
+      const play = HTMLMediaElement.prototype.play;
+      let interrupted = false;
+      HTMLMediaElement.prototype.play = function () {
+        if (this.src.startsWith("blob:")) {
+          const start = this.currentTime;
+          this.addEventListener(
+            "playing",
+            () => {
+              const length = Math.round(this.duration * 1000);
+              if (length < 100) return;
+              void (
+                window as unknown as {
+                  trackQuizClip: (data: {
+                    start: number;
+                    length: number;
+                  }) => Promise<void>;
+                }
+              ).trackQuizClip({ start, length });
+              if (length === 1200 && !interrupted) {
+                interrupted = true;
+                const interrupt = () => {
+                  if (this.paused || this.ended) return;
+                  if (this.currentTime >= 0.1) this.pause();
+                  else requestAnimationFrame(interrupt);
+                };
+                requestAnimationFrame(interrupt);
+              }
+            },
+            { once: true },
+          );
+        }
+        return play.call(this);
+      };
+    });
+    const harness = await installComprehensionHarness(page, {
+      questions: [question],
+      ttsDurationMs: (text) => lengths[labels.indexOf(text)] ?? 300,
+    });
+    const toolbar = page.getByTestId("comprehension-audio-toolbar");
+    const interrupted = page.getByText(/Âm thanh bị gián đoạn/);
+    await expect(interrupted).toBeVisible();
+    await expect(interrupted).toContainText("Nghe lại riêng đáp án C");
+    const replay = toolbar.getByRole("button", {
+      name: "Nghe lại",
+      exact: true,
+    });
+    await expect(replay).toHaveAccessibleDescription("Chỉ đọc đáp án C");
+    await expect(
+      toolbar.getByRole("button", { name: RESUME_MIC_REGEX }),
+    ).toBeEnabled();
+    expect(played.map((item) => item.length)).toEqual(lengths.slice(0, 4));
+    // A short trip to another app cancels audio, but the next explicit tap
+    // still belongs to the unfinished choice on this question.
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event("viread:android-background"));
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("pageshow"));
+      document.dispatchEvent(new Event("viread:android-resume"));
+    });
+    await expect(replay).toHaveAccessibleDescription("Chỉ đọc đáp án C");
+    expect(await harness.speech.totalStartCount()).toBe(0);
+    // This short question and its four choices should fit together, even
+    // while the invitation to replay C takes up two lines on a small phone.
+    const prompt = page.getByText(source.prompt, { exact: true });
+    await expect(prompt).toBeInViewport({ ratio: 1 });
+    await expect(toolbar).toBeInViewport({ ratio: 1 });
+    await assertNoHorizontalOverflow(page);
+    for (const { id } of question.choices) {
+      const answer = choiceButtonByLetter(page, id);
+      await expect(answer).toBeInViewport({ ratio: 1 });
+      await assertMinTouchTarget(answer, 44, "choice " + id);
+    }
+    await replay.click();
+    await expect(
+      toolbar.getByRole("button", { name: "Dừng phát" }),
+    ).toBeEnabled();
+    await expect(interrupted).toHaveCount(0);
+    await expect(
+      page.getByText("Chỉ đọc đáp án C", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText(/đang đọc câu hỏi/i)).toHaveCount(0);
+    await expect(
+      toolbar.getByRole("button", { name: RESUME_MIC_REGEX }),
+    ).toBeEnabled();
+    await expect(replay).toHaveAccessibleDescription("Chỉ đọc đáp án C");
+    await expect(page.getByText(source.prompt, { exact: true })).toBeVisible();
+    expect(played.map((item) => item.length)).toEqual([
+      140, 180, 220, 1200, 1200,
+    ]);
+    expect(played.at(-1)?.start).toBe(0);
+    expect(await harness.speech.totalStartCount()).toBe(0);
+    expect(harness.answerRequests).toHaveLength(0);
+    expect(harness.pageErrors).toEqual([]);
+  });
+
+  test("Larger text scales both the question and the answers without clipping the controls", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    const source = DEFAULT_COMPREHENSION_QUESTIONS[0]!;
+    await installComprehensionHarness(page, {
+      questions: [source],
+      holdTts: true,
+    });
+    const prompt = page.getByText(source.prompt, { exact: true });
+    const choice = choiceButtonByLetter(page, "C").getByText(
+      source.choices[2]!.label,
+      { exact: true },
+    );
+    const toolbar = page.getByTestId("comprehension-audio-toolbar");
+    await toolbar.getByRole("button", { name: /Tạm dừng nghe/ }).click();
+    const badge = page.getByText("Đã tạm dừng mic", { exact: true });
+    await expect(badge).toBeVisible();
+    const measure = (el: Element) => parseFloat(getComputedStyle(el).fontSize);
+    const promptFont = await prompt.evaluate(measure);
+    const choiceFont = await choice.evaluate(measure);
+    await page.addStyleTag({ content: "html { font-size: 200% !important }" });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    expect.soft(await prompt.evaluate(measure)).toBeCloseTo(2 * promptFont, 0);
+    expect.soft(await choice.evaluate(measure)).toBeCloseTo(2 * choiceFont, 0);
+    await assertNoHorizontalOverflow(page);
+    const skip = page.getByRole("button", { name: "Bỏ qua và xem kết quả" });
+    for (const node of [badge, skip, prompt, choice]) {
+      const fits = await node.evaluate((el) => {
+        const bounds = el.getBoundingClientRect();
+        return (
+          bounds.x >= -1 &&
+          bounds.right <= window.innerWidth + 1 &&
+          el.scrollWidth <= el.clientWidth + 1 &&
+          el.scrollHeight <= el.clientHeight + 1
+        );
+      });
+      expect.soft(fits).toBe(true);
+    }
+    const lineSpacing = await skip.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return parseFloat(style.lineHeight) / parseFloat(style.fontSize);
+    });
+    expect.soft(lineSpacing).toBeGreaterThanOrEqual(1.1);
+    await skip.click({ trial: true });
+    await choiceButtonByLetter(page, "C").click({ trial: true });
+  });
+
   test("After one reminder and a 12-second break, replay keeps the microphone off until enabled", async ({
     page,
   }) => {

@@ -1392,22 +1392,23 @@ test("AUTO-DW-02: max attempts advances, voice 'từ tiếp theo'/'dừng luyệ
         window as unknown as { __dwSpeech: { count: () => number } }
       ).__dwSpeech.count(),
     );
-  const beforeRetry = await recognitionCount();
+  const beforeSave = await recognitionCount();
+  const beforePrompts = fixtureState.ttsRequests.length;
   await page.getByRole("button", { name: "Lưu lại kết quả" }).click();
-  await expect
-    .poll(() => fixtureState.evaluateRequests.length)
-    .toBeGreaterThanOrEqual(2);
+  await expect.poll(() => fixtureState.evaluateRequests.length).toBe(2);
   expect(fixtureState.evaluateRequests[1].request_id).toBe(
     fixtureState.evaluateRequests[0].request_id,
   );
 
-  // Retrying a save must leave the microphone off until the child resumes.
+  // Saving the previous turn cannot start another recording or audio cue.
   const resume = page.getByRole("button", { name: "Tiếp tục luyện" });
   await expect(resume).toBeVisible();
   await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toHaveCount(
     0,
   );
-  expect(await recognitionCount()).toBe(beforeRetry);
+  expect(await recognitionCount()).toBe(beforeSave);
+  expect(fixtureState.ttsRequests).toHaveLength(beforePrompts);
+  expect(fixtureState.evaluateRequests).toHaveLength(2);
   await resume.click();
 
   // 2) Voice "dừng luyện" pauses cleanly; resume & say "từ tiếp theo" -> advances to "ngập ngừng"

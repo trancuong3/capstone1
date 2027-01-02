@@ -26,14 +26,14 @@ test.describe("Tier 2: Boundary, Negative & Resilience Coverage", () => {
   // FA1: Auth, Route Guards & Non-Blocking Session (5 tests)
   // =========================================================================
   test.describe("FA1: Auth Boundaries & Guard Failures", () => {
-    test("T2-FA1-1: /login?oauth_error=email_required displays safe Facebook email permission error", async ({
+    test("T2-FA1-1: /login?oauth_error=email_required displays safe email permission guidance", async ({
       page,
     }) => {
       const tracker = await installMockApi(page);
       await page.goto("/login?oauth_error=email_required");
 
       await expect(
-        page.getByText(/Facebook không cung cấp email cho tài khoản này/),
+        page.getByText(/ViRead cần địa chỉ email để đăng nhập/),
       ).toBeVisible();
       assertNoRawErrorLeak(await page.locator("body").innerText(), "T2-FA1-1");
       tracker.assertCleanHealth("T2-FA1-1");
@@ -45,9 +45,7 @@ test.describe("Tier 2: Boundary, Negative & Resilience Coverage", () => {
       const tracker = await installMockApi(page);
       await page.goto("/login?oauth_error=oauth_failed");
 
-      await expect(
-        page.getByText(/Không thể hoàn tất đăng nhập xã hội/),
-      ).toBeVisible();
+      await expect(page.getByText(/ViRead chưa đăng nhập được/)).toBeVisible();
       tracker.assertCleanHealth("T2-FA1-2");
     });
 

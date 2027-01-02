@@ -158,8 +158,9 @@ const FIXTURE_VOICES = [
   },
 ] as const;
 
-function buildWavBuffer(): Buffer {
-  const audio = Buffer.alloc(44 + 3200);
+function buildWavBuffer(durationMs = 100): Buffer {
+  const dataBytes = 32 * Math.round(durationMs);
+  const audio = Buffer.alloc(44 + dataBytes);
   audio.write("RIFF");
   audio.writeUInt32LE(audio.length - 8, 4);
   audio.write("WAVE", 8);
@@ -172,7 +173,7 @@ function buildWavBuffer(): Buffer {
   audio.writeUInt16LE(2, 32);
   audio.writeUInt16LE(16, 34);
   audio.write("data", 36);
-  audio.writeUInt32LE(3200, 40);
+  audio.writeUInt32LE(dataBytes, 40);
   return audio;
 }
 
@@ -238,6 +239,8 @@ export interface ComprehensionHarnessOptions {
   readonly answerDelayMs?: number;
   readonly holdAnswers?: boolean;
   readonly ttsDelayMs?: number;
+  /** Give each silent fixture clip a known length to identify actual playback even when answers prefetch. */
+  readonly ttsDurationMs?: (text: string) => number;
   readonly holdTts?: boolean;
   readonly failAnswerCount?: number;
   readonly defaultVoiceId?: string;
@@ -514,9 +517,13 @@ export async function installComprehensionHarness(
       });
     }
     if (urlPath === "/voice/text-to-speech") {
+      let durationMs: number | undefined;
       try {
         const body = route.request().postDataJSON() as { text?: string } | null;
-        if (body?.text) ttsRequests.push(body.text);
+        if (body?.text) {
+          ttsRequests.push(body.text);
+          durationMs = options.ttsDurationMs?.(body.text);
+        }
       } catch {
         // Ignore non-JSON body
       }
@@ -536,7 +543,7 @@ export async function installComprehensionHarness(
           status: 200,
           headers: buildCorsHeaders(route),
           contentType: "audio/wav",
-          body: buildWavBuffer(),
+          body: buildWavBuffer(durationMs),
         });
       } catch {
         // Request aborted or page closed while TTS gate was held

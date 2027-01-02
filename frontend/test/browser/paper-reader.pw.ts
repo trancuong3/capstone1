@@ -1736,6 +1736,9 @@ test("review in child mode offers a single approved route and never displays fil
     "ViRead đang kiểm tra chính tả và nội dung",
   );
   await expect(page.getByTestId("scan-review-wait")).not.toContainText(
+    "private-filename.jpg",
+  );
+  await expect(page.getByTestId("scan-review-wait")).not.toContainText(
     "hình ảnh",
   );
   await expect(page.getByTestId("continue-reviewed-reading")).toHaveAttribute(
