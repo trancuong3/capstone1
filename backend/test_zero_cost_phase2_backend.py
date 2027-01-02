@@ -228,8 +228,9 @@ class _InMemoryTtsRepo:
     async def get_daily_usage(self, usage_day=None):
         return dict(self.daily)
 
-    async def record_hit(self, entry_id: UUID, *, byte_size: int, now=None):
-        if entry_id in self.entries:
+    async def record_hit(self, entry_id: UUID, *, byte_size: int, expected_object, now=None):
+        row = self.entries.get(entry_id)
+        if row and (row.StorageBucket, row.StoragePath) == expected_object:
             self.entries[entry_id].HitCount = int(self.entries[entry_id].HitCount or 0) + 1
             self.entries[entry_id].LastAccessedAt = now or datetime.now(timezone.utc)
         self.daily["bytes_served"] += int(byte_size)
@@ -250,10 +251,11 @@ class _InMemoryTtsRepo:
         rows.sort(key=lambda e: (e.LastAccessedAt, e.CreatedAt))
         return rows[:limit]
 
-    async def mark_entries_status(self, entry_ids, *, status: str, now=None) -> int:
+    async def mark_entries_status(self, entry_ids, *, status: str, expected_object=None, now=None) -> int:
         cnt = 0
         for eid in entry_ids:
-            if eid in self.entries:
+            row = self.entries.get(eid)
+            if row and (expected_object is None or (row.StorageBucket, row.StoragePath) == expected_object):
                 self.entries[eid].Status = status
                 cnt += 1
         return cnt
@@ -1095,9 +1097,9 @@ class ZeroCostPhase2BackendTests(unittest.IsolatedAsyncioTestCase):
 
                 orig_record_hit = repo.record_hit
 
-                async def _recording_hit(entry_id: UUID, *, byte_size: int, now=None):
+                async def _recording_hit(entry_id: UUID, *, byte_size: int, expected_object, now=None):
                     events.append("record_hit")
-                    return await orig_record_hit(entry_id, byte_size=byte_size, now=now)
+                    return await orig_record_hit(entry_id, byte_size=byte_size, expected_object=expected_object, now=now)
 
                 repo.record_hit = _recording_hit  # type: ignore[method-assign]
                 with patch("app.services.tts_audio_cache_service.download_object", side_effect=_recording_download):
