@@ -798,6 +798,114 @@ describe("Wave 2B Studio V2 Complete Integration", () => {
     ).toHaveAttribute("href", "/admin/tasks");
   });
 
+  it("updates and retires Admin uploader OCR from ordinary live task-center polls without another upload", async () => {
+    const task = makeTask({
+      id: "live-admin-ocr",
+      source: "ocr_inference_job",
+      actor_id: "admin-1",
+      portal: "admin",
+      title_vi: "Synthetic OCR progress",
+      progress_mode: "measured",
+    });
+    let feed = makeTaskFeed([task], {
+      portal: "admin",
+      recommended_poll_ms: 2500,
+    });
+    const listTasks = vi.fn(async () => feed);
+    const service: GlobalTasksService = {
+      listTasks,
+      createTask: vi.fn(),
+      retryTask: vi.fn(),
+      cancelTask: vi.fn(),
+      getCapabilities: vi.fn(),
+    };
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/health"))
+        return Response.json({ ocr: { ready: true } });
+      if (url.includes("/studio/admin/tasks")) return Response.json(feed);
+      return Response.json([]);
+    });
+    const onUploaded = vi.fn();
+    const view = render(
+      <AiTaskCenterProvider
+        actorId="admin-1"
+        actorRole="admin"
+        service={service}
+      >
+        <AdminServicesProvider>
+          <AdminPageUploader bookId={BOOK_ID} onUploaded={onUploaded} />
+        </AdminServicesProvider>
+      </AiTaskCenterProvider>,
+    );
+    expect(
+      await screen.findByTestId("rehydrated-server-tasks"),
+    ).toHaveTextContent("40%");
+    // Same running task changes on a normal provider poll, not a mutation event.
+    feed = makeTaskFeed(
+      [
+        {
+          ...task,
+          progress_completed: 4,
+          progress_pct: 80,
+          updated_at: "2026-11-26T08:01:00.000Z",
+        },
+      ],
+      { portal: "admin", recommended_poll_ms: 2500 },
+    );
+    await waitFor(
+      () =>
+        expect(screen.getByTestId("rehydrated-server-tasks")).toHaveTextContent(
+          "80%",
+        ),
+      { timeout: 5000 },
+    );
+    expect(onUploaded).not.toHaveBeenCalled();
+    feed = makeTaskFeed(
+      [
+        {
+          ...task,
+          status: "SUCCEEDED",
+          status_label_vi: "Hoàn thành",
+          progress_completed: 5,
+          progress_pct: 100,
+          updated_at: "2026-11-26T08:02:00.000Z",
+        },
+      ],
+      { portal: "admin", recommended_poll_ms: 2500 },
+    );
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByTestId("rehydrated-server-tasks"),
+        ).not.toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    expect(onUploaded).toHaveBeenCalledTimes(1);
+    expect(service.createTask).not.toHaveBeenCalled();
+    // Route exit tears down fallback timers. Re-entry never revives the completed job.
+    view.unmount();
+    const callsBeforeRemount = listTasks.mock.calls.length;
+    render(
+      <AiTaskCenterProvider
+        actorId="admin-1"
+        actorRole="admin"
+        service={service}
+      >
+        <AdminServicesProvider>
+          <AdminPageUploader bookId={BOOK_ID} onUploaded={onUploaded} />
+        </AdminServicesProvider>
+      </AiTaskCenterProvider>,
+    );
+    await waitFor(() =>
+      expect(listTasks.mock.calls.length).toBeGreaterThan(callsBeforeRemount),
+    );
+    expect(
+      screen.queryByTestId("rehydrated-server-tasks"),
+    ).not.toBeInTheDocument();
+    expect(onUploaded).toHaveBeenCalledTimes(1);
+  }, 12_000);
+
   it("wires SmartOcrBlockReview apply-to-draft to POST /studio/pages/{pageId}/ocr-extraction/apply-to-draft and disables when VERIFIED", async () => {
     const user = userEvent.setup();
     const onApplyToDraft = vi.fn();

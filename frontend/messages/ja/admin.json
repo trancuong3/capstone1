@@ -671,6 +671,7 @@
       "heading": "書籍のページ画像またはドキュメントをアップロードしてOCRを実行",
       "instructions": "JPEG, PNG, WebP, BMP（最大12MB、最大6000×6000pxまで正規化）およびスキャン済みPDF, DOCX, TIFF（最大50MB、1ファイルあたり最大30ページ）に対応しています。アップロード開始後、同じタブ内で別の画面に移動しても処理はバックグラウンドで継続されます。",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",
+      "interruptedUploadNotice": "以前のアップロードが確認できていません。ファイルを再選択する前に、ページ一覧とタスク一覧を確認してください。ViReadが画像や文書を自動的に再送信することはありません。",
       "selectFilesLabel": "書籍のページ画像またはドキュメントを1つ以上選択してください（PDF, DOCX, TIFF, JPEG, PNG, WebP, BMP）",
       "filesSelected": "{count, plural, =0 {ファイル未選択} other {# 個のファイルを選択中}}",
       "noFilesHint": "Files will be split into pages and verified by the system",

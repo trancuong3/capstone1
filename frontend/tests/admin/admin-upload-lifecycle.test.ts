@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  clearAdminBookUploadSessionForTests,
   emptyAdminBookUploadSession,
+  reconcileAdminBookUploadTaskFeed,
   getAdminBookUploadSession,
   hasRetryableAdminBookUploads,
   runAdminBookUpload,
@@ -114,6 +116,38 @@ describe("admin uploads across asynchronous boundaries", () => {
     );
   });
 
+  it("warns after a hard reload interrupts an unacknowledged upload without replaying the file", async () => {
+    const uploader = service();
+    let finish!: () => void;
+    const uploadMock = vi.spyOn(uploader, "upload").mockImplementation(
+      async () =>
+        new Promise<[]>((resolve) => {
+          finish = () => resolve([]);
+        }),
+    );
+    const pending = runAdminBookUpload(
+      book,
+      uploader,
+      [entry("synthetic-secret.pdf")],
+      [],
+      actor,
+    );
+    expect(session().busy).toBe(true);
+    const persisted = Object.values(window.sessionStorage).join(" ");
+    expect(persisted).toContain('"pending":true');
+    expect(persisted).not.toContain("synthetic-secret.pdf");
+    clearAdminBookUploadSessionForTests(book, actor, true);
+    // On reload the real list may initially have no acknowledgement yet.
+    reconcileAdminBookUploadTaskFeed(book, [], actor);
+    expect(session().interruptedUpload).toBe(true);
+    expect(session().progress).toEqual([]);
+    expect(session().serverSettlementVersion).toBe(0);
+    finish();
+    await pending;
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+    expect(session().interruptedUpload).toBe(true);
+  });
+
   it.each(["page.png", "book.pdf"])(
     "does not re-upload accepted %s when polling loses its endpoint",
     async (name) => {
@@ -128,6 +162,9 @@ describe("admin uploads across asynchronous boundaries", () => {
         { status: "QUEUED", ocr_job_ids: [accepted.id] },
       ]);
       expect(hasRetryableAdminBookUploads(book, actor)).toBe(false);
+      expect(session().serverReceipts).toEqual([
+        { id: accepted.id, source: "ocr_inference_job" },
+      ]);
     },
   );
 

@@ -8,6 +8,7 @@ import type {
   GlobalTaskActionResponse,
   GlobalTaskActorRole,
   GlobalTaskCreatePayload,
+  GlobalTaskItem,
   GlobalTaskListResponse,
   StudioTasksChangedDetail,
 } from "@/types/global-tasks";
@@ -212,6 +213,13 @@ export interface GlobalTasksActionOptions {
 
 export interface GlobalTasksService {
   listTasks(options?: GlobalTasksListOptions): Promise<GlobalTaskListResponse>;
+  getTask?(
+    jobId: string,
+    options: {
+      readonly portal: GlobalTaskActorRole;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<GlobalTaskItem>;
   createTask(
     payload: GlobalTaskCreatePayload,
     options?: GlobalTasksActionOptions,
@@ -276,6 +284,15 @@ export function createGlobalTasksService(): GlobalTasksService {
           method: "GET",
           bypassCache: true,
         },
+      );
+    },
+
+    async getTask(jobId, { portal, signal }) {
+      return requestApi(
+        `/studio/${portal}/tasks/${encodeURIComponent(jobId)}`,
+        globalTaskItemSchema,
+        signal,
+        { method: "GET", bypassCache: true },
       );
     },
 

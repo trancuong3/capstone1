@@ -344,6 +344,84 @@ describe("BookScannerScreen local OCR photo upload", () => {
     },
   );
 
+  it("restores the exact completed upload after reloading without posting the photo again", async () => {
+    const user = userEvent.setup();
+    const jobId = ocrSuccessPayload.scan_job_id;
+    const jobs = "/reading/scan-page-ocr/jobs";
+    let uploads = 0;
+    let restored = 0;
+    const done = {
+      job_id: jobId,
+      child_id: TEST_CHILD_ID,
+      status: "SUCCEEDED",
+      worker_online: true,
+      created_at: "2026-12-14T04:00:00Z",
+      updated_at: "2026-12-14T04:00:02Z",
+      result: {
+        ...ocrSuccessPayload,
+        review_status: "APPROVED",
+        matched: false,
+        matched_book_id: null,
+        matched_book_title: null,
+        matched_page: null,
+        match_confidence: 0,
+      },
+    };
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/profiles/children/${TEST_CHILD_ID}`)
+        return Response.json(childFixture);
+      if (path === jobs) {
+        if (init?.method !== "POST")
+          return Response.json({ worker_online: true, jobs: [] });
+        uploads++;
+        return Response.json(done, { status: 202 });
+      }
+      if (path === `${jobs}/${jobId}`) {
+        restored++;
+        return Response.json(done);
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    const first = renderScanner();
+    await waitFor(() =>
+      expect(screen.getByTestId("local-ocr-file-input")).toBeEnabled(),
+    );
+    await user.upload(
+      await screen.findByTestId("local-ocr-file-input"),
+      makePageFile(),
+    );
+    expect(await screen.findByTestId("local-ocr-text")).toHaveTextContent(
+      scanText,
+    );
+    expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBe(jobId);
+    first.unmount();
+
+    const second = renderScanner();
+    expect(await screen.findByTestId("local-ocr-text")).toHaveTextContent(
+      scanText,
+    );
+    expect(restored).toBe(1);
+    expect(uploads).toBe(1);
+    expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBe(jobId);
+    // Selecting another file dismisses the old result even if validation fails.
+    fireEvent.change(screen.getByTestId("local-ocr-file-input"), {
+      target: {
+        files: [new File(["fixture"], "new-file.txt", { type: "text/plain" })],
+      },
+    });
+    expect(readStoredScanJobId("parent-a", TEST_CHILD_ID)).toBeNull();
+    second.unmount();
+    renderScanner();
+    await waitFor(() =>
+      expect(screen.getByTestId("local-ocr-file-input")).toBeEnabled(),
+    );
+    expect(screen.queryByTestId("local-ocr-text")).not.toBeInTheDocument();
+    expect(restored).toBe(1);
+    expect(uploads).toBe(1);
+  });
+
   it("opens the selected OCR history item without a selected child or a new scan", async () => {
     const jobId = ocrSuccessPayload.scan_job_id;
     apiFetchFixture.mockImplementation(async (input) => {

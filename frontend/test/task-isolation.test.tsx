@@ -15,7 +15,10 @@ import {
 import { GlobalTaskCenter } from "@/components/tasks/global-task-center";
 import { StudioTasksPageScreen } from "@/components/tasks/studio-tasks-page-screen";
 import {
+  canRecoverAdminBookUploadTasks,
+  clearAdminBookUploadSessionForTests,
   clearAdminBookUploadSessions,
+  reconcileAdminBookUploadTaskFeed,
   getAdminBookUploadSession,
   rehydrateAdminBookUploadTasks,
 } from "@/lib/admin/admin-book-upload-session";
@@ -706,6 +709,195 @@ describe("AI Task Center strict Admin/Parent & per-Parent isolation", () => {
     expect(
       getAdminBookUploadSession("book-shared-id", "admin-a").serverTasks,
     ).toHaveLength(0);
+  });
+
+  it("uses only the exact portal detail GET and never falls back across scopes after a denied lookup", async () => {
+    const job = makeTask({
+      id: "owned-detail",
+      actor_id: "admin-1",
+      actor_role: "admin",
+      portal: "admin",
+      source: "ocr_inference_job",
+    });
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(init?.method).toBe("GET");
+        const path = new URL(String(input)).pathname;
+        if (path === "/studio/admin/tasks/owned-detail")
+          return Response.json(job);
+        if (path === "/studio/admin/tasks/foreign-detail")
+          return Response.json({ detail: "TASK_NOT_FOUND" }, { status: 404 });
+        throw new Error(`Unexpected cross-scope request: ${path}`);
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const service = createGlobalTasksService();
+    expect(await service.getTask!(job.id, { portal: "admin" })).toMatchObject(
+      job,
+    );
+    await expect(
+      service.getTask!("foreign-detail", { portal: "admin" }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers the exact admin upload receipt beyond a limited feed after F5 and never treats omission as completion", async () => {
+    const actorId = "admin-a";
+    const bookId = "book-upload";
+    const job = makeTask({
+      id: "upload-job",
+      source: "ocr_inference_job",
+      book_id: bookId,
+      actor_id: actorId,
+      actor_role: "admin",
+      portal: "admin",
+      title_vi: "Private synthetic test title",
+    });
+    const scope = {
+      actor_id: actorId,
+      actor_role: "admin" as const,
+      portal: "admin" as const,
+    };
+    const service = makeMockService(makeFeed([job], scope));
+    await rehydrateAdminBookUploadTasks(bookId, { actorId, service });
+    expect(getAdminBookUploadSession(bookId, actorId).serverTasks).toEqual([
+      job,
+    ]);
+    const persisted = Object.values(window.sessionStorage).join(" ");
+    expect(persisted).toContain(job.id);
+    expect(persisted).not.toContain(job.title_vi);
+    // A hard reload loses component and module memory, but not the scoped receipt.
+    clearAdminBookUploadSessionForTests(bookId, actorId, true);
+    service.listTasks.mockResolvedValue(
+      makeFeed(
+        Array.from({ length: 40 }, (_, index) =>
+          makeTask({ ...job, id: `task-${index}`, book_id: `other-${index}` }),
+        ),
+        scope,
+      ),
+    );
+    const running = {
+      ...job,
+      progress_pct: 60,
+      updated_at: "2026-11-27T10:01:00.000Z",
+    };
+    const terminal = {
+      ...running,
+      status: "SUCCEEDED" as const,
+      progress_pct: 100,
+      updated_at: "2026-11-27T10:02:00.000Z",
+    };
+    const getTask = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("temporary network failure"))
+      .mockResolvedValueOnce(running)
+      .mockResolvedValueOnce(terminal);
+    const detailService = { ...service, getTask };
+    await rehydrateAdminBookUploadTasks(bookId, {
+      actorId,
+      service: detailService,
+    });
+    let session = getAdminBookUploadSession(bookId, actorId);
+    expect(session.serverReceipts).toEqual([
+      { id: job.id, source: job.source },
+    ]);
+    expect(session.unverifiedServerTaskKeys).toEqual([
+      `ocr_inference_job:${job.id}`,
+    ]);
+    expect(session.serverSettlementVersion).toBe(0);
+    await rehydrateAdminBookUploadTasks(bookId, {
+      actorId,
+      service: detailService,
+    });
+    session = getAdminBookUploadSession(bookId, actorId);
+    expect(session.serverTasks).toEqual([running]);
+    expect(session.unverifiedServerTaskKeys).toEqual([]);
+    expect(canRecoverAdminBookUploadTasks(session)).toBe(true);
+    expect(getTask).toHaveBeenLastCalledWith(job.id, {
+      portal: "admin",
+      signal: undefined,
+    });
+    const listCount = service.listTasks.mock.calls.length;
+    await rehydrateAdminBookUploadTasks(bookId, {
+      actorId,
+      service: detailService,
+      exactOnly: true,
+    });
+    expect(service.listTasks).toHaveBeenCalledTimes(listCount);
+    session = getAdminBookUploadSession(bookId, actorId);
+    expect(session.serverTasks).toEqual([]);
+    expect(session.serverReceipts).toEqual([]);
+    expect(session.serverSettlementVersion).toBe(1);
+    // A delayed older active response cannot bring the settled job back.
+    reconcileAdminBookUploadTaskFeed(bookId, [running], actorId);
+    expect(getAdminBookUploadSession(bookId, actorId).serverTasks).toEqual([]);
+    const staleAtSameTime = { ...running, updated_at: terminal.updated_at };
+    reconcileAdminBookUploadTaskFeed(bookId, [staleAtSameTime], actorId);
+    expect(getAdminBookUploadSession(bookId, actorId).serverReceipts).toEqual(
+      [],
+    );
+    expect(
+      getAdminBookUploadSession(bookId, actorId).serverSettlementVersion,
+    ).toBe(1);
+    expect(service.createTask).not.toHaveBeenCalled();
+  });
+
+  it("fences cross-actor, cross-book and mismatched exact recovery, and bounds failed lookups", async () => {
+    const actorId = "admin-a";
+    const bookId = "book-upload";
+    const job = makeTask({
+      id: "upload-job",
+      source: "ocr_inference_job",
+      book_id: bookId,
+      actor_id: actorId,
+      actor_role: "admin",
+      portal: "admin",
+    });
+    const scope = {
+      actor_id: actorId,
+      actor_role: "admin" as const,
+      portal: "admin" as const,
+    };
+    reconcileAdminBookUploadTaskFeed(bookId, [job], actorId);
+    const service = makeMockService(makeFeed([], scope));
+    const getTask = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ...job,
+        actor_id: "admin-b",
+        status: "SUCCEEDED",
+      })
+      .mockResolvedValueOnce({
+        ...job,
+        book_id: "other-book",
+        status: "SUCCEEDED",
+      })
+      .mockResolvedValueOnce({ ...job, id: "other-task", status: "SUCCEEDED" });
+    for (let i = 0; i < 5; i++)
+      await rehydrateAdminBookUploadTasks(bookId, {
+        actorId,
+        service: { ...service, getTask },
+      });
+    const session = getAdminBookUploadSession(bookId, actorId);
+    expect(getTask).toHaveBeenCalledTimes(3);
+    expect(session.serverSettlementVersion).toBe(0);
+    expect(session.serverReceipts).toEqual([
+      { id: job.id, source: job.source },
+    ]);
+    expect(session.unverifiedServerTaskKeys).toEqual([
+      `ocr_inference_job:${job.id}`,
+    ]);
+    expect(canRecoverAdminBookUploadTasks(session)).toBe(false);
+    expect(getAdminBookUploadSession(bookId, "admin-b").serverReceipts).toEqual(
+      [],
+    );
+    resetApiReadCacheForActorSwitch();
+    expect(Object.values(window.sessionStorage).join(" ")).not.toContain(
+      job.id,
+    );
+    expect(getAdminBookUploadSession(bookId, actorId).serverReceipts).toEqual(
+      [],
+    );
   });
 
   it("does not trigger an infinite refresh loop when StudioTasksPageScreen mounts inside AiTaskCenterProvider", async () => {

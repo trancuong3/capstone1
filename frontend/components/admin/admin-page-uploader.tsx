@@ -32,10 +32,13 @@ import {
   type UseOcrWorkerStatusResult,
 } from "@/hooks/use-ocr-worker-status";
 import {
+  adminBookUploadTaskKey,
+  canRecoverAdminBookUploadTasks,
   emptyAdminBookUploadSession,
   getAdminBookUploadSession,
   hasRetryableAdminBookUploads,
   reconcileAdminBookUploadJobs,
+  reconcileAdminBookUploadTaskFeed,
   rehydrateAdminBookUploadTasks,
   retryAdminBookUpload,
   runAdminBookUpload,
@@ -347,6 +350,7 @@ function AdminBookUploadForm({
   ocrWorkerStatus,
 }: AdminPageUploaderProps & { actorId: string | null }) {
   const { pages } = useAdminServices();
+  const taskCenter = useOptionalAiTaskCenter();
   const [preparing, setPreparing] = useState(false);
   const validating = useRef(false);
   const t = useTranslations("admin");
@@ -359,7 +363,7 @@ function AdminBookUploadForm({
     () => emptyAdminBookUploadSession,
   );
   const lastCompletedRunIdRef = useRef(0);
-  const hadActiveServerTasksRef = useRef(false);
+  const lastServerSettlementRef = useRef(session.serverSettlementVersion);
 
   useEffect(() => {
     if (!session.busy && ocrJobs?.length) {
@@ -367,49 +371,105 @@ function AdminBookUploadForm({
     }
   }, [actorId, bookId, ocrJobs, session.busy, session.completedRunId]);
 
-  // Rehydrate durable active upload/OCR jobs from GET /studio/admin/tasks after reload or route switch.
+  // Reuse the canonical actor-scoped live task feed, instead of holding a
+  // one-time snapshot after route entry or doubling every global poll.
+  const liveFeed =
+    taskCenter?.actorRole === "admin" &&
+    taskCenter.actorId === actorId &&
+    taskCenter.hasLoadedFeed &&
+    !taskCenter.errorMessage
+      ? taskCenter.tasks
+      : null;
   useEffect(() => {
-    let active = true;
-    let controller: AbortController | null = null;
+    // Restore the opaque receipt immediately on F5, without waiting for a
+    // network response. Show unknown status rather than a made-up percentage.
+    if (liveFeed) reconcileAdminBookUploadTaskFeed(bookId, liveFeed, actorId);
+    else reconcileAdminBookUploadTaskFeed(bookId, [], actorId, false);
+  }, [actorId, bookId, liveFeed]);
 
-    const syncServerTasks = () => {
-      controller?.abort();
+  const hasLiveFeed = liveFeed !== null;
+  const needsRecovery = !hasLiveFeed || canRecoverAdminBookUploadTasks(session);
+  // A limited feed can omit known IDs; verify those receipts independently.
+  // Without the task center (e.g. first mount) keep polling durably accepted
+  // work. Coalesce overlapping events and pause while the document is hidden.
+  useEffect(() => {
+    if (!needsRecovery) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let controller: AbortController | null = null;
+    let pending = false;
+    const visible = () => document.visibilityState !== "hidden";
+    const clearTimer = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+    };
+    const schedule = (delay: number) => {
+      clearTimer();
+      if (disposed || !visible()) return;
+      timer = setTimeout(syncServerTasks, delay);
+    };
+    function syncServerTasks() {
+      if (disposed || !visible()) return;
+      clearTimer();
+      if (controller) {
+        pending = true;
+        return;
+      }
       controller = new AbortController();
       void rehydrateAdminBookUploadTasks(bookId, {
         actorId,
         signal: controller.signal,
-      }).then((tasks) => {
-        if (!active) return;
-        const hasActive = tasks.length > 0;
-        if (hadActiveServerTasksRef.current && !hasActive) {
-          onUploaded();
+        exactOnly: hasLiveFeed,
+      }).finally(() => {
+        controller = null;
+        if (disposed) return;
+        const current = getAdminBookUploadSession(bookId, actorId);
+        const recoverable = canRecoverAdminBookUploadTasks(current);
+        const knownRunning = current.serverTasks.some(
+          (task) =>
+            !current.unverifiedServerTaskKeys.includes(
+              adminBookUploadTaskKey(task),
+            ),
+        );
+        if (pending) {
+          pending = false;
+          schedule(250);
+        } else if (recoverable || (!hasLiveFeed && knownRunning)) {
+          const offline =
+            current.serverTasks.length > 0 &&
+            current.serverTasks.every(
+              (task) => task.status === "WAITING_FOR_WORKER",
+            );
+          schedule(offline ? 12_000 : 4_000);
         }
-        hadActiveServerTasksRef.current = hasActive;
       });
+    }
+    const onVisibility = () => {
+      if (visible()) syncServerTasks();
+      else clearTimer();
     };
 
     syncServerTasks();
-    if (typeof window !== "undefined") {
-      window.addEventListener(STUDIO_TASKS_CHANGED_EVENT, syncServerTasks);
-      window.addEventListener("viread:android-resume", syncServerTasks);
-    }
-
+    window.addEventListener(STUDIO_TASKS_CHANGED_EVENT, syncServerTasks);
+    window.addEventListener("viread:android-resume", syncServerTasks);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      active = false;
+      disposed = true;
+      clearTimer();
       controller?.abort();
-      if (typeof window !== "undefined") {
-        window.removeEventListener(STUDIO_TASKS_CHANGED_EVENT, syncServerTasks);
-        window.removeEventListener("viread:android-resume", syncServerTasks);
-      }
+      window.removeEventListener(STUDIO_TASKS_CHANGED_EVENT, syncServerTasks);
+      window.removeEventListener("viread:android-resume", syncServerTasks);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [actorId, bookId, onUploaded]);
+  }, [actorId, bookId, hasLiveFeed, needsRecovery]);
 
   const shouldRender =
     !collapsed ||
     preparing ||
     session.busy ||
+    session.interruptedUpload ||
     session.progress.length > 0 ||
-    session.serverTasks.length > 0;
+    session.serverReceipts.length > 0;
 
   const ownWorkerStatus = useOcrWorkerStatus({
     enabled: !ocrWorkerStatus && shouldRender,
@@ -417,14 +477,22 @@ function AdminBookUploadForm({
   const workerStatusState = ocrWorkerStatus ?? ownWorkerStatus;
 
   useEffect(() => {
-    if (
-      session.completedRunId > lastCompletedRunIdRef.current &&
-      !session.busy
-    ) {
-      lastCompletedRunIdRef.current = session.completedRunId;
-      onUploaded();
-    }
-  }, [onUploaded, session.busy, session.completedRunId]);
+    const uploadFinished =
+      session.completedRunId > lastCompletedRunIdRef.current && !session.busy;
+    const serverSettled =
+      session.serverSettlementVersion > lastServerSettlementRef.current;
+    if (uploadFinished) lastCompletedRunIdRef.current = session.completedRunId;
+    if (serverSettled)
+      lastServerSettlementRef.current = session.serverSettlementVersion;
+    // Only a terminal observation of a known receipt can signal settlement.
+    // Omission from a limited feed or a failed request is never completion.
+    if (uploadFinished || serverSettled) onUploaded();
+  }, [
+    onUploaded,
+    session.busy,
+    session.completedRunId,
+    session.serverSettlementVersion,
+  ]);
 
   if (!shouldRender) {
     return null;
@@ -675,15 +743,35 @@ function AdminBookUploadForm({
         </div>
       </form>
 
-      {session.serverTasks.length > 0 ? (
+      {session.interruptedUpload ? (
+        <StatusMessage tone="warning" title={tCommon("states.unavailable")}>
+          {t(
+            "books.uploader.interruptedUploadNotice",
+            undefined,
+            "Một lượt tải trước chưa được xác nhận. Kiểm tra danh sách trang và tác vụ trước khi chọn lại tệp; ViRead không tự gửi lại ảnh hoặc tài liệu.",
+          )}
+        </StatusMessage>
+      ) : null}
+      {session.serverReceipts.length > 0 ? (
         <div
           className="space-y-2 rounded-xl border border-primary/25 bg-white p-3.5"
           data-testid="rehydrated-server-tasks"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="inline-flex items-center gap-1.5 text-sm font-bold text-primary-hover">
-              <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-              Tác vụ nền đang chạy trên máy chủ ({session.serverTasks.length})
+              {session.serverTasks.some(
+                (task) =>
+                  !session.unverifiedServerTaskKeys.includes(
+                    adminBookUploadTaskKey(task),
+                  ),
+              ) ? (
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+              ) : (
+                <Clock3 aria-hidden="true" className="size-4" />
+              )}
+              {tCommon("taskCenter.resultCount", {
+                count: session.serverReceipts.length,
+              })}
             </p>
             <Link
               className="inline-flex min-h-11 items-center gap-1 rounded-control px-2.5 text-xs font-bold text-primary underline hover:bg-sky/50 focus-visible:outline-3 focus-visible:outline-primary"
@@ -693,6 +781,11 @@ function AdminBookUploadForm({
               <ExternalLink aria-hidden="true" className="size-3.5" />
             </Link>
           </div>
+          {session.unverifiedServerTaskKeys.length > 0 ? (
+            <StatusMessage tone="warning" title={tCommon("states.unavailable")}>
+              {tCommon("taskCenter.staleFeedNotice")}
+            </StatusMessage>
+          ) : null}
           <div className="grid gap-2">
             {session.serverTasks.map((task) => (
               <div
@@ -709,9 +802,21 @@ function AdminBookUploadForm({
                       {task.page_number ? ` · Trang ${task.page_number}` : ""}
                     </p>
                   </div>
-                  <AdminBadge tone="info">{task.status_label_vi}</AdminBadge>
+                  {session.unverifiedServerTaskKeys.includes(
+                    adminBookUploadTaskKey(task),
+                  ) ? (
+                    <AdminBadge tone="warning">
+                      {tCommon("states.unavailable")}
+                    </AdminBadge>
+                  ) : (
+                    <AdminBadge tone="info">{task.status_label_vi}</AdminBadge>
+                  )}
                 </div>
-                <TaskProgressView t={tCommon} task={task} />
+                {!session.unverifiedServerTaskKeys.includes(
+                  adminBookUploadTaskKey(task),
+                ) ? (
+                  <TaskProgressView t={tCommon} task={task} />
+                ) : null}
               </div>
             ))}
           </div>

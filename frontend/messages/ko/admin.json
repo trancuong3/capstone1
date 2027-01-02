@@ -671,6 +671,7 @@
       "heading": "도서 페이지 이미지나 문서를 업로드하고 OCR을 실행하세요.",
       "instructions": "JPEG, PNG, WebP, BMP(최대 12MB, 정규화 최대 6000 × 6000px) 및 스캔된 PDF, DOCX, TIFF(최대 50MB, 파일당 최대 30페이지)를 지원합니다. 업로드 버튼을 누른 후, 같은 탭 내에서 다른 화면으로 이동해도 프로세스는 백그라운드에서 계속 실행됩니다.",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",
+      "interruptedUploadNotice": "이전 업로드가 확인되지 않았습니다. 파일을 다시 선택하기 전에 페이지 및 작업 목록을 확인하세요. ViRead는 이미지나 문서를 자동으로 다시 전송하지 않습니다.",
       "selectFilesLabel": "하나 이상의 도서 페이지 이미지 또는 문서(PDF, DOCX, TIFF, JPEG, PNG, WebP, BMP)를 선택하세요.",
       "filesSelected": "{count, plural, =0 {선택된 파일 없음} other {#개의 파일 선택됨}}",
       "noFilesHint": "Files will be split into pages and verified by the system",

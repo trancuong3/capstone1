@@ -671,6 +671,7 @@
       "heading": "上傳頁面圖片或文件並執行 OCR",
       "instructions": "支援 JPEG、PNG、WebP、BMP（最大 12 MB，標準化最大 6000 × 6000 px）以及掃描的 PDF、DOCX、TIFF 文件（最大 50 MB，每個文件最多 30 頁）。點擊上傳後，即使您在同一標籤頁中切換畫面，程序仍會在背景執行。",
       "orderingNote": "The system automatically splits pages, numbers them sequentially from 1, and updates total page count.",
+      "interruptedUploadNotice": "上一次上傳尚未確認。重新選擇檔案前，請先查看頁面和任務列表。ViRead 不會自動重新傳送圖片或文件。",
       "selectFilesLabel": "選擇一張或多張頁面圖片或文件（PDF、DOCX、TIFF、JPEG、PNG、WebP、BMP）",
       "filesSelected": "{count, plural, =0 {未選擇檔案} other {已選擇 # 個檔案}}",
       "noFilesHint": "Files will be split into pages and verified by the system",

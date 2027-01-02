@@ -671,6 +671,7 @@
       "heading": "Tải ảnh trang sách hoặc tài liệu và chạy OCR",
       "instructions": "Hỗ trợ ảnh JPEG, PNG, WebP, BMP (tối đa 12 MB, chuẩn hóa tối đa 6000 × 6000 px) và tài liệu scan PDF, DOCX, TIFF (tối đa 50 MB, tối đa 30 trang mỗi tệp). Sau khi bấm upload, tiến trình vẫn chạy và được giữ khi bạn chuyển sang màn hình khác trong cùng tab.",
       "orderingNote": "Hệ thống tự động tách trang, đánh số trang liên tục từ 1 theo thứ tự tệp/trang và cập nhật tổng số trang.",
+      "interruptedUploadNotice": "Một lượt tải trước chưa được xác nhận. Kiểm tra danh sách trang và tác vụ trước khi chọn lại tệp; ViRead không tự gửi lại ảnh hoặc tài liệu.",
       "selectFilesLabel": "Chọn một hoặc nhiều ảnh trang sách hoặc tài liệu (PDF, DOCX, TIFF, JPEG, PNG, WebP, BMP)",
       "filesSelected": "{count, plural, =0 {Chưa chọn tệp} other {# file được chọn}}",
       "noFilesHint": "Tệp sẽ được tách trang và kiểm tra lại trên hệ thống",
