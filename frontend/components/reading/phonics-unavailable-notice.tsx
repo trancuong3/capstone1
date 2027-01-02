@@ -1,13 +1,16 @@
 "use client";
 
-import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import { Square, Volume2, X } from "lucide-react";
+import { useEffect } from "react";
+
+import { Button } from "@/components/common/button";
 
 import { useTranslations } from "@/hooks/use-i18n";
 import type { UnsupportedPhonicsLessonPlan } from "@/lib/reading/phonics-lesson";
 import { cn } from "@/lib/utils/cn";
 
-// Keep the silent fallback independent of the audio player and glossary bundle.
+// Keep the fallback and its parent-owned audio controls independent of the
+// audio player and glossary bundle. Rendering this notice never starts audio.
 export function PhonicsUnavailableNotice({
   lesson,
   onClose,
@@ -15,7 +18,14 @@ export function PhonicsUnavailableNotice({
   isAnalyzingAi,
   isAutoHiding,
   autoHideDurationMs,
-  children,
+  isPlayingWord = false,
+  isPlayingPhonics = false,
+  isListeningRetry = false,
+  practicePending = false,
+  onPlayWord,
+  onStopAudio,
+  onUserInteract,
+  onAutoHideReady,
 }: {
   readonly lesson: UnsupportedPhonicsLessonPlan;
   readonly onClose?: () => void;
@@ -23,9 +33,21 @@ export function PhonicsUnavailableNotice({
   readonly isAnalyzingAi?: boolean;
   readonly isAutoHiding?: boolean;
   readonly autoHideDurationMs?: number;
-  readonly children?: ReactNode;
+  readonly isPlayingWord?: boolean;
+  readonly isPlayingPhonics?: boolean;
+  readonly isListeningRetry?: boolean;
+  readonly practicePending?: boolean;
+  readonly onPlayWord?: () => void;
+  readonly onStopAudio?: () => void;
+  readonly onUserInteract?: () => void;
+  readonly onAutoHideReady?: (lesson: UnsupportedPhonicsLessonPlan) => void;
 }) {
   const t = useTranslations("reading");
+  const canStopWord = isPlayingWord && Boolean(onStopAudio);
+  const WordAudioIcon = canStopWord ? Square : Volume2;
+  useEffect(() => {
+    if (isAutoHiding) onAutoHideReady?.(lesson);
+  }, [isAutoHiding, lesson, onAutoHideReady]);
   return (
     <section
       aria-label={t("phonics.regionAria")}
@@ -56,7 +78,40 @@ export function PhonicsUnavailableNotice({
           </p>
         </div>
         <div className="flex items-center gap-1.5">
-          {children}
+          {lesson.canPlayWholeWord && onPlayWord ? (
+            <Button
+              aria-pressed={isPlayingWord}
+              className="w-auto!"
+              disabled={
+                isListeningRetry ||
+                practicePending ||
+                (isPlayingWord && !onStopAudio)
+              }
+              onClick={() => {
+                onUserInteract?.();
+                if (canStopWord) onStopAudio?.();
+                else onPlayWord();
+              }}
+              size="compact"
+              variant="secondary"
+            >
+              <WordAudioIcon aria-hidden="true" className="size-4" />
+              {canStopWord
+                ? t("session.stopSelfRecording")
+                : t("phonics.listenWord")}
+            </Button>
+          ) : null}
+          {onStopAudio && isPlayingPhonics ? (
+            <Button
+              aria-label={t("phonics.stopPhonics")}
+              className="size-11! shrink-0 p-0!"
+              onClick={onStopAudio}
+              size="compact"
+              variant="secondary"
+            >
+              <Square aria-hidden="true" className="size-4" />
+            </Button>
+          ) : null}
           {onClose ? (
             <button
               type="button"

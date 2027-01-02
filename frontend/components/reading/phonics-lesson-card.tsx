@@ -342,21 +342,14 @@ export function PhonicsLessonCard({
         isAutoHiding={isAutoHiding}
         autoHideDurationMs={autoHideDurationMs}
         onClose={canShowGlossary ? undefined : onClose}
-      >
-        {lesson.canPlayWholeWord && onPlayWord ? (
-          <Button
-            className="w-auto!"
-            disabled={wordAudioDisabled}
-            onClick={toggleWordAudio}
-            size="compact"
-            variant="secondary"
-          >
-            <WordAudioIcon aria-hidden="true" className="size-4" />
-            {wordAudioLabel}
-          </Button>
-        ) : null}
-        {stopButton}
-      </PhonicsUnavailableNotice>
+        isPlayingWord={isPlayingWord}
+        isPlayingPhonics={isPlayingPhonics}
+        isListeningRetry={isListeningRetry}
+        practicePending={practicePending}
+        onUserInteract={onUserInteract}
+        onPlayWord={onPlayWord}
+        onStopAudio={onStopAudio}
+      />
     );
     if (!canShowGlossary) return unsupportedNotice;
   }
