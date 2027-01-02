@@ -647,16 +647,26 @@ function PhonicsLessonCard(props: PhonicsLessonCardProps) {
   const { lesson, compact, onClose } = props;
   if (
     !lesson.supported &&
-    !lesson.canPlayWholeWord &&
-    !props.isPlayingPhonics &&
-    !props.isAutoHiding &&
+    (!lesson.canPlayWholeWord || !props.glossaryWord?.trim()) &&
     !props.isAnalyzingAi
   ) {
+    // A whole-word sample can already be playing while the full phonics
+    // chunk is cold. Its stop/toggle and countdown must be available now.
     return (
       <PhonicsUnavailableNotice
         lesson={lesson}
         compact={compact}
         onClose={onClose}
+        isPlayingWord={props.isPlayingWord}
+        isPlayingPhonics={props.isPlayingPhonics}
+        isListeningRetry={props.isListeningRetry}
+        practicePending={props.practicePending}
+        isAutoHiding={props.isAutoHiding}
+        autoHideDurationMs={props.autoHideDurationMs}
+        onAutoHideReady={props.onAutoHideReady}
+        onUserInteract={props.onUserInteract}
+        onPlayWord={props.onPlayWord}
+        onStopAudio={props.onStopAudio}
       />
     );
   }

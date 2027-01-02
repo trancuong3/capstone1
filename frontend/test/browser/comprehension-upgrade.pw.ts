@@ -751,6 +751,42 @@ test.describe("Tier 2 — Boundary & Corner Cases (Guards, Double-Tap, Recovery 
       );
     });
 
+    if (!isDesktop) {
+      await test.step("Audio toolbar preserves touch targets on 320–390px screens", async () => {
+        const originalViewport = page.viewportSize()!;
+        const clue = page.getByRole("button", { name: "Gợi ý", exact: true });
+        const controls = [replayBtn, pauseMicBtn, clue];
+        try {
+          for (const width of [320, 360, 390]) {
+            await page.setViewportSize({
+              width,
+              height: width < 390 ? 640 : originalViewport.height,
+            });
+            await assertNoHorizontalOverflow(page);
+            await assertToolbarRowAligned(controls, false);
+            await testInfo.attach(`toolbar-${width}px`, {
+              body: JSON.stringify(
+                await Promise.all(
+                  controls.map((control) => control.boundingBox()),
+                ),
+              ),
+              contentType: "application/json",
+            });
+            for (const control of controls) {
+              await assertInsideViewport(
+                control,
+                page,
+                `toolbar at ${width}px`,
+              );
+              await assertMinTouchTarget(control, 44, `toolbar at ${width}px`);
+            }
+          }
+        } finally {
+          await page.setViewportSize(originalViewport);
+        }
+      });
+    }
+
     await test.step("Visual vertical hierarchy & >=44px touch targets on choice cards", async () => {
       await assertMinTouchTarget(choiceA, 44, "choice-A");
       await assertMinTouchTarget(choiceB, 44, "choice-B");

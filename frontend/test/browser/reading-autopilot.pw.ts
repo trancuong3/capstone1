@@ -60,6 +60,7 @@ interface AutopilotHarness {
   presenceSettingsUpdates: boolean[];
   ttsRequests: string[];
   sttRequests: () => number;
+  sttResponseStatuses: number[];
   quizSubmissions: Array<{ questionId: string; answer: string }>;
   currentPageIndex: () => number;
 }
@@ -107,6 +108,7 @@ async function installAutopilotSession(
   const quizSubmissions: Array<{ questionId: string; answer: string }> = [];
   const sttQueue = [...(options.sttResults ?? [])];
   let sttRequests = 0;
+  const sttResponseStatuses: number[] = [];
   let quizIndex = 0;
   const quizQuestions = [
     {
@@ -441,6 +443,7 @@ async function installAutopilotSession(
     if (path === "/voice/speech-to-text") {
       sttRequests++;
       const nextStt = sttQueue.shift();
+      sttResponseStatuses.push(nextStt?.status ?? 503);
       if (nextStt && nextStt.status === 200) {
         return json(route, {
           text: nextStt.text ?? "",
@@ -679,6 +682,7 @@ async function installAutopilotSession(
       });
 
       let activeGainNode: GainNode | null = null;
+      let activeOscillator: OscillatorNode | null = null;
       let speechPulseTimer: ReturnType<typeof setTimeout> | null = null;
       Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
         configurable: true,
@@ -695,6 +699,7 @@ async function installAutopilotSession(
           const osc = ctx.createOscillator();
           const gain = ctx.createGain();
           activeGainNode = gain;
+          activeOscillator = osc;
           const dest = ctx.createMediaStreamDestination();
           osc.frequency.value = 240;
           // Realistic room floor (0.0005) during initial calibration, pulsing to
@@ -777,11 +782,21 @@ async function installAutopilotSession(
             }
           },
           pulseVad: () => {
-            if (activeGainNode) {
-              activeGainNode.gain.value = 0.12;
+            const gain = activeGainNode;
+            const osc = activeOscillator;
+            if (gain && osc) {
+              // The explicit retry pulse models voiced speech, not a pure
+              // 240 Hz beep that the short-word noise gate correctly rejects.
+              osc.setPeriodicWave(
+                osc.context.createPeriodicWave(
+                  new Float32Array(3),
+                  new Float32Array([0, 1, 0.3]),
+                ),
+              );
+              gain.gain.value = 0.12;
               if (speechPulseTimer) clearTimeout(speechPulseTimer);
               speechPulseTimer = setTimeout(() => {
-                if (activeGainNode) activeGainNode.gain.value = 0.0005;
+                if (activeGainNode === gain) gain.gain.value = 0.0005;
               }, 280);
             }
           },
@@ -807,6 +822,7 @@ async function installAutopilotSession(
     presenceSettingsUpdates,
     ttsRequests,
     sttRequests: () => sttRequests,
+    sttResponseStatuses,
     quizSubmissions,
     currentPageIndex: () => currentIndex,
   };
@@ -2274,10 +2290,11 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       )
       .toBeGreaterThanOrEqual(retryMicCount);
 
-    // Trigger STT 503 with audible input and no browser transcript.
+    // Trigger STT 503 with voiced input and no browser transcript.
     await expect(
       page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
     ).toBeVisible();
+    const responsesBeforePulse = harnessB.sttResponseStatuses.length;
     await page.evaluate(() => {
       (
         window as unknown as { __autopilotSpeech: { pulseVad: () => void } }
@@ -2286,6 +2303,9 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     await expect(
       page.getByText(/Dịch vụ nhận diện đang tạm dừng/i),
     ).toBeVisible({ timeout: 10_000 });
+    expect(harnessB.sttResponseStatuses.slice(responsesBeforePulse)).toContain(
+      503,
+    );
     expect(harnessB.retryEvents).toHaveLength(0);
 
     // Reopen retry mic, say "đánh vần giúp con" -> opens PhonicsLessonCard, then "bỏ qua từ này" -> skips cleanly!
@@ -2430,10 +2450,9 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
       timeout: 15_000,
     });
-    // Advance clock through question + A/B/C TTS so recognition opens and mobile scrollIntoView runs
-    for (let i = 0; i < 8; i += 1) {
-      await page.clock.runFor(700);
-    }
+    // TTS route delay and native media progress use real time, not the page
+    // clock. Fast-forwarding during playback would expire a valid clip before
+    // its response arrives. Only fake the silence timers after the mic opens.
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -2443,6 +2462,21 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
         ),
       )
       .toBeGreaterThanOrEqual(1);
+
+    const activity = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            __autopilotSpeech: { activity: () => Record<string, number> };
+          }
+        ).__autopilotSpeech.activity(),
+      );
+    await expect(
+      page.getByText("Đang nghe bé nói", { exact: true }),
+    ).toBeVisible();
+    const initialPrompt = await activity();
+    expect(initialPrompt.recognitionStarts).toBeGreaterThan(0);
+    expect(initialPrompt.mediaPlays + initialPrompt.spoken).toBeGreaterThan(0);
 
     const ttsBeforeReminders = harness.ttsRequests.length;
     await page.clock.runFor(10_200);
@@ -2463,14 +2497,6 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       page.getByText("Đang nghe bé nói", { exact: true }),
     ).toBeVisible();
     const afterReminder = harness.ttsRequests.length;
-    const activity = () =>
-      page.evaluate(() =>
-        (
-          window as unknown as {
-            __autopilotSpeech: { activity: () => Record<string, number> };
-          }
-        ).__autopilotSpeech.activity(),
-      );
     const afterPrompt = await activity();
     expect(afterPrompt.recognitionStarts).toBeGreaterThan(0);
     expect(afterPrompt.mediaPlays + afterPrompt.spoken).toBeGreaterThan(0);

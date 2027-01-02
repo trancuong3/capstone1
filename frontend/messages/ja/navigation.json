@@ -71,7 +71,7 @@
     "quickChildTitle": "選択中のお子さま",
     "languageLabel": "表示言語",
     "taskStatusRunning": "{count}件のタスクを実行中",
-    "taskStatusReview": "{count}件のタスクが確認待ち",
+    "taskStatusReview": "確認が必要なタスク {count}件",
     "taskStatusFailed": "{count}件のタスクにエラー",
     "taskStatusNewDone": "{count}件のタスクが完了",
     "taskStatusIdle": "新しいタスクはありません",

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReadingScreen } from "@/components/reading/reading-screen";
 import { setVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
 import { allowFixtureSpeechUpload } from "@/test/fixtures/speech-upload-policy";
+import { mockReadyDeviceTranscription } from "@/test/fixtures/on-device-transcription";
 import type { ReadingServices } from "@/hooks/use-reading-services";
 import { resetBrowserWasmSttForTests } from "@/lib/reading/browser-wasm-stt";
 import { encodeFloat32ToWav16kBlob } from "@/lib/reading/local-segment-speech-recognition";
@@ -442,7 +443,9 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
     await tick(2_999);
     expect(screen.getByRole("button", stopMic)).toBeInTheDocument();
     view.unmount();
-    expect(speechRecorderMock.cancel).toHaveBeenLastCalledWith();
+    expect(speechRecorderMock.cancel).toHaveBeenLastCalledWith({
+      retainStream: false,
+    });
     await tick(1_000);
     expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
   });
@@ -844,17 +847,64 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
         abort = vi.fn();
       },
     );
-    speechRecorderMock.start.mockRejectedValue(new Error("No MediaRecorder"));
+    // Reach the local recorder failure path on a device with capture and a
+    // local decoder. An unsupported device must instead offer manual retry.
+    const decode = mockReadyDeviceTranscription("có");
+    vi.stubGlobal("MediaRecorder", class {});
+    const original = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    const getUserMedia = vi
+      .fn()
+      .mockRejectedValue(new Error("No real microphone in fixture"));
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia },
+    });
+    try {
+      speechRecorderMock.start.mockRejectedValue(new Error("No MediaRecorder"));
+      renderReading();
+      await acceptRetry();
+      await waitFor(() =>
+        expect(speechRecorderMock.start).toHaveBeenCalledOnce(),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(opened).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", stopMic)).not.toBeInTheDocument();
+      expect(getUserMedia).not.toHaveBeenCalled();
+      expect(decode).not.toHaveBeenCalled();
+      expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+      expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(navigator, "mediaDevices", original);
+      else Reflect.deleteProperty(navigator, "mediaDevices");
+    }
+  });
+
+  it("device-only offers an unscored manual retry instead of opening unsupported capture", async () => {
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleSttFallback: false,
+    });
+    vi.stubGlobal("MediaRecorder", undefined);
+    const opened = vi.fn();
+    vi.stubGlobal(
+      "SpeechRecognition",
+      class {
+        start = opened;
+        stop = vi.fn();
+        abort = vi.fn();
+      },
+    );
     renderReading();
     await acceptRetry();
-    await waitFor(() =>
-      expect(speechRecorderMock.start).toHaveBeenCalledOnce(),
-    );
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(opened).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText("Máy chưa nghe được. Con tự đọc từ này nhé."),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Đọc tiếp" })).toBeEnabled();
     expect(screen.queryByRole("button", stopMic)).not.toBeInTheDocument();
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
     expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
     expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
   });

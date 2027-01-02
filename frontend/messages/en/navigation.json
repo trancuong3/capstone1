@@ -71,7 +71,7 @@
     "quickChildTitle": "Active Child Profile",
     "languageLabel": "Interface Language",
     "taskStatusRunning": "{count} background task(s) running",
-    "taskStatusReview": "{count} task(s) awaiting review",
+    "taskStatusReview": "{count} task(s) need attention",
     "taskStatusFailed": "{count} task(s) need attention",
     "taskStatusNewDone": "{count} newly completed task(s)",
     "taskStatusIdle": "No new tasks",
